@@ -16,35 +16,45 @@ from scripts import production_db
 class PreparationFailureTests(unittest.TestCase):
     def test_failed_preparation_is_retired_and_restartable(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done, failed = Path(tmp)/'a', Path(tmp)/'b'
+            work = Path(tmp)
+            done, failed = work/'a', work/'b'
             done.mkdir(); failed.mkdir()
             bridge.mark_preparation_failed([done, failed], 'plan')
             for c in (done, failed):
                 status = json.loads((c/'execution-status.json').read_text())
                 self.assertEqual((status['status'], status['phase'], status['failed_step']), ('failed', 'preparation', 'plan'))
             # Directories left by older app versions: selection written, preparation never finished.
-            left = Path(tmp)/'c'; left.mkdir()
-            self.assertTrue(bridge.abandoned_preparation({'control': str(left), 'status': 'prepared'}))
-            (left/'preparation-result.json').write_text('{}')
-            self.assertFalse(bridge.abandoned_preparation({'control': str(left), 'status': 'prepared'}))
-            self.assertFalse(bridge.abandoned_preparation({'control': str(left), 'status': 'running'}))
+            left = work/'c'; left.mkdir()
+            row = {'control': str(left), 'status': 'prepared'}
+            with patch.object(bridge, 'WORK', work):
+                self.assertTrue(bridge.abandoned_preparation(row))
+                (left/'preparation-result.json').write_text('{}')
+                self.assertTrue(bridge.abandoned_preparation(row))
+                queue = work/'local-latest-new-test'; queue.mkdir()
+                (queue/'targets.json').write_text(json.dumps([{'control': str(left)}]))
+                self.assertFalse(bridge.abandoned_preparation(row))
+                self.assertFalse(bridge.abandoned_preparation(dict(row, status='running')))
 
 
 class InventoryTests(unittest.TestCase):
     def test_scan_list_offers_a_lecture_whose_previous_start_stopped_in_preparation(self):
         row = {'course_id': '1', 'course_title': 'c', 'sub_id': '2', 'title': 't', 'date': '2026-11-17'}
         with tempfile.TemporaryDirectory() as tmp:
-            control = Path(tmp); (control/'inventory.json').write_text(json.dumps(
+            work = Path(tmp)
+            control = work/'scan'; control.mkdir()
+            (control/'inventory.json').write_text(json.dumps(
                 {'status': 'complete', 'unrecognized_available': [row], 'deferred_unavailable': [], 'courses': []}))
-            left = Path(tmp)/'left'; left.mkdir()
+            left = work/'left'; left.mkdir()
             controls = [{'control': str(left), 'status': 'prepared'}]
-            with patch.object(bridge, 'local_controls', return_value=controls):
+            with (patch.object(bridge, 'WORK', work),
+                  patch.object(bridge, 'local_controls', return_value=controls)):
                 ready = bridge.summarize_inventory(control)['ready'][0]
-            self.assertEqual((ready['selectable'], ready['local_existing'], ready['local_restart']), (True, False, True))
-            (left/'preparation-result.json').write_text('{}')  # a real prepared task still blocks
-            with patch.object(bridge, 'local_controls', return_value=controls):
+                self.assertEqual((ready['selectable'], ready['local_existing'], ready['local_restart']), (True, False, True))
+                (left/'preparation-result.json').write_text('{}')
+                queue = work/'local-latest-new-test'; queue.mkdir()
+                (queue/'targets.json').write_text(json.dumps([{'control': str(left)}]))
                 ready = bridge.summarize_inventory(control)['ready'][0]
-            self.assertEqual((ready['selectable'], ready['local_existing']), (False, True))
+                self.assertEqual((ready['selectable'], ready['local_existing']), (False, True))
 
 
 class DataReadRetryTests(unittest.TestCase):

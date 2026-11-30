@@ -10,6 +10,7 @@
   var tocToggle = document.getElementById('toc-toggle');
   var page = document.getElementById('page');
   var neighbors = {};
+  var pageScrollFrame = 0;
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
 
   function post(message) {
@@ -153,13 +154,37 @@
     if (note && !opts.print && neighbors[direction]) post({ type: 'navigate', direction: direction });
   }
 
+  function cancelPageScroll() {
+    if (pageScrollFrame) cancelAnimationFrame(pageScrollFrame);
+    pageScrollFrame = 0;
+  }
+
+  function scrollPage(direction, repeated) {
+    if (repeated && pageScrollFrame) return;
+    cancelPageScroll();
+    pinTop = false;
+    var start = scrollY;
+    var limit = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    var target = Math.min(limit, Math.max(0, start + direction * innerHeight * 0.85));
+    if (target === start) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      scrollTo(0, target);
+      return;
+    }
+    var startedAt = performance.now();
+    function step(now) {
+      var progress = Math.min(1, (now - startedAt) / 260);
+      var eased = progress * progress * (3 - 2 * progress);
+      scrollTo(0, start + (target - start) * eased);
+      pageScrollFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+    }
+    pageScrollFrame = requestAnimationFrame(step);
+  }
+
   function handleArrow(key, repeated) {
     if (!note || opts.print || document.querySelector('dialog[open]') || readerSelection()) return false;
     if (key === 'ArrowUp' || key === 'ArrowDown') {
-      pinTop = false;
-      var step = Math.max(innerHeight - 56, 100);
-      var smooth = !repeated && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-      scrollBy({ top: key === 'ArrowUp' ? -step : step, behavior: smooth ? 'smooth' : 'instant' });
+      scrollPage(key === 'ArrowUp' ? -1 : 1, repeated);
     } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
       if (!repeated) navigate(key === 'ArrowLeft' ? 'previous' : 'next');
     } else return false;
@@ -177,6 +202,7 @@
   });
 
   function draw() {
+    cancelPageScroll();
     if (readerSelection()) getSelection().removeAllRanges();
     markSelectedMath();
     var figs = (note.figures && note.figures.figures) || [];
@@ -234,7 +260,10 @@
   }
   var pinTop = false;
   addEventListener('scroll', onScroll, { passive: true });
-  ['wheel', 'keydown', 'mousedown', 'touchstart'].forEach(function (t) { addEventListener(t, function () { pinTop = false; }, { passive: true }); });
+  addEventListener('keydown', function () { pinTop = false; }, { passive: true });
+  ['wheel', 'mousedown', 'touchstart'].forEach(function (type) {
+    addEventListener(type, function () { pinTop = false; cancelPageScroll(); }, { passive: true });
+  });
   history.scrollRestoration = 'manual';
 
   // Enhance the production renderer's preview dialog: caption, click-to-zoom.
@@ -366,6 +395,7 @@
       return out;
     },
     clear: function () {
+      cancelPageScroll();
       if (readerSelection()) getSelection().removeAllRanges();
       markSelectedMath();
       note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout();

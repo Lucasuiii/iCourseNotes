@@ -1,0 +1,48 @@
+name: Reclaim cloud recognition branches
+
+'on':
+  schedule:
+    # 12:43 Asia/Taipei (UTC+8).
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        type: boolean
+        description: Delete eligible branches (leave unchecked to preview)
+        default: false
+
+permissions:
+  actions: read
+  contents: write
+
+# Serialize with daily recognition, manual production and historical recovery.
+concurrency:
+  group: icourse-data-${{ github.repository }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  cleanup:
+    if: ${{ github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography
+      - name: Check expiry and reclaim eligible refs
+        env:
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          QWEN_PRODUCTION_TASK: 'true'
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: |
+          if [[ "$APPLY" == true ]]; then
+            python -m scripts.cleanup_cloud_branches --apply
+          else
+            python -m scripts.cleanup_cloud_branches
+          fi

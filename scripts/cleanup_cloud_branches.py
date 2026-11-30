@@ -15,12 +15,14 @@ from cryptography.exceptions import InvalidTag
 
 from scripts import production_pool as pool
 from scripts.coordination_transport import CoordinationError, read_json
+from scripts.history_refresh import WORKFLOW as HISTORY_WORKFLOW
 from scripts.production_db import auth_env, command, read_command
 from scripts.sharded_qwen_pilot import key
 
 
-# Stage checkpoints last seven days, and historical review approvals last 14.
-RETENTION = timedelta(days=14)
+# Match the lifetime of ordinary stage checkpoints. Historical approvals have
+# their own expiry and still need the preview's journal while they are live.
+RETENTION = timedelta(days=7)
 REF = re.compile(r'refs/heads/codex/(?:runner-(?:pool|source)-([0-9]+)|asr-queue-([0-9]+)-[0-9]+)')
 
 
@@ -79,6 +81,15 @@ def owner_run(owner):
     return state['run_id']
 
 
+def has_open_history_review(repo, run_id):
+    name = 'icourse-history-review'
+    result = pool.api(f'{repo}/actions/runs/{run_id}/artifacts?name={name}&per_page=100')
+    artifacts = result['artifacts']
+    if result['total_count'] != len(artifacts):
+        raise ValueError('Incomplete historical approval listing')
+    return any(a['name'] == name and not a['expired'] for a in artifacts)
+
+
 def inspect_group(run_id, refs, repo, encryption_key, cutoff):
     journal = f'refs/heads/codex/runner-pool-{run_id}'
     if journal not in refs:
@@ -88,6 +99,8 @@ def inspect_group(run_id, refs, repo, encryption_key, cutoff):
         return 'parent run unavailable'
     if str(parent['id']) != run_id or not finished_before(parent, cutoff):
         return 'parent run active or within retention'
+    if parent['path'].split('@')[0] == HISTORY_WORKFLOW and has_open_history_review(repo, run_id):
+        return 'historical approval still available'
     with closing(pool.PoolStore(run_id, encryption_key)) as store:
         revision, state = pool.read_state(store)
     if revision != refs[journal] or state['run_id'] != run_id or state['sha'] != parent['head_sha']:

@@ -1,7 +1,8 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
-from scripts.cleanup_cloud_branches import children_are_expired, finished_before, group_refs
+from scripts.cleanup_cloud_branches import RETENTION, children_are_expired, finished_before, group_refs, inspect_group
 
 
 class CloudBranchRetentionTests(unittest.TestCase):
@@ -37,6 +38,24 @@ class CloudBranchRetentionTests(unittest.TestCase):
         self.assertFalse(children_are_expired(self.state, [dict(self.child, status='queued')], self.cutoff))
         self.state['tickets'][0]['dispatch_rejected_http'] = 422
         self.assertFalse(children_are_expired(self.state, [self.child], self.cutoff))
+
+    @patch('scripts.cleanup_cloud_branches.pool.api')
+    @patch('scripts.cleanup_cloud_branches.pool.PoolStore')
+    def test_live_historical_approval_extends_seven_day_retention(self, store, api):
+        parent = dict(self.child, id=123, path='.github/workflows/history_refresh.yml')
+        refs = {'refs/heads/codex/runner-pool-123': 'b' * 40}
+        self.assertEqual(RETENTION, timedelta(days=7))
+        approval = {'name': 'icourse-history-review', 'expired': False}
+        api.side_effect = [parent, {'total_count': 1, 'artifacts': [approval]}]
+        self.assertEqual(inspect_group('123', refs, 'repos/owner/repo', b'', self.cutoff),
+                         'historical approval still available')
+        store.assert_not_called()
+
+        approval['expired'] = True
+        api.side_effect = [parent, {'total_count': 1, 'artifacts': [approval]}]
+        with patch('scripts.cleanup_cloud_branches.pool.read_state', return_value=('b' * 40, self.state)), \
+                patch('scripts.cleanup_cloud_branches.read_children', return_value=[self.child]):
+            self.assertIsNone(inspect_group('123', refs, 'repos/owner/repo', b'', self.cutoff))
 
 
 if __name__ == '__main__':

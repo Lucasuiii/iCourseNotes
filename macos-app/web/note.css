@@ -42,13 +42,13 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); overflow-anchor: none; }
 body { font: calc(17.5px * var(--scale))/1.95 var(--sans); letter-spacing: .012em; -webkit-font-smoothing: antialiased; }
-/* WebKit fills the gaps between selected blocks up to the window edge, so the native highlight is
-   kept invisible and note.js paints the selected text with a CSS custom highlight instead. */
-::selection { background: rgba(0, 0, 0, .004); }
-::highlight(reader-selection) { background-color: var(--select); }
-.katex *::highlight(reader-selection) { background-color: transparent; }
-html.native-selection ::selection { background: var(--select); }
-html.native-selection .katex *::selection { background: transparent; }
+::selection { background: var(--select); }
+/* WebKit can paint to the edge of the reader between blocks. In that case draw text glyph ranges. */
+.custom-selection ::selection { background: rgba(0, 0, 0, .004); }
+::highlight(reader-selection) { background: var(--select); }
+.katex, .katex * { -webkit-user-select: all; user-select: all; }
+.katex::selection, .katex *::selection { background: transparent; }
+.katex .katex-mathml { -webkit-user-select: none; user-select: none; }
 /* Reading chrome stays out of text selection; the article text, formulas and transcripts remain selectable. */
 #toc, #toc-toggle, #progress, .note-meta, .callout > h3::before, .summary-figure-button, details.fold > summary,
 .asr-time, .empty, .modal-hint, .modal-caption { -webkit-user-select: none; user-select: none; }
@@ -107,8 +107,10 @@ html.native-selection .katex *::selection { background: transparent; }
 .prose table { border-collapse: collapse; margin: 1.5em 0; font-size: .92em; display: block; overflow-x: auto; }
 .prose th, .prose td { border-bottom: 1px solid var(--rule); padding: 8px 14px; text-align: left; }
 .prose th { font-weight: 600; color: var(--muted); }
-.prose hr { border: 0; text-align: center; margin: 2.4em 0; }
-.prose hr::after { content: "· · ·"; color: var(--faint); letter-spacing: .5em; }
+.prose hr {
+  border: 0; height: 1.8em; margin: 2.4em 0;
+  background: linear-gradient(var(--rule), var(--rule)) center / 100% 1px no-repeat;
+}
 .prose a { color: var(--accent); }
 
 /* callouts: course matters (homework) and open questions */
@@ -162,6 +164,21 @@ html.toc-drawer.toc-open #toc { display: block; left: auto; right: 16px; top: 50
   padding: 14px 16px 12px 10px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow); z-index: 6; }
 
 /* transcripts at the end */
+.note-neighbors {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+  margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--rule);
+}
+.note-neighbors button {
+  min-height: 58px; padding: 9px 13px; border: 1px solid var(--rule); border-radius: 9px;
+  background: transparent; color: var(--text); font: inherit; font-size: 14px; line-height: 1.4;
+  overflow-wrap: anywhere; text-align: start; cursor: pointer; -webkit-user-select: none; user-select: none;
+}
+.note-neighbors button:last-child { text-align: end; }
+.note-neighbors button:enabled:hover { background: var(--card); }
+.note-neighbors button:disabled { color: var(--faint); cursor: default; }
+.neighbor-direction { display: block; font-size: 12px; color: var(--muted); }
+.note-neighbors button:disabled .neighbor-direction { color: inherit; }
+.neighbor-lecture:not(:empty) { display: block; margin-top: 4px; }
 .appendix { margin-top: 64px; border-top: 1px solid var(--rule); padding-top: 20px; }
 details.fold { margin: 0 0 10px; border-radius: 12px; background: var(--card); }
 details.fold > summary { list-style: none; cursor: pointer; padding: 14px 18px; font: 600 14.5px var(--sans); color: var(--muted); display: flex; align-items: center; gap: 10px; }

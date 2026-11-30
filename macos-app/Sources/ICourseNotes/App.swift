@@ -19,8 +19,11 @@ struct ICourseLocalApp: App {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 Divider()
-                Button("批量导出 PDF…") { model.section = .notes; model.showBatchExport = true }.keyboardShortcut("e", modifiers: [.command, .shift])
-                Button("批量导出 Markdown…") { model.section = .notes; model.showBatchMarkdownExport = true }
+                Menu("批量导出") {
+                    Button("PDF…") { model.section = .notes; model.showBatchExport = true }
+                        .keyboardShortcut("e", modifiers: [.command, .shift])
+                    Button("Markdown…") { model.section = .notes; model.showBatchMarkdownExport = true }
+                }
             }
         }
     }

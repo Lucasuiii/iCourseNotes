@@ -9,6 +9,7 @@
   var bar = document.getElementById('progress');
   var tocToggle = document.getElementById('toc-toggle');
   var page = document.getElementById('page');
+  var neighbors = {};
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
 
   function post(message) {
@@ -137,14 +138,58 @@
     return '<section class="print-transcript"><h2>课堂整理转录</h2>' + paras.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') + '</section>';
   }
 
+  function updateNeighbors() {
+    var footer = content.querySelector('.note-neighbors');
+    if (!footer) return;
+    footer.hidden = !neighbors.previous && !neighbors.next;
+    footer.querySelectorAll('button').forEach(function (button) {
+      var label = neighbors[button.dataset.direction];
+      button.disabled = !label;
+      button.querySelector('.neighbor-lecture').textContent = label || '';
+    });
+  }
+
+  function navigate(direction) {
+    if (note && !opts.print && neighbors[direction]) post({ type: 'navigate', direction: direction });
+  }
+
+  function handleArrow(key, repeated) {
+    if (!note || opts.print || document.querySelector('dialog[open]') || readerSelection()) return false;
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      pinTop = false;
+      var step = Math.max(innerHeight - 56, 100);
+      var smooth = !repeated && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      scrollBy({ top: key === 'ArrowUp' ? -step : step, behavior: smooth ? 'smooth' : 'instant' });
+    } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      if (!repeated) navigate(key === 'ArrowLeft' ? 'previous' : 'next');
+    } else return false;
+    return true;
+  }
+
+  addEventListener('keydown', function (event) {
+    if (event.defaultPrevented || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (handleArrow(event.key, event.repeat)) event.preventDefault();
+  });
+  content.addEventListener('click', function (event) {
+    var button = event.target.closest('.note-neighbors button');
+    if (button && !button.disabled) navigate(button.dataset.direction);
+  });
+
   function draw() {
+    if (readerSelection()) getSelection().removeAllRanges();
+    markSelectedMath();
     var figs = (note.figures && note.figures.figures) || [];
     var printing = !!opts.print;
     document.documentElement.classList.toggle('print', printing);
     var body = window.ICS.render.renderMarkdown(note.summary || '', figs, printing ? { exportImages: true } : undefined);
     var appendix = printing ? (opts.transcript ? printTranscript(note.transcript) : '')
                             : '<div class="appendix">' + transcriptFold(note.transcript) + asrFold(note.asr_transcript) + '</div>';
-    content.innerHTML = header() + '<div class="prose" id="prose">' + body + '</div>' + appendix;
+    var footer = printing ? '' : '<nav class="note-neighbors" aria-label="切换同课程摘要" hidden>' +
+      '<button type="button" data-direction="previous" aria-keyshortcuts="ArrowLeft"><span class="neighbor-direction">← 上一讲摘要</span><span class="neighbor-lecture"></span></button>' +
+      '<button type="button" data-direction="next" aria-keyshortcuts="ArrowRight"><span class="neighbor-direction">下一讲摘要 →</span><span class="neighbor-lecture"></span></button></nav>';
+    content.innerHTML = header() + '<div class="prose" id="prose">' + body + '</div>' + footer + appendix;
+    updateNeighbors();
     var prose = document.getElementById('prose');
     callouts(prose);
     markLeadIns(prose);
@@ -211,28 +256,61 @@
     var a = el.querySelector('annotation[encoding="application/x-tex"]');
     return a ? a.textContent.trim() : el.textContent;
   }
-  var selectedMath = [];
-  var customHighlight = !!(window.CSS && CSS.highlights && window.Highlight);
-  if (!customHighlight) document.documentElement.classList.add('native-selection');
-  function markSelectedMath() {
-    var sel = getSelection(), range = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
-    var next = range && range.intersectsNode(content)
-      ? Array.from(content.querySelectorAll('.katex')).filter(function (k) { return range.intersectsNode(k); }) : [];
-    selectedMath.forEach(function (k) { if (next.indexOf(k) < 0) k.classList.remove('selected'); });
-    next.forEach(function (k) { k.classList.add('selected'); });
-    selectedMath = next;
-    if (customHighlight) {
-      if (range) CSS.highlights.set('reader-selection', new Highlight(range.cloneRange()));
-      else CSS.highlights.delete('reader-selection');
+  var selectedMath = new Set();
+  var customSelection = !!(window.CSS && CSS.highlights && window.Highlight);
+  document.documentElement.classList.toggle('custom-selection', customSelection);
+
+  function readerSelection() {
+    var selection = getSelection();
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
+    var range = selection.getRangeAt(0).cloneRange();
+    if (!range.intersectsNode(content)) return null;
+    if (!content.contains(range.startContainer)) range.setStart(content, 0);
+    if (!content.contains(range.endContainer)) range.setEnd(content, content.childNodes.length);
+    return range.collapsed ? null : range;
+  }
+
+  function highlightText(range) {
+    if (!customSelection) return;
+    var highlight = new Highlight();
+    if (range) {
+      var root = range.commonAncestorContainer;
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      var text = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
+      for (; text; text = walker.nextNode()) {
+        if (!range.intersectsNode(text) || !text.parentElement ||
+            text.parentElement.closest('.katex, button, .note-neighbors') ||
+            getComputedStyle(text.parentElement).webkitUserSelect === 'none') continue;
+        var start = text === range.startContainer ? range.startOffset : 0;
+        var end = text === range.endContainer ? range.endOffset : text.length;
+        if (start >= end) continue;
+        var glyphs = document.createRange();
+        glyphs.setStart(text, start);
+        glyphs.setEnd(text, end);
+        highlight.add(glyphs);
+      }
     }
+    if (highlight.size) CSS.highlights.set('reader-selection', highlight);
+    else CSS.highlights.delete('reader-selection');
+  }
+
+  function markSelectedMath() {
+    var range = readerSelection();
+    var next = new Set(range ? Array.from(content.querySelectorAll('.katex')).filter(function (k) {
+      return range.intersectsNode(k);
+    }) : []);
+    selectedMath.forEach(function (k) { if (!next.has(k)) k.classList.remove('selected'); });
+    next.forEach(function (k) { if (!selectedMath.has(k)) k.classList.add('selected'); });
+    selectedMath = next;
+    highlightText(range);
   }
   // selectionchange is not always sent when a click collapses the selection; resync after input too.
   document.addEventListener('selectionchange', markSelectedMath);
   ['mouseup', 'keyup'].forEach(function (t) { addEventListener(t, function () { setTimeout(markSelectedMath, 0); }); });
   document.addEventListener('copy', function (e) {
-    var sel = getSelection();
-    if (!sel.rangeCount || sel.isCollapsed || !content.contains(sel.anchorNode)) return;
-    var range = sel.getRangeAt(0).cloneRange();
+    var original = readerSelection();
+    if (!original || !e.clipboardData) return;
+    var range = original;
     // A selection that starts or ends inside a formula takes the whole formula.
     var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
     var a = edge(range.startContainer), b = edge(range.endContainer);
@@ -247,7 +325,7 @@
       var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
     });
     box.querySelectorAll('.katex').forEach(function (k) { k.replaceWith('$' + texOf(k) + '$'); });
-    box.querySelectorAll('.summary-figure-button, button, .asr-time').forEach(function (n) { n.remove(); });
+    box.querySelectorAll('.note-neighbors, .summary-figure-button, button, .asr-time').forEach(function (n) { n.remove(); });
     document.body.appendChild(box);
     var text = box.innerText.replace(/\n{3,}/g, '\n\n').trim();
     document.body.removeChild(box);
@@ -257,6 +335,8 @@
 
   window.ICSApp = {
     load: function (payload, options) { note = payload; opts = options || {}; draw(); },
+    setNeighbors: function (value) { neighbors = value || {}; updateNeighbors(); },
+    handleArrow: handleArrow,
     /* Page cut offsets (CSS px from the top of the document) for slices of at most `pageHeight`,
        placed at block boundaries so lines, formulas and figures are not split. */
     pageBreaks: function (pageHeight) {
@@ -285,7 +365,11 @@
       out.push(total);
       return out;
     },
-    clear: function () { note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout(); },
+    clear: function () {
+      if (readerSelection()) getSelection().removeAllRanges();
+      markSelectedMath();
+      note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout();
+    },
     setScale: function (x) { document.documentElement.style.setProperty('--scale', x); layout(); onScroll(); },
   };
   post({ type: 'ready' });

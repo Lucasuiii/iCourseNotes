@@ -26,7 +26,9 @@ struct NotesScreen: View {
     @Environment(AppModel.self) private var model
     @AppStorage("readerScale") private var scale = 1.0
     @State private var query = ""
+    @State private var searchExpansion: [String: Bool] = [:]
     @State private var payload: Data?
+    @State private var loadedNoteID: NoteRow.ID?
     @State private var meta = NoteMeta()
     @State private var loading = false
     @State private var loadError: String?
@@ -35,6 +37,32 @@ struct NotesScreen: View {
     @AppStorage("noteTerm") private var chosenTerm = ""
     /// Courses the reader opened or closed by hand ("term|course" → open?), remembered across launches.
     @AppStorage("courseExpansion") private var expansionRaw = "{}"
+
+    private var canExportCurrent: Bool {
+        guard let selectedNote = model.selectedNote else { return false }
+        return !loading && payload != nil && loadedNoteID == selectedNote.id
+    }
+
+    private var adjacentNotes: (previous: NoteRow?, next: NoteRow?) {
+        guard let current = model.selectedNote else { return (nil, nil) }
+        var byLecture: [String: NoteRow] = [:]
+        for row in model.noteRows where row.courseId == current.courseId && row.term == current.term {
+            if byLecture[row.subId] == nil || !row.isLocal { byLecture[row.subId] = row }
+        }
+        byLecture[current.subId] = current
+        let rows = byLecture.values.sorted {
+            ($0.date, $0.archiveOrder ?? 0, $0.title, $0.subId) < ($1.date, $1.archiveOrder ?? 0, $1.title, $1.subId)
+        }
+        guard let index = rows.firstIndex(of: current) else { return (nil, nil) }
+        return (index > 0 ? rows[index - 1] : nil,
+                index + 1 < rows.count ? rows[index + 1] : nil)
+    }
+
+    private func navigate(_ direction: ReaderDirection) {
+        guard canExportCurrent, model.exporting == nil else { return }
+        let notes = adjacentNotes
+        if let target = direction == .previous ? notes.previous : notes.next { model.selectedNote = target }
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -48,22 +76,17 @@ struct NotesScreen: View {
         .toolbar {
             ToolbarItemGroup {
                 Menu {
-                    Button("导出当前笔记…") { exportCurrent(transcript: false) }
-                        .disabled(payload == nil)
-                    Button("导出当前笔记（含整理转录）…") { exportCurrent(transcript: true) }
-                        .disabled(payload == nil)
+                    Button("当前笔记导出为 PDF…") { exportCurrent(transcript: false) }
+                        .disabled(!canExportCurrent)
+                    Button("当前笔记导出为 PDF（含整理转录）…") { exportCurrent(transcript: true) }
+                        .disabled(!canExportCurrent)
+                    Button("当前笔记导出为 Markdown…") { exportCurrentMarkdown() }
+                        .disabled(!canExportCurrent)
                     Divider()
-                    Button("批量导出…") { model.showBatchExport = true }
-                } label: { Label("导出 PDF", systemImage: "arrow.down.doc") }
-                .help("导出 PDF")
-                .disabled(model.exporting != nil)
-                Menu {
-                    Button("导出当前笔记…") { exportCurrentMarkdown() }
-                        .disabled(payload == nil)
-                    Divider()
+                    Button("批量导出 PDF…") { model.showBatchExport = true }
                     Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
-                } label: { Label("导出 Markdown", systemImage: "doc.plaintext") }
-                .help("导出 Markdown 文件夹")
+                } label: { Label("导出", systemImage: "square.and.arrow.up") }
+                .help("导出 PDF 或 Markdown")
                 .disabled(model.exporting != nil)
                 Menu {
                     Picker("字号", selection: $scale) {
@@ -86,11 +109,19 @@ struct NotesScreen: View {
                 }
             }
         }
+        .onChange(of: query) { _, newQuery in
+            if newQuery.isEmpty { searchExpansion.removeAll() }
+        }
         .onChange(of: model.selectedNote) { _, row in
             if let row {
                 if row.isArchive { chosenTerm = row.termLabel }
                 Task { await load(row) }
-            } else { payload = nil }
+            } else {
+                payload = nil
+                loadedNoteID = nil
+                loading = false
+                loadError = nil
+            }
             // Opening a note (e.g. from 待处理) reveals it once; a later manual collapse is kept.
             if let row, !row.isLocal {
                 var state = expansionState; state[row.termLabel + "|" + row.courseTitle] = true
@@ -197,14 +228,18 @@ struct NotesScreen: View {
         }
     }
 
-    /// Collapsed by default; the course of the open note is expanded, and everything is open while searching.
+    /// Search opens matching courses by default and keeps toggles for the current search.
     private func expansion(_ key: String) -> Binding<Bool> {
         Binding(get: {
-            if !query.isEmpty { return true }
+            if !query.isEmpty { return searchExpansion[key] ?? true }
             if let choice = expansionState[key] { return choice }
             guard let row = model.selectedNote else { return false }
             return key == row.termLabel + "|" + row.courseTitle
         }, set: { open in
+            if !query.isEmpty {
+                searchExpansion[key] = open
+                return
+            }
             var state = expansionState; state[key] = open
             expansionRaw = (try? String(data: JSONEncoder().encode(state), encoding: .utf8)) ?? "{}"
         })
@@ -217,11 +252,16 @@ struct NotesScreen: View {
     // MARK: reader
 
     private var reader: some View {
-        VStack(spacing: 0) {
-            if meta.isLocal, payload != nil { reviewBanner }
+        let adjacent = adjacentNotes
+        let visiblePayload = loadedNoteID == model.selectedNote?.id ? payload : nil
+        return VStack(spacing: 0) {
+            if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
                 Color(nsColor: .textBackgroundColor)
-                NoteWebView(payload: payload, scale: scale, report: $report)
+                NoteWebView(payload: visiblePayload, scale: scale,
+                            neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
+                                                       next: readerLabel(adjacent.next)),
+                            report: $report, onNavigate: navigate)
                 if loading { ProgressView().controlSize(.large) }
                 if let loadError {
                     EmptyState(icon: "exclamationmark.triangle", title: "无法读取笔记", message: loadError)
@@ -231,10 +271,17 @@ struct NotesScreen: View {
         }
     }
 
+    private func readerLabel(_ row: NoteRow?) -> String? {
+        guard let row else { return nil }
+        return [shortDate(row.date), sessionLabel(row.title, date: row.date)]
+            .filter { !$0.isEmpty }.joined(separator: "　")
+    }
+
     private var reviewBanner: some View {
         HStack(spacing: 12) {
             Image(systemName: meta.approved ? "checkmark.seal.fill" : "eye")
                 .font(.title3).foregroundStyle(meta.approved ? Color.green : Color.accentColor)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(meta.approved ? "已审核通过，等待推送" : meta.publishable ? "本机新结果 · 读完后请审核" : (meta.blockReason ?? Labels.status(meta.status)))
                     .font(.callout.weight(.semibold))
@@ -261,24 +308,27 @@ struct NotesScreen: View {
     }
 
     private func exportCurrent(transcript: Bool) {
-        guard let row = model.selectedNote, let payload else { return }
+        guard canExportCurrent, let row = model.selectedNote, let payload else { return }
         Task { await model.exportCurrent(row, payload: payload, transcript: transcript) }
     }
 
     private func exportCurrentMarkdown() {
-        guard let row = model.selectedNote, let payload else { return }
+        guard canExportCurrent, let row = model.selectedNote, let payload else { return }
         Task { await model.exportCurrentMarkdown(row, payload: payload) }
     }
 
     private func load(_ row: NoteRow) async {
+        guard model.selectedNote == row else { return }
         loading = true; loadError = nil
-        defer { loading = false }
+        defer { if model.selectedNote == row { loading = false } }
         do {
             let data = try await model.fetchNote(row)
             guard model.selectedNote == row else { return }
             payload = data
+            loadedNoteID = row.id
             meta = NoteMeta(data)
         } catch {
+            guard model.selectedNote == row else { return }
             loadError = error.localizedDescription
             payload = nil; meta = NoteMeta()
         }

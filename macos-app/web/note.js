@@ -165,7 +165,7 @@
     pinTop = false;
     var start = scrollY;
     var limit = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-    var target = Math.min(limit, Math.max(0, start + direction * innerHeight * 0.85));
+    var target = Math.min(limit, Math.max(0, start + direction * innerHeight * 0.5));
     if (target === start) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
       scrollTo(0, target);

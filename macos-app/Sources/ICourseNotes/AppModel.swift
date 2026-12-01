@@ -49,7 +49,14 @@ final class AppModel {
     var starting = false
 
     // notes
-    var notes: NotesList?
+    var notes: NotesList? {
+        didSet {
+            noteSearchTask = nil
+            noteSearchRevision += 1
+        }
+    }
+    private(set) var noteSearchRevision = 0
+    @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
     var syncing = false
     var selectedNote: NoteRow?
     var remote: RemoteInfo?
@@ -108,6 +115,8 @@ final class AppModel {
     func setProject(_ url: URL) {
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.init)
+        notes = nil
+        selectedNote = nil
         if bridge == nil { show("所选目录不是 iCourse 项目根目录", error: true) } else { startup() }
     }
 
@@ -327,6 +336,23 @@ final class AppModel {
             throw BridgeError(message: obj["message"] as? String ?? "读取失败：\(obj["error_type"] as? String ?? "未知")")
         }
         return try JSONSerialization.data(withJSONObject: obj["note"] ?? [:])
+    }
+
+    func noteSearchIndex() async throws -> NoteSearchIndex {
+        if let noteSearchTask { return try await noteSearchTask.value }
+        guard let bridge else { throw BridgeError(message: "未找到项目目录") }
+        let revision = noteSearchRevision
+        let task = Task.detached {
+            let corpus = try await bridge.run(["notes-search-corpus"], as: NoteSearchCorpus.self, timeout: 90)
+            guard corpus.ok else { throw BridgeError(message: "无法读取本机笔记") }
+            return NoteSearchIndex(corpus)
+        }
+        noteSearchTask = task
+        do { return try await task.value }
+        catch {
+            if revision == noteSearchRevision { noteSearchTask = nil }
+            throw error
+        }
     }
 
     func exportSelfTest(_ dir: URL) async {

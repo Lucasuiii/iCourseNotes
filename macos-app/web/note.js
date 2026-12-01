@@ -9,6 +9,12 @@
   var bar = document.getElementById('progress');
   var tocToggle = document.getElementById('toc-toggle');
   var page = document.getElementById('page');
+  var neighbors = {};
+  var pageScrollFrame = 0;
+  var readerHeads = [];
+  var expandedOutline = false;
+  var positionTimer = 0;
+  var positionDirty = false;
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
 
   function post(message) {
@@ -62,40 +68,74 @@
     });
   }
 
-  function buildToc(root) {
-    var heads = Array.from(root.querySelectorAll('h3'));
-    if (heads.length < 3) { toc.hidden = true; layout(); return; }
-    toc.innerHTML = '<div class="toc-title">目录</div>' + heads.map(function (h, i) {
-      h.id = 'sec-' + i;
-      var copy = h.cloneNode(true); copy.querySelectorAll('.katex-mathml').forEach(function (n) { n.remove(); });
-      var label = esc(copy.textContent.trim());
-      return '<a href="#sec-' + i + '" title="' + label + '">' + label + '</a>';
-    }).join('');
-    toc.hidden = false;
-    layout();
+  function blockText(node) {
+    var copy = node.cloneNode(true);
+    copy.querySelectorAll('.katex').forEach(function (formula) {
+      formula.replaceWith(document.createTextNode(texOf(formula)));
+    });
+    return (copy.textContent || '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
   }
 
-  /* Wide: outline beside the centred page. Medium: page shifts left to make room.
-     Narrow (note list open): outline folds into a pill with the current section. */
+  function buildToc(root) {
+    readerHeads = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6')).map(function (node, index) {
+      node.id = 'sec-' + index;
+      return {node: node, heading: blockText(node), level: Number(node.tagName[1])};
+    });
+    if (opts.print || !readerHeads.length) { toc.hidden = true; layout(); return; }
+    drawOutline();
+  }
+
+  function drawOutline() {
+    var shallow = readerHeads.filter(function (item) { return item.level <= 3; });
+    if (!shallow.length) shallow = readerHeads;
+    var depthLabel = expandedOutline ? '收起小节' : '展开小节';
+    var toggle = shallow.length < readerHeads.length ?
+      '<button type="button" class="toc-depth" aria-expanded="' + expandedOutline +
+      '" aria-label="' + depthLabel + '" title="' + depthLabel + '"></button>' : '';
+    toc.innerHTML = '<div class="toc-title">目录' + toggle + '</div>' +
+      (expandedOutline ? readerHeads : shallow).map(function (item) {
+        var label = esc(item.heading);
+        return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + '</a>';
+      }).join('');
+    toc.hidden = false;
+    layout();
+    onScroll();
+  }
+
+  /* Share extra width between the article and its outline. In a narrow reader,
+     keep the full article width and fold the outline into the current section pill. */
   function layout() {
     var root = document.documentElement;
     var scale = parseFloat(getComputedStyle(root).getPropertyValue('--scale')) || 1;
-    var w = innerWidth, pageW = Math.min(700 * scale, w), side = pageW + 8 + 200;
-    var mode = toc.hidden || opts.print ? 'none' : w >= 700 * scale + 512 ? 'rail' : w >= side + 24 ? 'side' : 'drawer';
-    root.classList.toggle('toc-drawer', mode === 'drawer');
-    if (mode !== 'drawer') root.classList.remove('toc-open');
-    tocToggle.hidden = mode !== 'drawer';
-    var left = Math.max(8, (w - side) / 2);
-    // Wide: centre page and outline together instead of the page alone, so the outline
-    // does not hug the window edge and the page does not leave an empty left margin.
-    var railGap = 48, railW = 220, railLeft = Math.max(24, (w - pageW - railGap - railW) / 2);
-    page.style.marginLeft = mode === 'side' ? left + 'px' : mode === 'rail' ? railLeft + 'px' : '';
-    toc.style.left = mode === 'side' ? (left + pageW + 8) + 'px' : mode === 'rail' ? (railLeft + pageW + railGap) + 'px' : '';
-    toc.style.width = mode === 'rail' ? railW + 'px' : '';
+    var width = document.documentElement.clientWidth;
+    var readingWidth = 700 * scale;
+    var outlineWidth = Math.min(240, Math.max(200, Math.round(width * .18)));
+    var gap = 12, edge = 16;
+    var available = width - outlineWidth - gap - 2 * edge;
+    var hasOutline = !toc.hidden && !opts.print;
+    var alongside = hasOutline && available >= readingWidth;
+    var drawer = hasOutline && !alongside;
+    var pageWidth = Math.min(readingWidth + 100, available);
+    var left = (width - pageWidth - gap - outlineWidth) / 2;
+
+    root.classList.toggle('toc-drawer', drawer);
+    if (!drawer) root.classList.remove('toc-open');
+    tocToggle.hidden = !drawer;
+    page.style.maxWidth = alongside ? pageWidth + 'px' : '';
+    page.style.marginLeft = alongside ? left + 'px' : '';
+    toc.style.left = alongside ? (left + pageWidth + gap) + 'px' : '';
+    toc.style.width = alongside ? outlineWidth + 'px' : '';
   }
   function closeToc() { document.documentElement.classList.remove('toc-open'); }
   tocToggle.addEventListener('click', function (e) { e.stopPropagation(); document.documentElement.classList.toggle('toc-open'); });
-  toc.addEventListener('click', function (e) { if (e.target.closest('a')) closeToc(); });
+  toc.addEventListener('click', function (e) {
+    if (e.target.closest('a')) { interruptRestoration(); closeToc(); }
+    if (e.target.closest('.toc-depth')) {
+      expandedOutline = !expandedOutline;
+      drawOutline();
+      toc.querySelector('.toc-depth').focus({preventScroll: true});
+    }
+  });
   document.addEventListener('click', function (e) { if (!e.target.closest('#toc')) closeToc(); });
   addEventListener('keydown', function (e) { if (e.key === 'Escape') closeToc(); });
   addEventListener('resize', layout);
@@ -137,26 +177,90 @@
     return '<section class="print-transcript"><h2>课堂整理转录</h2>' + paras.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') + '</section>';
   }
 
+  function updateNeighbors() {
+    var footer = content.querySelector('.note-neighbors');
+    if (!footer) return;
+    footer.hidden = !neighbors.previous && !neighbors.next;
+    footer.querySelectorAll('button').forEach(function (button) {
+      var label = neighbors[button.dataset.direction];
+      button.disabled = !label;
+      button.querySelector('.neighbor-lecture').textContent = label || '';
+    });
+  }
+
+  function navigate(direction) {
+    if (note && !opts.print && neighbors[direction]) post({ type: 'navigate', direction: direction });
+  }
+
+  function cancelPageScroll() {
+    if (pageScrollFrame) cancelAnimationFrame(pageScrollFrame);
+    pageScrollFrame = 0;
+  }
+
+  function scrollPage(direction, repeated) {
+    if (repeated && pageScrollFrame) return;
+    cancelPageScroll();
+    pinTop = false;
+    var start = scrollY;
+    var limit = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+    var target = Math.min(limit, Math.max(0, start + direction * innerHeight * 0.5));
+    if (target === start) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      scrollTo(0, target);
+      return;
+    }
+    var startedAt = performance.now();
+    function step(now) {
+      var progress = Math.min(1, (now - startedAt) / 260);
+      var eased = progress * progress * (3 - 2 * progress);
+      scrollTo(0, start + (target - start) * eased);
+      pageScrollFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+    }
+    pageScrollFrame = requestAnimationFrame(step);
+  }
+
+  function handleArrow(key, repeated) {
+    if (!note || opts.print || document.querySelector('dialog[open]') || readerSelection()) return false;
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      interruptRestoration();
+      scrollPage(key === 'ArrowUp' ? -1 : 1, repeated);
+    } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      if (!repeated) navigate(key === 'ArrowLeft' ? 'previous' : 'next');
+    } else return false;
+    return true;
+  }
+
+  addEventListener('keydown', function (event) {
+    if (event.defaultPrevented || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (handleArrow(event.key, event.repeat)) event.preventDefault();
+  });
+  content.addEventListener('click', function (event) {
+    var button = event.target.closest('.note-neighbors button');
+    if (button && !button.disabled) navigate(button.dataset.direction);
+  });
+
   function draw() {
+    cancelPageScroll();
+    if (readerSelection()) getSelection().removeAllRanges();
+    markSelectedMath();
     var figs = (note.figures && note.figures.figures) || [];
     var printing = !!opts.print;
     document.documentElement.classList.toggle('print', printing);
     var body = window.ICS.render.renderMarkdown(note.summary || '', figs, printing ? { exportImages: true } : undefined);
     var appendix = printing ? (opts.transcript ? printTranscript(note.transcript) : '')
                             : '<div class="appendix">' + transcriptFold(note.transcript) + asrFold(note.asr_transcript) + '</div>';
-    content.innerHTML = header() + '<div class="prose" id="prose">' + body + '</div>' + appendix;
+    var footer = printing ? '' : '<nav class="note-neighbors" aria-label="切换同课程摘要" hidden>' +
+      '<button type="button" data-direction="previous" aria-keyshortcuts="ArrowLeft"><span class="neighbor-direction">← 上一讲摘要</span><span class="neighbor-lecture"></span></button>' +
+      '<button type="button" data-direction="next" aria-keyshortcuts="ArrowRight"><span class="neighbor-direction">下一讲摘要 →</span><span class="neighbor-lecture"></span></button></nav>';
+    content.innerHTML = header() + '<div class="prose" id="prose">' + body + '</div>' + footer + appendix;
+    updateNeighbors();
     var prose = document.getElementById('prose');
     callouts(prose);
     markLeadIns(prose);
     content.hidden = false; empty.hidden = true;
     window.ICS.render.activateKaTeX(prose);
     buildToc(prose);
-    // Lazy figures and fonts change layout after load; stay at the top until the reader scrolls.
-    pinTop = true;
-    var top = function () { if (pinTop) window.scrollTo(0, 0); };
-    top(); requestAnimationFrame(top); setTimeout(top, 120); setTimeout(top, 600);
-    content.querySelectorAll('img').forEach(function (img) { img.addEventListener('load', top, { once: true }); });
-    onScroll();
     var images = Array.from(content.querySelectorAll('img'));
     if (printing) {
       // Print only after every embedded figure has decoded.
@@ -165,6 +269,7 @@
       });
       return;
     }
+    openLocation(opts.request || {position: opts.position});
     var mathCount = content.querySelectorAll('.katex').length;
     // Zero parser errors is not proof of success when the model omitted every math delimiter.
     var unformattedMath = mathCount === 0 && /(?:\bO\((?:n|log|lg|h|1)|\bT\([nk]\)\s*[=≤>=]|2\^\{|Σ_)/.test(note.summary || '');
@@ -178,7 +283,10 @@
     var max = document.documentElement.scrollHeight - innerHeight;
     bar.style.width = (max > 0 ? Math.min(100, scrollY / max * 100) : 0) + '%';
     var links = toc.querySelectorAll('a'), current = null;
-    Array.from(document.querySelectorAll('#prose h3')).forEach(function (h) { if (h.getBoundingClientRect().top < 120) current = h.id; });
+    links.forEach(function (link) {
+      var heading = document.getElementById(link.hash.slice(1));
+      if (heading && heading.getBoundingClientRect().top < 120) current = heading.id;
+    });
     var label = '';
     links.forEach(function (a) {
       var on = a.getAttribute('href') === '#' + current;
@@ -187,9 +295,98 @@
     });
     tocToggle.querySelector('.toc-current').textContent = label;
   }
-  var pinTop = false;
-  addEventListener('scroll', onScroll, { passive: true });
-  ['wheel', 'keydown', 'mousedown', 'touchstart'].forEach(function (t) { addEventListener(t, function () { pinTop = false; }, { passive: true }); });
+  var restoration = null;
+  var searchVisit = false;
+
+  function currentPosition() {
+    var index = -1, line = 62;
+    readerHeads.forEach(function (item, i) { if (item.node.getBoundingClientRect().top <= line) index = i; });
+    var item = readerHeads[index];
+    return {
+      heading: item ? item.heading.slice(0, 500) : '',
+      index: index,
+      offset: item ? line - item.node.getBoundingClientRect().top : scrollY,
+      fraction: Math.max(0, Math.min(1, scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight)))
+    };
+  }
+
+  function savePosition() {
+    clearTimeout(positionTimer); positionTimer = 0;
+    if (!positionDirty || !opts.readerID || !note) return;
+    positionDirty = false;
+    post({type: 'position', readerID: opts.readerID, position: currentPosition()});
+  }
+
+  function normalized(s) { return String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim(); }
+
+  function findBlock(request) {
+    var needle = normalized(request.query);
+    if (!needle) return null;
+    var prose = document.getElementById('prose');
+    if (!prose) return null;
+    var section = null, firstMatch = null, headingMatch = null;
+    var expected = normalized(request.heading);
+    var blocks = prose.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th');
+    for (var block of blocks) {
+      if (block.matches('li, blockquote') && block.querySelector('p')) continue;
+      var value = normalized(blockText(block));
+      if (/^H[1-6]$/.test(block.tagName)) {
+        section = value;
+        if (expected && section === expected) headingMatch = block;
+      }
+      if (!value.includes(needle)) continue;
+      if (section === expected || !expected) return block;
+      if (!firstMatch) firstMatch = block;
+    }
+    return firstMatch || headingMatch;
+  }
+
+  function openLocation(request) {
+    if (!note || opts.print) return;
+    savePosition();
+    cancelPageScroll();
+    searchVisit = !!request.query;
+    var hit = searchVisit ? findBlock(request) : null;
+    var position = request.position;
+    content.querySelector('.search-hit')?.classList.remove('search-hit');
+    if (hit) hit.classList.add('search-hit');
+    var apply = function () {
+      if (restoration !== apply) return;
+      var target = 0;
+      if (hit) {
+        target = scrollY + hit.getBoundingClientRect().top - 62;
+      } else if (position) {
+        var item = readerHeads[position.index];
+        if (position.heading && (!item || item.heading.slice(0, 500) !== position.heading)) {
+          item = readerHeads.find(function (heading) { return heading.heading.slice(0, 500) === position.heading; });
+        }
+        target = item ? scrollY + item.node.getBoundingClientRect().top + position.offset - 62 :
+          !position.heading ? position.offset : (document.documentElement.scrollHeight - innerHeight) * position.fraction;
+      }
+      scrollTo(0, Math.max(0, target));
+      onScroll();
+    };
+    restoration = apply;
+    apply(); requestAnimationFrame(apply); setTimeout(apply, 120); setTimeout(apply, 600);
+    if (document.fonts) document.fonts.ready.then(apply);
+    content.querySelectorAll('img').forEach(function (img) {
+      if (!img.complete) img.addEventListener('load', apply, {once: true});
+    });
+  }
+
+  function interruptRestoration() { restoration = null; searchVisit = false; }
+  addEventListener('scroll', function () {
+    onScroll();
+    if (!opts.readerID || !note || restoration || searchVisit) return;
+    positionDirty = true;
+    if (!positionTimer) positionTimer = setTimeout(savePosition, 120);
+  }, { passive: true });
+  addEventListener('keydown', function (event) {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) interruptRestoration();
+  }, { passive: true });
+  ['wheel', 'mousedown', 'touchstart'].forEach(function (type) {
+    addEventListener(type, function () { interruptRestoration(); cancelPageScroll(); }, { passive: true });
+  });
   history.scrollRestoration = 'manual';
 
   // Enhance the production renderer's preview dialog: caption, click-to-zoom.
@@ -211,28 +408,61 @@
     var a = el.querySelector('annotation[encoding="application/x-tex"]');
     return a ? a.textContent.trim() : el.textContent;
   }
-  var selectedMath = [];
-  var customHighlight = !!(window.CSS && CSS.highlights && window.Highlight);
-  if (!customHighlight) document.documentElement.classList.add('native-selection');
-  function markSelectedMath() {
-    var sel = getSelection(), range = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
-    var next = range && range.intersectsNode(content)
-      ? Array.from(content.querySelectorAll('.katex')).filter(function (k) { return range.intersectsNode(k); }) : [];
-    selectedMath.forEach(function (k) { if (next.indexOf(k) < 0) k.classList.remove('selected'); });
-    next.forEach(function (k) { k.classList.add('selected'); });
-    selectedMath = next;
-    if (customHighlight) {
-      if (range) CSS.highlights.set('reader-selection', new Highlight(range.cloneRange()));
-      else CSS.highlights.delete('reader-selection');
+  var selectedMath = new Set();
+  var customSelection = !!(window.CSS && CSS.highlights && window.Highlight);
+  document.documentElement.classList.toggle('custom-selection', customSelection);
+
+  function readerSelection() {
+    var selection = getSelection();
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
+    var range = selection.getRangeAt(0).cloneRange();
+    if (!range.intersectsNode(content)) return null;
+    if (!content.contains(range.startContainer)) range.setStart(content, 0);
+    if (!content.contains(range.endContainer)) range.setEnd(content, content.childNodes.length);
+    return range.collapsed ? null : range;
+  }
+
+  function highlightText(range) {
+    if (!customSelection) return;
+    var highlight = new Highlight();
+    if (range) {
+      var root = range.commonAncestorContainer;
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      var text = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
+      for (; text; text = walker.nextNode()) {
+        if (!range.intersectsNode(text) || !text.parentElement ||
+            text.parentElement.closest('.katex, button, .note-neighbors') ||
+            getComputedStyle(text.parentElement).webkitUserSelect === 'none') continue;
+        var start = text === range.startContainer ? range.startOffset : 0;
+        var end = text === range.endContainer ? range.endOffset : text.length;
+        if (start >= end) continue;
+        var glyphs = document.createRange();
+        glyphs.setStart(text, start);
+        glyphs.setEnd(text, end);
+        highlight.add(glyphs);
+      }
     }
+    if (highlight.size) CSS.highlights.set('reader-selection', highlight);
+    else CSS.highlights.delete('reader-selection');
+  }
+
+  function markSelectedMath() {
+    var range = readerSelection();
+    var next = new Set(range ? Array.from(content.querySelectorAll('.katex')).filter(function (k) {
+      return range.intersectsNode(k);
+    }) : []);
+    selectedMath.forEach(function (k) { if (!next.has(k)) k.classList.remove('selected'); });
+    next.forEach(function (k) { if (!selectedMath.has(k)) k.classList.add('selected'); });
+    selectedMath = next;
+    highlightText(range);
   }
   // selectionchange is not always sent when a click collapses the selection; resync after input too.
   document.addEventListener('selectionchange', markSelectedMath);
   ['mouseup', 'keyup'].forEach(function (t) { addEventListener(t, function () { setTimeout(markSelectedMath, 0); }); });
   document.addEventListener('copy', function (e) {
-    var sel = getSelection();
-    if (!sel.rangeCount || sel.isCollapsed || !content.contains(sel.anchorNode)) return;
-    var range = sel.getRangeAt(0).cloneRange();
+    var original = readerSelection();
+    if (!original || !e.clipboardData) return;
+    var range = original;
     // A selection that starts or ends inside a formula takes the whole formula.
     var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
     var a = edge(range.startContainer), b = edge(range.endContainer);
@@ -247,7 +477,7 @@
       var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
     });
     box.querySelectorAll('.katex').forEach(function (k) { k.replaceWith('$' + texOf(k) + '$'); });
-    box.querySelectorAll('.summary-figure-button, button, .asr-time').forEach(function (n) { n.remove(); });
+    box.querySelectorAll('.note-neighbors, .summary-figure-button, button, .asr-time').forEach(function (n) { n.remove(); });
     document.body.appendChild(box);
     var text = box.innerText.replace(/\n{3,}/g, '\n\n').trim();
     document.body.removeChild(box);
@@ -256,7 +486,14 @@
   });
 
   window.ICSApp = {
-    load: function (payload, options) { note = payload; opts = options || {}; draw(); },
+    load: function (payload, options) {
+      savePosition();
+      interruptRestoration();
+      note = payload; opts = options || {}; draw();
+    },
+    openLocation: openLocation,
+    setNeighbors: function (value) { neighbors = value || {}; updateNeighbors(); },
+    handleArrow: handleArrow,
     /* Page cut offsets (CSS px from the top of the document) for slices of at most `pageHeight`,
        placed at block boundaries so lines, formulas and figures are not split. */
     pageBreaks: function (pageHeight) {
@@ -285,7 +522,15 @@
       out.push(total);
       return out;
     },
-    clear: function () { note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout(); },
+    clear: function () {
+      savePosition();
+      interruptRestoration();
+      readerHeads = [];
+      cancelPageScroll();
+      if (readerSelection()) getSelection().removeAllRanges();
+      markSelectedMath();
+      note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout();
+    },
     setScale: function (x) { document.documentElement.style.setProperty('--scale', x); layout(); onScroll(); },
   };
   post({ type: 'ready' });

@@ -1,5 +1,16 @@
 import SwiftUI
 
+private struct FocusNoteSearchKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+extension FocusedValues {
+    var focusNoteSearch: (() -> Void)? {
+        get { self[FocusNoteSearchKey.self] }
+        set { self[FocusNoteSearchKey.self] = newValue }
+    }
+}
+
 struct NoteMeta {
     var summarySha: String?
     var publishable = false
@@ -26,7 +37,15 @@ struct NotesScreen: View {
     @Environment(AppModel.self) private var model
     @AppStorage("readerScale") private var scale = 1.0
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    @State private var searchInCourse = false
+    @State private var searchResults: [NoteSearchResult] = []
+    @State private var completedSearch: SearchKey?
+    @State private var searchMessage: String?
+    @State private var readerRequest: ReaderRequest?
+    @State private var searchReturn: ReaderRequest?
     @State private var payload: Data?
+    @State private var loadedNoteID: NoteRow.ID?
     @State private var meta = NoteMeta()
     @State private var loading = false
     @State private var loadError: String?
@@ -36,34 +55,90 @@ struct NotesScreen: View {
     /// Courses the reader opened or closed by hand ("term|course" → open?), remembered across launches.
     @AppStorage("courseExpansion") private var expansionRaw = "{}"
 
+    private struct SearchKey: Equatable {
+        let query: String
+        let courseID: String?
+        let term: String?
+        let revision: Int
+    }
+
+    private enum CourseListRow: Identifiable {
+        case course(key: String, title: String, courseID: String, count: Int, expanded: Bool)
+        case note(NoteRow)
+
+        var id: String {
+            switch self {
+            case .course(let key, _, _, _, _): return "course:" + key
+            case .note(let row): return "note:" + row.id
+            }
+        }
+    }
+
+    private var searchKey: SearchKey {
+        let course = searchInCourse ? model.selectedNote : nil
+        return SearchKey(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                         courseID: course?.courseId, term: course?.term, revision: model.noteSearchRevision)
+    }
+
+    private var positionKey: String { ReaderPosition.storageKey(model.bridge?.projectRoot) }
+
+    private var canExportCurrent: Bool {
+        guard let selectedNote = model.selectedNote else { return false }
+        return !loading && payload != nil && loadedNoteID == selectedNote.id
+    }
+
+    private var adjacentNotes: (previous: NoteRow?, next: NoteRow?) {
+        guard let current = model.selectedNote else { return (nil, nil) }
+        var byLecture: [String: NoteRow] = [:]
+        for row in model.noteRows where row.courseId == current.courseId && row.term == current.term {
+            if byLecture[row.subId] == nil || !row.isLocal { byLecture[row.subId] = row }
+        }
+        byLecture[current.subId] = current
+        let rows = byLecture.values.sorted {
+            ($0.date, $0.archiveOrder ?? 0, $0.title, $0.subId) < ($1.date, $1.archiveOrder ?? 0, $1.title, $1.subId)
+        }
+        guard let index = rows.firstIndex(of: current) else { return (nil, nil) }
+        return (index > 0 ? rows[index - 1] : nil,
+                index + 1 < rows.count ? rows[index + 1] : nil)
+    }
+
+    private func navigate(_ direction: ReaderDirection) {
+        guard canExportCurrent, model.exporting == nil else { return }
+        let notes = adjacentNotes
+        if let target = direction == .previous ? notes.previous : notes.next { model.selectedNote = target }
+    }
+
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            list.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
+            VStack(spacing: 0) {
+                sidebarHeader
+                list.clipped()
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
             reader
         }
         .navigationTitle("")
-        .searchable(text: $query, placement: .sidebar, prompt: "搜索课程或日期")
+        .focusedSceneValue(\.focusNoteSearch, { searchFocused = true })
         .toolbar {
             ToolbarItemGroup {
+                if searchReturn != nil {
+                    Button(action: returnToReading) { Label("返回阅读位置", systemImage: "arrow.uturn.backward") }
+                        .help("返回搜索前读到的位置")
+                }
                 Menu {
-                    Button("导出当前笔记…") { exportCurrent(transcript: false) }
-                        .disabled(payload == nil)
-                    Button("导出当前笔记（含整理转录）…") { exportCurrent(transcript: true) }
-                        .disabled(payload == nil)
+                    Button("当前笔记导出为 PDF…") { exportCurrent(transcript: false) }
+                        .disabled(!canExportCurrent)
+                    Button("当前笔记导出为 PDF（含整理转录）…") { exportCurrent(transcript: true) }
+                        .disabled(!canExportCurrent)
+                    Button("当前笔记导出为 Markdown…") { exportCurrentMarkdown() }
+                        .disabled(!canExportCurrent)
                     Divider()
-                    Button("批量导出…") { model.showBatchExport = true }
-                } label: { Label("导出 PDF", systemImage: "arrow.down.doc") }
-                .help("导出 PDF")
-                .disabled(model.exporting != nil)
-                Menu {
-                    Button("导出当前笔记…") { exportCurrentMarkdown() }
-                        .disabled(payload == nil)
-                    Divider()
+                    Button("批量导出 PDF…") { model.showBatchExport = true }
                     Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
-                } label: { Label("导出 Markdown", systemImage: "doc.plaintext") }
-                .help("导出 Markdown 文件夹")
+                } label: { Label("导出", systemImage: "square.and.arrow.up") }
+                .help("导出 PDF 或 Markdown")
                 .disabled(model.exporting != nil)
                 Menu {
                     Picker("字号", selection: $scale) {
@@ -86,32 +161,80 @@ struct NotesScreen: View {
                 }
             }
         }
+        .task(id: searchKey) { await search(searchKey) }
         .onChange(of: model.selectedNote) { _, row in
             if let row {
-                if row.isArchive { chosenTerm = row.termLabel }
+                if !row.isLocal { chosenTerm = row.termLabel }
+                UserDefaults.standard.set(row.id, forKey: positionKey + ".lastNote")
                 Task { await load(row) }
-            } else { payload = nil }
+            } else {
+                payload = nil
+                loadedNoteID = nil
+                loading = false
+                loadError = nil
+            }
             // Opening a note (e.g. from 待处理) reveals it once; a later manual collapse is kept.
             if let row, !row.isLocal {
-                var state = expansionState; state[row.termLabel + "|" + row.courseTitle] = true
-                expansionRaw = (try? String(data: JSONEncoder().encode(state), encoding: .utf8)) ?? "{}"
+                setCourseExpanded(true, key: row.termLabel + "|" + row.courseTitle)
             }
         }
         .task {
-            if model.selectedNote == nil { model.selectedNote = model.noteRows.first { !$0.isLocal } }
+            openLastNote()
             if let row = model.selectedNote, payload == nil { await load(row) }
         }
         .onChange(of: model.noteRows.count) { _, _ in
-            if model.selectedNote == nil { model.selectedNote = model.noteRows.first { !$0.isLocal } }
+            openLastNote()
         }
     }
 
     // MARK: list
 
-    private var filtered: [NoteRow] {
-        model.noteRows.filter { r in
-            (query.isEmpty || r.courseTitle.localizedCaseInsensitiveContains(query) || r.date.contains(query) || r.title.contains(query))
+    private func openLastNote() {
+        guard model.selectedNote == nil else { return }
+        let last = UserDefaults.standard.string(forKey: positionKey + ".lastNote")
+        model.selectedNote = model.noteRows.first { $0.id == last } ?? model.noteRows.first { !$0.isLocal }
+    }
+
+    private func search(_ key: SearchKey) async {
+        guard !key.query.isEmpty else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(220))
+            let index = try await model.noteSearchIndex()
+            guard !Task.isCancelled, key == searchKey else { return }
+            searchResults = index.search(key.query, rows: searchRows(key))
+            searchMessage = index.omitted > 0 ? "部分笔记正文暂时无法读取" : nil
+            completedSearch = key
+        } catch {
+            guard !Task.isCancelled, key == searchKey else { return }
+            searchResults = searchRows(key).filter { NoteSearchIndex.metadataMatches($0, query: key.query) }
+                .map { NoteSearchResult(row: $0, heading: nil, excerpt: nil) }
+            searchMessage = "暂时无法搜索正文"
+            completedSearch = key
         }
+    }
+
+    private func searchRows(_ key: SearchKey) -> [NoteRow] {
+        model.noteRows.filter { key.courseID == nil || ($0.courseId == key.courseID && $0.term == key.term) }
+    }
+
+    private func open(_ result: NoteSearchResult) {
+        if let current = model.selectedNote, searchReturn == nil {
+            searchReturn = ReaderRequest(noteID: current.id,
+                                         position: ReaderPosition.load(current.id, key: positionKey))
+        }
+        readerRequest = result.excerpt.map { _ in
+            ReaderRequest(noteID: result.row.id, query: searchKey.query, heading: result.heading)
+        }
+        model.selectedNote = result.row
+    }
+
+    private func returnToReading() {
+        guard let target = searchReturn else { return }
+        searchReturn = nil
+        guard let row = model.noteRows.first(where: { $0.id == target.noteID }) else { return }
+        query = ""
+        readerRequest = target
+        model.selectedNote = row
     }
 
     /// Term labels newest first.
@@ -126,88 +249,180 @@ struct NotesScreen: View {
     private var list: some View {
         @Bindable var model = model
         return List(selection: $model.selectedNote) {
-            let rows = filtered
-            let local = rows.filter(\.isLocal)
-            if !local.isEmpty {
-                Section("本机新结果") { ForEach(local) { NoteListRow(row: $0, showCourse: true).tag($0) } }
-            }
-            let inTerm = rows.filter { !$0.isLocal && (!query.isEmpty || $0.termLabel == activeTerm) }
-            ForEach(terms(inTerm), id: \.0) { term, courses in
-                Section {
-                    ForEach(courses, id: \.0) { course, items in
-                        DisclosureGroup(isExpanded: expansion(term + "|" + course)) {
-                            ForEach(items) { NoteListRow(row: $0, showCourse: false).tag($0) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle().fill(courseTint(items[0].courseId)).frame(width: 6, height: 6)
-                                Text(course).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                                Spacer()
-                                Text("\(items.count)").font(.caption).foregroundStyle(.tertiary).monospacedDigit()
-                            }
-                        }
-                    }
-                } header: {
-                    if !query.isEmpty { Text(term) }
-                }
+            if !searchKey.query.isEmpty {
+                searchList
+            } else {
+                courseList
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Menu {
-                Picker("学期", selection: $chosenTerm) {
-                    ForEach(termLabels, id: \.self) { t in
-                        Text(t == termLabels.first ? "\(t)（本学期）" : t).tag(t)
-                    }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 4) {
-                    Text(activeTerm.isEmpty ? "学期" : activeTerm)
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                }
-                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .help("切换学期")
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18).padding(.vertical, 6)
-        }
         .overlay {
             if model.notes == nil || (model.syncing && model.noteRows.isEmpty) { ProgressView() }
-            else if filtered.isEmpty { EmptyState(icon: "magnifyingglass", title: "没有匹配的笔记") }
         }
     }
 
-    /// Terms newest first; inside, courses in order of their most recent lecture.
-    private func terms(_ rows: [NoteRow]) -> [(String, [(String, [NoteRow])])] {
-        var order: [String] = []; var byTerm: [String: [NoteRow]] = [:]
-        for r in rows.sorted(by: { $0.term == $1.term ? $0.date > $1.date : $0.term > $1.term }) {
-            if byTerm[r.termLabel] == nil { order.append(r.termLabel) }
-            byTerm[r.termLabel, default: []].append(r)
+    @ViewBuilder private var courseList: some View {
+        let local = model.noteRows.filter(\.isLocal)
+        if !local.isEmpty {
+            Section("本机新结果") { ForEach(local) { NoteListRow(row: $0, showCourse: true).tag($0) } }
         }
-        return order.map { term in
-            var courses: [(String, [NoteRow])] = []
-            for r in byTerm[term]! {
-                if let i = courses.firstIndex(where: { $0.0 == r.courseTitle }) { courses[i].1.append(r) } else { courses.append((r.courseTitle, [r])) }
+        // Keep headings and lectures in one flat list. The native outline can misplace a
+        // following course heading when it updates a preceding course's children.
+        ForEach(courseRows) { entry in
+            switch entry {
+            case .course(let key, let title, let courseID, let count, let expanded):
+                courseHeading(key: key, title: title, courseID: courseID, count: count, expanded: expanded)
+            case .note(let row):
+                NoteListRow(row: row, showCourse: false).padding(.leading, 22).tag(row)
             }
-            for i in courses.indices where courses[i].1.allSatisfy(\.isArchive) {
-                courses[i].1.sort { ($0.archiveOrder ?? 0) < ($1.archiveOrder ?? 0) }
-            }
-            return (term, courses)
         }
     }
 
-    /// Collapsed by default; the course of the open note is expanded, and everything is open while searching.
-    private func expansion(_ key: String) -> Binding<Bool> {
-        Binding(get: {
-            if !query.isEmpty { return true }
-            if let choice = expansionState[key] { return choice }
-            guard let row = model.selectedNote else { return false }
-            return key == row.termLabel + "|" + row.courseTitle
-        }, set: { open in
-            var state = expansionState; state[key] = open
-            expansionRaw = (try? String(data: JSONEncoder().encode(state), encoding: .utf8)) ?? "{}"
-        })
+    private func courseHeading(key: String, title: String, courseID: String, count: Int, expanded: Bool) -> some View {
+        Button {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { setCourseExpanded(!expanded, key: key) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 12).accessibilityHidden(true)
+                Circle().fill(courseTint(courseID)).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 0)
+                Text("\(count)").font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .selectionDisabled()
+        .accessibilityLabel("\(title)，\(count) 堂笔记")
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+    }
+
+    private var sidebarHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if searchKey.query.isEmpty { termMenu }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("搜索笔记、课程或日期", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onExitCommand {
+                        if query.isEmpty { searchFocused = false } else { query = "" }
+                    }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索")
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(.fill, in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                if searchFocused {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            if !searchKey.query.isEmpty {
+                Picker("搜索范围", selection: $searchInCourse) {
+                    Text("全部笔记").tag(false)
+                    if model.selectedNote != nil { Text("当前课程").tag(true) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var termMenu: some View {
+        Menu {
+            Picker("学期", selection: $chosenTerm) {
+                ForEach(termLabels, id: \.self) { t in
+                    Text(t == termLabels.first ? "\(t)（本学期）" : t).tag(t)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(activeTerm.isEmpty ? "学期" : activeTerm)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .help("切换学期")
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var searchList: some View {
+        if completedSearch != searchKey {
+            HStack { ProgressView().controlSize(.small); Text("正在搜索笔记…") }
+                .foregroundStyle(.secondary)
+        } else {
+            if let searchMessage { Text(searchMessage).font(.caption).foregroundStyle(.secondary) }
+            if searchResults.isEmpty {
+                Text("没有匹配的笔记").foregroundStyle(.secondary)
+            }
+            ForEach(searchResults) { result in
+                Button { open(result) } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(result.row.courseTitle).font(.callout.weight(.medium)).lineLimit(1)
+                        Text([shortDate(result.row.date), result.heading ?? sessionLabel(result.row.title, date: result.row.date)]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let excerpt = result.excerpt { Text(excerpt).font(.caption).lineLimit(3) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var courseRows: [CourseListRow] {
+        let term = activeTerm
+        let rows = model.noteRows.filter { !$0.isLocal && $0.termLabel == term }
+            .sorted { $0.term == $1.term ? $0.date > $1.date : $0.term > $1.term }
+        var courses: [String] = []
+        var byCourse: [String: [NoteRow]] = [:]
+        for row in rows {
+            if byCourse[row.courseTitle] == nil { courses.append(row.courseTitle) }
+            byCourse[row.courseTitle, default: []].append(row)
+        }
+
+        let state = expansionState
+        let selectedCourse = model.selectedNote.map { $0.termLabel + "|" + $0.courseTitle }
+        return courses.flatMap { course -> [CourseListRow] in
+            guard var items = byCourse[course], let first = items.first else { return [] }
+            let key = term + "|" + course
+            let expanded = state[key] ?? (key == selectedCourse)
+            let heading = CourseListRow.course(key: key, title: course, courseID: first.courseId,
+                                               count: items.count, expanded: expanded)
+            if !expanded { return [heading] }
+            if items.allSatisfy(\.isArchive) { items.sort { ($0.archiveOrder ?? 0) < ($1.archiveOrder ?? 0) } }
+            return [heading] + items.map(CourseListRow.note)
+        }
+    }
+
+    private func setCourseExpanded(_ expanded: Bool, key: String) {
+        var state = expansionState
+        guard state[key] != expanded else { return }
+        state[key] = expanded
+        expansionRaw = (try? String(data: JSONEncoder().encode(state), encoding: .utf8)) ?? "{}"
     }
 
     private var expansionState: [String: Bool] {
@@ -217,11 +432,17 @@ struct NotesScreen: View {
     // MARK: reader
 
     private var reader: some View {
-        VStack(spacing: 0) {
-            if meta.isLocal, payload != nil { reviewBanner }
+        let adjacent = adjacentNotes
+        let visiblePayload = loadedNoteID == model.selectedNote?.id ? payload : nil
+        return VStack(spacing: 0) {
+            if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
                 Color(nsColor: .textBackgroundColor)
-                NoteWebView(payload: payload, scale: scale, report: $report)
+                NoteWebView(payload: visiblePayload, noteID: visiblePayload == nil ? nil : loadedNoteID,
+                            positionKey: positionKey, request: readerRequest, scale: scale,
+                            neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
+                                                       next: readerLabel(adjacent.next)),
+                            report: $report, onNavigate: navigate)
                 if loading { ProgressView().controlSize(.large) }
                 if let loadError {
                     EmptyState(icon: "exclamationmark.triangle", title: "无法读取笔记", message: loadError)
@@ -231,10 +452,17 @@ struct NotesScreen: View {
         }
     }
 
+    private func readerLabel(_ row: NoteRow?) -> String? {
+        guard let row else { return nil }
+        return [shortDate(row.date), sessionLabel(row.title, date: row.date)]
+            .filter { !$0.isEmpty }.joined(separator: "　")
+    }
+
     private var reviewBanner: some View {
         HStack(spacing: 12) {
             Image(systemName: meta.approved ? "checkmark.seal.fill" : "eye")
                 .font(.title3).foregroundStyle(meta.approved ? Color.green : Color.accentColor)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(meta.approved ? "已审核通过，等待推送" : meta.publishable ? "本机新结果 · 读完后请审核" : (meta.blockReason ?? Labels.status(meta.status)))
                     .font(.callout.weight(.semibold))
@@ -261,24 +489,27 @@ struct NotesScreen: View {
     }
 
     private func exportCurrent(transcript: Bool) {
-        guard let row = model.selectedNote, let payload else { return }
+        guard canExportCurrent, let row = model.selectedNote, let payload else { return }
         Task { await model.exportCurrent(row, payload: payload, transcript: transcript) }
     }
 
     private func exportCurrentMarkdown() {
-        guard let row = model.selectedNote, let payload else { return }
+        guard canExportCurrent, let row = model.selectedNote, let payload else { return }
         Task { await model.exportCurrentMarkdown(row, payload: payload) }
     }
 
     private func load(_ row: NoteRow) async {
+        guard model.selectedNote == row else { return }
         loading = true; loadError = nil
-        defer { loading = false }
+        defer { if model.selectedNote == row { loading = false } }
         do {
             let data = try await model.fetchNote(row)
             guard model.selectedNote == row else { return }
             payload = data
+            loadedNoteID = row.id
             meta = NoteMeta(data)
         } catch {
+            guard model.selectedNote == row else { return }
             loadError = error.localizedDescription
             payload = nil; meta = NoteMeta()
         }

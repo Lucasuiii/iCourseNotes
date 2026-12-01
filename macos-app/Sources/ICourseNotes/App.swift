@@ -1,26 +1,70 @@
 import SwiftUI
 
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    var nativeAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 @main
 struct ICourseLocalApp: App {
     @State private var model = AppModel()
+    @AppStorage("appAppearance") private var appearance = AppAppearance.system
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    @FocusedValue(\.focusNoteSearch) private var focusNoteSearch
 
     var body: some Scene {
         Window("iCourseNotes", id: "main") {
-            RootView()
+            RootView(appearance: $appearance)
                 .environment(model)
                 .frame(minWidth: 1040, minHeight: 680)
                 .onAppear { model.startup() }
+                .onChange(of: appearance, initial: true) { _, newAppearance in
+                    // Native views and the reader inherit the same AppKit appearance.
+                    NSApp.appearance = newAppearance.nativeAppearance
+                }
         }
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .textEditing) {
+                Button("搜索笔记…") { focusNoteSearch?() }
+                    .keyboardShortcut("f")
+                    .disabled(focusNoteSearch == nil)
+            }
             CommandMenu("识别") {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 Divider()
-                Button("批量导出 PDF…") { model.section = .notes; model.showBatchExport = true }.keyboardShortcut("e", modifiers: [.command, .shift])
-                Button("批量导出 Markdown…") { model.section = .notes; model.showBatchMarkdownExport = true }
+                Menu("批量导出") {
+                    Button("PDF…") { model.section = .notes; model.showBatchExport = true }
+                        .keyboardShortcut("e", modifiers: [.command, .shift])
+                    Button("Markdown…") { model.section = .notes; model.showBatchMarkdownExport = true }
+                }
             }
         }
     }
@@ -32,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Binding var appearance: AppAppearance
 
     var body: some View {
         @Bindable var model = model
@@ -57,8 +102,21 @@ struct RootView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 216)
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
                 if model.currentQueue?.coordinatorAlive == true { RunningChip() }
+                Menu {
+                    Picker("外观", selection: $appearance) {
+                        ForEach(AppAppearance.allCases) { option in
+                            Label(option.title, systemImage: option.icon).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("外观", systemImage: appearance.icon)
+                }
+                .accessibilityLabel("外观")
+                .accessibilityValue(appearance.title)
+                .help("外观 · \(appearance.title)")
             }
             // Same place on every tab; page actions stay on the right.
             ToolbarItem(placement: .navigation) {

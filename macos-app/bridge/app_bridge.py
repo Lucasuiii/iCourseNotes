@@ -884,6 +884,41 @@ def local_lectures():
     return rows
 
 
+def local_note_editions():
+    directory = STATE/'note-editions'
+    if not (directory/'revisions.enc').is_file():
+        return {}
+    data = store(directory).read('revisions.enc')
+    if data.get('schema') != 1:
+        raise Refused('本地笔记版本格式无效')
+    return data['notes']
+
+
+def note_with_local_edition(note, editions):
+    edition = editions.get(note['sub_id'])
+    if (not edition or edition['course_id'] != note['course_id'] or edition['date'] != note['date']
+            or edition['base_sha256'] != hashlib.sha256(note['summary'].encode()).hexdigest()
+            or edition['figure_ids'] != sorted(f['id'] for f in note['figures']['figures'])):
+        return note
+    return dict(note, summary=edition['summary'], summary_model=edition['summary_model'],
+                review={'status': edition['review_status']}, source='local')
+
+
+def list_with_local_editions(storage, rows):
+    editions = local_note_editions()
+    if not editions:
+        return rows
+    updated = []
+    for row in rows:
+        if row['sub_id'] in editions:
+            filename = 'lecture-'+row['sub_id']+'.enc'
+            if storage.exists(filename):
+                note = note_with_local_edition(storage.read(filename), editions)
+                row = dict(row, summary_chars=len(note['summary']))
+        updated.append(row)
+    return updated
+
+
 def cmd_notes_list(args):
     from local_library import lectures
     s = notes_store()
@@ -891,7 +926,48 @@ def cmd_notes_list(args):
     published = {x['sub_id'] for x in index['lectures']}
     local = [x for x in local_lectures() if x['sub_id'] not in published or x['status'] not in ('completed', 'delivered')]
     out({'ok': True, 'revision': safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
-         'lectures': index['lectures'] + lectures(library_store()), 'local': local})
+         'lectures': list_with_local_editions(s, index['lectures']) + lectures(library_store()), 'local': local})
+
+
+def cmd_notes_search_corpus(args):
+    """Read the effective summaries once, with no images or transcripts in the search payload."""
+    from local_library import read_index
+    storage = notes_store()
+    index = storage.read('index.enc') if storage.exists('index.enc') else {'lectures': []}
+    editions = local_note_editions()
+    entries = []
+    omitted = 0
+
+    def append(row_id, note):
+        summary = note.get('summary')
+        if isinstance(summary, str) and summary.strip():
+            entries.append({'id': row_id, 'summary': summary})
+
+    published = {row['sub_id'] for row in index['lectures']}
+    for row in index['lectures']:
+        sid = row['sub_id']
+        try:
+            append('d'+sid, note_with_local_edition(storage.read('lecture-'+sid+'.enc'), editions))
+        except Exception:
+            omitted += 1
+    archive = library_store()
+    with archive.lock():
+        for collection in read_index(archive)['collections'].values():
+            try:
+                notes = archive.read(collection['bundle'])['notes']
+                for row in collection['lectures']:
+                    append('a'+row['sub_id'], notes[row['sub_id']])
+            except Exception:
+                omitted += 1
+    for row in local_lectures():
+        sid = row['sub_id']
+        if sid in published and row['status'] in ('completed', 'delivered'):
+            continue
+        try:
+            append('l'+sid, local_note(row['control']))
+        except Exception:
+            omitted += 1
+    out({'ok': True, 'entries': entries, 'omitted': omitted})
 
 
 def local_note(control):
@@ -988,7 +1064,7 @@ def cmd_note(args):
     s = notes_store(); name = 'lecture-'+args.sub_id+'.enc'
     if not s.exists(name):
         raise Refused('本地缓存中没有这堂笔记，请先同步')
-    note = s.read(name)
+    note = note_with_local_edition(s.read(name), local_note_editions())
     # Local ASR transcripts exist only on this Mac for locally recognised lectures.
     asr = sorted(OUTPUTS.glob('local-latest-'+note['course_id']+'-'+args.sub_id+'-*/asr-transcript.md'))
     note['asr_transcript'] = asr[-1].read_text() if asr else ''
@@ -1326,7 +1402,7 @@ def main():
     s.add_argument('--after-current', action='store_true')
     s = sub.add_parser('resume'); s.add_argument('--control', required=True); s.add_argument('--retry-failed', action='store_true')
     s = sub.add_parser('publish-claims'); s.add_argument('--control', required=True)
-    sub.add_parser('notes-sync'); sub.add_parser('notes-list')
+    sub.add_parser('notes-sync'); sub.add_parser('notes-list'); sub.add_parser('notes-search-corpus')
     s = sub.add_parser('notes-import'); s.add_argument('--manifest', required=True)
     s = sub.add_parser('note'); s.add_argument('--sub-id'); s.add_argument('--control')
     s = sub.add_parser('approve'); s.add_argument('--control', required=True); s.add_argument('--summary-sha256', required=True)
@@ -1343,7 +1419,7 @@ def main():
     try:
         {'status': cmd_status, 'scan': cmd_scan, 'inventory': cmd_inventory, 'start': cmd_start, 'pause': cmd_pause,
          'resume': cmd_resume, 'publish-claims': cmd_publish_claims, 'notes-sync': cmd_notes_sync, 'notes-list': cmd_notes_list, 'note': cmd_note,
-         'notes-import': cmd_notes_import,
+         'notes-import': cmd_notes_import, 'notes-search-corpus': cmd_notes_search_corpus,
          'approve': cmd_approve, 'unapprove': cmd_unapprove, 'push': cmd_push, 'remote': cmd_remote,
          'compare': cmd_compare, 'keep-remote': cmd_keep_remote,
          'push-many': cmd_push_many, 'push-batch-status': cmd_push_batch_status, 'cloud': cmd_cloud}[args.command](args)

@@ -115,6 +115,7 @@ struct NotesScreen: View {
                 sidebarHeader
                 list.clipped()
             }
+            .background(Self.sidebarBackground, ignoresSafeAreaEdges: .all)
             .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
             reader
@@ -246,6 +247,13 @@ struct NotesScreen: View {
     /// The chosen term, defaulting to the newest (current) one.
     private var activeTerm: String { termLabels.contains(chosenTerm) ? chosenTerm : (termLabels.first ?? "") }
 
+    private static let sidebarBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+            return NSColor(srgbRed: 0x22 / 255.0, green: 0x20 / 255.0, blue: 0x1c / 255.0, alpha: 1)
+        }
+        return NSColor(srgbRed: 0xf3 / 255.0, green: 0xef / 255.0, blue: 0xe7 / 255.0, alpha: 1)
+    })
+
     private var list: some View {
         @Bindable var model = model
         return List(selection: $model.selectedNote) {
@@ -256,6 +264,7 @@ struct NotesScreen: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .overlay {
             if model.notes == nil || (model.syncing && model.noteRows.isEmpty) { ProgressView() }
         }
@@ -343,7 +352,6 @@ struct NotesScreen: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var termMenu: some View {

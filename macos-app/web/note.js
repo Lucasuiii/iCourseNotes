@@ -88,11 +88,12 @@
   function drawOutline() {
     var shallow = readerHeads.filter(function (item) { return item.level <= 3; });
     if (!shallow.length) shallow = readerHeads;
-    var depthLabel = expandedOutline ? '收起小节' : '展开小节';
     var toggle = shallow.length < readerHeads.length ?
-      '<button type="button" class="toc-depth" aria-expanded="' + expandedOutline +
-      '" aria-label="' + depthLabel + '" title="' + depthLabel + '"></button>' : '';
-    toc.innerHTML = '<div class="toc-title">目录' + toggle + '</div>' +
+      '<span class="toc-depth-group" role="group" aria-label="目录层级">' +
+        '<button type="button" class="toc-depth" data-depth="shallow" aria-pressed="' + (!expandedOutline) + '">章节</button>' +
+        '<button type="button" class="toc-depth" data-depth="all" aria-pressed="' + expandedOutline + '">全部</button>' +
+      '</span>' : '';
+    toc.innerHTML = '<div class="toc-title"><span>目录</span>' + toggle + '</div>' +
       (expandedOutline ? readerHeads : shallow).map(function (item) {
         var label = esc(item.heading);
         return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + '</a>';
@@ -136,10 +137,15 @@
   tocToggle.addEventListener('click', function (e) { e.stopPropagation(); document.documentElement.classList.toggle('toc-open'); });
   toc.addEventListener('click', function (e) {
     if (e.target.closest('a')) { interruptRestoration(); closeToc(); }
-    if (e.target.closest('.toc-depth')) {
-      expandedOutline = !expandedOutline;
-      drawOutline();
-      toc.querySelector('.toc-depth').focus({preventScroll: true});
+    var depthBtn = e.target.closest('.toc-depth');
+    if (depthBtn) {
+      var wantExpanded = depthBtn.dataset.depth === 'all';
+      if (wantExpanded !== expandedOutline) {
+        expandedOutline = wantExpanded;
+        drawOutline();
+      }
+      var nextBtn = toc.querySelector('.toc-depth[data-depth="' + depthBtn.dataset.depth + '"]');
+      if (nextBtn) nextBtn.focus({preventScroll: true});
     }
   });
   document.addEventListener('click', function (e) { if (!e.target.closest('#toc')) closeToc(); });

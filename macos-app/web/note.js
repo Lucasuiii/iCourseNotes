@@ -102,28 +102,34 @@
     onScroll();
   }
 
-  /* Share extra width between the article and its outline. In a narrow reader,
-     keep the full article width and fold the outline into the current section pill. */
+  /* Anchor the outline closer to the right edge and give the article wider reading room.
+     In a narrow reader, keep the full article width and fold the outline into the current section pill. */
   function layout() {
     var root = document.documentElement;
     var scale = parseFloat(getComputedStyle(root).getPropertyValue('--scale')) || 1;
     var width = document.documentElement.clientWidth;
     var readingWidth = 700 * scale;
-    var outlineWidth = Math.min(240, Math.max(200, Math.round(width * .18)));
-    var gap = 12, edge = 16;
-    var available = width - outlineWidth - gap - 2 * edge;
+    var maxPageWidth = Math.round(1000 * scale);
+    var outlineWidth = Math.min(252, Math.max(200, Math.round(width * .175)));
+    var minGap = 20, minLeft = 20, minRight = 24;
+    var available = width - outlineWidth - minGap - minLeft - minRight;
     var hasOutline = !toc.hidden && !opts.print;
     var alongside = hasOutline && available >= readingWidth;
     var drawer = hasOutline && !alongside;
-    var pageWidth = Math.min(readingWidth + 100, available);
-    var left = (width - pageWidth - gap - outlineWidth) / 2;
+    var pageWidth = Math.min(maxPageWidth, available);
+    var free = width - pageWidth - outlineWidth;
+    var right = Math.min(56, Math.max(minRight, Math.round((free - minGap) * .24)));
+    var tocLeft = width - right - outlineWidth;
+    var mainFree = tocLeft - pageWidth;
+    var gap = Math.min(56, Math.max(minGap, Math.round(mainFree * .28)));
+    var left = mainFree - gap;
 
     root.classList.toggle('toc-drawer', drawer);
     if (!drawer) root.classList.remove('toc-open');
     tocToggle.hidden = !drawer;
     page.style.maxWidth = alongside ? pageWidth + 'px' : '';
     page.style.marginLeft = alongside ? left + 'px' : '';
-    toc.style.left = alongside ? (left + pageWidth + gap) + 'px' : '';
+    toc.style.left = alongside ? tocLeft + 'px' : '';
     toc.style.width = alongside ? outlineWidth + 'px' : '';
   }
   function closeToc() { document.documentElement.classList.remove('toc-open'); }

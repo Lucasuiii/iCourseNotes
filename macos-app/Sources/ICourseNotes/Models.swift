@@ -254,7 +254,7 @@ struct RemoteInfo: Decodable {
 }
 
 /// Unified row for the notes browser.
-struct NoteRow: Hashable, Identifiable {
+struct NoteRow: Hashable, Identifiable, Sendable {
     enum Source: Hashable { case data, archive, local(control: String) }
     var id: String { (isArchive ? "a" : isLocal ? "l" : "d") + subId }
     let subId: String

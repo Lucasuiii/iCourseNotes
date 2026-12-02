@@ -75,6 +75,7 @@ class SetupTests(unittest.TestCase):
         from windows_app.setup_ui import SetupDialog
 
         app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
         controller = unittest.mock.Mock(workspace=self.settings.root)
         controller.save_settings.side_effect = self.settings.save
 
@@ -91,4 +92,3 @@ class SetupTests(unittest.TestCase):
         self.assertIn('Base32', dialog.feedback.text())
         self.assertEqual(otp.text(), '123456')
         self.assertFalse(dialog.busy)
-        self.assertEqual(app.applicationVersion(), QApplication.instance().applicationVersion())

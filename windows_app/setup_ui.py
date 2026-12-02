@@ -47,6 +47,7 @@ class SetupDialog(QDialog):
         self.first_launch = first_launch
         self.busy = False
         self.edits = {}
+        self.setObjectName('setup')
         self.setWindowTitle('iCourseNotes 设置' if first_launch else '识别设置')
         self.resize(830, 655)
         self.setMinimumSize(720, 525)
@@ -73,6 +74,7 @@ class SetupDialog(QDialog):
         builders = (self._workspace, self._campus, self._services, self._environment)
         for index, (title, description) in enumerate(SECTIONS):
             entry = QPushButton(title)
+            entry.setObjectName('setupNav')
             entry.setCheckable(True)
             self.nav.addButton(entry, index)
             navigation.addWidget(entry)
@@ -102,7 +104,9 @@ class SetupDialog(QDialog):
         navigation.addWidget(button('环境安装说明', lambda: open_url(WINDOWS_GUIDE)))
         outer.addWidget(self._line())
 
-        footer = QHBoxLayout()
+        footer_panel = QWidget()
+        footer_panel.setObjectName('body')
+        footer = QHBoxLayout(footer_panel)
         footer.setContentsMargins(22, 13, 22, 13)
         self.feedback = label('留空保留已保存的账号和密钥。', 'muted')
         footer.addWidget(self.feedback, 1)
@@ -112,7 +116,7 @@ class SetupDialog(QDialog):
         self.save_button.setObjectName('primary')
         for control in (self.close_button, self.check_button, self.save_button):
             footer.addWidget(control)
-        outer.addLayout(footer)
+        outer.addWidget(footer_panel)
         self._show_page(0 if first_launch else 1)
         self._apply_status(self.status)
 
@@ -124,7 +128,8 @@ class SetupDialog(QDialog):
     @staticmethod
     def _line():
         line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
+        line.setObjectName('setupRule')
+        line.setFixedHeight(1)
         return line
 
     @staticmethod
@@ -141,18 +146,21 @@ class SetupDialog(QDialog):
     def _field(self, form, name, title, *, secret=False, folder=None):
         edit = QLineEdit()
         edit.setAccessibleName(title)
+        caption = label(title)
+        caption.setFixedWidth(132)
+        caption.setBuddy(edit)
         if secret:
             edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.edits[name] = edit
         if folder is None:
-            form.addRow(title, edit)
+            form.addRow(caption, edit)
         else:
             row = QWidget()
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(edit, 1)
             layout.addWidget(button('浏览…', lambda: self._browse_path(edit, folder)))
-            form.addRow(title, row)
+            form.addRow(caption, row)
         return edit
 
     def _workspace(self, box):
@@ -197,7 +205,7 @@ class SetupDialog(QDialog):
         self._field(form, 'UISPSW', 'UIS 密码', secret=True)
         self._field(form, 'UIS_OTP_SECRET', '二次验证密钥（TOTP）', secret=True)
         form.addRow(label('UIS 要求验证器时，填写绑定时的 Base32 密钥。手机上不断变化的六位验证码只用于当次验证。', 'muted'))
-        form.addRow(button('打开复旦 UIS', lambda: open_url(UIS_GUIDE)))
+        form.addRow('', button('打开复旦 UIS', lambda: open_url(UIS_GUIDE)))
         course = self._form(box, '订阅课程')
         self._field(course, 'COURSE_IDS', '课程 ID')
         course.addRow(label('云端笔记库暂无订阅记录时使用。多门课程用英文逗号分隔。', 'muted'))

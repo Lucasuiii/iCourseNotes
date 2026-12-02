@@ -20,7 +20,7 @@ from windows_app.setup_ui import SetupDialog
 
 STYLE = """
 QWidget { font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif; font-size: 13px; color: #302f2c; }
-QMainWindow, QWidget#body { background: #fbf9f4; }
+QMainWindow, QWidget#body, QDialog#setup { background: #fbf9f4; }
 QWidget#toolbar { background: #f5f1e9; border-bottom: 1px solid #dedcd8; }
 QWidget#sidebar { background: #f3efe7; border-right: 1px solid #ded9ce; }
 QTreeWidget, QListWidget { border: 0; background: transparent; outline: 0; show-decoration-selected: 0; }
@@ -38,6 +38,11 @@ QFrame#mainSegments { background: #ede9e0; border-radius: 8px; }
 QPushButton#mainSegment { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 17px; }
 QPushButton#mainSegment:hover { background: #f2f1ee; }
 QPushButton#mainSegment:checked { background: #fff; border-color: #dedcd8; font-weight: 600; }
+QPushButton#setupNav { background: transparent; border: 1px solid transparent; text-align: left; padding: 8px 12px; }
+QPushButton#setupNav:hover { background: #f2f1ee; }
+QPushButton#setupNav:checked { background: #ecdcd0; color: #a04524; font-weight: 600; }
+QFrame#setupRule { background: #dedcd8; }
+QDialog#setup QLabel#heading { font-family: 'Georgia', 'Microsoft YaHei UI', serif; font-size: 28px; }
 QLabel#heading { font-size: 20px; font-weight: 600; }
 QLabel#section { font-size: 17px; font-weight: 600; }
 QLabel#muted { color: #85817a; }

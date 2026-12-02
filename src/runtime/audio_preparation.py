@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import re
+import subprocess
 
 PCM_RATE = 16000
 PCM_SAMPLE_BYTES = 4
@@ -155,6 +156,28 @@ def collect_decode_diagnostics(handle, *, media_seconds=None, interrupted=False,
         'audio_retained': retained}
     transport = getattr(handle, 'media_transport', None)
     if transport is not None: diagnostics['source_transport'] = transport.audit()
+    return diagnostics
+
+
+def completed_decode(handle, *, timeout, retained=False):
+    """Verify a finished decode and select the PCM that VAD and ASR will read."""
+    from src.ai.transcriber import NoAudioStreamError
+
+    if handle.process.poll() is None:
+        try:
+            handle.process.wait(timeout=min(timeout, PREPARE_STREAM_TIMEOUT))
+        except subprocess.TimeoutExpired as error:
+            raise AudioPreparationError('Audio acquisition timed out') from error
+    diagnostics = collect_decode_diagnostics(handle, retained=retained)
+    stderr = b''.join(getattr(handle, 'stderr_chunks', ()))
+    if b'does not contain any stream' in stderr or b'matches no streams' in stderr:
+        raise NoAudioStreamError('No audio stream')
+    try:
+        validate_prepared_audio(dict(audio_diagnostics=diagnostics, audio_seconds=diagnostics['audio_seconds'],
+                                     media_seconds=diagnostics['media_seconds'], preparation_timing={'stream_eof': True}))
+    except ValueError as error:
+        raise AudioPreparationError(str(error)) from error
+    diagnostics.update(resolve_channel_phase(handle.path))
     return diagnostics
 
 

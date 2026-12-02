@@ -469,6 +469,11 @@ class Database:
             )
             return cur.rowcount or 0
 
+    def retry_failed_ppt_pages(self, sub_id: str) -> None:
+        with self._lock, self.conn:
+            self.conn.execute("UPDATE ppt_pages SET ocr_status='pending' WHERE sub_id=? AND ocr_status='failed'",
+                              (sub_id,))
+
     def get_pending_ppt_pages(self, sub_id: str) -> list[dict]:
         """Pages still awaiting OCR. Workers claim via update_ppt_page."""
         with self._lock:

@@ -201,6 +201,7 @@ jobs:
         COURSE_SESSION_RULES: ${{ secrets.COURSE_SESSION_RULES }}
         COURSE_SESSION_EXCLUSIONS: ${{ secrets.COURSE_SESSION_EXCLUSIONS }}
         COURSE_SESSION_OVERRIDE_DATES: ${{ secrets.COURSE_SESSION_OVERRIDE_DATES }}
+        AUTO_COURSE_TERMS: 'true'
         USE_OFFICIAL_TRANSCRIPT: ${{ inputs.use_official_transcript && '1' || '' }}
         RETRY_ALL_FAILED: ${{ inputs.retry_all_failed && '1' || '' }}
         SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}

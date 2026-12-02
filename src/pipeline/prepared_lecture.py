@@ -2,7 +2,7 @@
 from __future__ import annotations
 import hashlib
 import math
-from src.pipeline.qwen_plan import validate_plan, validate_result, fingerprint
+from src.pipeline.qwen_plan import validate_plan, validate_result, fingerprint, incomplete_row
 from src.ai.qwen_segmentation import deduplicated_chunk_rows
 from src.pipeline.recognition_coverage import recognition_coverage, TOLERANT_POLICIES
 
@@ -65,6 +65,51 @@ def finalization_material(specification, results, *, audio_path=None):
     if runtime:
         material['alignment_model_path'] = runtime['alignment_model_path']
     return material
+
+
+class RecognitionNeedsReview(ValueError):
+    """Saved recognition or paid-request state requires manual reconciliation."""
+
+
+def results_from_rows(plan, rows):
+    """Convert in-process block checkpoints into the common result envelope."""
+    by_id = {row['chunk_id']: row for row in rows}
+    if len(by_id) != len(rows) or set(by_id) != {block['chunk_id'] for block in plan['blocks']}:
+        raise ValueError('Missing, duplicate or unexpected recognition blocks')
+    plan_hash = fingerprint(plan)
+    results = []
+    for shard in plan['shards']:
+        chunks = [by_id[index] for index in shard['chunk_ids']]
+        results.append(dict(shard_id=shard['shard_id'], plan_hash=plan_hash, chunks=chunks,
+                            complete=not any(incomplete_row(row) for row in chunks)))
+    return results
+
+
+def finalize_recognition(spec, rows, *, audio_path, review, checkpoint, api_key):
+    """Apply the Mac's repair, coverage and paid-request rules to local block results."""
+    plan = spec['plan']
+    # A saved reservation has an unknown outcome. Stop before the repair loop
+    # can submit other intervals under the same incomplete review.
+    if review.get('error_type') or any(item['status'] == 'reserved' for item in review.get('attempts', [])):
+        raise RecognitionNeedsReview('Recognition has a pending or failed provider checkpoint')
+    results = results_from_rows(plan, rows)
+    if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):
+        from src.ai.qwen_missing_fallback import repair_missing
+        results = repair_missing(plan, results, audio_path, review, checkpoint, api_key=api_key)
+    material = finalization_material(spec, results, audio_path=audio_path)
+    require_resolved_recognition(material, review)
+    return material
+
+
+def require_resolved_recognition(material, review):
+    from src.ai.qwen_review_ledger import RESOLVED_REVIEW_STATUSES
+
+    failures = [item for item in review.get('attempts', []) if item['status'] not in RESOLVED_REVIEW_STATUSES]
+    retained_missing = (not material['complete'] and failures and review.get('failed')
+                        and all(item['status'] == 'failed' and item['interval'].get('kind') == 'missing_asr'
+                                for item in failures))
+    if review.get('error_type') or ((review.get('failed') or failures) and not retained_missing):
+        raise RecognitionNeedsReview('Cloud review contains an uncertain/failed call; manual inspection required')
 
 
 def validate_material(material, course_id, sub_id):

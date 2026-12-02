@@ -24,7 +24,7 @@ from src.runtime.session_rules import lecture_is_selected
 from src.data.database import Database
 from src.api.emailer import Emailer
 from src.api.icourse import ICourseClient
-from src.pipeline.lecture_runner import LectureRunner
+from src.pipeline.lecture_runner import LectureRunner, LectureStatus
 from src.runtime.reporter import Reporter
 from src.runtime.scheduler import Scheduler
 from src.ai.summarizer import Summarizer
@@ -181,7 +181,7 @@ def _drive_lectures(client: ICourseClient, db: Database,
         return
 
     runner = LectureRunner(
-        client, db, scheduler, transcriber, summarizer, reporter,
+        client, db, scheduler, transcriber, summarizer, reporter, serial_recognition=True,
     )
 
     first_course, _, first_lec = all_lectures[0]
@@ -195,23 +195,23 @@ def _drive_lectures(client: ICourseClient, db: Database,
             next_info = (next_course, str(next_lec["sub_id"]))
 
         _check_session(client)
+        errors_before = (db.get_lecture(sub_id) or {}).get("error_count") or 0
         try:
-            summary = runner.run(
-                course_id, course_title, lecture, next_info=next_info,
-            )
-            if summary:
+            result = runner.run_result(course_id, course_title, lecture, next_info)
+            if result.status == LectureStatus.SUMMARY and result.summary:
                 email_items.append({
                     "sub_id": sub_id,
                     "course_id": course_id,
                     "course_title": course_title,
                     "sub_title": lecture.get("sub_title", sub_id),
                     "date": lecture.get("date", ""),
-                    "summary": summary,
+                    "summary": result.summary,
                 })
         except Exception as e:
             reporter.lecture_error(sub_id)
             reporter.info(f"    Error type: {type(e).__name__}")
-            db.update_error(sub_id, "pipeline", type(e).__name__)
+            if ((db.get_lecture(sub_id) or {}).get("error_count") or 0) == errors_before:
+                db.update_error(sub_id, "pipeline", type(e).__name__)
         finally:
             # Belt-and-braces: drop any lingering prefetch entry for this
             # lecture so we don't leak bytes if the runner crashed before

@@ -121,14 +121,11 @@ def candidate_files(store, target):
     tag = target['course_id']+'-'+target['sub_id']
     state = store.read(tag+'.enc')
     from src.runtime.audio_preparation import validate_prepared_audio
-    from src.pipeline.prepared_lecture import assemble_material
+    from src.pipeline.prepared_lecture import assemble_material, results_from_rows
     spec, review = state['spec'], state['review']
     validate_prepared_audio(spec)
     rows = state.get('final_rows', state.get('rows', []))
-    results = [{ 'shard_id': s['shard_id'], 'plan_hash': fingerprint(spec['plan']),
-                'complete': not any(incomplete_row(r) for r in rows if r['chunk_id'] in s['chunk_ids']),
-                'chunks': [r for r in rows if r['chunk_id'] in s['chunk_ids']]}
-               for s in spec['plan']['shards']]
+    results = results_from_rows(spec['plan'], rows)
     material = assemble_material(spec['plan'], results, media_seconds=spec.get('media_seconds'), allow_short_missing=True)
     stored = state.get('recognition_coverage')
     if stored is not None:
@@ -186,14 +183,14 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.ai.course_glossary import course_terms
-    from src.ai.qwen_review_ledger import RESOLVED_REVIEW_STATUSES
     from src.ai.summarizer import Summarizer
     from src.data.database import Database
     from src.pipeline.ppt_pipeline import PPTPipeline
-    from src.pipeline.lecture_runner import LectureRunner
-    from src.pipeline.prepared_lecture import finalization_material
-    from src.runtime.audio_preparation import (collect_decode_diagnostics, resolve_channel_phase,
-        validate_prepared_audio)
+    from src.pipeline.lecture_runner import LectureRunner, LectureStatus
+    from src.pipeline.prepared_lecture import (
+        finalization_material, finalize_recognition, require_resolved_recognition, results_from_rows,
+    )
+    from src.runtime.audio_preparation import completed_decode
     from src.runtime.reporter import Reporter
     from src.runtime.scheduler import Scheduler
     from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
@@ -301,11 +298,9 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                     raise TimeoutError('Audio acquisition stopped making progress')
                 time.sleep(.5)
             acquisition_progress('audio_validation', Path(handle.path).stat().st_size if Path(handle.path).exists() else 0)
-            phase = resolve_channel_phase(handle.path)
-            if phase.get('channel_mix') == 'side':
+            diagnostics = completed_decode(handle, timeout=budget(deadline), retained=True)
+            if diagnostics['channel_mix'] == 'side':
                 print('[Audio] 检测到反相立体声：普通单声道混音会抵消人声，已改用差分声道。', flush=True)
-            diagnostics = collect_decode_diagnostics(handle, retained=True)
-            diagnostics.update(phase)
             state['audio_diagnostics'] = diagnostics; save()
             spec = {'mode': 'sharded', 'course_id': course, 'course_title': detail['title'],
                     'campus_access':mode,
@@ -313,7 +308,6 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                     'lecture': lecture, 'audio_seconds': diagnostics['audio_seconds'],
                     'media_seconds': diagnostics['media_seconds'], 'audio_diagnostics': diagnostics,
                     'preparation_timing': {'stream_eof': True}}
-            validate_prepared_audio(spec)
             shutil.copyfile(handle.path, audio); audio.chmod(0o600)
             scheduler.audio_downloader.release(sub)
             stage('vad')
@@ -347,8 +341,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
         prepared_figures = []
         if not state.get('ppt_complete'):
             stage('ppt')
-            with db.conn:
-                db.conn.execute("UPDATE ppt_pages SET ocr_status='pending' WHERE sub_id=? AND ocr_status='failed'", (sub,))
+            db.retry_failed_ppt_pages(sub)
             ppt = PPTPipeline(db, scheduler, reporter)
             stats = ppt.submit(client, course, sub, defer_ocr=True).drain()
             prepared_figures = ppt.figure_frames(sub)
@@ -366,22 +359,6 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                                                   allow_cloud_repair=True)
         else:
             stage('asr')
-        rows = state.get('final_rows',state['rows'])
-        results = [{'shard_id': s['shard_id'], 'plan_hash': fingerprint(plan),
-                    'complete': not any(incomplete_row(r) for r in rows if r['chunk_id'] in s['chunk_ids']),
-                    'chunks': [r for r in rows if r['chunk_id'] in s['chunk_ids']]}
-                   for s in plan['shards']]
-        review = state['review']
-        api_key = config.DOUBAO_ASR_API_KEY if manifest.get('cloud_review') else ''
-        if (any(incomplete_row(row) for row in rows) and 'final_rows' not in state
-                and (api_key or 'asr_fallback' in review)):
-            budget(deadline);stage('asr_fallback')
-            from src.ai.qwen_missing_fallback import repair_missing
-            results = repair_missing(plan,results,str(audio),review,save,api_key=api_key)
-        material = finalization_material(spec, results, audio_path=str(audio))
-        state['final_rows'] = material['full_chunks']
-        state['recognition_coverage'] = material['recognition_coverage']
-        save()
         if 'official_support' not in spec:
             try:
                 support = (client.get_transcript_segments(sub) or []) if config.USE_OFFICIAL_TRANSCRIPT else []
@@ -389,25 +366,34 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             except Exception:
                 spec['official_support'] = []
             save()
-        material['official_support'] = spec['official_support']
-        failures = [a for a in review.get('attempts', []) if a['status'] not in RESOLVED_REVIEW_STATUSES]
-        retained_missing = (not material['complete'] and material['recognition_coverage']['accepted']
-                            and failures and review.get('failed')
-                            and all(a['status'] == 'failed' and a['interval'].get('kind') == 'missing_asr'
-                                    for a in failures))
-        if review.get('error_type') or ((review.get('failed') or failures) and not retained_missing):
-            raise RuntimeError('Cloud review contains an uncertain/failed call; manual inspection required')
+        review = state['review']
+        api_key = config.DOUBAO_ASR_API_KEY if manifest.get('cloud_review') else ''
+        if 'final_rows' in state:
+            material = finalization_material(spec, results_from_rows(plan, state['final_rows']), audio_path=str(audio))
+            require_resolved_recognition(material, review)
+        else:
+            rows = state['rows']
+            if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):
+                budget(deadline)
+                stage('asr_fallback')
+            material = finalize_recognition(spec, rows, audio_path=str(audio), review=review,
+                                            checkpoint=save, api_key=api_key)
+            state['final_rows'] = material['full_chunks']
+            state['recognition_coverage'] = material['recognition_coverage']
+            save()
         budget(deadline)
         stage('summary')
         summarizer = Summarizer()
         runner = LectureRunner(client, db, scheduler, transcriber, summarizer, reporter)
         # Reuse the normal material quality, assignment evidence and summary prompt.
-        summary = runner.run(course, spec['course_title'], spec['lecture'], prepared_asr=material,
-                             review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures)
-        if runner.outcome == 'no_content' and target.get('preview_only'):
+        result = runner.run_result(course, spec['course_title'], spec['lecture'], prepared_asr=material,
+                                    review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures)
+        if result.status == LectureStatus.NO_CONTENT and target.get('preview_only'):
             stage('no_content')
             return 'no_content'
-        if not summary:
+        if result.error is not None:
+            raise result.error
+        if not result.summary:
             raise RuntimeError('Lecture finalization did not produce a complete summary')
         row = db.get_lecture(sub)
         db.write_meta('qwen_pipeline:'+sub, json.dumps({'complete': True,

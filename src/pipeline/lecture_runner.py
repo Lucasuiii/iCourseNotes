@@ -40,6 +40,8 @@ threads pick up refreshed cookies through the shared ``ICourseClient``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import StrEnum
 import time
 import os
 import json
@@ -57,6 +59,7 @@ from src.ai.segment_rescue import (
     select_weak_windows,
 )
 from src.pipeline.ppt_pipeline import PPTPipeline
+from src.pipeline.prepared_lecture import RecognitionNeedsReview, require_resolved_recognition
 from src.ai.transcriber import IncompleteAudioError, NoAudioStreamError
 from src.runtime import config
 from src.runtime.audio_preparation import AudioPreparationError
@@ -75,15 +78,32 @@ if TYPE_CHECKING:
     from src.ai.transcriber import Transcriber
 
 
+class LectureStatus(StrEnum):
+    SUMMARY = "summary"
+    NO_CONTENT = "no_content"
+    DELETED = "deleted"
+    RETRYABLE = "retryable"
+    NEEDS_REVIEW = "needs_review"
+
+
+@dataclass(frozen=True)
+class LectureResult:
+    status: LectureStatus
+    summary: str | None = None
+    error: Exception | None = None
+
+
+
 class LectureRunner:
     """Run one lecture end-to-end.  Construct once per orchestration session,
     call ``run`` for each lecture in order."""
 
     def __init__(self, client: "ICourseClient", db: "Database",
                  scheduler: "Scheduler", transcriber: "Transcriber",
-                 summarizer: "Summarizer", reporter: "Reporter", *, media_client_factory=None):
+                 summarizer: "Summarizer", reporter: "Reporter", *, media_client_factory=None, serial_recognition=False):
         self._client = client
         self._media_client_factory = media_client_factory
+        self._serial_recognition = serial_recognition
         self._db = db
         self._scheduler = scheduler
         self._transcriber = transcriber
@@ -94,7 +114,7 @@ class LectureRunner:
 
     def _reset_lecture_state(self):
         """Keep evidence, terminology and cloud budgets within one lecture."""
-        self.outcome = "retryable"
+        self._serial = None
         self._transcript_source = "unknown"
         self._asr_actual_duration = 0.0
         self._asr_expected_duration = 0.0
@@ -111,16 +131,18 @@ class LectureRunner:
 
     # ── Public entry point ──────────────────────────────────────────────
 
-    def run(self, course_id: str, course_title: str, lecture: dict,
-            next_info: Optional[tuple[str, str]] = None, *,
-            prepared_asr: dict | None = None, review_state: dict | None = None,
-            checkpoint=None, prepared_ppt: bool = False, prepared_figures=None) -> Optional[str]:
-        """Process one lecture.  Returns the summary text or None.
+    def run(self, course_id, course_title, lecture, next_info=None, **kwargs):
+        """Legacy callers consume only the summary eligible for delivery."""
+        result = self.run_result(course_id, course_title, lecture, next_info, **kwargs)
+        if result.error is not None:
+            raise result.error
+        return result.summary
 
-        ``next_info``: ``(course_id, sub_id)`` of the next lecture, used to
-        kick off its prefetch concurrently.  Pass ``None`` for the last
-        lecture in the batch.
-        """
+    def run_result(self, course_id: str, course_title: str, lecture: dict,
+                   next_info: Optional[tuple[str, str]] = None, *,
+                   prepared_asr: dict | None = None, review_state: dict | None = None,
+                   checkpoint=None, prepared_ppt: bool = False, prepared_figures=None) -> LectureResult:
+        """Process a lecture and report its outcome separately from delivery text."""
         sub_id = str(lecture["sub_id"])
         self._reset_lecture_state()
         self._homework_course_id = str(course_id)
@@ -151,8 +173,9 @@ class LectureRunner:
             # for Qwen, Doubao and suspicious-window selection alike.
             self._historical_terms = list(prepared_asr['recognition_terms'])
         from src.ai.course_glossary import course_terms
-        self._transcriber.set_terms(self._historical_terms if prepared_asr is not None
-                                   else self._historical_terms or course_terms(course_title))
+        if prepared_asr is not None or not self._historical_terms:
+            self._historical_terms = self._historical_terms if prepared_asr is not None else course_terms(course_title)
+        self._transcriber.set_terms(self._historical_terms)
         sub_title = lecture.get("sub_title", sub_id)
         date = lecture.get("date", "")
         t_start = time.time()
@@ -160,9 +183,8 @@ class LectureRunner:
 
         existing = self._db.get_lecture(sub_id)
         if existing and existing.get('deleted_at'):
-            self.outcome = "deleted"
             self._schedule_next(next_info)
-            return None
+            return LectureResult(LectureStatus.DELETED)
         # ── Phase A — short-circuit if a summary already exists ─────────
         if self._has_summary(existing):
             self._reporter.lecture_skip_v2_done(
@@ -173,10 +195,7 @@ class LectureRunner:
             self._db.clear_error(sub_id)
             # The return value feeds the email batch — suppress it when
             # this summary already went out so it isn't re-sent.
-            self.outcome = "summary"
-            if existing.get("emailed_at"):
-                return None
-            return existing["summary"]
+            return LectureResult(LectureStatus.SUMMARY, None if existing.get("emailed_at") else existing["summary"])
 
         # ── Phase B — submit PPT pipeline (fetch + dedup, no OCR yet) ──
         # OCR is deferred (defer_ocr=True) so ASR in Phase D gets exclusive
@@ -185,6 +204,8 @@ class LectureRunner:
             from types import SimpleNamespace
             ppt_handle = SimpleNamespace(drain=lambda: SimpleNamespace(failed=0))
         else:
+            if self._serial_recognition:
+                self._db.retry_failed_ppt_pages(sub_id)
             ppt_handle = self._ppt.submit(
                 self._client, course_id, sub_id, defer_ocr=True,
             )
@@ -196,20 +217,29 @@ class LectureRunner:
         self._schedule_next(next_info)
 
         # ── Phase D — ASR transcription ────────────────────────────────
-        transcript, transcript_segments = self._get_transcript(
-            existing, course_id, sub_id,
-        )
-        if transcript is None:
-            # _get_transcript already logged + persisted the skip reason.
-            # Still drain the PPT handle: with defer_ocr the OCR jobs are
-            # only submitted at drain() time, so skipping it would leave
-            # the pages 'pending' forever and force the retry run to redo
-            # download + dedup from scratch.
+        try:
+            if self._serial_recognition and prepared_asr is None:
+                from src.pipeline.serial_recognition import SerialRecognition
+                self._serial = SerialRecognition(self._db, self._transcriber, course_id, sub_id, date=date)
+            transcript, transcript_segments = self._get_transcript(existing, course_id, sub_id)
+        except RecognitionNeedsReview:
+            self._db.update_error(sub_id, "recognition_review", "Recognition checkpoint requires manual review")
             ppt_handle.drain()
-            return None
+            self._release_audio(sub_id)
+            return LectureResult(LectureStatus.NEEDS_REVIEW)
+        if transcript is None:
+            # The acquisition error is already recorded. Drain deferred OCR.
+            ppt_handle.drain()
+            return LectureResult(LectureStatus.RETRYABLE)
 
         # ── Phase E — drain remaining OCR work ─────────────────────────
         ppt_stats = ppt_handle.drain()
+        ppt_status_counts = self._db.get_ppt_status_counts(sub_id)
+        ppt_uncertain = ppt_status_counts.get("failed", 0) + ppt_status_counts.get("pending", 0)
+        if self._serial is not None and (ppt_stats.failed or ppt_uncertain):
+            self._db.update_error(sub_id, "ppt", "PPT material is incomplete")
+            self._release_audio(sub_id)
+            return LectureResult(LectureStatus.RETRYABLE)
 
         # ── Phase E1 — reject empty/uncertain material before the LLM ───
         # A complete long recording with almost no speech and no useful PPT
@@ -219,11 +249,13 @@ class LectureRunner:
         transcript, transcript_segments = self._refine_unclear_transcript(
             transcript, transcript_segments, ppt_pages, course_title=course_title,
         )
-        ppt_status_counts = self._db.get_ppt_status_counts(sub_id)
-        ppt_uncertain = (
-            ppt_status_counts.get("failed", 0)
-            + ppt_status_counts.get("pending", 0)
-        )
+        if self._serial is not None and self._prepared_asr is not None:
+            try:
+                require_resolved_recognition(self._prepared_asr, self._review_state)
+            except RecognitionNeedsReview:
+                self._db.update_error(sub_id, "recognition_review", "Recognition checkpoint requires manual review")
+                self._release_audio(sub_id)
+                return LectureResult(LectureStatus.NEEDS_REVIEW)
         quality = assess_content_quality(
             transcript=transcript,
             segments=transcript_segments,
@@ -250,18 +282,13 @@ class LectureRunner:
                 self._db.update_transcript(sub_id, transcript)
                 self._db.mark_processed(sub_id)
                 self._db.clear_error(sub_id)
-                self.outcome = "no_content"
-            else:
-                self._reporter.info(
-                    "    [RETRY] Material quality is uncertain; will retry."
-                )
-                self._db.clear_transcript(sub_id)
-                self._db.update_error(
-                    sub_id,
-                    "content_quality",
-                    "insufficient reliable lecture material",
-                )
-            return None
+                if self._serial is not None:
+                    self._serial.finish()
+                return LectureResult(LectureStatus.NO_CONTENT)
+            self._reporter.info("    [RETRY] Material quality is uncertain; will retry.")
+            self._db.clear_transcript(sub_id)
+            self._db.update_error(sub_id, "content_quality", "insufficient reliable lecture material")
+            return LectureResult(LectureStatus.RETRYABLE)
 
         # Persist only after the material has passed the gate. This preserves
         # ASR work across a later LLM failure without allowing a crash between
@@ -284,15 +311,20 @@ class LectureRunner:
             self._release_audio(sub_id)
             self._db.mark_processed(sub_id)
             self._db.clear_error(sub_id)
-            self.outcome = "no_content"
-            return None
+            if self._serial is not None:
+                self._serial.finish()
+            return LectureResult(LectureStatus.NO_CONTENT)
 
-        summary = self._summarize(
-            sub_id, course_title, transcript, transcript_segments,
-        )
+        from src.pipeline.summary_review import SummaryReviewBlocked
+
+        try:
+            summary = self._summarize(sub_id, course_title, transcript, transcript_segments)
+        except SummaryReviewBlocked as error:
+            self._release_audio(sub_id)
+            return LectureResult(LectureStatus.NEEDS_REVIEW, error=error)
         if summary is None:
             self._release_audio(sub_id)
-            return None
+            return LectureResult(LectureStatus.RETRYABLE)
 
         # ── Phase G — persist + clear errors ───────────────────────────
         self._db.mark_processed(sub_id)
@@ -303,8 +335,9 @@ class LectureRunner:
 
         elapsed = time.time() - t_start
         self._reporter.lecture_done(course_title, sub_title, elapsed)
-        self.outcome = "summary"
-        return summary
+        if self._serial is not None:
+            self._serial.finish()
+        return LectureResult(LectureStatus.SUMMARY, summary)
 
     # ── Internal helpers ────────────────────────────────────────────────
 
@@ -367,17 +400,12 @@ class LectureRunner:
         Local ASR takes priority; cloud rescue only reviews selected windows.
         Official subtitles are never used as the main transcript.
         """
-        prepared = getattr(self, '_prepared_asr', None)
-        if prepared is not None:
-            self._transcript_source = ('hybrid_asr' if any(
-                r.get('quality_state') == 'doubao_fallback' for r in prepared['full_chunks']) else 'local_asr')
-            self._asr_actual_duration = prepared['audio_seconds']
-            self._asr_expected_duration = prepared.get('media_seconds') or 0.0
-            self._asr_audio_path = prepared.get('audio_path')
-            self._transcriber.last_chunks = prepared['full_chunks']
-            self._transcriber.last_vad_windows = prepared['vad_windows']
-            self._transcriber.set_terms(prepared['recognition_terms'])
-            return prepared['transcript'], prepared['segments']
+        if getattr(self, '_prepared_asr', None) is not None:
+            return self._use_prepared_transcript(self._prepared_asr)
+        if self._serial is not None:
+            material = self._serial.cached(existing)
+            if material is not None:
+                return self._use_prepared_transcript(material)
         if existing and existing.get("transcript"):
             self._transcript_source = "cached"
             self._reporter.info(
@@ -422,6 +450,17 @@ class LectureRunner:
             return None, None
 
         try:
+            if self._serial is not None:
+                from src.ai.recognition_policy import normalize_terms
+
+                support = official if isinstance(official, list) and len(json.dumps(official, ensure_ascii=False)) <= 20000 else []
+                try:
+                    material = self._serial.prepare(handle, normalize_terms(self._historical_terms), support)
+                except RecognitionNeedsReview:
+                    raise
+                except (ValueError, TimeoutError) as error:
+                    raise AudioPreparationError(str(error)) from error
+                return self._use_prepared_transcript(material)
             transcript, segments = self._transcriber.transcribe_tail(
                 handle.path, handle.process, handle.stderr_chunks, audio_handle=handle,
             )
@@ -472,6 +511,8 @@ class LectureRunner:
                         "    [ASR] Local-first; no weak speech clips "
                         "eligible for cloud rescue."
                     )
+        except RecognitionNeedsReview:
+            raise
         except NoAudioStreamError as e:
             self._reporter.info("    [SKIP] Video-only (no audio stream).")
             # Do not mark this as processed: retry it like other media
@@ -516,6 +557,22 @@ class LectureRunner:
             )
             transcript = " ".join(s["text"] for s in segments)
         return transcript, segments
+
+    def _use_prepared_transcript(self, material):
+        self._prepared_asr = material
+        if self._serial is not None:
+            self._review_state = self._serial.review
+            self._checkpoint = self._serial.save
+        self._transcript_source = ('hybrid_asr' if any(
+            row.get('quality_state') == 'doubao_fallback' for row in material['full_chunks']) else 'local_asr')
+        self._asr_actual_duration = material['audio_seconds']
+        self._asr_expected_duration = material.get('media_seconds') or 0.0
+        self._asr_audio_path = material.get('audio_path')
+        self._historical_terms = material['recognition_terms']
+        self._transcriber.last_chunks = material['full_chunks']
+        self._transcriber.last_vad_windows = material['vad_windows']
+        self._transcriber.set_terms(self._historical_terms)
+        return material['transcript'], material['segments']
 
     def _refine_unclear_transcript(self, transcript, segments, ppt_pages,
                                    *, course_title=""):

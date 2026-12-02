@@ -343,28 +343,10 @@ class QwenTranscriber:
         began=time.monotonic()
         diagnostics = None
         if audio_handle is not None:
-            from src.ai.transcriber import NoAudioStreamError
-            from src.runtime.audio_preparation import (
-                PREPARE_STREAM_TIMEOUT, AudioPreparationError, collect_decode_diagnostics,
-                resolve_channel_phase, validate_prepared_audio,
-            )
-            try:
-                ffmpeg_proc.wait(timeout=min(timeout, PREPARE_STREAM_TIMEOUT))
-            except subprocess.TimeoutExpired as error:
-                raise AudioPreparationError('Audio acquisition timed out') from error
-            diagnostics = collect_decode_diagnostics(audio_handle)
-            stderr = b''.join(stderr_chunks)
-            if b'does not contain any stream' in stderr or b'matches no streams' in stderr:
-                raise NoAudioStreamError('No audio stream')
-            try:
-                validate_prepared_audio({
-                    'audio_diagnostics': diagnostics, 'audio_seconds': diagnostics['audio_seconds'],
-                    'media_seconds': diagnostics['media_seconds'], 'preparation_timing': {'stream_eof': True},
-                })
-            except ValueError as error:
-                raise AudioPreparationError(str(error)) from error
-            phase = resolve_channel_phase(audio_path)
-            if phase['channel_mix'] == 'side':
+            from src.runtime.audio_preparation import completed_decode
+
+            diagnostics = completed_decode(audio_handle, timeout=timeout)
+            if diagnostics['channel_mix'] == 'side':
                 print('[Audio] Recovered polarity-inverted stereo using the side channel.', flush=True)
             timeout -= time.monotonic()-began
         while not os.path.exists(audio_path):

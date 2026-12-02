@@ -70,7 +70,7 @@ def prepare(db_path: Path, manifest_path: Path, run_date: str,
             conn.executemany(
                 "DELETE FROM meta WHERE key = ?",
                 [(prefix + sub_id,) for sub_id in ids
-                 for prefix in ("summary_review:", "summary_figures:")],
+                 for prefix in ("summary_review:", "summary_figures:", "qwen_pipeline:")],
             )
             conn.executemany(
                 """UPDATE lectures SET

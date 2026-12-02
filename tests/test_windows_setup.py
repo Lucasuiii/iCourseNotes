@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -67,6 +69,32 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(ClientError):
             self.settings.save({'UIS_OTP_SECRET': '123456'})
         self.assertEqual(self.settings.load()['values']['UIS_OTP_SECRET'], 'JBSWY3DPEHPK3PXP')
+
+    def test_worker_applies_uis_settings_before_importing_auth(self):
+        self.settings.save({'STUID': '654321', 'UISPSW': 'fixture secret',
+                            'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'})
+        script = '''
+from windows_app import worker
+
+def scan(root, settings):
+    from src.runtime import config
+    from src.api.webvpn import AuthenticationError
+    assert config.STUDENT_ID == '654321'
+    assert config.PASSWORD == 'fixture secret'
+    assert config.UIS_OTP_SECRET == 'JBSWY3DPEHPK3PXP'
+    raise AuthenticationError('second_factor_rejected')
+
+worker.scan = scan
+worker.main()
+'''
+        request = {'root': str(self.root), 'settings': self.settings.load(), 'command': 'scan'}
+        env = {key: value for key, value in os.environ.items() if key not in ('StuId', 'UISPsw', 'UIS_OTP_SECRET')}
+        process = subprocess.run([sys.executable, '-c', script], input=json.dumps(request).encode(),
+                                 env=env, capture_output=True, check=True, timeout=30)
+        packet = json.loads(process.stdout)
+        self.assertFalse(packet['ok'])
+        self.assertIn('核对绑定密钥', packet['message'])
+        self.assertNotIn('fixture secret', packet['message'])
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
     def test_wizard_uses_a_masked_totp_field_and_preserves_failed_input(self):

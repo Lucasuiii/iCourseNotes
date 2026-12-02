@@ -329,7 +329,6 @@ def run_job(root, settings, job):
 
 def main():
     from scripts.local_history.runtime import PreflightBlocked
-    from src.api.webvpn import AuthenticationError
     from windows_app.cuda import CudaUnavailable
     from windows_app.library import sync
     from windows_app.settings import diagnostic
@@ -367,18 +366,25 @@ def main():
         output = {'ok': True, 'result': result}
     except (ClientError, CudaUnavailable) as error:
         output = {'ok': False, 'message': str(error)}
-    except AuthenticationError as error:
-        reasons = {
-            'second_factor_required': '复旦 UIS 要求二次验证。请在「识别设置 → 校园账号」配置已绑定验证器的 Base32 密钥。',
-            'second_factor_rejected': '复旦 UIS 未接受动态口令。请核对绑定密钥，并在 Windows 设置中同步系统时间。',
-            'otp_secret_invalid': '二次验证密钥格式有误。请在「识别设置 → 校园账号」核对 Base32 密钥。',
-        }
-        output = {'ok': False, 'message': reasons.get(error.reason, '复旦 UIS 登录未完成，请核对账号、密码和校园网络。')}
     except PreflightBlocked:
         output = {'ok': False, 'message': '云端课堂任务正在运行，请稍后重试。'}
     except Exception as error:
-        output = {'ok': False, 'message': f'任务未完成（{type(error).__name__}）。'}
+        output = {'ok': False, 'message': _error_message(error)}
     sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False, allow_nan=False).encode())
+
+
+def _error_message(error):
+    # Auth imports read the configuration environment. Only import after the worker
+    # has applied the settings snapshot, and only for an authentication failure.
+    auth = sys.modules.get('src.api.webvpn')
+    if auth is None or not isinstance(error, auth.AuthenticationError):
+        return f'任务未完成（{type(error).__name__}）。'
+    reasons = {
+        'second_factor_required': '复旦 UIS 要求二次验证。请在「识别设置 → 校园账号」配置已绑定验证器的 Base32 密钥。',
+        'second_factor_rejected': '复旦 UIS 未接受动态口令。请核对绑定密钥，并在 Windows 设置中同步系统时间。',
+        'otp_secret_invalid': '二次验证密钥格式有误。请在「识别设置 → 校园账号」核对 Base32 密钥。',
+    }
+    return reasons.get(error.reason, '复旦 UIS 登录未完成，请核对账号、密码和校园网络。')
 
 
 if __name__ == '__main__':

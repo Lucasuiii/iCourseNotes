@@ -41,6 +41,7 @@ struct ICourseLocalApp: App {
         Window("iCourseNotes", id: "main") {
             RootView(appearance: $appearance)
                 .environment(model)
+                .tint(AppTheme.accent)
                 .frame(minWidth: 1040, minHeight: 680)
                 .onAppear { model.startup() }
                 .onChange(of: appearance, initial: true) { _, newAppearance in
@@ -74,9 +75,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
+@Observable
+final class NotesToolbarBridge {
+    var canExportCurrent = false
+    var canReturnToReading = false
+    var onExportPDF: ((Bool) -> Void)?
+    var onExportMarkdown: (() -> Void)?
+    var onReturnToReading: (() -> Void)?
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Binding var appearance: AppAppearance
+    @AppStorage("notesSidebarVisible") private var notesSidebarVisible = true
+    @AppStorage("readerScale") private var readerScale = 1.0
+    @State private var notesToolbar = NotesToolbarBridge()
 
     var body: some View {
         @Bindable var model = model
@@ -86,13 +99,28 @@ struct RootView: View {
             } else {
                 switch model.section {
                 case .recognize: RecognizeScreen()
-                case .notes: NotesScreen()
+                case .notes: NotesScreen(toolbarBridge: notesToolbar)
                 case .sync: SyncScreen()
                 }
             }
         }
         .toolbar {
-            // Sections live in the toolbar instead of a sidebar, so reading keeps the full width.
+            // Keep shared controls anchored across all three tabs:
+            // left [✓] (+ [◧] on 笔记), center [识别 | 笔记 | 同步], right [page actions] [☀︎].
+            ToolbarItem(placement: .navigation) {
+                if model.bridge != nil { AttentionButton() }
+            }
+            ToolbarItem(placement: .navigation) {
+                if model.bridge != nil, model.section == .notes {
+                    Button {
+                        notesSidebarVisible.toggle()
+                    } label: {
+                        Label(notesSidebarVisible ? "收起课程列表" : "显示课程列表", systemImage: "sidebar.leading")
+                    }
+                    .help(notesSidebarVisible ? "收起课程列表（⌘⌥S）" : "显示课程列表（⌘⌥S）")
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+                }
+            }
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $model.section) {
                     ForEach(AppSection.allCases) { s in
@@ -104,6 +132,50 @@ struct RootView: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 if model.currentQueue?.coordinatorAlive == true { RunningChip() }
+                if model.bridge != nil, model.section == .recognize,
+                   let qs = model.status?.queues, qs.count > 1 {
+                    Menu {
+                        ForEach(qs) { q in
+                            Button("\(shortTime(q.startedDate)) · \(q.lectures.map { $0.courseTitle ?? "" }.joined(separator: "、")) · \(Labels.status(q.status))") {
+                                model.selectedQueue = q.control; Task { await model.refreshStatus() }
+                            }
+                        }
+                    } label: { Label("历史队列", systemImage: "clock.arrow.circlepath") }
+                    .help("查看以前的识别队列")
+                }
+                if model.bridge != nil, model.section == .notes {
+                    if notesToolbar.canReturnToReading {
+                        Button { notesToolbar.onReturnToReading?() } label: {
+                            Label("返回阅读位置", systemImage: "arrow.uturn.backward")
+                        }
+                        .help("返回搜索前读到的位置")
+                    }
+                    Menu {
+                        Button("当前笔记导出为 PDF…") { notesToolbar.onExportPDF?(false) }
+                            .disabled(!notesToolbar.canExportCurrent)
+                        Button("当前笔记导出为 PDF（含整理转录）…") { notesToolbar.onExportPDF?(true) }
+                            .disabled(!notesToolbar.canExportCurrent)
+                        Button("当前笔记导出为 Markdown…") { notesToolbar.onExportMarkdown?() }
+                            .disabled(!notesToolbar.canExportCurrent)
+                        Divider()
+                        Button("批量导出 PDF…") { model.showBatchExport = true }
+                        Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
+                    } label: { Label("导出", systemImage: "square.and.arrow.up") }
+                    .help("导出 PDF 或 Markdown")
+                    .disabled(model.exporting != nil)
+                    Menu {
+                        Picker("字号", selection: $readerScale) {
+                            Text("小").tag(0.92)
+                            Text("标准").tag(1.0)
+                            Text("大").tag(1.1)
+                            Text("特大").tag(1.22)
+                        }
+                        .pickerStyle(.inline)
+                    } label: { Label("字号", systemImage: "textformat.size") }
+                    .help("阅读字号")
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Picker("外观", selection: $appearance) {
                         ForEach(AppAppearance.allCases) { option in
@@ -117,10 +189,6 @@ struct RootView: View {
                 .accessibilityLabel("外观")
                 .accessibilityValue(appearance.title)
                 .help("外观 · \(appearance.title)")
-            }
-            // Same place on every tab; page actions stay on the right.
-            ToolbarItem(placement: .navigation) {
-                if model.bridge != nil { AttentionButton() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -185,5 +253,6 @@ struct ProjectPicker: View {
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.paperBackground)
     }
 }

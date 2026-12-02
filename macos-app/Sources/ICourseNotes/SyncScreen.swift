@@ -21,6 +21,7 @@ struct SyncScreen: View {
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
+        .background(AppTheme.paperBackground)
         .navigationTitle("")
         .task { await model.refreshPublication(); await model.checkRemote() }
         .onChange(of: selectable.map(\.control)) { _, controls in selection.formIntersection(controls) }
@@ -35,7 +36,7 @@ struct SyncScreen: View {
     private var pullBlock: some View {
         let r = model.remote
         return VStack(alignment: .leading, spacing: 12) {
-            Text("GitHub data").font(.title3.weight(.semibold))
+            Text("GitHub data").font(.system(size: 19, weight: .semibold, design: .serif))
             HStack(spacing: 12) {
                 let fresh = r?.upToDate ?? false
                 Image(systemName: fresh ? "checkmark.icloud" : "icloud.and.arrow.down")
@@ -73,7 +74,8 @@ struct SyncScreen: View {
                 .help("拉取只读：解密云端 data 后加密缓存在本机，不修改云端。")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
         }
     }
 
@@ -92,7 +94,7 @@ struct SyncScreen: View {
         let failed = local.filter { $0.publicationStatus == "failed" }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text("推送").font(.title3.weight(.semibold))
+                Text("推送").font(.system(size: 19, weight: .semibold, design: .serif))
                 Spacer()
                 if !selectable.isEmpty { Text("可多选课次，依次推送").font(.caption).foregroundStyle(.secondary) }
             }
@@ -162,7 +164,7 @@ struct SyncScreen: View {
         return Group {
             if !done.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("最近推送").font(.title3.weight(.semibold))
+                    Text("最近推送").font(.system(size: 19, weight: .semibold, design: .serif))
                     ForEach(done.prefix(showAllHistory ? 30 : 5)) { item in
                         HStack {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
@@ -203,7 +205,8 @@ struct SyncScreen: View {
             accessory
         }
         .padding(12)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
     }
 
     private func pushSheet(_ item: LocalNoteIndex) -> some View {

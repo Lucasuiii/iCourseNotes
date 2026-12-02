@@ -49,7 +49,7 @@
 
 ## Windows 客户端接入
 
-Windows 客户端可以复用 `plan_pcm`、`recognize_pcm_blocks` 和 `finalize_recognition`。输入为已验收的 16 kHz 单声道 float32 PCM。客户端提供识别后端、剩余时间和持久化回调；恢复时先用 `pcm_sha256` 校验原音频指纹，再传入已保存的块。模型调用和文件存储由客户端选择，识别覆盖和课次终态沿用上述规则。GitHub CI 在 Windows 上用模拟识别后端验证带中文和空格的路径、块级断点、缺口和请求保留；CUDA 和真实课程运行另行集成。
+Windows 客户端调用 Mac 使用的本机课堂流程，通过 PyTorch CUDA 后端执行模型，使用相同的音频校验、断点、缺口补救和笔记生成规则。恢复已保存块前会核对模型和音频指纹。Windows CI 配置使用离屏 Qt 和模拟识别后端，真实 NVIDIA 硬件和课程准确率仍需实测。[Windows 安装与运行](../windows_app/README.md)
 
 ## 验证
 

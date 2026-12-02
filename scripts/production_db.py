@@ -15,8 +15,9 @@ from src.data.database import Database
 
 
 def command(args, *, cwd=None, env=None, input=None):
+    options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     return subprocess.run(args, cwd=cwd, env=env, input=input, check=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180).stdout
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, **options).stdout
 
 
 def read_command(args, *, cwd=None, env=None, attempts=3, sleep=time.sleep):
@@ -127,7 +128,7 @@ def merge_lecture(delta, remote, course_id, sub_id):
     """Preserve newer histories, tombstones and mail receipts; advance this lesson only."""
     from scripts.merge_db import merge_delta
     validate_database(str(delta)); validate_database(str(remote))
-    with sqlite3.connect(delta) as local, sqlite3.connect(remote) as target:
+    with closing(sqlite3.connect(delta)) as local, local, closing(sqlite3.connect(remote)) as target:
         local.row_factory = target.row_factory = sqlite3.Row
         rows = local.execute('SELECT * FROM lectures').fetchall()
         if len(rows) != 1 or str(rows[0]['sub_id']) != str(sub_id) or str(rows[0]['course_id']) != str(course_id):
@@ -157,7 +158,7 @@ def merge_lecture(delta, remote, course_id, sub_id):
             local.execute('DELETE FROM meta'); local.execute('DELETE FROM ppt_pages')
     merge_delta(str(delta), str(remote))
     if not protected:
-        with sqlite3.connect(remote) as conn:
+        with closing(sqlite3.connect(remote)) as conn, conn:
             conn.execute('ATTACH DATABASE ? AS delta', (str(delta),))
             conn.execute('''UPDATE ppt_pages SET text=d.text, ocr_status=d.ocr_status,
                          ocr_at=d.ocr_at, dhash=d.dhash FROM delta.ppt_pages d
@@ -170,8 +171,30 @@ def merge_lecture(delta, remote, course_id, sub_id):
     validate_database(str(remote))
 
 
-def publish(delta, course_id=None, sub_id=None):
+def publish(delta, course_id=None, sub_id=None, *, baseline_check=None):
     """Normal fast-forward pushes only; on conflict refresh and reapply the scoped delta."""
+    def merge(merged, revision):
+        if baseline_check is not None:
+            baseline_check(merged)
+        # merge_lecture may protect/migrate its source: retry against a fresh copy.
+        local = merged.with_name('delta.db')
+        shutil.copyfile(delta, local)
+        if course_id is None:
+            from scripts.merge_db import merge_delta
+            with closing(sqlite3.connect(local)) as conn:
+                if any(conn.execute('SELECT COUNT(*) FROM '+t).fetchone()[0]
+                       for t in ('courses', 'lectures', 'ppt_pages')):
+                    raise ValueError('Catalog delta contains classroom state')
+            merge_delta(str(local), str(merged))
+        else:
+            merge_lecture(local, merged, course_id, sub_id)
+        return True
+
+    update_remote(merge)
+
+
+def update_remote(update, *, message='chore: publish encrypted Qwen lecture result', verify=False):
+    """Apply a database change to the current head, repeating only on confirmed races."""
     from src.data.sharder import shard_database
     from scripts.parallel_courses import bundle_key
     bundle_key(os.environ['DB_ENCRYPTION_KEY'])
@@ -180,17 +203,8 @@ def publish(delta, course_id=None, sub_id=None):
         with tempfile.TemporaryDirectory(prefix='icourse-publish-') as tmp:
             tmp = Path(tmp); merged = tmp/'merged.db'
             revision = load_remote(merged)
-            # merge_lecture may protect/migrate its source: retry against a fresh copy.
-            local = tmp/'delta.db'; shutil.copyfile(delta, local)
-            if course_id is None:
-                from scripts.merge_db import merge_delta
-                with sqlite3.connect(local) as conn:
-                    if any(conn.execute('SELECT COUNT(*) FROM '+t).fetchone()[0]
-                           for t in ('courses', 'lectures', 'ppt_pages')):
-                        raise ValueError('Catalog delta contains classroom state')
-                merge_delta(str(local), str(merged))
-            else:
-                merge_lecture(local, merged, course_id, sub_id)
+            if not update(merged, revision):
+                return revision
             checkout = tmp/'checkout'
             command(['git', 'init', '-q', str(checkout)])
             if revision:
@@ -199,21 +213,32 @@ def publish(delta, course_id=None, sub_id=None):
             else:
                 command(['git', 'checkout', '-q', '-b', 'data'], cwd=checkout)
             shutil.rmtree(checkout/'data', ignore_errors=True)
-            shard_database(str(merged), str(checkout/'data'), os.environ['DB_ENCRYPTION_KEY'])
+            key = os.environ['DB_ENCRYPTION_KEY']
+            data = checkout/'data'
+            shard_database(str(merged), str(data), key)
+            if verify:
+                from src.data.sharder import load_index, reassemble_database
+                from scripts.verify_db_equivalence import verify_equivalent
+                restored = tmp/'restored.db'
+                reassemble_database(load_index(data/'icourse-index.enc', key), data/'shards', restored, key)
+                verify_equivalent(str(merged), str(restored))
             command(['git', 'add', '-A', 'data'], cwd=checkout)
             if not command(['git', 'diff', '--cached', '--name-only'], cwd=checkout).strip():
-                return
+                return revision
             command(['git', '-c', 'user.name=github-actions[bot]', '-c',
                      'user.email=41898282+github-actions[bot]@users.noreply.github.com',
-                     'commit', '-q', '-m', 'chore: publish encrypted Qwen lecture result'], cwd=checkout)
+                     'commit', '-q', '-m', message], cwd=checkout)
+            committed = command(['git', 'rev-parse', 'HEAD'], cwd=checkout).decode().strip()
             try:
                 command(['git', 'push', url, 'HEAD:refs/heads/data'], cwd=checkout, env=auth_env())
-                return
+                return committed
             except subprocess.CalledProcessError:
                 # Retry only a confirmed optimistic concurrency conflict.
                 current = command(['git', 'ls-remote', '--heads', url, 'refs/heads/data'], env=auth_env()).decode().strip()
                 current = current.split()[0] if current else None
-                if current == revision:
+                if current == committed:
+                    return committed
+                if current == revision or (revision and not current):
                     raise
         time.sleep(min(2**attempt, 10))
     raise RuntimeError('Publication conflict retry budget exhausted; encrypted delta retained')

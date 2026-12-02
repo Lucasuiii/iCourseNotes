@@ -1,0 +1,215 @@
+"""Windows desktop settings, encrypted with current-user DPAPI on Windows."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sys
+
+from scripts.local_history.storage import atomic, private_dir
+from src.runtime.local_setup import DATABASE_KEY, ENV_FIELDS, TEXT_PROVIDER_KEYS, parse_env, validate_input
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_REPOSITORY = 'Lucasuiii/iCourseNotes'
+DEFAULT_VAD = ROOT / 'assets/models/silero_vad.onnx'
+
+
+class ClientError(RuntimeError):
+    """Safe to display, without command output or service response bodies."""
+
+
+def default_workspace():
+    home = os.environ.get('LOCALAPPDATA')
+    return Path(home) / 'iCourseNotes' if home else Path.home() / '.icoursenotes-windows'
+
+
+def worker_executable():
+    executable = Path(sys.executable)
+    if os.name == 'nt' and executable.name.lower() == 'pythonw.exe':
+        return executable.with_name('python.exe')
+    return executable
+
+
+def _project_file(root, name):
+    """An explicitly selected project can contribute files inside its own directory."""
+    path = (root / name).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError('configuration path leaves project')
+    if not path.is_file() or path.stat().st_size > 256*1024:
+        raise ValueError('unreadable configuration file')
+    return path
+
+
+def _read_project(root):
+    config = root/'.local-history-refresh/settings.json'
+    values = {}
+    options = {}
+    defaults = [name for name in ('.env', '.env.local', '.local-history-refresh/app-setup.env') if (root/name).is_file()]
+    if config.is_file():
+        options = json.loads(_project_file(root, '.local-history-refresh/settings.json').read_text(encoding='utf-8-sig'))
+        if not isinstance(options, dict) or not isinstance(options.get('env_files', defaults), list):
+            raise ValueError('invalid project settings')
+    for name in options.get('env_files', defaults):
+        values.update(parse_env(_project_file(root, name).read_text(encoding='utf-8-sig')))
+    if options.get('key_file'):
+        values[DATABASE_KEY] = _project_file(root, options['key_file']).read_text(encoding='utf-8-sig').strip()
+    for old, new in (('StuId', 'STUID'), ('UISPsw', 'UISPSW')):
+        if old in values and not values.get(new):
+            values[new] = values[old]
+    imported = {name: values[name] for name in (*ENV_FIELDS, DATABASE_KEY, 'GITHUB_REPOSITORY') if values.get(name)}
+    if values.get('DOUBAO_ASR_ENABLED', '').strip().lower() in ('1', 'true', 'yes'):
+        imported['DOUBAO_ASR_ENABLED'] = True
+    return imported
+
+
+def suggested_project():
+    bases = [Path.home(), Path.home()/'Documents']
+    bases.extend(Path(value)/'Documents' for name in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')
+                 if (value := os.environ.get(name)))
+    paths = [ROOT, *(base/'iCourseNotes' for base in bases)]
+    for path in paths:
+        if (path/'.env.local').is_file() or (path/'.local-history-refresh/settings.json').is_file():
+            return str(path)
+    return None
+
+
+def _encode(raw):
+    if os.name == 'nt':
+        import win32crypt
+        return win32crypt.CryptProtectData(raw, 'iCourseNotes', None, None, None, 1)
+    return raw
+
+
+def _decode(blob):
+    if os.name == 'nt':
+        import win32crypt
+        return win32crypt.CryptUnprotectData(blob, None, None, None, 1)[1]
+    return blob
+
+
+class Settings:
+    def __init__(self, workspace):
+        self.root = private_dir(workspace)
+        self.path = self.root / 'settings.private'
+        if not self.path.exists():
+            blob = _encode(json.dumps({'local_key': secrets.token_hex(32), 'values': {}}).encode())
+            # Publish an already complete file without overwriting a concurrently created key.
+            from tempfile import TemporaryDirectory
+            with TemporaryDirectory(dir=self.root) as staging:
+                prepared = Path(staging) / 'settings.private'
+                atomic(prepared, blob)
+                try:
+                    os.link(prepared, self.path)
+                except FileExistsError:
+                    pass
+
+    def load(self):
+        if self.path.is_symlink() or (os.name != 'nt' and self.path.stat().st_mode & 0o077):
+            raise ClientError('无法读取本机私密设置。')
+        try:
+            return json.loads(_decode(self.path.read_bytes()))
+        except Exception:
+            raise ClientError('无法解开本机私密设置。请使用原 Windows 用户。') from None
+
+    def save(self, payload):
+        if not isinstance(payload, dict):
+            raise ClientError('设置格式错误。')
+        fields = dict(payload)
+        repository = fields.pop('GITHUB_REPOSITORY', '')
+        if not isinstance(repository, str):
+            raise ClientError('GitHub 仓库格式应为 owner/repo。')
+        repository = repository.strip()
+        if repository and (not re.fullmatch(r'[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}', repository)
+                           or repository.rsplit('/', 1)[-1] in ('.', '..')):
+            raise ClientError('GitHub 仓库格式应为 owner/repo。')
+        try:
+            changed = validate_input(fields)
+        except ValueError as error:
+            messages = {'invalid_otp_seed': '请输入验证器的 Base32 密钥。', 'database_key_too_short': '数据库密钥至少需要 32 个字符。',
+                        'invalid_courses': '课程 ID 应为数字，使用英文逗号分隔。'}
+            raise ClientError(messages.get(str(error), '请核对设置中的输入。')) from None
+        current = self.load()
+        previous = current['values']
+        if previous.get(DATABASE_KEY) and changed.get(DATABASE_KEY, previous[DATABASE_KEY]) != previous[DATABASE_KEY]:
+            raise ClientError('当前工作区已关联笔记库。切换数据库密钥请使用新的工作区。')
+        updated = previous | changed
+        if fields.get('model') == '':
+            updated.pop('model', None)
+        if repository and repository != previous.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY):
+            if previous.get(DATABASE_KEY):
+                raise ClientError('当前工作区已关联笔记库。切换仓库请使用新的工作区。')
+            updated['GITHUB_REPOSITORY'] = repository
+        if updated.get('DOUBAO_ASR_ENABLED') == 'true' and not updated.get('DOUBAO_ASR_API_KEY'):
+            raise ClientError('启用豆包时需要填写豆包 API 密钥。')
+        for name in ('model', 'vad_model'):
+            if name not in changed:
+                continue
+            path = Path(changed[name])
+            usable = (path.is_dir() and (path / 'config.json').is_file() and any(path.glob('*.safetensors'))
+                      if name == 'model' else path.is_file())
+            if not path.is_absolute() or not usable:
+                raise ClientError('请选择完整的 Qwen 权重目录或有效的 Silero VAD 文件。')
+        atomic(self.path, _encode(json.dumps(dict(current, values=updated), ensure_ascii=False).encode()))
+
+    def import_project(self, path):
+        try:
+            root = Path(path).expanduser().resolve(strict=True)
+            incoming = _read_project(root)
+        except (OSError, ValueError, TypeError):
+            raise ClientError('无法读取这个项目的配置。请检查 .env.local 或选择包含完整配置的项目。') from None
+        if not incoming:
+            raise ClientError('此目录没有可导入的配置。请选择原项目目录。')
+        current = self.load()['values']
+        if current.get(DATABASE_KEY) and incoming.get(DATABASE_KEY, current[DATABASE_KEY]) != current[DATABASE_KEY]:
+            raise ClientError('这个项目使用另一份数据库密钥。请为它使用独立工作区。')
+        if current.get(DATABASE_KEY) and incoming.get('GITHUB_REPOSITORY', self.repository(current)).casefold() != self.repository(current).casefold():
+            raise ClientError('这个项目使用另一个笔记库。请为它使用独立工作区。')
+        self.save({key: value for key, value in incoming.items() if key not in current})
+
+    @staticmethod
+    def repository(values):
+        return values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY)
+
+
+def diagnostic(values, *, check_gpu=True):
+    from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
+    missing = []
+    gpu = None
+    if check_gpu:
+        try:
+            gpu = cuda_identity()['name']
+        except CudaUnavailable:
+            missing.append('cuda')
+    for tool in ('ffmpeg', 'git', 'gh'):
+        if not shutil.which(tool):
+            missing.append(tool)
+    if importlib.util.find_spec('qwen_asr') is None:
+        missing.append('qwen_asr')
+    try:
+        model = str(resolve_model(values.get('model')))
+    except FileNotFoundError:
+        model = values.get('model') or ''
+        missing.append('qwen_weights')
+    vad = Path(values.get('vad_model') or DEFAULT_VAD)
+    if not vad.is_file():
+        missing.append('vad_model')
+    configured = {name for name, value in values.items() if value}
+    reader_missing = [name for name in ('git',) if name in missing]
+    if DATABASE_KEY not in configured:
+        reader_missing.append('database_key')
+    campus_missing = reader_missing[:]
+    if 'gh' in missing:
+        campus_missing.append('gh')
+    if not {'STUID', 'UISPSW'} <= configured:
+        campus_missing.append('campus_credentials')
+    recognition_missing = list(dict.fromkeys(campus_missing+missing))
+    if not configured.intersection(TEXT_PROVIDER_KEYS):
+        recognition_missing.append('summary_provider')
+    return {'configured': sorted(configured), 'reader_missing': reader_missing,
+            'campus_missing': campus_missing, 'recognition_missing': recognition_missing,
+            'gpu': gpu, 'missing': missing, 'model_path': model, 'vad_path': str(vad),
+            'doubao_enabled': values.get('DOUBAO_ASR_ENABLED') == 'true',
+            'repository': Settings.repository(values), 'suggested_project': suggested_project()}

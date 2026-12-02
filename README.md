@@ -79,7 +79,7 @@
 
 ## 工作原理
 
-本机和云端共用同一套处理规则，只有模型运行的硬件不同：Mac 用 MLX，云端 Runner 用 PyTorch CPU，模型都是 Qwen3-ASR-1.7B。Windows CUDA 本地后端尚未实现。
+本机和云端共用 Qwen3-ASR-1.7B 的识别处理规则。Mac 用 MLX，Windows 用 PyTorch CUDA，云端 Runner 用 PyTorch CPU。[Windows 安装与运行](windows_app/README.md)
 
 ```mermaid
 flowchart TD

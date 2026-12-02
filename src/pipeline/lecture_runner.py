@@ -602,8 +602,6 @@ class LectureRunner:
 
     def _refine_qwen(self, transcript, segments, ppt_pages, remaining, clips_left):
         """Exact quotes + whole-block alignment; uncertain variants stay separate."""
-        from src.ai.qwen_quality import review_quality
-        from src.ai.qwen_audio_alignment import align_suspects
         if getattr(self, '_review_state', None) is not None:
             from src.ai.qwen_review_ledger import review_prepared
             material = review_prepared(self._prepared_asr, ppt_pages, self._summarizer,
@@ -621,6 +619,8 @@ class LectureRunner:
                 self._prepared_asr['segments'] = segments
                 self._cloud_term_sources.extend(s['text'] for _, result in weak for s in result)
             return transcript, segments
+        from src.ai.qwen_quality import review_quality
+        from src.ai.qwen_audio_alignment import align_suspects
         try:
             report={'full_chunks':self._transcriber.last_chunks,
                     'vad_windows':self._transcriber.last_vad_windows}

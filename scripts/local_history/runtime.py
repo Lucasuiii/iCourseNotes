@@ -7,6 +7,7 @@ import shutil
 import time
 
 from scripts.local_history.storage import atomic, file_hash, private_dir
+from scripts.local_history.progress import StageProgress
 from src.pipeline import history_refresh as policy
 from src.pipeline.pcm_recognition import plan_pcm, recognize_pcm_blocks
 from src.pipeline.qwen_plan import fingerprint, incomplete_row
@@ -68,12 +69,14 @@ def check_actions(repository, *, allow_active=False):
     return sorted(set(active))
 
 
-def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_cloud_repair=False):
+def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_cloud_repair=False,
+                       timeout_remaining=None):
     """Use the shared PCM runner under the Mac's deadline and batch schedule."""
     size = getattr(type(transcriber), 'batch_size', 1)
     if size not in (1, 2):
         raise ValueError('Unsupported local batch size')
-    return recognize_pcm_blocks(transcriber, plan, audio, rows, save, timeout_remaining=lambda: budget(deadline),
+    return recognize_pcm_blocks(transcriber, plan, audio, rows, save,
+                                timeout_remaining=timeout_remaining or (lambda: budget(deadline)),
                                 batch_size=size, allow_gaps=allow_cloud_repair)
 
 
@@ -138,7 +141,8 @@ def candidate_files(store, target):
     return path, fresh
 
 
-def process(store, manifest, target, deadline, *, allow_active_actions=False):
+def process(store, manifest, target, deadline, *, allow_active_actions=False,
+            transcriber_factory=None, pause_requested=None):
     from functools import partial
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
@@ -153,15 +157,23 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     from src.runtime.audio_preparation import completed_decode
     from src.runtime.reporter import Reporter
     from src.runtime.scheduler import Scheduler
-    from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
+    def remaining():
+        if pause_requested is not None and pause_requested():
+            raise Paused('Local run paused at a checkpoint')
+        return budget(deadline)
+
     course, sub = target['course_id'], target['sub_id']
     tag = course+'-'+sub
     root = private_dir(store.root/tag)
     state = store.read(tag+'.enc') if store.exists(tag+'.enc') else {'rows': [], 'review': {}}
+    progress = StageProgress(store.root) if pause_requested is not None else None
     def save():
         store.save(tag+'.enc', state)
     def stage(value):
         state['stage'] = value; save()
+        if progress is not None:
+            progress.stage(value)
+            return
         # Plain stage name only: lets a pipelined queue start the next lecture safely.
         atomic(store.root/'stage.json', json.dumps({'stage': value, 'time': time.time()}).encode())
     acquisition = {}
@@ -181,12 +193,15 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     configure_audio_downloader(scheduler.audio_downloader, audio_mode=manifest['audio_acquisition'])
     size=manifest.get('mlx_batch_size',1)
     if size not in (1,2): raise ValueError('Unsupported frozen batch size')
-    transcriber = (MLXBatchTranscriber if size==2 else MLXTranscriber)(manifest['model_path'])
+    if transcriber_factory is None:
+        from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
+        transcriber_factory = MLXBatchTranscriber if size == 2 else MLXTranscriber
+    transcriber = transcriber_factory(manifest['model_path'])
     db = Database(str(root/'candidate.db'))
     vpn = client = None
     try:
         # Campus check is intentionally deferred until actual work, never doctor/plan.
-        budget(deadline)
+        remaining()
         active = check_actions(manifest['repository'], allow_active=allow_active_actions)
         state['campus_preflight'] = {'allow_active_actions': allow_active_actions,
                                      'active_actions': active}
@@ -233,7 +248,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             acquisition_progress('waiting_slot')
             scheduler.audio_downloader.acquisition_progress = acquisition_progress
             scheduler.audio_downloader.schedule(client, course, sub, preserve_timestamps=True)
-            handle = scheduler.audio_downloader.get(sub, timeout=min(180, budget(deadline)))
+            handle = scheduler.audio_downloader.get(sub, timeout=min(180, remaining()))
             if handle is None:
                 state['acquisition_failure'] = scheduler.audio_downloader.startup_failure(sub)
                 save()
@@ -247,7 +262,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             reported = changed
             acquisition_progress(step, 0)
             while handle.process.poll() is None:
-                budget(deadline)
+                remaining()
                 size = Path(handle.path).stat().st_size if Path(handle.path).exists() else 0
                 if size != last_size:
                     last_size, changed = size, time.monotonic()
@@ -258,7 +273,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                     raise TimeoutError('Audio acquisition stopped making progress')
                 time.sleep(.5)
             acquisition_progress('audio_validation', Path(handle.path).stat().st_size if Path(handle.path).exists() else 0)
-            diagnostics = completed_decode(handle, timeout=budget(deadline), retained=True)
+            diagnostics = completed_decode(handle, timeout=remaining(), retained=True)
             if diagnostics['channel_mix'] == 'side':
                 print('[Audio] 检测到反相立体声：普通单声道混音会抵消人声，已改用差分声道。', flush=True)
             state['audio_diagnostics'] = diagnostics; save()
@@ -274,7 +289,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             terms = state['glossary_snapshot']['terms'] if manifest.get('automatic_terms') else course_terms(detail['title'])[:30]
             plan = plan_pcm(
                 transcriber, audio, selection={'course_id': course, 'sub_id': sub}, audio_seconds=diagnostics['audio_seconds'],
-                terms=terms, run_id=manifest['run_id'], reference={'kind': 'local'}, timeout_remaining=lambda: budget(deadline),
+                terms=terms, run_id=manifest['run_id'], reference={'kind': 'local'}, timeout_remaining=remaining,
             )
             # This is reference segmentation provenance, not a claim that converted
             # MLX weights equal the production Hugging Face revision.
@@ -293,7 +308,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             raise ValueError('Saved audio acquisition mode differs from the frozen plan')
         if file_hash(audio) != plan['audio_sha256']:
             raise ValueError('Saved audio changed; resume refused')
-        budget(deadline)
+        remaining()
         prepared_figures = []
         if not state.get('ppt_complete'):
             stage('ppt')
@@ -306,13 +321,17 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             state['ppt_complete'] = True; save()
         def save_rows(rows):
             state['rows'] = rows; save()
+            if progress is not None:
+                progress.blocks(plan, rows)
         if 'final_rows' not in state:
             from scripts.local_history.gpu_lock import exclusive_gpu
-            with exclusive_gpu(lambda: stage('gpu_wait')):
+            with exclusive_gpu(lambda: stage('gpu_wait'), check=remaining if pause_requested is not None else None):
                 stage('asr')
-                budget(deadline)
+                if progress is not None:
+                    progress.begin_asr(plan, state['rows'])
+                remaining()
                 state['rows'] = transcribe_pending(transcriber, plan, audio, state['rows'], save_rows, deadline,
-                                                  allow_cloud_repair=True)
+                                                  allow_cloud_repair=True, timeout_remaining=remaining)
         else:
             stage('asr')
         if 'official_support' not in spec:
@@ -330,14 +349,14 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
         else:
             rows = state['rows']
             if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):
-                budget(deadline)
+                remaining()
                 stage('asr_fallback')
             material = finalize_recognition(spec, results_from_rows(plan, rows), audio=str(audio), review=review,
                                             checkpoint=save, api_key=api_key)
             state['final_rows'] = material['full_chunks']
             state['recognition_coverage'] = material['recognition_coverage']
             save()
-        budget(deadline)
+        remaining()
         stage('summary')
         summarizer = Summarizer()
         runner = LectureRunner(client, db, scheduler, transcriber, summarizer, reporter)

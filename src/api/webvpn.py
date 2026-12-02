@@ -6,7 +6,6 @@ Handles:
 - Full 7-step IDP authentication flow against id.fudan.edu.cn
 """
 
-import fcntl
 import html as html_mod
 import os
 import tempfile
@@ -175,18 +174,30 @@ _otp_clock, _otp_sleep = _time_module.time, _time_module.sleep
 _OTP_STATE_PATH = os.environ.get('ICOURSE_OTP_STATE') or os.path.join(tempfile.gettempdir(), 'icoursenotes-otp-window')
 
 
-def _shared_window(update=None):
-    """Read (or record) the window last used by any process on this machine; best effort."""
+def _reserve_otp_window(window):
+    """Claim this window under one file lock shared by local worker processes."""
     try:
         with open(_OTP_STATE_PATH, 'a+') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            if os.name == 'nt':
+                import msvcrt
+                # Lock one byte beyond the small timestamp payload.
+                handle.seek(1024)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
             handle.seek(0)
             text = handle.read().strip()
-            if update is not None:
-                handle.seek(0); handle.truncate(); handle.write(str(update)); handle.flush()
-            return int(text) if text.isdigit() else None
+            if text.isdigit() and int(text) >= window:
+                return False
+            handle.seek(0)
+            handle.truncate()
+            handle.write(str(window))
+            handle.flush()
+            return True
     except OSError:
-        return None
+        # The in-process guard still covers retries when shared storage is unavailable.
+        return True
 
 
 def next_totp(secret_b32, *, step=30):
@@ -200,12 +211,12 @@ def next_totp(secret_b32, *, step=30):
         while True:
             now = _otp_clock()
             window = int(now // step)
-            if (_OTP_LAST_WINDOW[0] is None or window > _OTP_LAST_WINDOW[0]) and _shared_window() != window:
-                break
+            if _OTP_LAST_WINDOW[0] is None or window > _OTP_LAST_WINDOW[0]:
+                code = totp(secret_b32, now=now, step=step)
+                if _reserve_otp_window(window):
+                    _OTP_LAST_WINDOW[0] = window
+                    return code
             _otp_sleep((window+1)*step - now + 0.5)
-        _OTP_LAST_WINDOW[0] = window
-        _shared_window(window)
-        return totp(secret_b32, now=now, step=step)
 
 
 def totp(secret_b32, *, now=None, step=30, digits=6):

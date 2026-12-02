@@ -1,0 +1,249 @@
+"""Windows client state and CUDA dispatch exercised without a physical GPU."""
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import patch
+import wave
+
+from windows_app.controller import Controller
+from windows_app.cuda import CudaUnavailable, cuda_identity
+from windows_app.settings import ClientError, Settings
+from windows_app.torch_backend import TorchCudaTranscriber
+
+
+class WindowsClientTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='课堂 工作区')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_cuda_uses_explicit_device_and_gpu_parameters(self):
+        torch = ModuleType('torch')
+        torch.__version__ = 'test'
+        torch.version = SimpleNamespace(cuda='12.8')
+        torch.bfloat16 = object()
+        torch.float16 = object()
+        tensor = type('Tensor', (), {'__add__': lambda self, n: SimpleNamespace(item=lambda: n+1)})()
+        torch.ones = lambda size, device: tensor if size == 1 and device == 'cuda:0' else None
+        torch.cuda = SimpleNamespace(is_available=lambda: True, device=lambda _: nullcontext(),
+            get_device_name=lambda _: 'Fixture GPU', is_bf16_supported=lambda **_: True,
+            empty_cache=lambda: None)
+        qwen = ModuleType('qwen_asr')
+        calls = []
+
+        def load(path, **kwargs):
+            calls.append((path, kwargs))
+            return SimpleNamespace(model=SimpleNamespace(parameters=lambda: [SimpleNamespace(is_cuda=True)]))
+
+        qwen.Qwen3ASRModel = SimpleNamespace(from_pretrained=load)
+        (self.root/'config.json').write_text('{}')
+        (self.root/'model.safetensors').touch()
+        with patch.dict(sys.modules, {'torch': torch, 'qwen_asr': qwen}):
+            backend = TorchCudaTranscriber(self.root)
+            backend._init()
+            backend._init()
+            backend.release_model()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1]['device_map'], 'cuda:0')
+            self.assertIs(calls[0][1]['dtype'], torch.bfloat16)
+            self.assertEqual(calls[0][1]['attn_implementation'], 'sdpa')
+            torch.cuda.is_available = lambda: False
+            with self.assertRaises(CudaUnavailable):
+                cuda_identity()
+
+    def test_window_settings_keep_local_key_and_do_not_replace_remote_key(self):
+        settings = Settings(self.root)
+        initial = settings.load()['local_key']
+        settings.save({'DB_ENCRYPTION_KEY': 'x'*64, 'GITHUB_REPOSITORY': 'example/notes'})
+        settings.save({'STUID': '123456', 'UISPSW': 'synthetic password'})
+        snapshot = settings.load()
+        self.assertEqual(snapshot['local_key'], initial)
+        self.assertEqual(snapshot['values']['GITHUB_REPOSITORY'], 'example/notes')
+        self.assertEqual(snapshot['values']['UISPSW'], 'synthetic password')
+        with self.assertRaises(ClientError):
+            settings.save({'DB_ENCRYPTION_KEY': 'y'*64})
+        with self.assertRaises(ClientError):
+            settings.save({'GITHUB_REPOSITORY': 'example/another'})
+
+    def test_queue_pause_reuses_workspace_and_persists_finished_notes(self):
+        device = Controller(self.root)
+        self.addCleanup(device.close)
+        audio = self.root/'含 空格.wav'
+        audio.touch()
+        started = threading.Event()
+        attempts = []
+
+        def run(command, *, job):
+            self.assertEqual(command, 'run')
+            job_store = device._job_store(job['id'])
+            attempts.append(job['id'])
+            if len(attempts) == 1:
+                started.set()
+                cutoff = time.monotonic()+4
+                while not (job_store.root/'pause').exists():
+                    if time.monotonic() >= cutoff:
+                        raise ClientError('pause fixture timed out')
+                    time.sleep(.01)
+                job_store.save('checkpoint.enc', {'count': 1})
+                return {'status': 'paused'}
+            self.assertEqual(job_store.read('checkpoint.enc')['count'], 1)
+            job_store.save('note.enc', {'id':'local:'+job['id'], 'title':job['title'],
+                           'course_title':job['course_title'], 'date':job['date'], 'term_label':'本机导入',
+                           'source':'local', 'publishable':False, 'summary':'识别结果'})
+            return {'status': 'complete'}
+
+        def wait():
+            then = time.monotonic()+5
+            while device.status()['running'] and time.monotonic() < then:
+                time.sleep(.01)
+            self.assertFalse(device.status()['running'])
+
+        with patch.object(device, '_request', side_effect=run):
+            device.enqueue_file(audio)
+            self.assertTrue(started.wait(3))
+            device.pause()
+            wait()
+            self.assertEqual(device.status()['jobs'][0]['status'], 'paused')
+            device.resume()
+            wait()
+        self.assertEqual(len(set(attempts)), 1)
+        note, = device.list_notes()
+        self.assertEqual(device.read_note(note['id'])['summary'], '识别结果')
+        self.assertEqual(device.status()['jobs'][0]['status'], 'complete')
+        with self.assertRaises(ClientError):
+            device.approve(note['id'])
+
+    def test_second_job_starts_after_acquisition_and_pause_covers_both(self):
+        from scripts.local_history.progress import StageProgress
+
+        device = Controller(self.root)
+        self.addCleanup(device.close)
+        audio = self.root/'recording.wav'
+        audio.touch()
+        acquiring, acquired, second = (threading.Event() for _ in range(3))
+
+        def run(command, *, job):
+            job_dir = device._job_store(job['id']).root
+            progress = StageProgress(job_dir)
+            progress.stage('acquisition')
+            if job['title'] == '1':
+                acquiring.set()
+                if not acquired.wait(4):
+                    return {'status': 'failed'}
+                progress.stage('asr')
+            elif job['title'] == '2':
+                second.set()
+            else:
+                self.fail('A third worker started in a full queue.')
+            deadline = time.monotonic()+4
+            while not (job_dir/'pause').exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            return {'status': 'paused' if (job_dir/'pause').exists() else 'failed'}
+
+        with patch.object(device, '_request', side_effect=run):
+            try:
+                device.enqueue_file(audio, title='1')
+                self.assertTrue(acquiring.wait(3))
+                device.enqueue_file(audio, title='2')
+                device.enqueue_file(audio, title='3')
+                self.assertFalse(second.wait(.5))
+                acquired.set()
+                self.assertTrue(second.wait(3))
+                self.assertEqual(len(device.status()['active_jobs']), 2)
+            finally:
+                acquired.set()
+                queue = device._thread
+                device.pause()
+                if queue:
+                    queue.join(timeout=4)
+        self.assertEqual([job['status'] for job in device.status()['jobs']], ['paused', 'paused', 'queued'])
+
+    def test_worker_emits_only_json_and_reports_environment(self):
+        payload = {'root': str(self.root), 'command': 'doctor', 'settings': Settings(self.root).load()}
+        result = subprocess.run([sys.executable, '-m', 'windows_app.worker'], input=json.dumps(payload).encode(),
+                                capture_output=True, check=True, timeout=60)
+        packet = json.loads(result.stdout)
+        self.assertTrue(packet['ok'], packet)
+        self.assertIn('vad_path', packet['result'])
+        self.assertIn('missing', packet['result'])
+        self.assertNotIn(payload['settings']['local_key'].encode(), result.stdout)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg is required for the decoded audio fixture')
+    def test_audio_worker_checkpoints_decoded_pcm_then_resumes(self):
+        from scripts.local_history.runtime import Paused
+        from scripts.local_history.storage import Store
+        from src.runtime import config
+        from windows_app.worker import _local_file
+
+        audio = self.root/'课程 样例.wav'
+        with wave.open(str(audio), 'wb') as wav:
+            wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(struct.pack('<hh', 1430, -1430)*24000)
+
+        completed = []
+
+        class Fixture:
+            def __init__(self, path, *, identity):
+                self.last_vad_windows = [(0., 1.), (1., 2.), (2., 3.)]
+
+            def set_terms(self, terms):
+                pass
+
+            def prepare_pcm_stream(self, *_args, **_kwargs):
+                return self.last_vad_windows
+
+            def recognize_blocks(self, blocks, load, *, checkpoint, timeout, keep_model):
+                rows = []
+                for block in blocks:
+                    self_assert.assertEqual(len(load(block)), block['samples'])
+                    completed.append(block['chunk_id'])
+                    rows.append(dict(block, text='样例结果'+str(block['chunk_id'])))
+                checkpoint(rows)
+                return rows
+
+            def release_model(self):
+                pass
+
+        self_assert = self
+        store = Store(self.root/'task', 'a'*64)
+        job = {'id':'1', 'path':str(audio), 'title':'样例录音', 'course_title':'课堂', 'date':'2026-12-02'}
+        with patch('windows_app.torch_backend.TorchCudaTranscriber', Fixture), patch.object(config, 'DOUBAO_ASR_API_KEY', ''):
+            with self.assertRaises(Paused):
+                _local_file(store, {}, job, self.root, {'kind':'fixture'}, lambda: len(completed) == 1)
+            self.assertEqual(completed, [0])
+            self.assertEqual(len(store.read('file-state.enc')['rows']), 1)
+            snapshot = json.loads((store.root/'stage.json').read_text(encoding='utf-8'))
+            self.assertEqual((snapshot['stage'], snapshot['saved_blocks'], snapshot['planned_blocks']), ('asr', 1, 3))
+            self.assertNotIn('eta_seconds', snapshot)
+            result = _local_file(store, {}, job, self.root, {'kind':'fixture'}, lambda: False)
+        self.assertEqual(completed, [0,1,2])
+        self.assertEqual(result['status'], 'complete')
+        self.assertTrue(store.read('note.enc')['coverage']['complete'])
+        self.assertFalse((store.root/'audio.raw').exists())
+
+    def test_estimate_uses_new_checkpoints_and_is_cleared_by_stage_change(self):
+        from scripts.local_history.progress import StageProgress
+
+        reporter = StageProgress(self.root)
+        plan = {'blocks': [{'samples': 16000} for _ in range(8)]}
+        rows = [{'chunk_id': j} for j in range(8)]
+        reporter.begin_asr(plan, rows[:2])
+        read = lambda: json.loads((self.root/'stage.json').read_text(encoding='utf-8'))
+        self.assertEqual(read()['progress'], .25)
+        self.assertNotIn('eta_seconds', read())
+        with patch('scripts.local_history.progress.time.monotonic', side_effect=[100, 103, 110]):
+            for saved in (3, 4, 5):
+                reporter.blocks(plan, rows[:saved])
+        self.assertEqual(read()['eta_seconds'], 15)
+        reporter.stage('summary')
+        self.assertNotIn('progress', read())
+        self.assertNotIn('eta_seconds', read())

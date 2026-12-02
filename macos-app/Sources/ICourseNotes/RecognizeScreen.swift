@@ -33,6 +33,7 @@ struct RecognizeScreen: View {
             .frame(maxWidth: model.currentQueue?.coordinatorAlive == true ? 880 : 720)
             .frame(maxWidth: .infinity)
         }
+        .background(AppTheme.paperBackground)
         .navigationTitle("")
         .confirmationDialog("开始本机识别？", isPresented: $confirmStart) {
             Button("开始识别 \(model.selection.count) 堂") { Task { await model.startRecognition() } }
@@ -56,7 +57,7 @@ struct RecognizeScreen: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("新回放").font(.title3.weight(.semibold))
+                    Text("新回放").font(.system(size: 19, weight: .semibold, design: .serif))
                     Group {
                         if model.scanning, let s = model.scanStarted {
                             TimelineView(.periodic(from: s, by: 1)) { ctx in
@@ -93,7 +94,8 @@ struct RecognizeScreen: View {
                             }
                         }
                     }
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
                     if !selectable.isEmpty {
                         HStack {
                             Text("单个 bf16 模型 · 双块解码 · 完成后等你审核").font(.caption).foregroundStyle(.secondary)
@@ -179,7 +181,7 @@ struct RecognizeScreen: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
-                        Text(q.coordinatorAlive ? "正在识别" : "最近一次识别").font(.title3.weight(.semibold))
+                        Text(q.coordinatorAlive ? "正在识别" : "最近一次识别").font(.system(size: 19, weight: .semibold, design: .serif))
                         StatusPill(status: q.isRunning ? "running" : q.status, label: q.pauseRequested ? "将暂停" : nil)
                     }
                     Text("启动于 \(shortTime(q.startedDate))\(q.appManaged ? "" : " · 旧流程启动，仅查看")")

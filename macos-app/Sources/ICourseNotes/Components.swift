@@ -1,4 +1,49 @@
+import AppKit
 import SwiftUI
+
+/// Shared warm-paper editorial palette matching web/note.css in both Light and Dark appearances.
+enum AppTheme {
+    private static func dynamic(light: (CGFloat, CGFloat, CGFloat, CGFloat),
+                                dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let c = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: c.3)
+        })
+    }
+
+    static let paperBackground = dynamic(
+        light: (0xfb / 255, 0xf9 / 255, 0xf4 / 255, 1),
+        dark:  (0x1b / 255, 0x1a / 255, 0x18 / 255, 1)
+    )
+    static let sidebarBackground = dynamic(
+        light: (0xf3 / 255, 0xef / 255, 0xe7 / 255, 1),
+        dark:  (0x22 / 255, 0x20 / 255, 0x1c / 255, 1)
+    )
+    static let cardBackground = dynamic(
+        light: (0xf4 / 255, 0xf0 / 255, 0xe6 / 255, 1),
+        dark:  (0x25 / 255, 0x23 / 255, 0x1e / 255, 1)
+    )
+    static let cardBorder = dynamic(
+        light: (60 / 255, 50 / 255, 30 / 255, 0.11),
+        dark:  (255 / 255, 245 / 255, 225 / 255, 0.09)
+    )
+    static let hoverFill = dynamic(
+        light: (60 / 255, 50 / 255, 30 / 255, 0.055),
+        dark:  (255 / 255, 245 / 255, 225 / 255, 0.06)
+    )
+    static let accent = dynamic(
+        light: (0xb5 / 255, 0x53 / 255, 0x2a / 255, 1),
+        dark:  (0xe8 / 255, 0x93 / 255, 0x5f / 255, 1)
+    )
+    static let accentSoft = dynamic(
+        light: (0xb5 / 255, 0x53 / 255, 0x2a / 255, 0.11),
+        dark:  (0xe8 / 255, 0x93 / 255, 0x5f / 255, 0.15)
+    )
+    static let guideLine = dynamic(
+        light: (60 / 255, 50 / 255, 30 / 255, 0.11),
+        dark:  (255 / 255, 245 / 255, 225 / 255, 0.10)
+    )
+}
 
 extension Color {
     static func status(_ s: String?) -> Color {
@@ -40,8 +85,8 @@ struct Card<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.separator.opacity(0.5), lineWidth: 0.5))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
     }
 }
 

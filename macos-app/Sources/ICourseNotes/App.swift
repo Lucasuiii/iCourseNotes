@@ -41,6 +41,7 @@ struct ICourseLocalApp: App {
         Window("iCourseNotes", id: "main") {
             RootView(appearance: $appearance)
                 .environment(model)
+                .tint(AppTheme.accent)
                 .frame(minWidth: 1040, minHeight: 680)
                 .onAppear { model.startup() }
                 .onChange(of: appearance, initial: true) { _, newAppearance in
@@ -252,5 +253,6 @@ struct ProjectPicker: View {
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.paperBackground)
     }
 }

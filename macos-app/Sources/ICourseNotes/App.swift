@@ -155,8 +155,8 @@ struct RunningChip: View {
             HStack(spacing: 6) {
                 Circle().fill(.blue).frame(width: 6, height: 6)
                 if let l = model.activeLecture {
-                    Text("\(l.courseTitle ?? "") · \(Labels.stage(l.stage ?? l.phase))")
-                    if let f = l.fraction { Text(String(format: "%.0f%%", f * 100)).monospacedDigit().foregroundStyle(.secondary) }
+                    Text("\(l.courseTitle ?? "") · \(l.acquisitionProgress?.title ?? Labels.stage(l.stage ?? l.phase))")
+                    if l.acquisitionProgress == nil, let f = l.fraction { Text(String(format: "%.0f%%", f * 100)).monospacedDigit().foregroundStyle(.secondary) }
                 } else {
                     Text("识别中")
                 }

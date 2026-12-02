@@ -20,8 +20,8 @@ log greps):
      ASR gaps.
      For ASR, ``Scheduler.audio_downloader
      .get`` blocks for the ffmpeg spawn scheduled earlier, then
-     ``Transcriber.transcribe_tail`` reads PCM from the disk file with
-     tail-f semantics while ffmpeg keeps writing.
+     ``Transcriber.transcribe_tail`` validates the completed decode and
+     resolves channel polarity before handing PCM to VAD and ASR.
   E  ``handle.drain()`` submits the deferred OCR jobs and blocks for them.
   E1 reject consistently empty audio + visual material before the LLM.
   E2 ``PPTPipeline.prefetch_and_ocr`` spawns a background thread that
@@ -59,6 +59,7 @@ from src.ai.segment_rescue import (
 from src.pipeline.ppt_pipeline import PPTPipeline
 from src.ai.transcriber import IncompleteAudioError, NoAudioStreamError
 from src.runtime import config
+from src.runtime.audio_preparation import AudioPreparationError
 from src.runtime.content_quality import assess_content_quality
 from src.runtime.transcript_policy import (
     assess_official_transcript,
@@ -80,8 +81,9 @@ class LectureRunner:
 
     def __init__(self, client: "ICourseClient", db: "Database",
                  scheduler: "Scheduler", transcriber: "Transcriber",
-                 summarizer: "Summarizer", reporter: "Reporter"):
+                 summarizer: "Summarizer", reporter: "Reporter", *, media_client_factory=None):
         self._client = client
+        self._media_client_factory = media_client_factory
         self._db = db
         self._scheduler = scheduler
         self._transcriber = transcriber
@@ -92,6 +94,7 @@ class LectureRunner:
 
     def _reset_lecture_state(self):
         """Keep evidence, terminology and cloud budgets within one lecture."""
+        self.outcome = "retryable"
         self._transcript_source = "unknown"
         self._asr_actual_duration = 0.0
         self._asr_expected_duration = 0.0
@@ -157,6 +160,7 @@ class LectureRunner:
 
         existing = self._db.get_lecture(sub_id)
         if existing and existing.get('deleted_at'):
+            self.outcome = "deleted"
             self._schedule_next(next_info)
             return None
         # ── Phase A — short-circuit if a summary already exists ─────────
@@ -169,6 +173,7 @@ class LectureRunner:
             self._db.clear_error(sub_id)
             # The return value feeds the email batch — suppress it when
             # this summary already went out so it isn't re-sent.
+            self.outcome = "summary"
             if existing.get("emailed_at"):
                 return None
             return existing["summary"]
@@ -245,6 +250,7 @@ class LectureRunner:
                 self._db.update_transcript(sub_id, transcript)
                 self._db.mark_processed(sub_id)
                 self._db.clear_error(sub_id)
+                self.outcome = "no_content"
             else:
                 self._reporter.info(
                     "    [RETRY] Material quality is uncertain; will retry."
@@ -278,6 +284,7 @@ class LectureRunner:
             self._release_audio(sub_id)
             self._db.mark_processed(sub_id)
             self._db.clear_error(sub_id)
+            self.outcome = "no_content"
             return None
 
         summary = self._summarize(
@@ -296,6 +303,7 @@ class LectureRunner:
 
         elapsed = time.time() - t_start
         self._reporter.lecture_done(course_title, sub_title, elapsed)
+        self.outcome = "summary"
         return summary
 
     # ── Internal helpers ────────────────────────────────────────────────
@@ -415,7 +423,7 @@ class LectureRunner:
 
         try:
             transcript, segments = self._transcriber.transcribe_tail(
-                handle.path, handle.process, handle.stderr_chunks,
+                handle.path, handle.process, handle.stderr_chunks, audio_handle=handle,
             )
             self._transcript_source = "local_asr"
             self._asr_audio_path = handle.path
@@ -469,6 +477,11 @@ class LectureRunner:
             # Do not mark this as processed: retry it like other media
             # failures, then surface it through the attention notice.
             self._db.update_error(sub_id, "no_audio", str(e))
+            self._release_audio(sub_id)
+            return None, None
+        except AudioPreparationError as error:
+            self._reporter.info(f"    [RETRY] {error}")
+            self._db.update_error(sub_id, "transcribe", str(error))
             self._release_audio(sub_id)
             return None, None
         except IncompleteAudioError as e:
@@ -604,22 +617,12 @@ class LectureRunner:
         if isinstance(state, dict) and callable(checkpoint):
             ledger = state.setdefault('homework', {}).setdefault('vision_calls', [])
             reader = self._summarizer.homework_image_reader(ledger, checkpoint)
-        client = self._client
-        scoped = None
-        if client is None:
-            from main import login_with_retry
-            from src.api.media_client import create_media_client
-            scoped = login_with_retry()
-            client = create_media_client(scoped)
-        try:
+        from src.api.media_client import media_client_context
+        with media_client_context(self._client, factory=self._media_client_factory) as client:
             return collect_visual_evidence(client, self._homework_course_id, self._homework_sub_id,
                                            candidates, intervals,
                                            vision_reader=reader, frame_observer=self._retain_figure_frame,
                                            audio_seconds=(getattr(self, '_prepared_asr', None) or {}).get('audio_seconds'))
-        finally:
-            if scoped is not None:
-                client.close_media_session()
-                scoped.session.close()
 
     def _retain_figure_frame(self, image, row):
         from src.pipeline.summary_figures import retain_homework_frame, cache_homework_frames
@@ -688,7 +691,7 @@ class LectureRunner:
                 summary, figure_state = add_figures(self._db, self._client, self._summarizer,
                     str(getattr(self, "_homework_course_id", "")), sub_id, summary, kept_pages, transcript_segments,
                     (getattr(self, '_prepared_asr', None) or {}).get('audio_seconds') or self._asr_expected_duration,
-                    retained=frames)
+                    retained=frames, media_client_factory=self._media_client_factory)
                 self._reporter.info(f"    [Figures] {figure_state['status']}; selected={len(figure_state['figures'])}; candidates={figure_state['image_count']}")
                 if figure_state.get('error_code'):
                     self._reporter.info(f"    [Figures diagnostic] {figure_state['error_code']}; finish={figure_state.get('response_finish_reason')}")

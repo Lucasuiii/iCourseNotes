@@ -101,7 +101,7 @@ def candidate(path, target):
 
 def validate_candidate(path, files, target, run):
     from src.pipeline.qwen_plan import fingerprint, validate_plan
-    from src.ai.qwen_review_ledger import validate_ledger
+    from src.ai.qwen_review_ledger import RESOLVED_REVIEW_STATUSES, validate_ledger
     from src.pipeline.prepared_lecture import validate_audio_duration
     spec = json.loads(files['specification.json']); review = json.loads(files['review.json'])
     plan = spec.get('plan', {}); validate_plan(plan); validate_ledger(review)
@@ -128,7 +128,7 @@ def validate_candidate(path, files, target, run):
     coverage = metadata.get('recognition_coverage')
     if coverage is not None:
         coverage = validate_coverage_report(plan, coverage)
-    failures = [a for a in review.get('attempts', []) if a['status'] != 'complete']
+    failures = [a for a in review.get('attempts', []) if a['status'] not in RESOLVED_REVIEW_STATUSES]
     if coverage and not coverage['complete']:
         # These inputs come from the authenticated finalization checkpoint.
         # Keep failed rescue calls and quota charged; never accept unknown calls.

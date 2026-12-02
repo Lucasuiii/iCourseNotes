@@ -129,10 +129,10 @@ def gather(runtime):
                 for result in results for row in result['chunks']
                 for gap in row.get('missing_intervals',[])]
             coverage = recognition_coverage([row for result in results for row in result['chunks']], allow_short_missing=True)
-            if missing_intervals and not config.DOUBAO_ASR_API_KEY:
-                print('[Doubao fallback] API unavailable; Qwen missing intervals retained.', flush=True)
-                from src.ai.qwen_transcriber import IncompleteQwenRecognitionError
+            if missing_intervals and not config.DOUBAO_ASR_API_KEY and 'asr_fallback' not in review:
+                print('[Doubao fallback] Disabled or unavailable; Qwen missing intervals retained.', flush=True)
                 if not coverage['accepted']:
+                    from src.ai.qwen_transcriber import IncompleteQwenRecognitionError
                     raise IncompleteQwenRecognitionError(missing_intervals)
             if hashlib.sha256(files['lecture.flac']).hexdigest() != plan['audio_sha256']:
                 raise ValueError('Prepared audio hash changed')
@@ -143,7 +143,7 @@ def gather(runtime):
             if abs(raw.stat().st_size/64000-plan['audio_seconds']) > .1:
                 raise ValueError('Decoded finalization audio differs from the immutable plan')
             validate_audio_duration(plan['audio_seconds'], spec.get('media_seconds'))
-            if missing_intervals and config.DOUBAO_ASR_API_KEY:
+            if missing_intervals and (config.DOUBAO_ASR_API_KEY or 'asr_fallback' in review):
                 from src.ai.qwen_missing_fallback import repair_missing
                 results = repair_missing(plan, results, str(raw), review, checkpoint,
                                          api_key=config.DOUBAO_ASR_API_KEY)
@@ -164,7 +164,9 @@ def gather(runtime):
             from types import SimpleNamespace
             scheduler = SimpleNamespace(audio_downloader=SimpleNamespace(release=lambda *_: None))
             summarizer = None if row.get('summary') else Summarizer()
-            runner = LectureRunner(None, db, scheduler, QwenTranscriber(), summarizer, Reporter())
+            from src.api.auth_recovery import initial_authenticated_session
+            runner = LectureRunner(None, db, scheduler, QwenTranscriber(), summarizer, Reporter(),
+                                   media_client_factory=initial_authenticated_session)
             runner.run(course, spec['course_title'], lecture, prepared_asr=material,
                        prepared_ppt=True, review_state=review if material else None, checkpoint=checkpoint)
             row = db.get_lecture(sub_id)

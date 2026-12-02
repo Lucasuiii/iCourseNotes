@@ -339,16 +339,45 @@ class QwenTranscriber:
                   for r in rows]
         return '\n'.join(r['text'] for r in rows),segments
 
-    def transcribe_tail(self, audio_path, ffmpeg_proc, stderr_chunks, timeout=18000):
+    def transcribe_tail(self, audio_path, ffmpeg_proc, stderr_chunks, timeout=18000, *, audio_handle=None):
         began=time.monotonic()
+        diagnostics = None
+        if audio_handle is not None:
+            from src.ai.transcriber import NoAudioStreamError
+            from src.runtime.audio_preparation import (
+                PREPARE_STREAM_TIMEOUT, AudioPreparationError, collect_decode_diagnostics,
+                resolve_channel_phase, validate_prepared_audio,
+            )
+            try:
+                ffmpeg_proc.wait(timeout=min(timeout, PREPARE_STREAM_TIMEOUT))
+            except subprocess.TimeoutExpired as error:
+                raise AudioPreparationError('Audio acquisition timed out') from error
+            diagnostics = collect_decode_diagnostics(audio_handle)
+            stderr = b''.join(stderr_chunks)
+            if b'does not contain any stream' in stderr or b'matches no streams' in stderr:
+                raise NoAudioStreamError('No audio stream')
+            try:
+                validate_prepared_audio({
+                    'audio_diagnostics': diagnostics, 'audio_seconds': diagnostics['audio_seconds'],
+                    'media_seconds': diagnostics['media_seconds'], 'preparation_timing': {'stream_eof': True},
+                })
+            except ValueError as error:
+                raise AudioPreparationError(str(error)) from error
+            phase = resolve_channel_phase(audio_path)
+            if phase['channel_mix'] == 'side':
+                print('[Audio] Recovered polarity-inverted stereo using the side channel.', flush=True)
+            timeout -= time.monotonic()-began
         while not os.path.exists(audio_path):
             if ffmpeg_proc.poll() is not None: raise RuntimeError('Audio download did not create PCM')
             if time.monotonic()-began>60: raise TimeoutError('Audio file unavailable')
             time.sleep(0.1)
         with open(audio_path,'rb') as stream:
-            return self._consume_pcm_stream(stream.read,lambda:ffmpeg_proc.poll() is not None,
+            result = self._consume_pcm_stream(stream.read,lambda:ffmpeg_proc.poll() is not None,
                 lambda:b''.join(stderr_chunks),lambda:ffmpeg_proc.returncode,
                 timeout=timeout,audio_path=audio_path)
+        if diagnostics is not None:
+            self._media_duration = diagnostics['media_seconds'] or self._media_duration
+        return result
 
     @staticmethod
     def probe_duration(url,http_headers=None,timeout=30):

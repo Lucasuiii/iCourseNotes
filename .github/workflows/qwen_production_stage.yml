@@ -65,6 +65,9 @@ jobs:
       run: python -m scripts.production_pool_stage execute
       env:
         COURSE_IDS: ${{ steps.authorize.outputs.stage != 'asr' && secrets.COURSE_IDS || '' }}
+        DOUBAO_ASR_ENABLED: ${{ steps.authorize.outputs.stage != 'asr' && vars.DOUBAO_ASR_ENABLED || '' }}
+        SUMMARY_PROVIDER_ORDER: ${{ steps.authorize.outputs.stage != 'asr' && vars.SUMMARY_PROVIDER_ORDER || '' }}
+        GEMINI_SUMMARY_MODELS: ${{ steps.authorize.outputs.stage != 'asr' && vars.GEMINI_SUMMARY_MODELS || '' }}
         DOUBAO_ASR_API_KEY: ${{ steps.authorize.outputs.stage != 'asr' && secrets.DOUBAO_ASR_API_KEY || '' }}
         TAVILY_API_KEY: ${{ steps.authorize.outputs.stage != 'asr' && secrets.TAVILY_API_KEY || '' }}
         DASHSCOPE_API_KEY: ${{ steps.authorize.outputs.stage != 'asr' && secrets.DASHSCOPE_API_KEY || '' }}

@@ -74,6 +74,7 @@ struct LectureRun: Decodable, Identifiable, Hashable {
     let safeToPause: Bool?
     let performance: PerfPoint?
     let publication: PublicationInfo?
+    let acquisitionProgress: AcquisitionProgress?
 
     var fraction: Double? {
         guard let s = savedBlocks, let p = plannedBlocks, p > 0 else { return nil }
@@ -90,6 +91,29 @@ struct LectureRun: Decodable, Identifiable, Hashable {
         case "no_speech_old_downmix": return "所有识别块都是空的：旧版本把双声道混成单声道时，反相录音会互相抵消。续跑只能沿用旧代码，请点“检查新回放”重新选择这堂课，用当前代码从头识别。"
         case "no_speech": return "所有识别块都是空的：录音里没有识别到语音，已停在摘要之前。"
         default: return nil
+        }
+    }
+}
+
+struct AcquisitionProgress: Decodable, Hashable {
+    let step: String
+    let started: Double
+    let updated: Double
+    let decodedBytes: Double?
+
+    var title: String {
+        switch step {
+        case "authentication": return "正在登录校园"
+        case "source_selection": return "正在核对回放课次"
+        case "waiting_slot": return "正在等待音频获取"
+        case "playback_url": return "正在获取回放地址"
+        case "aac_probe": return "正在检查 AAC 音轨"
+        case "aac_decode": return "正在拉取并解码 AAC"
+        case "mp4_prepare": return "正在准备从 MP4 获取音频"
+        case "mp4_fallback": return "AAC 不适用，改从 MP4 获取音频"
+        case "mp4_decode": return "正在从 MP4 解码音频"
+        case "audio_validation": return "正在校验音频"
+        default: return "正在解码音频"
         }
     }
 }
@@ -255,7 +279,7 @@ struct RemoteInfo: Decodable {
 
 /// Unified row for the notes browser.
 struct NoteRow: Hashable, Identifiable, Sendable {
-    enum Source: Hashable { case data, archive, local(control: String) }
+    enum Source: Hashable, Sendable { case data, archive, local(control: String) }
     var id: String { (isArchive ? "a" : isLocal ? "l" : "d") + subId }
     let subId: String
     let courseId: String
@@ -320,6 +344,7 @@ enum Labels {
         case "running": return "识别中"
         case "paused": return "已暂停"
         case "failed": return "失败"
+        case "no_content": return "无可整理内容"
         case "superseded": return "已重新识别"
         case "publication_failed": return "发布失败"
         case "awaiting_content_review", "awaiting_review": return "待审核"

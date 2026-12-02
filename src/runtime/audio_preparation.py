@@ -20,6 +20,10 @@ ERROR_PATTERNS = {
 }
 
 
+class AudioPreparationError(ValueError):
+    """A finished or timed-out decode cannot supply reliable audio for ASR."""
+
+
 # Some classroom recorders store the same signal on both stereo channels with
 # inverted polarity. A plain (L+R)/2 downmix then cancels the lecture almost
 # completely (about -38 dB), which recognition sees as silence. Decoders may

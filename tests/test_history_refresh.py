@@ -114,6 +114,34 @@ class HistoryPolicyTests(unittest.TestCase):
         self.assertEqual(review['seconds'], 7.5)
         self.assertEqual(review['attempts'][0]['status'], 'failed')
 
+    def test_successful_no_speech_gap_repair_accepts_historical_candidate(self):
+        from test_short_recognition_gaps import with_gaps
+        from src.ai.qwen_missing_fallback import repair_missing
+        from src.pipeline.prepared_lecture import finalization_material
+
+        plan, results = with_gaps({0: [(21.195, 28.695)]})
+        review = {'complete': True}
+        interval = {'start_ms': 21195, 'end_ms': 28695, 'kind': 'missing_asr'}
+        with patch('src.ai.qwen_missing_fallback.rescue_intervals_pcm',
+                   return_value=([(interval, [])], 7.5, False)) as rescue:
+            repaired = repair_missing(plan, results, 'unused', review, lambda: None, api_key='test')
+            rescue.assert_called_once()
+            rescue.reset_mock()
+            self.assertEqual(repair_missing(plan, results, 'unused', review, lambda: None, api_key=''), repaired)
+            rescue.assert_not_called()
+        coverage = finalization_material({'plan': plan}, repaired)['recognition_coverage']
+        self.assertTrue(coverage['complete'])
+        self.assertEqual(review['attempts'][0]['status'], 'no_speech')
+        self.assertEqual(review['seconds'], 7.5)
+
+        path = self.candidates[0]
+        with closing(sqlite3.connect(path)) as conn, conn:
+            metadata = json.loads(conn.execute('SELECT value FROM meta WHERE key="qwen_pipeline:1"').fetchone()[0])
+            metadata.update(recognition_coverage=coverage, review=review)
+            conn.execute('UPDATE meta SET value=? WHERE key="qwen_pipeline:1"', (json.dumps(metadata),))
+        files = dict(self.files[0], **{'database.db': path.read_bytes(), 'review.json': policy.encoded(review)})
+        policy.validate_candidate(path, files, self.manifest['targets'][0], '99')
+
     def test_short_gap_without_cloud_call_can_still_be_reviewed(self):
         self.short_gap_candidate(attempts=False)
         policy.validate_candidate(self.candidates[0], self.files[0], self.manifest['targets'][0], '99')

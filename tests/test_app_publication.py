@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -24,6 +25,74 @@ def module(name, path):
 bridge = module('publication_bridge', ROOT/'macos-app/bridge/app_bridge.py')
 support = module('publication_support_test', ROOT/'macos-app/bridge/templates/publication_support.py')
 queue = module('push_queue_test', ROOT/'macos-app/bridge/templates/app_push_queue.py')
+
+
+class CoverageTests(unittest.TestCase):
+    def test_bridge_and_publisher_agree_on_disclosed_gaps(self):
+        from src.data.database import Database
+        from src.pipeline.prepared_lecture import finalization_material
+        from src.pipeline.recognition_coverage import missing_recognition_notice
+        from test_short_recognition_gaps import with_gaps
+
+        plan, results = with_gaps({0: [(21.195, 28.695)]})
+        material = finalization_material({'plan': plan}, results)
+        coverage = material['recognition_coverage']
+        disclosed = '课堂笔记\n\n> ' + missing_recognition_notice(coverage)
+        state = {'recognition_coverage': coverage, 'spec': {'plan': plan}, 'rows': material['full_chunks']}
+        key = '10-1.enc'
+        course, sub, date = '10', '1', '2026-10-04'
+        target = dict(course_id=course, sub_id=sub, date=date, slot=0, before_hash=None, preview_only=True)
+        templates = ROOT/'macos-app/bridge/templates'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copyfile(templates/'app_publish.py', root/'app_publish.py')
+            (root/'finalize.py').write_text(
+                'from hashlib import sha256\nfrom types import SimpleNamespace\n'
+                'CID, SID, DAY = "10", "1", "2026-10-04"\n'
+                'sha = lambda raw: sha256(raw).hexdigest()\n'
+                'RECOVERY = SimpleNamespace(exists=lambda name: False)\n')
+            publisher = module('coverage_publisher', root/'app_publish.py')
+            publisher.f.BASE = root
+            runtime_store = Mock()
+            runtime_store.exists.side_effect = lambda name: name == key
+            runtime_store.read.side_effect = {'manifest.enc': {'targets': [target]}, key: state}.__getitem__
+            publisher.f.LOCAL = runtime_store
+            run = root/'lesson'
+            candidate = run/'lecture-1'/'10-1'/'candidate.db'
+            candidate.parent.mkdir(parents=True)
+            bridge.write_json(run/'selection.json', dict(target, course_title='合成课程'))
+            bridge.write_json(run/'execution-status.json', {'status': 'awaiting_content_review'})
+            db = Database(str(candidate))
+            db.upsert_course(course, '合成课程', '')
+            db.insert_lecture(sub, course, '合成课次', date)
+            db.write_meta('qwen_pipeline:1', json.dumps({'recognition_coverage': coverage}))
+
+            with patch.object(bridge, 'WORK', root), patch.object(bridge, 'OUTPUTS', root/'outputs'), \
+                 patch.object(bridge, 'known_terms', return_value={}), patch.object(bridge, 'store', return_value=runtime_store), \
+                 patch.dict(sys.modules, {'templates.publication_support': support, 'publication_support': support}):
+                for summary, eligible in ((disclosed, True), ('课堂笔记', False)):
+                    with self.subTest(eligible=eligible):
+                        db.update_summary(sub, summary, 'test')
+                        sha = hashlib.sha256(summary.encode()).hexdigest()
+                        audit = dict(schema=2, course_id=course, sub_id=sub, date=date, summary_sha256=sha,
+                                     reviewed_summary=summary, status='passed', review_scope='theory',
+                                     result={'verdict': 'pass', 'issues': []})
+                        fresh = {'lecture': {'summary': summary},
+                                 'meta': [{'key': 'summary_review:1', 'value': json.dumps(audit)}]}
+                        note = bridge.local_note(str(run))
+                        self.assertEqual(note['publishable'], eligible)
+                        with patch('scripts.local_history.runtime.candidate_files', return_value=(candidate, fresh)):
+                            if eligible:
+                                self.assertEqual(publisher.load_candidate({'summary_sha256': sha})[-2], summary)
+                            else:
+                                self.assertIn('笔记缺少', note['publish_block_reason'])
+                                with self.assertRaisesRegex(ValueError, '笔记缺少'):
+                                    publisher.load_candidate({'summary_sha256': sha})
+            db.conn.close()
+
+        with self.assertRaisesRegex(ValueError, '超出范围或记录不一致'):
+            support.require_disclosed_coverage(plan, dict(coverage, missing_seconds=0), disclosed)
 
 
 class ApprovalTests(unittest.TestCase):

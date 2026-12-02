@@ -393,7 +393,8 @@ def insert_figures(summary, figures):
     return summary.strip()
 
 
-def add_figures(db, client, summarizer, course, sub, summary, pages, segments, duration, *, retained=()):
+def add_figures(db, client, summarizer, course, sub, summary, pages, segments, duration, *,
+                retained=(), media_client_factory=None):
     key = PREFIX+sub
     saved = db.read_meta(key)
     source = hashlib.sha256(summary.encode()).hexdigest()
@@ -421,15 +422,11 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
     if not isinstance(vision, tuple) or len(vision) != 2:
         state.update(status='unavailable', reason='vision_or_media_unavailable'); save()
         return summary, state
-    scoped = None
+    from src.api.media_client import media_client_context
     try:
-        if client is None:
-            from main import login_with_retry
-            from src.api.media_client import create_media_client
-            scoped = login_with_retry()
-            client = create_media_client(scoped)
-        candidates, errors = collect(client, course, sub, pages, segments, duration,
-                                     retained=list(restored)+list(retained))
+        with media_client_context(client, factory=media_client_factory) as media_client:
+            candidates, errors = collect(media_client, course, sub, pages, segments, duration,
+                                         retained=list(restored)+list(retained))
         state.update(image_count=len(candidates), capture_errors=errors[:24])
         if not candidates:
             state.update(status='complete', reason='no_usable_images'); save()
@@ -475,10 +472,6 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
         state.update(status='failed', error_type='ValueError' if isinstance(error, FigureSelectionError) else type(error).__name__,
                      error_code=code, error_row_index=getattr(error, 'row_index', None), figures=[]); save()
         return summary, state
-    finally:
-        if scoped is not None:
-            client.close_media_session()
-            scoped.session.close()
 
 
 def validate_assets(state, sub):

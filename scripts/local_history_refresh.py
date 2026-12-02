@@ -61,7 +61,8 @@ def backend_identity(model):
 
 def review_identity(args):
     """Freeze the existing local CPU aligner and review dependencies."""
-    if not args.cloud_review or getattr(args, 'review_scope', 'full') == 'theory':
+    from src.runtime import config
+    if not args.cloud_review or not config.DOUBAO_ASR_API_KEY or getattr(args, 'review_scope', 'full') == 'theory':
         return None
     from scripts.local_history.storage import tree_hash
     model = args.aligner.resolve()
@@ -197,7 +198,7 @@ def run(store, manifest, args):
     for target in manifest['targets']:
         tag = target['course_id']+'-'+target['sub_id']
         previous = progress['lectures'].get(tag, {})
-        if previous.get('status') == 'published':
+        if previous.get('status') in ('published', 'no_content'):
             continue
         if previous.get('status') == 'complete':
             candidate_files(store, target)
@@ -209,9 +210,9 @@ def run(store, manifest, args):
         progress['lectures'][tag] = {'status': 'running'}
         store.save('progress.enc', progress)
         try:
-            process(store, manifest, target, deadline,
-                    allow_active_actions=getattr(args, 'allow_active_actions', False))
-            progress['lectures'][tag] = {'status': 'complete'}
+            outcome = process(store, manifest, target, deadline,
+                              allow_active_actions=getattr(args, 'allow_active_actions', False))
+            progress['lectures'][tag] = {'status': 'no_content' if outcome == 'no_content' else 'complete'}
         except PreflightBlocked as error:
             progress['lectures'][tag] = {'status': 'blocked', 'reason': error.code, 'actions': error.runs}
             progress['status'] = 'blocked'
@@ -332,7 +333,11 @@ def review_new_preview(store, manifest):
     lines = ['# 本地新课预览', '', '本批为新课预览，没有覆盖批准或发布入口。', '']
     for target in manifest['targets']:
         tag = target['course_id']+'-'+target['sub_id']
-        if progress['lectures'].get(tag, {}).get('status') != 'complete':
+        status = progress['lectures'].get(tag, {}).get('status')
+        if status == 'no_content':
+            lines += [f"## 课次 {target['sub_id']}", '', '已检查录音及课件，未发现可整理的课堂内容。', '']
+            continue
+        if status != 'complete':
             raise ValueError('New-lecture preview is incomplete')
         _, fresh = candidate_files(store, target)
         figure_state = json.loads(next((r['value'] for r in fresh['meta'] if r['key'] == PREFIX+target['sub_id']), '{}'))
@@ -347,7 +352,7 @@ def review_new_preview(store, manifest):
         lines += [f"## {fresh['lecture']['sub_title']} / {target['sub_id']}", '',
                   f"配图状态：{figure_state.get('status', 'unavailable')}；选用 {len(figure_state.get('figures', []))} 张。", '', summary, '']
     atomic(store.root/'review.md', '\n'.join(lines).encode())
-    print(f'新课预览已保存：{store.root / "summary.md"}；未发布、未发邮件。')
+    print(f'新课预览已保存：{store.root / "review.md"}；未发布、未发邮件。')
 
 
 def doctor(args):
@@ -362,18 +367,18 @@ def doctor(args):
               'database_key': len(os.environ.get('DB_ENCRYPTION_KEY', '')) >= 32,
               'subscribed_courses': len(config.COURSE_IDS),
               'summary_provider': bool(config.resolve_model_providers()),
-              'cloud_review': args.cloud_review, 'free_disk_gib': round(shutil.disk_usage(args.run_dir.parent).free/1024**3, 1),
+              'cloud_review': bool(args.cloud_review and config.DOUBAO_ASR_API_KEY),
+              'free_disk_gib': round(shutil.disk_usage(args.run_dir.parent).free/1024**3, 1),
               'review_scope': getattr(args, 'review_scope', 'full'),
               'audio_acquisition': args.audio_mode,
               'campus_logins': 0, 'inference_calls': 0, 'publication': False, 'email': False}
     good = not missing and sys.platform == 'darwin' and all(result[k] for k in
         ('ffmpeg', 'git', 'gh', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses', 'summary_provider'))
-    if args.cloud_review and getattr(args, 'review_scope', 'full') == 'full':
-        result['cloud_key'] = bool(config.DOUBAO_ASR_API_KEY)
+    if result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
         result['alignment_model_exists'] = args.aligner.is_dir() and (args.aligner/'model.safetensors').is_file()
         result['homework_vision_provider'] = any(p['name']=='deepseek' for p in config.resolve_model_providers())
-        good = good and all(result[k] for k in ('cloud_key','alignment_dependencies',
+        good = good and all(result[k] for k in ('alignment_dependencies',
                                                'alignment_model_exists','homework_vision_provider'))
     result['mlx_batch_size']=getattr(args,'mlx_batch_size',1)
     if result['mlx_batch_size']==2:

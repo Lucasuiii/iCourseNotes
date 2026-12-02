@@ -207,6 +207,9 @@ jobs:
         SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
         RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
         RECEIVER_EMAILS: ${{ secrets.RECEIVER_EMAILS }}
+        DOUBAO_ASR_ENABLED: ${{ vars.DOUBAO_ASR_ENABLED }}
+        SUMMARY_PROVIDER_ORDER: ${{ vars.SUMMARY_PROVIDER_ORDER }}
+        GEMINI_SUMMARY_MODELS: ${{ vars.GEMINI_SUMMARY_MODELS }}
         DOUBAO_ASR_API_KEY: ${{ secrets.DOUBAO_ASR_API_KEY }}
         TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
         SECRETS_CONTEXT: ${{ toJSON(secrets) }}

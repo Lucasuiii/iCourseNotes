@@ -142,10 +142,12 @@ openssl rand -hex 32
 | `DASHSCOPE_API_KEY` | ModelScope 文字模型，变量名为兼容旧配置而保留 |
 | `DEEPSEEK_API_KEY` | DeepSeek 文字、作业图片理解、选图和理论审核 |
 | `GEMINI_API_KEY` | Gemini 文字模型 |
-| `DOUBAO_ASR_API_KEY` | 可选，补救识别缺口 |
+| `DOUBAO_ASR_API_KEY` | 可选，在启用豆包后补救识别缺口 |
 | `TAVILY_API_KEY` | 可选，检索公共知识疑点 |
 
-服务地址可以用 `DASHSCOPE_BASE_URL`、`DEEPSEEK_BASE_URL`、`GEMINI_BASE_URL` 配置。模型名称、调用顺序和兼容要求以[运行配置](src/runtime/config.py)为准，费用和额度以服务商为准。
+服务地址可以用 `DASHSCOPE_BASE_URL`、`DEEPSEEK_BASE_URL`、`GEMINI_BASE_URL` 配置。`SUMMARY_PROVIDER_ORDER` 可调整文字服务优先级，例如 `gemini,deepseek,modelscope`。`GEMINI_SUMMARY_MODELS` 可指定逗号分隔的 Gemini 模型名称。云端在 Actions Variables 设置，本地在运行环境文件设置。默认值见[运行配置](src/runtime/config.py)。
+
+豆包默认关闭。启用时设置 `DOUBAO_ASR_ENABLED=true`（云端使用 Actions Variable）并配置 `DOUBAO_ASR_API_KEY`。关闭或缺少密钥时，Qwen 继续处理。通过覆盖率检查的缺口会在笔记中标出时段，超出阈值的结果会停在摘要之前。
 
 ### 邮件
 

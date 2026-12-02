@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import time
 
-from scripts.local_history.storage import file_hash, private_dir
+from scripts.local_history.storage import atomic, file_hash, private_dir
 from src.pipeline import history_refresh as policy
 from src.pipeline.qwen_plan import (build_audio_plan, fingerprint, validate_plan,
                                     validate_block_row, incomplete_row)
@@ -186,6 +186,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.ai.course_glossary import course_terms
+    from src.ai.qwen_review_ledger import RESOLVED_REVIEW_STATUSES
     from src.ai.summarizer import Summarizer
     from src.data.database import Database
     from src.pipeline.ppt_pipeline import PPTPipeline
@@ -205,8 +206,17 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     def stage(value):
         state['stage'] = value; save()
         # Plain stage name only: lets a pipelined queue start the next lecture safely.
-        from scripts.local_history.storage import atomic
         atomic(store.root/'stage.json', json.dumps({'stage': value, 'time': time.time()}).encode())
+    acquisition = {}
+    def acquisition_progress(step, decoded_bytes=None):
+        now = time.time()
+        if acquisition.get('step') != step:
+            acquisition.update(step=step, started=now)
+        acquisition.update(updated=now, decoded_bytes=decoded_bytes)
+        try:
+            atomic(store.root/'acquisition-progress.json', json.dumps(acquisition).encode())
+        except OSError:
+            pass
     audio = root/'audio.raw'
     reporter = Reporter()
     scheduler = Scheduler(reporter)
@@ -248,7 +258,6 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
         os.chmod(root/'candidate.db', 0o600)
         if manifest.get('automatic_terms') and 'glossary_snapshot' not in state:
             from src.ai.automatic_glossary import AutomaticGlossary
-            from scripts.local_history.storage import atomic
             history_path = root/'glossary-history.db'
             atomic(history_path, store.read_bytes('baseline.db.enc'))
             history = Database(str(history_path))
@@ -264,21 +273,34 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             if shutil.disk_usage(root).free < 4*1024**3:
                 raise RuntimeError('Less than 4 GiB free; acquisition paused before download')
             stage('acquisition')
+            acquisition_progress('waiting_slot')
+            scheduler.audio_downloader.acquisition_progress = acquisition_progress
             scheduler.audio_downloader.schedule(client, course, sub, preserve_timestamps=True)
             handle = scheduler.audio_downloader.get(sub, timeout=min(180, budget(deadline)))
             if handle is None:
                 state['acquisition_failure'] = scheduler.audio_downloader.startup_failure(sub)
                 save()
                 raise RuntimeError('Audio acquisition did not start')
+            reader = getattr(handle, 'media_transport', None)
+            transport = reader.audit() if reader is not None else {}
+            mode = transport.get('mode')
+            step = {'aac_ranges': 'aac_decode', 'aac_mp4_fallback': 'mp4_fallback',
+                    'signed_range_relay': 'mp4_decode'}.get(mode, 'audio_decode')
             last_size, changed = -1, time.monotonic()
+            reported = changed
+            acquisition_progress(step, 0)
             while handle.process.poll() is None:
                 budget(deadline)
                 size = Path(handle.path).stat().st_size if Path(handle.path).exists() else 0
                 if size != last_size:
                     last_size, changed = size, time.monotonic()
+                if size > (acquisition.get('decoded_bytes') or 0) and changed - reported >= 2:
+                    acquisition_progress(step, size)
+                    reported = changed
                 if time.monotonic()-changed > 300:
                     raise TimeoutError('Audio acquisition stopped making progress')
                 time.sleep(.5)
+            acquisition_progress('audio_validation', Path(handle.path).stat().st_size if Path(handle.path).exists() else 0)
             phase = resolve_channel_phase(handle.path)
             if phase.get('channel_mix') == 'side':
                 print('[Audio] 检测到反相立体声：普通单声道混音会抵消人声，已改用差分声道。', flush=True)
@@ -341,7 +363,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                 stage('asr')
                 budget(deadline)
                 state['rows'] = transcribe_pending(transcriber, plan, audio, state['rows'], save_rows, deadline,
-                                                  allow_cloud_repair=manifest.get('cloud_review',False))
+                                                  allow_cloud_repair=True)
         else:
             stage('asr')
         rows = state.get('final_rows',state['rows'])
@@ -349,11 +371,13 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                     'complete': not any(incomplete_row(r) for r in rows if r['chunk_id'] in s['chunk_ids']),
                     'chunks': [r for r in rows if r['chunk_id'] in s['chunk_ids']]}
                    for s in plan['shards']]
-        if any(incomplete_row(row) for row in rows) and 'final_rows' not in state:
+        review = state['review']
+        api_key = config.DOUBAO_ASR_API_KEY if manifest.get('cloud_review') else ''
+        if (any(incomplete_row(row) for row in rows) and 'final_rows' not in state
+                and (api_key or 'asr_fallback' in review)):
             budget(deadline);stage('asr_fallback')
             from src.ai.qwen_missing_fallback import repair_missing
-            results = repair_missing(plan,results,str(audio),state['review'],save,
-                                     api_key=config.DOUBAO_ASR_API_KEY)
+            results = repair_missing(plan,results,str(audio),review,save,api_key=api_key)
         state['final_rows'] = sorted([row for result in results for row in result['chunks']],
                                      key=lambda row:row['chunk_id']);save()
         material = finalization_material(spec, results, audio_path=str(audio))
@@ -366,8 +390,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                 spec['official_support'] = []
             save()
         material['official_support'] = spec['official_support']
-        review = state['review']
-        failures = [a for a in review.get('attempts', []) if a['status'] not in ('complete', 'no_speech')]
+        failures = [a for a in review.get('attempts', []) if a['status'] not in RESOLVED_REVIEW_STATUSES]
         retained_missing = (not material['complete'] and material['recognition_coverage']['accepted']
                             and failures and review.get('failed')
                             and all(a['status'] == 'failed' and a['interval'].get('kind') == 'missing_asr'
@@ -379,11 +402,13 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
         summarizer = Summarizer()
         runner = LectureRunner(client, db, scheduler, transcriber, summarizer, reporter)
         # Reuse the normal material quality, assignment evidence and summary prompt.
-        if not runner.run(course, spec['course_title'], spec['lecture'], prepared_asr=material,
-                review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures):
+        summary = runner.run(course, spec['course_title'], spec['lecture'], prepared_asr=material,
+                             review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures)
+        if runner.outcome == 'no_content' and target.get('preview_only'):
+            stage('no_content')
+            return 'no_content'
+        if not summary:
             raise RuntimeError('Lecture finalization did not produce a complete summary')
-        if not manifest.get('cloud_review') and not config.DOUBAO_ASR_API_KEY and not review.get('error_type') and review.get('homework', {}).get('cloud_unavailable'):
-            review.update(complete=True, local_policy='local_asr_without_cloud_rescue')
         row = db.get_lecture(sub)
         db.write_meta('qwen_pipeline:'+sub, json.dumps({'complete': True,
             'plan_hash': fingerprint(plan), 'audio_sha256': plan['audio_sha256'],
@@ -398,7 +423,6 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     except Exception as error:
         from src.pipeline.summary_review import SummaryReviewBlocked, export_draft
         if isinstance(error, SummaryReviewBlocked):
-            from scripts.local_history.storage import atomic
             try:
                 export_draft(db, sub, root, atomic)
             except Exception as export_error:

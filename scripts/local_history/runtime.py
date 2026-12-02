@@ -8,8 +8,8 @@ import time
 
 from scripts.local_history.storage import atomic, file_hash, private_dir
 from src.pipeline import history_refresh as policy
-from src.pipeline.qwen_plan import (build_audio_plan, fingerprint, validate_plan,
-                                    validate_block_row, incomplete_row)
+from src.pipeline.pcm_recognition import plan_pcm, recognize_pcm_blocks
+from src.pipeline.qwen_plan import fingerprint, incomplete_row
 
 
 class Paused(RuntimeError):
@@ -69,52 +69,12 @@ def check_actions(repository, *, allow_active=False):
 
 
 def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_cloud_repair=False):
-    """A saved complete block never invokes inference again; gaps are retried."""
-    import numpy as np
-    validate_plan(plan)
-    known = {}
-    for row in rows:
-        index = row['chunk_id']
-        if type(index) is not int or not 0 <= index < len(plan['blocks']) or index in known:
-            raise ValueError('Invalid saved block identities')
-        validate_block_row(plan['blocks'][index], row)
-        if allow_cloud_repair or not incomplete_row(row):
-            known[index] = row
-    transcriber.set_terms(plan['recognition_terms'])
-    transcriber.last_vad_windows = plan['vad_windows']
-    try:
-        with open(audio, 'rb') as stream:
-            def load(block):
-                stream.seek(round(block['start']*16000)*4)
-                return np.frombuffer(stream.read(block['samples']*4), dtype='<f4').copy()
-            pending=[b for b in plan['blocks'] if b['chunk_id'] not in known]
-            size=getattr(type(transcriber),'batch_size',1)
-            if size not in (1,2): raise ValueError('Unsupported local batch size')
-            for offset in range(0,len(pending),size):
-                blocks=pending[offset:offset+size]
-                remaining = budget(deadline)
-                def commit(values):
-                    for result in values:
-                        index=result['chunk_id']
-                        if index not in {b['chunk_id'] for b in blocks}:
-                            raise ValueError('Batch returned an unrelated block')
-                        validate_block_row(plan['blocks'][index],result)
-                        if index in known:
-                            if known[index]!=result: raise ValueError('Batch changed a saved block')
-                            continue
-                        known[index]=result
-                        save([known[i] for i in sorted(known)])
-                        if incomplete_row(result) and not allow_cloud_repair:
-                            raise RuntimeError('Recognition has unresolved audio gaps; old data is preserved')
-                kwargs={'timeout':remaining,'keep_model':True}
-                if size==2: kwargs['checkpoint']=commit
-                results=transcriber.recognize_blocks(blocks,load,**kwargs)
-                commit(results)
-                if any(b['chunk_id'] not in known for b in blocks):
-                    raise ValueError('Batch failed to return every pending block')
-        return [known[i] for i in sorted(known)]
-    finally:
-        transcriber.release_model()
+    """Use the shared PCM runner under the Mac's deadline and batch schedule."""
+    size = getattr(type(transcriber), 'batch_size', 1)
+    if size not in (1, 2):
+        raise ValueError('Unsupported local batch size')
+    return recognize_pcm_blocks(transcriber, plan, audio, rows, save, timeout_remaining=lambda: budget(deadline),
+                                batch_size=size, allow_gaps=allow_cloud_repair)
 
 
 def candidate_files(store, target):
@@ -311,15 +271,11 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             shutil.copyfile(handle.path, audio); audio.chmod(0o600)
             scheduler.audio_downloader.release(sub)
             stage('vad')
-            with open(audio, 'rb') as stream:
-                chunks = transcriber.prepare_pcm_stream(stream.read, lambda: True, lambda: b'', lambda: 0,
-                    audio_path=str(audio), timeout=budget(deadline))
-            plan = build_audio_plan({'selection': {'course_id': course, 'sub_id': sub},
-                    'audio_seconds': diagnostics['audio_seconds'], 'full_chunks': [dict(start=a, end=b) for a,b in chunks],
-                    'recognition_terms': (state['glossary_snapshot']['terms'] if manifest.get('automatic_terms')
-                                          else course_terms(detail['title'])[:30]), 'vad_windows': transcriber.last_vad_windows},
-                    reference={'kind': 'local'}, course_slot=0, run_id=manifest['run_id'],
-                    audio_sha256=file_hash(audio), production=True)
+            terms = state['glossary_snapshot']['terms'] if manifest.get('automatic_terms') else course_terms(detail['title'])[:30]
+            plan = plan_pcm(
+                transcriber, audio, selection={'course_id': course, 'sub_id': sub}, audio_seconds=diagnostics['audio_seconds'],
+                terms=terms, run_id=manifest['run_id'], reference={'kind': 'local'}, timeout_remaining=lambda: budget(deadline),
+            )
             # This is reference segmentation provenance, not a claim that converted
             # MLX weights equal the production Hugging Face revision.
             plan['local_backend'] = manifest['backend']
@@ -376,7 +332,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):
                 budget(deadline)
                 stage('asr_fallback')
-            material = finalize_recognition(spec, rows, audio_path=str(audio), review=review,
+            material = finalize_recognition(spec, results_from_rows(plan, rows), audio=str(audio), review=review,
                                             checkpoint=save, api_key=api_key)
             state['final_rows'] = material['full_chunks']
             state['recognition_coverage'] = material['recognition_coverage']

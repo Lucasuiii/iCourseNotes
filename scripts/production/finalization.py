@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 from datetime import datetime, timezone
-from src.pipeline.recognition_coverage import recognition_coverage, SHORT_GAP_LIMIT_SECONDS
+from src.pipeline.lecture_result import LectureStatus
+from src.pipeline.prepared_lecture import RecognitionCoverageError, RecognitionNeedsReview, finalize_recognition, require_resolved_recognition
+from src.pipeline.recognition_coverage import SHORT_GAP_LIMIT_SECONDS
 
 
 def gather(runtime):
@@ -114,7 +116,6 @@ def gather(runtime):
         checkpoint()
         if spec['mode'] == 'failed': raise ValueError('Preparation failed')
         if spec['mode'] == 'sharded':
-            from src.pipeline.prepared_lecture import finalization_material, validate_audio_duration
             plan = spec['plan']
             if plan.get('execution') == 'shared_queue':
                 results = runtime.shared_results(plan, require_complete=False)
@@ -125,36 +126,32 @@ def gather(runtime):
                     result = runtime.read_json(runtime.decode(path, f'result-{shard["shard_id"]}')['result.json'])
                     runtime.validate_result(plan, result, shard['shard_id'])
                     results.append(result)
-            missing_intervals = [dict(gap,chunk_id=row['chunk_id'])
-                for result in results for row in result['chunks']
-                for gap in row.get('missing_intervals',[])]
-            coverage = recognition_coverage([row for result in results for row in result['chunks']], allow_short_missing=True)
-            if missing_intervals and not config.DOUBAO_ASR_API_KEY and 'asr_fallback' not in review:
-                print('[Doubao fallback] Disabled or unavailable; Qwen missing intervals retained.', flush=True)
-                if not coverage['accepted']:
-                    from src.ai.qwen_transcriber import IncompleteQwenRecognitionError
-                    raise IncompleteQwenRecognitionError(missing_intervals)
-            if hashlib.sha256(files['lecture.flac']).hexdigest() != plan['audio_sha256']:
-                raise ValueError('Prepared audio hash changed')
-            flac = runtime.root()/'lecture.flac'; flac.write_bytes(files['lecture.flac'])
-            raw = runtime.root()/'audio.raw'
-            runtime.shards.command(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(flac), '-f', 'f32le',
-                            '-ac', '1', '-ar', '16000', '-y', str(raw)], timeout=300)
-            if abs(raw.stat().st_size/64000-plan['audio_seconds']) > .1:
-                raise ValueError('Decoded finalization audio differs from the immutable plan')
-            validate_audio_duration(plan['audio_seconds'], spec.get('media_seconds'))
-            if missing_intervals and (config.DOUBAO_ASR_API_KEY or 'asr_fallback' in review):
-                from src.ai.qwen_missing_fallback import repair_missing
-                results = repair_missing(plan, results, str(raw), review, checkpoint,
-                                         api_key=config.DOUBAO_ASR_API_KEY)
-                missing_intervals = [dict(gap,chunk_id=row['chunk_id'])
-                    for result in results for row in result['chunks']
-                    for gap in row.get('missing_intervals',[])]
-                coverage = recognition_coverage([row for result in results for row in result['chunks']], allow_short_missing=True)
-                if not coverage['accepted']:
-                    from src.ai.qwen_transcriber import IncompleteQwenRecognitionError
-                    raise IncompleteQwenRecognitionError(missing_intervals)
-            material = finalization_material(spec, results, audio_path=str(raw))
+            def record_coverage(report):
+                nonlocal coverage, missing_intervals
+                coverage = report
+                missing_intervals = report['missing_intervals']
+
+            def load_audio():
+                if hashlib.sha256(files['lecture.flac']).hexdigest() != plan['audio_sha256']:
+                    raise ValueError('Prepared audio hash changed')
+                flac = runtime.root()/'lecture.flac'
+                flac.write_bytes(files['lecture.flac'])
+                raw = runtime.root()/'audio.raw'
+                runtime.shards.command(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(flac), '-f', 'f32le',
+                                        '-ac', '1', '-ar', '16000', '-y', str(raw)], timeout=300)
+                if abs(raw.stat().st_size/64000-plan['audio_seconds']) > .1:
+                    raise ValueError('Decoded finalization audio differs from the immutable plan')
+                return str(raw)
+
+            try:
+                material = finalize_recognition(spec, results, audio=load_audio, review=review,
+                                                checkpoint=checkpoint, api_key=config.DOUBAO_ASR_API_KEY,
+                                                report_coverage=record_coverage)
+            except RecognitionCoverageError as error:
+                from src.ai.qwen_transcriber import IncompleteQwenRecognitionError
+                raise IncompleteQwenRecognitionError(error.coverage['missing_intervals']) from error
+        elif material and ('review_scope' in material or 'review_scope' in review):
+            require_resolved_recognition(material, review)
         row = db.get_lecture(sub_id)
         if spec['mode'] != 'finished' or (row.get('summary') and not row.get('deleted_at')):
             from src.pipeline.lecture_runner import LectureRunner
@@ -167,11 +164,15 @@ def gather(runtime):
             from src.api.auth_recovery import initial_authenticated_session
             runner = LectureRunner(None, db, scheduler, QwenTranscriber(), summarizer, Reporter(),
                                    media_client_factory=initial_authenticated_session)
-            runner.run(course, spec['course_title'], lecture, prepared_asr=material,
-                       prepared_ppt=True, review_state=review if material else None, checkpoint=checkpoint)
-            row = db.get_lecture(sub_id)
-            if not row.get('processed_at'):
+            result = runner.run_result(course, spec['course_title'], lecture, prepared_asr=material,
+                                       prepared_ppt=True, review_state=review if material else None, checkpoint=checkpoint)
+            if result.error is not None:
+                raise result.error
+            if result.status == LectureStatus.NEEDS_REVIEW:
+                raise RecognitionNeedsReview('LectureRunner requires manual review')
+            if result.status == LectureStatus.RETRYABLE:
                 raise RuntimeError('LectureRunner retained a retryable processing failure')
+            row = db.get_lecture(sub_id)
         checkpoint()
         # A legitimate no-content recording may be terminal in production,
         # but it cannot validate ASR and summary integration. Retain its audit

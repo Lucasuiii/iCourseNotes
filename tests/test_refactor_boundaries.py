@@ -26,6 +26,9 @@ import sys
 sys.modules['scripts'] = None
 from src.pipeline.asr_queue import SharedQueue
 from src.pipeline.prepared_lecture import assemble_material
+from src.pipeline.pcm_recognition import plan_pcm, recognize_pcm_blocks
+from src.pipeline.lecture_result import LectureStatus
+assert LectureStatus.NEEDS_REVIEW.value == 'needs_review'
 from src.ai.qwen_transcriber import QwenTranscriber
 from src.ai.qwen_missing_fallback import repair_missing
 from src.ai.qwen_review_ledger import validate_ledger

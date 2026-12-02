@@ -40,8 +40,6 @@ threads pick up refreshed cookies through the shared ``ICourseClient``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import StrEnum
 import time
 import os
 import json
@@ -58,6 +56,7 @@ from src.ai.segment_rescue import (
     merge_rescued_segments,
     select_weak_windows,
 )
+from src.pipeline.lecture_result import LectureResult, LectureStatus
 from src.pipeline.ppt_pipeline import PPTPipeline
 from src.pipeline.prepared_lecture import RecognitionNeedsReview, require_resolved_recognition
 from src.ai.transcriber import IncompleteAudioError, NoAudioStreamError
@@ -76,22 +75,6 @@ if TYPE_CHECKING:
     from src.runtime.scheduler import Scheduler
     from src.ai.summarizer import Summarizer
     from src.ai.transcriber import Transcriber
-
-
-class LectureStatus(StrEnum):
-    SUMMARY = "summary"
-    NO_CONTENT = "no_content"
-    DELETED = "deleted"
-    RETRYABLE = "retryable"
-    NEEDS_REVIEW = "needs_review"
-
-
-@dataclass(frozen=True)
-class LectureResult:
-    status: LectureStatus
-    summary: str | None = None
-    error: Exception | None = None
-
 
 
 class LectureRunner:
@@ -249,7 +232,8 @@ class LectureRunner:
         transcript, transcript_segments = self._refine_unclear_transcript(
             transcript, transcript_segments, ppt_pages, course_title=course_title,
         )
-        if self._serial is not None and self._prepared_asr is not None:
+        if (self._prepared_asr is not None and self._review_state is not None
+                and (self._serial is not None or 'review_scope' in self._prepared_asr)):
             try:
                 require_resolved_recognition(self._prepared_asr, self._review_state)
             except RecognitionNeedsReview:

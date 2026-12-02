@@ -217,8 +217,9 @@ class EncryptedFallbackTests(unittest.TestCase):
         import soundfile as sf
         import hashlib
         Runner=_load_runner_class()
-        for key, gap_seconds in [('',7.5),('fake',15),('fake',16),('',15)]:
-            with self.subTest(key=bool(key),seconds=gap_seconds),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{
+        cases = [('', 7.5, False), ('fake', 15, False), ('fake', 16, False), ('', 15, False), ('fake', 7.5, True)]
+        for key, gap_seconds, reserved in cases:
+            with self.subTest(key=bool(key),seconds=gap_seconds,reserved=reserved),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{
                 'RUNNER_TEMP':tmp,'GITHUB_RUN_ID':'99','COURSE_SLOT':'0','DB_ENCRYPTION_KEY':'k'*32,
                 'GITHUB_ACTIONS':'false','QWEN_PRODUCTION_TASK':'true','AUTO_COURSE_TERMS':'false','SEND_EMAIL':'false','PUBLISH_RESULTS':'false'}):
                 root=pipeline.root();(root/'inbox').mkdir()
@@ -230,6 +231,11 @@ class EncryptedFallbackTests(unittest.TestCase):
                 row['missing_intervals']=[dict(start=1,end=1+gap_seconds,error_code='retry_timeout')]
                 db=database(root/'fixture.db');payload=snapshot(db,root/'snapshot.db');db.conn.close()
                 spec=dict(course_id='10',course_title='概率论',lecture={'sub_id':'1','_validation':{'date':'2026-09-18'}},mode='sharded',plan=plan,media_seconds=24)
+                if reserved:
+                    spec['review'] = {'seconds': gap_seconds, 'attempts': [{
+                        'status': 'reserved', 'seconds': gap_seconds,
+                        'interval': {'start_ms': 1000, 'end_ms': int((1+gap_seconds)*1000), 'kind': 'missing_asr'},
+                    }]}
                 pipeline.encode({'specification.json':pipeline.shards.encoded(spec),'database.db':payload,'lecture.flac':flac},'prepared',root/'inbox/prepared.enc')
                 llm=MagicMock();llm.summarize.return_value=('课堂摘要','test')
                 with patch.object(pipeline,'artifact',return_value=False),patch.object(pipeline,'shared_results',return_value=results), \
@@ -237,15 +243,26 @@ class EncryptedFallbackTests(unittest.TestCase):
                     patch('src.ai.qwen_missing_fallback.rescue_intervals_pcm',return_value=([],gap_seconds,True)) as cloud, \
                     patch.dict('sys.modules',{'src.pipeline.lecture_runner':SimpleNamespace(LectureRunner=Runner)}), \
                     patch('src.ai.summarizer.Summarizer',return_value=llm),patch('src.ai.qwen_review_ledger.review_prepared',return_value={}):
-                    if gap_seconds<15:pipeline.gather()
+                    allowed = gap_seconds < 15 and not reserved
+                    if reserved:
+                        from src.pipeline.prepared_lecture import RecognitionNeedsReview
+                        with self.assertRaises(RecognitionNeedsReview):
+                            pipeline.gather()
+                    elif allowed:
+                        pipeline.gather()
                     else:
-                        with self.assertRaises(IncompleteQwenRecognitionError):pipeline.gather()
-                self.assertEqual(cloud.call_count,int(bool(key)))
+                        with self.assertRaises(IncompleteQwenRecognitionError):
+                            pipeline.gather()
+                self.assertEqual(cloud.call_count,int(bool(key) and not reserved))
                 audit=json.loads((root/'out/validation-result.json').read_bytes())
                 self.assertEqual(audit['asr_missing_seconds'],gap_seconds)
-                self.assertEqual(audit['asr_integrity_passed'],gap_seconds<15)
-                self.assertEqual(audit['processed'],gap_seconds<15);self.assertFalse(audit['asr_complete'])
-                if gap_seconds>=15:llm.summarize.assert_not_called()
+                self.assertEqual(audit['asr_integrity_passed'],allowed)
+                self.assertEqual(audit['processed'],allowed);self.assertFalse(audit['asr_complete'])
+                if not allowed:
+                    llm.summarize.assert_not_called()
+                if reserved:
+                    self.assertEqual(audit['fallback_uncertain_clips'], 1)
+                    self.assertEqual(audit['review_seconds'], gap_seconds)
 
     def test_real_gather_checks_audio_then_fills_or_retains_gap_with_private_cache(self):
         import numpy as np

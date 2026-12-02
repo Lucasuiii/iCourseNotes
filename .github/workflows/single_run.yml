@@ -201,12 +201,16 @@ jobs:
         COURSE_SESSION_RULES: ${{ secrets.COURSE_SESSION_RULES }}
         COURSE_SESSION_EXCLUSIONS: ${{ secrets.COURSE_SESSION_EXCLUSIONS }}
         COURSE_SESSION_OVERRIDE_DATES: ${{ secrets.COURSE_SESSION_OVERRIDE_DATES }}
+        AUTO_COURSE_TERMS: 'true'
         USE_OFFICIAL_TRANSCRIPT: ${{ inputs.use_official_transcript && '1' || '' }}
         RETRY_ALL_FAILED: ${{ inputs.retry_all_failed && '1' || '' }}
         SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
         SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
         RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
         RECEIVER_EMAILS: ${{ secrets.RECEIVER_EMAILS }}
+        DOUBAO_ASR_ENABLED: ${{ vars.DOUBAO_ASR_ENABLED }}
+        SUMMARY_PROVIDER_ORDER: ${{ vars.SUMMARY_PROVIDER_ORDER }}
+        GEMINI_SUMMARY_MODELS: ${{ vars.GEMINI_SUMMARY_MODELS }}
         DOUBAO_ASR_API_KEY: ${{ secrets.DOUBAO_ASR_API_KEY }}
         TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
         SECRETS_CONTEXT: ${{ toJSON(secrets) }}

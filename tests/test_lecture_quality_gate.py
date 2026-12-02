@@ -95,6 +95,36 @@ class LectureQualityGateIntegrationTests(unittest.TestCase):
         transcriber._drain_vad(vad,windows)
         self.assertEqual(windows,[(1.0,11.0)])
 
+    def test_single_run_repairs_stereo_before_vad_and_rejects_truncated_decode(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import numpy as np
+        from src.ai.qwen_transcriber import QwenTranscriber
+        from src.runtime.audio_preparation import side_path
+
+        with TemporaryDirectory() as tmp:
+            pcm = Path(tmp)/'audio.raw'
+            np.zeros(16000, dtype='<f4').tofile(pcm)
+            np.full(16000, 0.25, dtype='<f4').tofile(side_path(pcm))
+            process = MagicMock(returncode=0)
+            proc_stderr = [b'Duration: 00:00:01.000']
+            handle = SimpleNamespace(path=pcm, process=process, stderr_chunks=proc_stderr)
+            transcriber = QwenTranscriber()
+            with patch.object(transcriber, '_consume_pcm_stream') as decode:
+                def read_audio(read, *_args, **_kwargs):
+                    self.assertEqual(float(np.max(np.abs(np.frombuffer(read(), dtype='<f4')))), 0.25)
+                    return '合成转录', []
+                decode.side_effect = read_audio
+                self.assertEqual(transcriber.transcribe_tail(pcm, process, proc_stderr, audio_handle=handle)[0],
+                                 '合成转录')
+                decode.reset_mock()
+                with pcm.open('wb') as stream:
+                    stream.truncate(1800 * 64000)
+                proc_stderr[:] = [b'Duration: 01:00:00.000']
+                with self.assertRaisesRegex(ValueError, 'audio is incomplete'):
+                    transcriber.transcribe_tail(pcm, process, proc_stderr, audio_handle=handle)
+                decode.assert_not_called()
+
     def test_local_asr_returns_substantial_audio_despite_media_mismatch(self):
         with patch.dict(sys.modules, {
             "sherpa_onnx": types.ModuleType("sherpa_onnx"),

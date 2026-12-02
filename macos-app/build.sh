@@ -3,7 +3,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
-APP="$ROOT/iCourseNotes.app"
+APP="${1:-$ROOT/iCourseNotes.app}"
 BUILD="$HERE/.build"
 
 cd "$HERE"

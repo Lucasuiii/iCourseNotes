@@ -6,7 +6,7 @@ loads the model. The kernel releases the lock if a holder dies, so a crash can
 never leave the GPU claimed.
 """
 import contextlib
-import fcntl
+import errno
 import os
 import tempfile
 import time
@@ -18,16 +18,34 @@ def lock_path():
 
 
 @contextlib.contextmanager
-def exclusive_gpu(on_wait=None, *, poll=2.0, path=None):
+def exclusive_gpu(on_wait=None, *, poll=2.0, path=None, check=None):
     """Hold the machine-wide GPU slot; `on_wait` runs once if another process has it."""
     target = Path(path) if path else lock_path()
-    with open(target, 'a') as handle:
+    with open(target, 'a+b') as handle:
+        if os.name == 'nt':
+            import msvcrt
+            def acquire():
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            def unlock():
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            def acquire():
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            def unlock():
+                fcntl.flock(handle, fcntl.LOCK_UN)
         waited = False
         while True:
+            if check is not None:
+                check()
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquire()
                 break
-            except BlockingIOError:
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EACCES, errno.EDEADLK):
+                    raise
                 if not waited and on_wait:
                     on_wait()
                 waited = True
@@ -36,4 +54,4 @@ def exclusive_gpu(on_wait=None, *, poll=2.0, path=None):
         try:
             yield waited
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            unlock()

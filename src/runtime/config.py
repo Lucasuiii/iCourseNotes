@@ -69,6 +69,7 @@ MODEL_PROVIDERS: list[dict] = [
         "name": "gemini",
         "api_key_env": "GEMINI_API_KEY",
         "base_url_env": "GEMINI_BASE_URL",
+        "models_env": "GEMINI_SUMMARY_MODELS",
         "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "models": [
             "gemini-2.5-flash",
@@ -95,6 +96,8 @@ def resolve_model_providers() -> list[dict]:
     resolved: list[dict] = []
     by_name: dict[str, dict] = {}
     for p in MODEL_PROVIDERS:
+        model_override = os.environ.get(p.get("models_env", ""), "")
+        models = [model.strip() for model in model_override.split(",") if model.strip()] or p["models"]
         api_key = os.environ.get(p["api_key_env"], "").strip()
         if not api_key:
             continue
@@ -106,7 +109,7 @@ def resolve_model_providers() -> list[dict]:
             continue
         if p["name"] in by_name:
             existing = by_name[p["name"]]
-            for m in p["models"]:
+            for m in models:
                 if m not in existing["models"]:
                     existing["models"].append(m)
             continue
@@ -114,11 +117,16 @@ def resolve_model_providers() -> list[dict]:
             "name": p["name"],
             "api_key": api_key,
             "base_url": base_url,
-            "models": list(p["models"]),
+            "models": list(models),
         }
         resolved.append(entry)
         by_name[p["name"]] = entry
-    return resolved
+    order = [name.strip() for name in os.environ.get("SUMMARY_PROVIDER_ORDER", "").split(",") if name.strip()]
+    configured_names = {provider["name"] for provider in MODEL_PROVIDERS}
+    if len(order) != len(set(order)) or not set(order) <= configured_names:
+        raise ValueError("Invalid SUMMARY_PROVIDER_ORDER")
+    preferred = [by_name[name] for name in order if name in by_name]
+    return preferred + [provider for provider in resolved if provider["name"] not in order]
 
 
 # Legacy compatibility shims (kept so other modules importing these don't break)
@@ -204,9 +212,12 @@ AUDIO_ACQUISITION = os.environ.get("AUDIO_ACQUISITION", "aac_auto").strip()
 if AUDIO_ACQUISITION not in ('aac_auto', 'mp4'):
     raise ValueError('Invalid audio acquisition mode')
 
-# Local Qwen is primary.  When set, Seed-ASR 2.0 only rescues bounded
-# VAD-confirmed speech windows with empty or near-empty local recognition.
-DOUBAO_ASR_API_KEY = os.environ.get("DOUBAO_ASR_API_KEY", "").strip()
+# Enable bounded Seed-ASR repair only when explicitly selected and configured.
+DOUBAO_ASR_API_KEY = (
+    os.environ.get("DOUBAO_ASR_API_KEY", "").strip()
+    if os.environ.get("DOUBAO_ASR_ENABLED", "").strip().lower() in ("1", "true", "yes")
+    else ""
+)
 
 # Official subtitles are secondary evidence, never the primary transcript.
 # The workflow enables their completeness check and conservative gap fill.

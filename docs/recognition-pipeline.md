@@ -9,7 +9,7 @@
 3. 使用现有 VAD 生成约两分钟的检查点块，并冻结音频指纹、边界和术语快照。
 4. CPU、MLX 串行和 MLX 双路入口通过 `recognize_with_context` 执行相同的质量规则。内部推理片段由 `split_inference_audio` 统一产生，长度至多30秒，切点靠近低能量位置。
 5. 子块拼接前检查提示词回显，记录采样边界与指纹。检测到回显后，在剩余时间内执行一次完整原块的无提示补救。仍然异常时进入已有的有界整块重试、短片段重试和缺口记录。
-6. 两端通过 `finalization_material` 将已验证结果交给 `LectureRunner`，继续执行摘要、作业证据、配图、理论审核和一次修订。
+6. Mac、网页单次运行和云端每日任务都交给 `finalize_recognition` 处理识别覆盖率、豆包补救和未确认请求，再由 `LectureRunner` 整理作业证据、生成摘要、配图和理论审核。云端仍负责验证 FLAC 指纹和保存加密检查点。
 
 ## 一处维护的规则
 
@@ -23,7 +23,9 @@
 | 历史术语证据及日期隔离 | `src/ai/automatic_glossary.py` |
 | 媒体恢复配置 | `src/api/media_client.py` |
 | 音频获取配置与完整性验证 | `src/runtime/audio_preparation.py` |
-| 汇总材料边界 | `src/pipeline/prepared_lecture.py` |
+| PCM 切块、按行持久化和续跑 | `src/pipeline/pcm_recognition.py` |
+| 汇总材料和补救判定 | `src/pipeline/prepared_lecture.py` |
+| 课次处理结果 | `src/pipeline/lecture_result.py` |
 | 课件与作业图恢复 | `src/pipeline/summary_figures.py` |
 
 普通识别与无提示补救使用相同的每推理片段2048 token上限。CPU 保留实际生成 token 审计，MLX 保留运行库的截断检查。补救共享本块剩余时间，并受原有累计时限和调用次数限制。
@@ -38,10 +40,16 @@
 
 - 本地 CLI 使用 `scripts.local_history_refresh`，本地应用通过活动源码目录调用它。
 - 云端日常入口为 `check.yml`，进入 `parallel_pilot.yml` 和 production 各阶段。
+- 网页单次运行由 `single_run.yml` 进入 `main.py`。单个 CPU Runner 冻结识别块计划，复用 Mac 的识别覆盖率和补救判定，再交给 `LectureRunner`。课程选择、精确日期重跑确认和投递由原工作流处理。
+- 单次运行将计划、已识别块和补救记录写入该课次的 SQLite 检查点。拿到相同音频时可验证并继续未完成块，完成识别后可直接复用已校验的材料。跨 Actions 运行的恢复以该检查点已随数据库成功保存为前提。遇到已保留但结果未知的补救调用时，等待人工核对。
 - 旧冻结任务继续引用其原源码与原计划。新版本启用时创建独立源码目录。
 - 旧结果行和检查点格式仍可读取。新增的子块记录是附加审计字段。
 - 缺少显式审核范围的历史材料继续按原账本判定，已记录的模型请求沿用原恢复记录。
 - 发布和邮件仍由入口的交付配置控制。
+
+## Windows 客户端接入
+
+Windows 客户端调用 Mac 使用的本机课堂流程，通过 PyTorch CUDA 后端执行模型，使用相同的音频校验、断点、缺口补救和笔记生成规则。恢复已保存块前会核对模型和音频指纹。Windows CI 配置使用离屏 Qt 和模拟识别后端，真实 NVIDIA 硬件和课程准确率仍需实测。[Windows 安装与运行](../windows_app/README.md)
 
 ## 验证
 

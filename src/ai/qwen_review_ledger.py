@@ -6,6 +6,9 @@ from src.runtime import config
 from src.ai.segment_rescue import MAX_CLOUD_SECONDS, MAX_CLOUD_CLIPS
 
 
+RESOLVED_REVIEW_STATUSES = ('complete', 'no_speech')
+
+
 def validate_ledger(state):
     import math
     if state.get('review_scope', 'full') not in ('theory', 'full'):
@@ -18,7 +21,10 @@ def validate_ledger(state):
             or len(set(identities)) != len(identities)
             or any(not 0 < i['seconds'] <= 60
                    or abs(i['seconds']-(i['interval']['end_ms']-i['interval']['start_ms'])/1000) > 1e-6
-                   or i['status'] not in ('reserved', 'complete', 'failed', 'no_speech') for i in attempts)
+                   or i['status'] not in ('reserved', 'failed', *RESOLVED_REVIEW_STATUSES)
+                   or (i['status'] == 'no_speech'
+                       and (i['interval'].get('kind') != 'missing_asr' or i.get('segments') != []))
+                   for i in attempts)
             or abs(state.get('seconds', 0)-seconds) > 1e-6):
         raise ValueError('Invalid whole-lecture cloud quota checkpoint')
     calls = state.get('homework', {}).get('vision_calls', [])
@@ -197,6 +203,7 @@ def review_prepared(material, pages, summarizer, state, checkpoint, *, homework_
         if not config.DOUBAO_ASR_API_KEY:
             homework['cloud_unavailable'] = True
             state['material'] = material_state()
+            state['complete'] = True
             checkpoint()
             return state['material']
         if 'weak_intervals' not in state:

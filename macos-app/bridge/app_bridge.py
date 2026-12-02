@@ -204,6 +204,32 @@ def queue_dirs():
     return sorted(rows, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+ACQUISITION_STEPS = {'waiting_slot', 'playback_url', 'aac_probe', 'aac_decode',
+                     'mp4_prepare', 'mp4_fallback', 'mp4_decode', 'audio_decode',
+                     'audio_validation'}
+
+
+def read_acquisition_progress(lecture_dir, phase, execution_started=None):
+    stage = read_json(lecture_dir/'stage.json') or {}
+    if stage.get('stage') != phase or phase not in ('authentication', 'source_selection', 'acquisition'):
+        return None
+    started = number(stage.get('time'))
+    if started is None or (execution_started and started < execution_started):
+        return None
+    if phase != 'acquisition':
+        return {'step': phase, 'started': started, 'updated': started}
+    progress = read_json(lecture_dir/'acquisition-progress.json') or {}
+    step = progress.get('step')
+    step_started = number(progress.get('started'))
+    updated = number(progress.get('updated'))
+    if step not in ACQUISITION_STEPS or step_started is None or updated is None:
+        return None
+    if not started <= step_started <= updated <= time.time() + 5:
+        return None
+    return {'step': step, 'started': step_started, 'updated': updated,
+            'decoded_bytes': number(progress.get('decoded_bytes'))}
+
+
 def lecture_status(item, crypto, queue_entry=None):
     control = Path(item['control']); sid, cid = item['sub_id'], item['course_id']
     status = read_json(control/'execution-status.json') or dict(queue_entry or {}) or {'status': 'pending'}
@@ -238,6 +264,11 @@ def lecture_status(item, crypto, queue_entry=None):
             row['checkpoint_error'] = type(e).__name__
     if row['status'] in ('running', 'starting'):
         row['worker_alive'] = pid_alive(status.get('worker_pid')) or pid_alive(status.get('pid'))
+    if row['status'] in ('running', 'starting', 'paused', 'failed'):
+        attempt = status.get('resume_attempt')
+        marker = f'app-resume-{attempt}-started.json' if type(attempt) is int else 'execution-started.json'
+        execution_started = number((read_json(control/marker) or {}).get('started'))
+        row['acquisition_progress'] = read_acquisition_progress(lecture_dir, row.get('stage') or row.get('phase'), execution_started)
     if (control/'review-ready.json').exists() and not (control/'editorial-approval.json').exists() \
             and row['status'] not in ('completed', 'delivered'):
         row['status'] = 'awaiting_content_review'
@@ -276,7 +307,7 @@ def queue_snapshot(root, crypto):
 
 REVIEW_STAGES = ('awaiting_content_review', 'awaiting_review', 'awaiting_publication', 'publishing',
                  'publication_failed', 'completed', 'delivered')
-_SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'published', 'not_needed', 'superseded')
+_SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'published', 'not_needed', 'superseded', 'no_content')
 
 
 def after_review_status(lectures, current):
@@ -426,22 +457,32 @@ def summarize_inventory(control):
 
 
 def cleanup_inventory(control):
-    """Encrypted baseline was saved and read back by inventory.py; verify and drop plaintext."""
+    """Verify the fetched database, then pin it in the shared snapshot store."""
+    source = str(active_source())
+    if source not in sys.path:
+        sys.path.insert(0, source)
+    from templates.inventory_snapshots import LEGACY, save_inventory
     plain = control/'baseline-inventory.db'
     if not plain.exists():
         return
-    s = store(control/'recovery')
-    if s.read_bytes('inventory-baseline.db.enc') != plain.read_bytes():
-        raise Refused('库存备份校验不一致，已保留明文供检查')
     with contextlib.closing(sqlite3.connect(plain.as_uri()+'?mode=ro', uri=True)) as c:
         if c.execute('pragma integrity_check').fetchone()[0] != 'ok':
             raise Refused('库存数据库完整性检查失败')
+    inventory = read_json(control/'inventory.json')
+    if not inventory or inventory.get('status') != 'complete':
+        raise Refused('扫描结果不完整，已保留原始快照供检查')
+    raw = plain.read_bytes()
+    old = control/'recovery'/LEGACY
+    if old.exists() and store(old.parent).read_bytes(LEGACY) != raw:
+        raise Refused('库存备份校验不一致，已保留明文供检查')
+    blocks = save_inventory(control, STATE, key(), raw, inventory['baseline_revision'])
     plain.unlink()
     for p in control.glob('*private.log'):
         p.unlink()
     shutil.rmtree(control/'inventory-scratch', ignore_errors=True)
     write_json(control/'inventory-cleanup.json', {'status': 'complete', 'inventory_baseline_encrypted': True,
                                                    'sqlite_integrity_verified': True,
+                                                   'snapshot_storage': 'shared', 'snapshot_new_blocks': blocks,
                                                    'plaintext_inventory_and_private_log_removed': True,
                                                    'by': 'local-app'})
 
@@ -466,7 +507,9 @@ def cmd_scan(args):
     write_json(control/'source.json', {'path': str(source), 'sha': sha, 'reason': 'local app: user checks subscribed new playback'})
     shutil.copyfile(TEMPLATES/'inventory.py', control/'inventory.py')
     try:
-        p = subprocess.run([str(PY), str(control/'inventory.py')], cwd=BASE, env=ENV, capture_output=True, timeout=args.timeout)
+        p = subprocess.run([str(PY), str(control/'inventory.py')], cwd=BASE,
+                           env=dict(ENV, ICOURSE_SHARED_INVENTORY_SNAPSHOTS='1'),
+                           capture_output=True, timeout=args.timeout)
         code = p.returncode
     except subprocess.TimeoutExpired:
         code = 'timeout'
@@ -1045,7 +1088,19 @@ def local_note(control):
                               and not (control/'notes-publication.json').exists()
                               and not (control/'app-publication-started.json').exists()
                               and not (control/'app-publication-request.json').exists())
-    if not payload['publishable']:
+    if payload['publishable']:
+        from templates.publication_support import require_disclosed_coverage
+        runtime_store = store(control/('lecture-'+sid))
+        tag = cid+'-'+sid+'.enc'
+        try:
+            if not runtime_store.exists(tag):
+                raise ValueError('缺少识别检查点')
+            checkpoint = runtime_store.read(tag)
+            require_disclosed_coverage(checkpoint.get('spec', {}).get('plan'), checkpoint.get('recognition_coverage'),
+                                       payload['summary'])
+        except ValueError as error:
+            payload.update(publishable=False, approved=False, publish_block_reason=str(error))
+    if not payload['publishable'] and 'publish_block_reason' not in payload:
         payload['publish_block_reason'] = ('已发布或已开始发布' if (control/'notes-publication.json').exists() or (control/'app-publication-started.json').exists()
                                            else '已保留云端版本' if (control/'app-superseded.json').exists()
                                            else '已由旧流程开始交付' if (control/'finalization-started.json').exists()
@@ -1190,14 +1245,15 @@ def push_lecture(args, control):
     install_publisher(control)
     write_json(control/name, request)
     cmd = [str(PY), str(control/'app_publish.py'), '--request', name]
+    publisher_env = dict(ENV, ICOURSE_APP_BRIDGE=str(HERE/'app_bridge.py'))
     if args.dry_run:
-        p = subprocess.run(cmd, cwd=BASE, env=ENV, capture_output=True, timeout=900)
+        p = subprocess.run(cmd, cwd=BASE, env=publisher_env, capture_output=True, timeout=900)
         result = read_json(control/'app-dry-run-result.json') or {'status': 'failed', 'error_type': 'DryRunNoResult'}
         out({'ok': p.returncode == 0, 'dry_run': True, 'result': result}); return
     write_json(control/'app-publication-status.json', {'status': 'queued', 'updated': time.time()})
     with (control/'app-publication-private.log').open('ab') as log:
         try:
-            child = subprocess.Popen(cmd, cwd=BASE, env=ENV, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            child = subprocess.Popen(cmd, cwd=BASE, env=publisher_env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError:
             write_json(control/'app-publication-status.json', {'status': 'failed', 'error_type': 'PublisherLaunchFailed', 'updated': time.time()})
             raise

@@ -5,6 +5,9 @@ mail or QR, which need a person. No secret, code or token reaches diagnostics.
 """
 import base64
 import json
+import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -72,6 +75,14 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(self.clock.slept), 1)
         self.assertEqual(code, totp(SEED, now=self.clock.now))
         with open(webvpn._OTP_STATE_PATH) as f: self.assertEqual(int(f.read()), int(self.clock.now // 30))
+
+    def test_two_processes_cannot_both_reserve_the_same_window(self):
+        env = dict(os.environ, ICOURSE_OTP_STATE=webvpn._OTP_STATE_PATH)
+        call = [sys.executable, '-c', 'from src.api.webvpn import _reserve_otp_window; print(int(_reserve_otp_window(33)))']
+        with subprocess.Popen(call, env=env, stdout=subprocess.PIPE) as one:
+            with subprocess.Popen(call, env=env, stdout=subprocess.PIPE) as two:
+                results = [int(child.communicate(timeout=15)[0]) for child in (one, two)]
+        self.assertEqual(sorted(results), [0, 1])
 
 
 class SecondFactorFlowTests(WindowTests):

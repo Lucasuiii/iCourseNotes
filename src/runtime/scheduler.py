@@ -164,8 +164,8 @@ class AudioDownloader:
     Supported AAC sources use verified bounded batches on FFmpeg stdin;
     unsupported sources use the existing signed MP4 range relay. FFmpeg
     writes decoded mono float32 audio straight to disk, independently of ASR
-    consumption. Transcriber reads that file with tail-f semantics as chunks
-    arrive. The AAC aggregate process also validates producer completion.
+    consumption. Preparation can read the growing PCM while the downloader
+    runs. The AAC aggregate process also validates producer completion.
 
     Concurrency is bounded by ``max_concurrent`` (default 2: current lecture
     being transcribed + one pre-decoded for the next lecture).  ``schedule()``
@@ -186,6 +186,7 @@ class AudioDownloader:
         # Opt-in: also write the (L-R)/2 side signal so a caller that waits for
         # the complete file can recover polarity-inverted stereo recordings.
         self.write_side_channel = False
+        self.acquisition_progress = None
         if self.audio_mode not in ('aac_auto', 'mp4'):
             raise ValueError('Invalid audio acquisition mode')
         self._startup_failures = {}
@@ -251,6 +252,8 @@ class AudioDownloader:
             try:
                 phase = 'media_lookup'
                 check_pending()
+                if self.acquisition_progress:
+                    self.acquisition_progress('playback_url')
                 url = client.get_video_url(course_id, sub_id)
                 check_pending()
                 if not url:
@@ -263,6 +266,8 @@ class AudioDownloader:
                 prepared_aac = None
                 if preserve_timestamps and self.audio_mode == 'aac_auto':
                     phase = 'media_transport_start'
+                    if self.acquisition_progress:
+                        self.acquisition_progress('aac_probe')
                     transport = AACRangeTransport(client, url, allow_session_refresh=True,
                         **({'allow_fresh_session_escalation': True} if self.allow_fresh_session_escalation else {}),
                         limits=Limits(seconds=5400, network_bytes=1_000_000_000, requests=10000),
@@ -276,12 +281,16 @@ class AudioDownloader:
                     except MediaTransportError as error:
                         if error.code not in FALLBACK_CODES: raise
                         check_pending()
+                        if self.acquisition_progress:
+                            self.acquisition_progress('mp4_fallback')
                         transport.start_mp4_fallback(error.code)
                     check_pending()
                     vpn_url, headers = transport.url, ''
                     network_options = ['-rw_timeout', '180000000']
                 elif preserve_timestamps:
                     phase = 'media_transport_start'
+                    if self.acquisition_progress:
+                        self.acquisition_progress('mp4_prepare')
                     transport = SignedRangeRelay(client,url,allow_session_refresh=True,
                                                  **({'allow_fresh_session_escalation': True} if self.allow_fresh_session_escalation else {}),
                                                  cache_bytes=16*1024*1024)

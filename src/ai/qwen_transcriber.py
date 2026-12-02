@@ -339,16 +339,27 @@ class QwenTranscriber:
                   for r in rows]
         return '\n'.join(r['text'] for r in rows),segments
 
-    def transcribe_tail(self, audio_path, ffmpeg_proc, stderr_chunks, timeout=18000):
+    def transcribe_tail(self, audio_path, ffmpeg_proc, stderr_chunks, timeout=18000, *, audio_handle=None):
         began=time.monotonic()
+        diagnostics = None
+        if audio_handle is not None:
+            from src.runtime.audio_preparation import completed_decode
+
+            diagnostics = completed_decode(audio_handle, timeout=timeout)
+            if diagnostics['channel_mix'] == 'side':
+                print('[Audio] Recovered polarity-inverted stereo using the side channel.', flush=True)
+            timeout -= time.monotonic()-began
         while not os.path.exists(audio_path):
             if ffmpeg_proc.poll() is not None: raise RuntimeError('Audio download did not create PCM')
             if time.monotonic()-began>60: raise TimeoutError('Audio file unavailable')
             time.sleep(0.1)
         with open(audio_path,'rb') as stream:
-            return self._consume_pcm_stream(stream.read,lambda:ffmpeg_proc.poll() is not None,
+            result = self._consume_pcm_stream(stream.read,lambda:ffmpeg_proc.poll() is not None,
                 lambda:b''.join(stderr_chunks),lambda:ffmpeg_proc.returncode,
                 timeout=timeout,audio_path=audio_path)
+        if diagnostics is not None:
+            self._media_duration = diagnostics['media_seconds'] or self._media_duration
+        return result
 
     @staticmethod
     def probe_duration(url,http_headers=None,timeout=30):

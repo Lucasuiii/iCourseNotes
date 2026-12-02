@@ -61,6 +61,9 @@ try:
  if lesson.get('status')=='paused':
   save(status='paused',phase=checkpoint.get('stage','acquisition'),error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint.get('spec',{}).get('plan',{}).get('blocks',[])))
   sys.exit(3)
+ if not code and lesson.get('status')=='no_content':
+  save(status='no_content',phase='no_content',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
+  sys.exit(0)
  if code or lesson.get('status')!='complete':
   save(status='failed',phase=checkpoint.get('stage','acquisition'),error_type=checkpoint.get('last_error_type','LocalRunFailed'),saved_blocks=len(checkpoint.get('rows',[])))
   for name in ['summary-draft.md','summary-review.md']:

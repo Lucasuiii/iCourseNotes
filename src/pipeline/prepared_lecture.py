@@ -2,12 +2,12 @@
 from __future__ import annotations
 import hashlib
 import math
-from src.pipeline.qwen_plan import validate_plan, validate_result, fingerprint
+from src.pipeline.qwen_plan import validate_plan, validate_result, fingerprint, incomplete_row
 from src.ai.qwen_segmentation import deduplicated_chunk_rows
 from src.pipeline.recognition_coverage import recognition_coverage, TOLERANT_POLICIES
 
 
-def assemble_material(plan, results, *, audio_path=None, media_seconds=None, allow_short_missing=False):
+def collect_result_rows(plan, results, *, require_complete=False):
     validate_plan(plan)
     if len(results) != len(plan['shards']):
         raise ValueError('All planned ASR shards must finish before finalization')
@@ -16,14 +16,18 @@ def assemble_material(plan, results, *, audio_path=None, media_seconds=None, all
         shard = result['shard_id']
         if shard in seen:
             raise ValueError('Duplicate ASR shard')
-        blocks = validate_result(plan, result, shard, require_complete=not allow_short_missing)
+        blocks = validate_result(plan, result, shard, require_complete=require_complete)
         if blocks != set(plan['shards'][shard]['chunk_ids']):
             raise ValueError('All planned ASR blocks must finish before finalization')
         if result.get('complete') is not True and not any(r.get('missing_intervals') for r in result['chunks']):
             raise ValueError('Shard incomplete; summary forbidden')
         seen.add(shard)
         rows.extend(result['chunks'])
-    rows.sort(key=lambda row: row['chunk_id'])
+    return sorted(rows, key=lambda row: row['chunk_id'])
+
+
+def assemble_material(plan, results, *, audio_path=None, media_seconds=None, allow_short_missing=False):
+    rows = collect_result_rows(plan, results, require_complete=not allow_short_missing)
     coverage = recognition_coverage(rows, allow_short_missing=allow_short_missing)
     if not coverage['accepted']:
         raise ValueError('Shard incomplete; summary forbidden')
@@ -65,6 +69,83 @@ def finalization_material(specification, results, *, audio_path=None):
     if runtime:
         material['alignment_model_path'] = runtime['alignment_model_path']
     return material
+
+
+class RecognitionNeedsReview(ValueError):
+    """Saved recognition or paid-request state requires manual reconciliation."""
+
+
+def results_from_rows(plan, rows):
+    """Convert in-process block checkpoints into the common result envelope."""
+    by_id = {row['chunk_id']: row for row in rows}
+    if len(by_id) != len(rows) or set(by_id) != {block['chunk_id'] for block in plan['blocks']}:
+        raise ValueError('Missing, duplicate or unexpected recognition blocks')
+    plan_hash = fingerprint(plan)
+    results = []
+    for shard in plan['shards']:
+        chunks = [by_id[index] for index in shard['chunk_ids']]
+        results.append(dict(shard_id=shard['shard_id'], plan_hash=plan_hash, chunks=chunks,
+                            complete=not any(incomplete_row(row) for row in chunks)))
+    return results
+
+
+class RecognitionCoverageError(ValueError):
+    def __init__(self, coverage):
+        self.coverage = coverage
+        super().__init__('Shard incomplete; summary forbidden')
+
+
+def require_review_to_resume(review):
+    from src.ai.qwen_review_ledger import validate_ledger
+
+    validate_ledger(review)
+    attempts = review.get('attempts', []) + review.get('homework', {}).get('vision_calls', [])
+    if review.get('error_type') or any(item['status'] == 'reserved' for item in attempts):
+        raise RecognitionNeedsReview('Recognition has a pending or failed provider checkpoint')
+
+
+def finalize_recognition(spec, results, *, audio, review, checkpoint, api_key, report_coverage=None):
+    """Verify block results, optionally repair gaps and build shared lecture material.
+
+    A caller may defer materializing verified audio until a usable plan exists.
+    The persistence callback must finish before a provider request is sent.
+    """
+    plan = spec['plan']
+    rows = collect_result_rows(plan, results)
+    coverage = recognition_coverage(rows, allow_short_missing=True)
+    if report_coverage is not None:
+        report_coverage(coverage)
+
+    require_review_to_resume(review)
+    repair = bool(coverage['missing_intervals'] and (api_key or 'asr_fallback' in review))
+    if not coverage['accepted'] and not repair:
+        raise RecognitionCoverageError(coverage)
+    validate_audio_duration(plan['audio_seconds'], spec.get('media_seconds'))
+    audio_path = audio() if callable(audio) else audio
+    if repair:
+        from src.ai.qwen_missing_fallback import repair_missing
+
+        results = repair_missing(plan, results, audio_path, review, checkpoint, api_key=api_key)
+        coverage = recognition_coverage(collect_result_rows(plan, results), allow_short_missing=True)
+        if report_coverage is not None:
+            report_coverage(coverage)
+        if not coverage['accepted']:
+            raise RecognitionCoverageError(coverage)
+    material = finalization_material(spec, results, audio_path=audio_path)
+    require_resolved_recognition(material, review)
+    return material
+
+
+def require_resolved_recognition(material, review):
+    from src.ai.qwen_review_ledger import RESOLVED_REVIEW_STATUSES
+
+    require_review_to_resume(review)
+    failures = [item for item in review.get('attempts', []) if item['status'] not in RESOLVED_REVIEW_STATUSES]
+    retained_missing = (not material['complete'] and failures and review.get('failed')
+                        and all(item['status'] == 'failed' and item['interval'].get('kind') == 'missing_asr'
+                                for item in failures))
+    if (review.get('failed') or failures) and not retained_missing:
+        raise RecognitionNeedsReview('Cloud review contains an uncertain/failed call; manual inspection required')
 
 
 def validate_material(material, course_id, sub_id):

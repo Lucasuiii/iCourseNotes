@@ -1,0 +1,1 @@
+"""iCourseNotes Windows desktop client."""

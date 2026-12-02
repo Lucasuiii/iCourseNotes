@@ -171,7 +171,7 @@ struct LectureRunCard: View {
 
     static let steps: [(String, String)] = [("acquisition", "获取"), ("vad", "切分"), ("ppt", "课件"), ("asr", "识别"),
                                             ("summary", "摘要"), ("candidate_validation", "校验"), ("independent_review", "审核")]
-    static let settled: Set<String> = ["completed", "completed_editorial", "complete", "delivered", "published", "superseded", "not_needed"]
+    static let settled: Set<String> = ["completed", "completed_editorial", "complete", "delivered", "published", "superseded", "not_needed", "no_content"]
 
     @State private var expanded = false
 
@@ -237,6 +237,25 @@ struct LectureRunCard: View {
                     }
                 }
                 StageStepper(current: currentStep, status: lecture.status)
+                if let progress = lecture.acquisitionProgress {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let active = lecture.workerAlive == true && ["running", "starting"].contains(lecture.status)
+                        let elapsed = (active ? context.date.timeIntervalSince1970 : progress.updated) - progress.started
+                        let idle = context.date.timeIntervalSince1970 - progress.updated
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(active ? progress.title : "最后进展 · \(progress.title)", systemImage: "waveform")
+                                .font(.callout.weight(.medium))
+                            HStack(spacing: 12) {
+                                if active { Text("当前步骤 \(Labels.duration(max(0, elapsed)))") }
+                                if let bytes = progress.decodedBytes, bytes > 0 {
+                                    Text("已解码约 \(Labels.duration(bytes / 64_000)) 音频")
+                                }
+                                if active && idle >= 2 { Text("距上次进展 \(Labels.duration(idle))") }
+                            }
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if let why = lecture.failureExplanation {
                     Label(why, systemImage: "waveform.slash")
                         .font(.callout).foregroundStyle(.secondary)

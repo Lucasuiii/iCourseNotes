@@ -1,0 +1,17 @@
+# CUDA-enabled torch and pinned Qwen are installed separately by windows_app/install.ps1.
+PySide6>=6.8,<7
+pywin32>=306; sys_platform == "win32"
+requests
+pycryptodome
+sherpa-onnx
+numpy
+openai
+Pillow
+markdown
+psutil
+rapidocr-onnxruntime
+imagehash
+cryptography
+soundfile
+huggingface-hub
+tzdata

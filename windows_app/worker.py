@@ -1,0 +1,391 @@
+"""One private worker process per client operation, with a settings snapshot."""
+from contextlib import closing, redirect_stderr, redirect_stdout
+from datetime import datetime
+from functools import partial
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from zoneinfo import ZoneInfo
+
+from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, worker_executable
+
+
+def configure(settings, *, model_download=False):
+    values = settings['values']
+    os.environ.update({name: value for name, value in values.items() if name not in ('model', 'vad_model')})
+    for old, active in (('STUID', 'StuId'), ('UISPSW', 'UISPsw')):
+        if old in values:
+            os.environ[active] = values[old]
+    os.environ.update(GITHUB_REPOSITORY=values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY),
+                      DB_ENCRYPTION_KEY=values.get('DB_ENCRYPTION_KEY', ''),
+                      SILERO_VAD_PATH=values.get('vad_model') or str(DEFAULT_VAD),
+                      SEND_EMAIL='false', PUBLISH_RESULTS='false', SUMMARY_FIGURES='true',
+                      HF_HUB_OFFLINE='0' if model_download else '1',
+                      HF_HUB_DISABLE_TELEMETRY='1', GIT_TERMINAL_PROMPT='0')
+
+
+def prepare_model(settings):
+    from huggingface_hub import snapshot_download
+    from src.ai.qwen_model import MODEL, REVISION
+    from windows_app.cuda import MODEL_FILES, resolve_model
+
+    if settings['values'].get('model'):
+        raise ClientError('已选择本机模型目录。请在设置中选择使用自动缓存后再下载。')
+    path = snapshot_download(MODEL, revision=REVISION, allow_patterns=MODEL_FILES)
+    return {'model_path': str(resolve_model(path))}
+
+
+def claim_job(root, settings, job):
+    from scripts.local_history.storage import Store, atomic
+    from scripts.production_db import publish
+    from src.data.database import Database
+    from src.runtime.local_claims import is_active, make
+
+    require_remote(settings)
+    target = _target(job)
+    store = Store(root/'claims'/job['id'], settings['local_key'])
+    with store.lock():
+        if store.exists('claim.enc') and is_active(store.read('claim.enc')['value']):
+            return {'status': 'claimed'}
+        try:
+            with TemporaryDirectory(dir=store.root) as temp:
+                path = Path(temp)/'claim.db'
+                key, value = make(target['course_id'], target['sub_id'])
+                with closing(Database(str(path)).conn) as conn, conn:
+                    conn.execute('INSERT INTO meta(key,value) VALUES (?,?)', (key, value))
+                publish(path)
+            store.save('claim.enc', {'value': value})
+            result = {'status': 'claimed'}
+        except Exception:
+            result = {'status': 'claim_failed'}
+        atomic(store.root/'status.json', json.dumps(result).encode())
+        return result
+
+
+def _start_claim(root, settings, job):
+    options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+    request = json.dumps({'command': 'claim', 'root': str(root), 'settings': settings, 'job': job}).encode()
+    try:
+        child = subprocess.Popen([worker_executable(), '-m', 'windows_app.worker'], cwd=ROOT,
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+        with child.stdin as stdin:
+            stdin.write(request)
+    except OSError:
+        pass
+
+
+def require_remote(settings):
+    if not settings['values'].get('DB_ENCRYPTION_KEY'):
+        raise ClientError('请先在设置里关联已有笔记库的数据库密钥。')
+
+
+def _courses(conn):
+    from src.runtime import config
+    meta = dict(conn.execute("select key,value from meta where key in ('subscribed_course_ids','course_ids')"))
+    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
+    if not raw:
+        return [str(c) for c in config.COURSE_IDS]
+    return [str(cid).strip() for cid in (json.loads(raw) if raw.startswith('[') else raw.split(',')) if str(cid).strip()]
+
+
+def scan(root, settings):
+    from scripts.local_history.runtime import check_actions, choose_access_mode
+    from scripts.production_db import load_remote
+    from src.api.auth_recovery import initial_authenticated_session
+    from src.api.media_client import create_media_client
+    from src.api.webvpn import WebVPNSession
+    from src.pipeline.history_refresh import numeric
+    from src.runtime import config
+    from src.runtime.session_rules import lecture_is_selected
+
+    require_remote(settings)
+    if not (config.STUDENT_ID and config.PASSWORD):
+        raise ClientError('请先填写校园账号。')
+    check_actions(os.environ['GITHUB_REPOSITORY'])
+    with TemporaryDirectory(dir=root) as temp:
+        baseline = Path(temp) / 'baseline.db'
+        load_remote(baseline)
+        with closing(sqlite3.connect(baseline)) as conn:
+            courses = [numeric(c) for c in _courses(conn)]
+            if not courses:
+                raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
+            known = {str(sid): (str(cid), bool(summary), bool(deleted)) for sid, cid, summary, deleted in
+                     conn.execute('select sub_id,course_id,summary,deleted_at from lectures')}
+    mode = choose_access_mode('auto')
+    vpn = initial_authenticated_session(max_attempts=1, factory=partial(WebVPNSession, access_mode=mode))
+    client = None
+    try:
+        client = create_media_client(vpn, access_mode=mode)
+        today = datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()
+        found = []
+        for course in courses:
+            detail = client.get_course_detail(course)
+            for row in detail['lectures']:
+                sid = numeric(str(row['sub_id']))
+                old = known.get(sid)
+                if ((old and (course != old[0] or old[1] or old[2])) or not row['has_playback'] or row['date'] > today
+                        or not lecture_is_selected(course, row, config.COURSE_SESSION_RULES,
+                            config.COURSE_SESSION_OVERRIDE_DATES, exclusions=config.COURSE_SESSION_EXCLUSIONS)):
+                    continue
+                if client.get_video_url(course, sid):
+                    found.append({'id': sid, 'sub_id': sid, 'course_id': course, 'date': row['date'],
+                                  'title': row['sub_title'], 'course_title': detail['title']})
+        return sorted(found, key=lambda row: (row['date'], int(row['id'])), reverse=True)
+    finally:
+        if client is not None:
+            client.close_media_session()
+        vpn.session.close()
+
+
+def _engine(settings):
+    from scripts.local_history.storage import file_hash, tree_hash
+    from windows_app.cuda import cuda_identity, resolve_model
+    model = resolve_model(settings['values'].get('model'))
+    gpu = cuda_identity()
+    vad = Path(settings['values'].get('vad_model') or DEFAULT_VAD)
+    if not vad.is_file():
+        raise ClientError('缺少 Silero VAD 文件。')
+    identity = dict(gpu, kind='torch_cuda',
+                    weights_hash=tree_hash(model, ['*.safetensors', '*.json', '*.txt']),
+                    vad_sha256=file_hash(vad))
+    return model, identity
+
+
+def _target(job):
+    from src.pipeline.history_refresh import numeric
+    return {'slot': 0, 'course_id': numeric(job['course_id']), 'sub_id': numeric(job['sub_id']),
+            'date': job['date'], 'before_hash': None, 'preview_only': True}
+
+
+def _campus(store, settings, job, model, identity, paused):
+    from scripts.local_history.runtime import process
+    from scripts.local_history.storage import tree_hash
+    from scripts.production_db import load_remote
+    from src.runtime import config
+    from windows_app.library import note_payload
+    from windows_app.torch_backend import TorchCudaTranscriber
+
+    require_remote(settings)
+    target = _target(job)
+    rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
+              'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}
+    frozen = {'run_id': job['id'], 'model_path': str(model), 'backend': identity, 'schema': 1,
+              'targets': [target], 'repository': os.environ['GITHUB_REPOSITORY'], 'campus_access': 'auto',
+              'mlx_batch_size': 1, 'audio_acquisition': 'aac_auto', 'review_scope': 'theory',
+              'review_runtime': None, 'cloud_review': bool(config.DOUBAO_ASR_API_KEY),
+              'automatic_terms': True, 'session_rules': rules}
+    source_hash = tree_hash(ROOT, ['src/**/*.py', 'scripts/local_history/*.py', 'windows_app/torch_backend.py',
+                                   'windows_app/worker.py', 'prompts/**/*'])
+    if store.exists('manifest.enc'):
+        manifest = store.read('manifest.enc')
+        if (any(manifest.get(name) != value for name, value in frozen.items())
+                or manifest.get('source_sha256', source_hash) != source_hash):
+            raise ClientError('模型、课程或设置与原任务不一致。请恢复原设置再继续。')
+    else:
+        with TemporaryDirectory(dir=store.root) as temp:
+            baseline = Path(temp) / 'baseline.db'
+            revision = load_remote(baseline)
+            with closing(sqlite3.connect(baseline)) as conn:
+                row = conn.execute('select course_id,summary,deleted_at from lectures where sub_id=?',
+                                   (job['sub_id'],)).fetchone()
+            if row and (str(row[0]) != job['course_id'] or row[1] or row[2]):
+                raise ClientError('云端已处理或忽略这堂课，请重新检查新回放。')
+            store.save_bytes('baseline.db.enc', baseline.read_bytes())
+        manifest = dict(frozen, baseline_revision=revision, source_sha256=source_hash)
+        store.save('manifest.enc', manifest)
+    if not paused():
+        _start_claim(store.root.parents[1], settings, job)
+    outcome = process(store, manifest, target, time.monotonic()+36000,
+                      transcriber_factory=partial(TorchCudaTranscriber, identity=identity), pause_requested=paused)
+    if outcome == 'no_content':
+        return {'status': 'no_content'}
+    tag = job['course_id']+'-'+job['sub_id']
+    candidate = store.root / tag / 'candidate.db'
+    note = note_payload(candidate, job['course_id'], job['sub_id'])
+    store.save_bytes('candidate.db.enc', candidate.read_bytes())
+    store.save('note.enc', dict(note, id='local:'+job['id'], publishable=True))
+    for name in ('audio.raw', 'candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
+        (candidate.parent / name).unlink(missing_ok=True)
+    return {'status': 'awaiting_content_review'}
+
+
+def _local_file(store, settings, job, model, identity, paused):
+    from scripts.local_history.gpu_lock import exclusive_gpu
+    from scripts.local_history.progress import StageProgress
+    from scripts.local_history.runtime import Paused
+    from scripts.local_history.storage import file_hash
+    from src.pipeline.pcm_recognition import pcm_sha256, plan_pcm, recognize_pcm_blocks
+    from src.pipeline.prepared_lecture import finalize_recognition, results_from_rows
+    from src.runtime.audio_preparation import downmix_outputs, resolve_channel_phase
+    from src.runtime import config
+    from windows_app.torch_backend import TorchCudaTranscriber
+
+    audio = store.root / 'audio.raw'
+    initial = file_hash(job['path'])
+    frozen = {'file': initial, 'backend': identity, 'model_path': str(model)}
+    state = store.read('file-state.enc') if store.exists('file-state.enc') else {
+        'frozen': frozen, 'rows': [], 'review': {}}
+    if state['frozen'] != frozen:
+        raise ClientError('录音、模型或 CUDA 环境已变化，恢复已停止。')
+
+    progress = StageProgress(store.root)
+
+    deadline = time.monotonic() + 36000
+
+    def remaining():
+        if paused() or time.monotonic() >= deadline:
+            raise Paused('Local file paused at a checkpoint')
+        return deadline - time.monotonic()
+
+    if 'plan' not in state:
+        progress.stage('acquisition')
+        remaining()
+        cmd = ['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-y', '-i', job['path']]
+        cmd += downmix_outputs(str(audio), with_side=True)
+        with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+            try:
+                reported = 0.0
+                while child.poll() is None:
+                    remaining()
+                    now = time.monotonic()
+                    if now - reported >= 1 and audio.exists():
+                        progress.stage('acquisition', decoded_bytes=audio.stat().st_size)
+                        reported = now
+                    time.sleep(.2)
+            except BaseException:
+                child.kill()
+                raise
+            if child.returncode:
+                raise ClientError('FFmpeg 无法解码所选录音。')
+        if file_hash(job['path']) != initial:
+            raise ClientError('输入文件在解码期间已变化。')
+        resolve_channel_phase(str(audio))
+        samples, extra = divmod(audio.stat().st_size, 4)
+        if not samples or extra:
+            raise ClientError('解码后的录音不完整。')
+        progress.stage('vad')
+        transcriber = TorchCudaTranscriber(model, identity=identity)
+        state['plan'] = plan_pcm(transcriber, audio, selection={'course_id':'0','sub_id':'0'},
+                                 audio_seconds=samples/16000, terms=[], run_id=job['id'],
+                                 reference={'kind':'local'}, timeout_remaining=remaining)
+        store.save('file-state.enc', state)
+    plan = state['plan']
+    if pcm_sha256(audio) != plan['audio_sha256']:
+        raise ClientError('PCM 指纹与检查点不一致。')
+
+    def save():
+        store.save('file-state.enc', state)
+
+    def save_rows(rows):
+        state['rows'] = rows
+        save()
+        progress.blocks(plan, rows)
+
+    progress.stage('gpu_wait')
+    with exclusive_gpu(check=remaining):
+        progress.begin_asr(plan, state['rows'])
+        recognize_pcm_blocks(TorchCudaTranscriber(model, identity=identity), plan, audio,
+                             state['rows'], save_rows, timeout_remaining=remaining, batch_size=1)
+    remaining()
+    progress.stage('asr_fallback')
+    material = finalize_recognition({'plan': plan, 'media_seconds': plan['audio_seconds'], 'review_scope': 'theory'},
+        results_from_rows(plan, state['rows']), audio=str(audio), review=state['review'],
+        checkpoint=save, api_key=config.DOUBAO_ASR_API_KEY)
+    transcript = material['transcript']
+    store.save('note.enc', {'id':'local:'+job['id'], 'title':job['title'], 'course_title':job['course_title'],
+        'term_label':'本机导入', 'date':job['date'], 'summary':transcript, 'transcript':transcript,
+        'coverage':material['recognition_coverage'], 'source':'local', 'publishable':False})
+    audio.unlink(missing_ok=True)
+    return {'status':'complete'}
+
+
+def run_job(root, settings, job):
+    from scripts.local_history.runtime import Paused, PreflightBlocked
+    from scripts.local_history.storage import Store, atomic
+
+    store = Store(root / 'jobs' / job['id'], settings['local_key'])
+    with store.lock():
+        if store.exists('note.enc'):
+            return {'status': 'awaiting_content_review' if job['kind'] == 'campus' else 'complete'}
+        paused = (store.root / 'pause').is_file
+        if paused():
+            return {'status':'paused'}
+        model, identity = _engine(settings)
+        device = {'name': identity['name'], 'uuid': identity.pop('uuid', None)}
+        atomic(store.root/'hardware-device.json', json.dumps(device, ensure_ascii=False).encode())
+        try:
+            run = _campus if job['kind'] == 'campus' else _local_file
+            return run(store, settings, job, model, identity, paused)
+        except Paused:
+            return {'status':'paused'}
+        except PreflightBlocked:
+            return {'status':'blocked', 'error':'云端课堂任务正在运行。任务结束后可以继续。'}
+
+
+def main():
+    from scripts.local_history.runtime import PreflightBlocked
+    from windows_app.cuda import CudaUnavailable
+    from windows_app.library import sync
+    from windows_app.settings import diagnostic
+
+    try:
+        data = json.loads(sys.stdin.buffer.read())
+        root = Path(data['root'])
+        settings = data['settings']
+        command = data['command']
+        configure(settings, model_download=command == 'prepare_model')
+        with open(os.devnull, 'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
+            if command == 'doctor':
+                result = diagnostic(settings['values'])
+            elif command == 'prepare_model':
+                result = prepare_model(settings)
+            elif command == 'scan':
+                result = scan(root, settings)
+            elif command == 'sync':
+                require_remote(settings)
+                result = sync(root, settings['local_key'])
+            elif command == 'run':
+                result = run_job(root, settings, data['job'])
+            elif command == 'claim':
+                result = claim_job(root, settings, data['job'])
+            elif command in ('compare', 'keep_remote', 'publish'):
+                from windows_app.publication import perform
+                require_remote(settings)
+                job = data['job']
+                result = perform(root, settings, job, _target(job), command)
+            elif command == 'cloud':
+                from windows_app.attention import cloud_items
+                result = cloud_items(settings)
+            else:
+                raise ClientError('无法识别任务类型。')
+        output = {'ok': True, 'result': result}
+    except (ClientError, CudaUnavailable) as error:
+        output = {'ok': False, 'message': str(error)}
+    except PreflightBlocked:
+        output = {'ok': False, 'message': '云端课堂任务正在运行，请稍后重试。'}
+    except Exception as error:
+        output = {'ok': False, 'message': _error_message(error)}
+    sys.stdout.buffer.write(json.dumps(output, ensure_ascii=False, allow_nan=False).encode())
+
+
+def _error_message(error):
+    # Auth imports read the configuration environment. Only import after the worker
+    # has applied the settings snapshot, and only for an authentication failure.
+    auth = sys.modules.get('src.api.webvpn')
+    if auth is None or not isinstance(error, auth.AuthenticationError):
+        return f'任务未完成（{type(error).__name__}）。'
+    reasons = {
+        'second_factor_required': '复旦 UIS 要求二次验证。请在「识别设置 → 校园账号」配置已绑定验证器的 Base32 密钥。',
+        'second_factor_rejected': '复旦 UIS 未接受动态口令。请核对绑定密钥，并在 Windows 设置中同步系统时间。',
+        'otp_secret_invalid': '二次验证密钥格式有误。请在「识别设置 → 校园账号」核对 Base32 密钥。',
+    }
+    return reasons.get(error.reason, '复旦 UIS 登录未完成，请核对账号、密码和校园网络。')
+
+
+if __name__ == '__main__':
+    main()

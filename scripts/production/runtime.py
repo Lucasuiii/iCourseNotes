@@ -69,6 +69,8 @@ def failure_code(error):
     # Whitelisted internal reasons only; provider/media exceptions may contain
     # private URLs or credentials and must never be printed verbatim.
     from scripts.coordination_transport import CoordinationError
+    from src.pipeline.prepared_lecture import RecognitionNeedsReview
+    if isinstance(error, RecognitionNeedsReview): return 'recognition_review_required'
     if isinstance(error, CoordinationError): return 'coordination_failure'
     reasons = {
         'Qwen chunk reached its token budget': 'qwen_token_budget',

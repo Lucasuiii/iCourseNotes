@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sqlite3
 import sys
 
@@ -38,8 +39,8 @@ def verify_equivalent(left_path: str, right_path: str) -> None:
         if not os.path.isfile(path):
             raise ValueError("database file is missing")
 
-    left_uri = f"file:{os.path.abspath(left_path)}?mode=ro"
-    right_uri = f"file:{os.path.abspath(right_path)}?mode=ro"
+    left_uri = Path(left_path).resolve().as_uri()+'?mode=ro'
+    right_uri = Path(right_path).resolve().as_uri()+'?mode=ro'
     conn = sqlite3.connect(left_uri, uri=True)
     try:
         conn.execute("PRAGMA query_only = ON")

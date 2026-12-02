@@ -325,6 +325,16 @@ def prepare(runtime):
         if existing.get('deleted_at') or existing.get('summary'):
             specification['mode'] = 'finished'
         else:
+            # The serial runner uses the same per-lecture quota namespace.
+            # A new sharded plan must not displace requests from a pending serial run.
+            metadata = json.loads(db.read_meta('qwen_pipeline:'+sub_id) or '{}')
+            if metadata.get('serial'):
+                attempts = metadata.get('review', {}).get('attempts', [])
+                vision = metadata.get('review', {}).get('homework', {}).get('vision_calls', [])
+                if (not existing.get('transcript') and (attempts or vision)
+                        or any(item['status'] == 'reserved' for item in [*attempts, *vision])):
+                    specification['prepare_phase'] = 'recovery'
+                    raise ValueError('Pending serial recognition checkpoint requires reconciliation')
             if not existing.get('transcript'):
                 specification['prepare_phase'] = 'recovery'
                 recovered = runtime.recover_preparation(db, course, sub_id)

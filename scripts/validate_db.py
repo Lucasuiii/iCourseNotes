@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sqlite3
 import sys
 
@@ -20,7 +21,7 @@ def validate_database(path: str) -> None:
 
     # Read-only mode prevents validation from silently creating or repairing a
     # broken file.  query_only is an additional guard against accidental writes.
-    conn = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)
     try:
         conn.execute("PRAGMA query_only = ON")
         row = conn.execute("PRAGMA integrity_check").fetchone()

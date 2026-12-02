@@ -1,0 +1,492 @@
+"""Desktop controller. Remote calls and model execution run in isolated workers."""
+from contextlib import contextmanager
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+from zoneinfo import ZoneInfo
+
+from scripts.local_history.storage import Store
+from windows_app.library import list_remote, read_remote
+from windows_app.note_features import write_markdown
+from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
+from windows_app.telemetry import HardwareSampler
+
+AFTER_ACQUISITION = {'vad', 'ppt', 'gpu_wait', 'asr', 'asr_fallback', 'summary', 'candidate_validation', 'complete'}
+
+
+class Controller:
+    def __init__(self, workspace):
+        self.work = Settings(workspace)
+        self.workspace = self.work.root
+        self.web_root = ROOT / 'macos-app/web'
+        self._key = self.work.load()['local_key']
+        self._store = Store(self.workspace / 'queue', self._key)
+        self._ownership = self._store.lock()
+        try:
+            self._ownership.__enter__()
+        except RuntimeError:
+            raise ClientError('此工作区已在另一个 iCourseNotes 窗口中打开。') from None
+        self._lock = threading.RLock()
+        self._idle = threading.Condition(self._lock)
+        self._cache_lock = threading.Lock()
+        self._cloud_lock = threading.Lock()
+        self._cloud_items = []
+        self._cloud_checked = float('-inf')
+        self._thread = None
+        self._active = {}
+        self._exclusive = None
+        self._found = {}
+        self._hardware = HardwareSampler()
+        try:
+            self._state = self._store.read('queue.enc') if self._store.exists('queue.enc') else {'jobs': [], 'paused': False}
+            interrupted = [job for job in self._state['jobs'] if job['status'] == 'running']
+            if interrupted:
+                for job in interrupted:
+                    job['status'] = 'paused'
+                    self._job_store(job['id']).root.joinpath('pause').touch(exist_ok=True)
+                self._state['paused'] = True
+                self._save()
+        except Exception:
+            self._ownership.__exit__(*sys.exc_info())
+            raise
+
+    def close(self):
+        self.pause()
+        if self._thread is not None:
+            self._thread.join()
+        with self._idle:
+            self._idle.wait_for(lambda: self._exclusive is None)
+        self._ownership.__exit__(None, None, None)
+
+    def _job_store(self, job_id):
+        if not re.fullmatch(r'[0-9]{1,24}', str(job_id)):
+            raise ClientError('笔记编号无效。')
+        return Store(self.workspace / 'jobs' / job_id, self._key)
+
+    def _save(self):
+        self._store.save('queue.enc', self._state)
+
+    def _request(self, command, *, job=None):
+        request = {'command': command, 'root': str(self.workspace), 'settings': self.work.load()}
+        if job is not None:
+            request['job'] = job
+        options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+        try:
+            reply = subprocess.run([worker_executable(), '-m', 'windows_app.worker'], cwd=ROOT,
+                                   input=json.dumps(request, ensure_ascii=False).encode(),
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   timeout=None if command == 'run' else 1800, **options)
+            packet = json.loads(reply.stdout)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            raise ClientError('工作进程没有返回有效结果。请检查运行依赖后重试。') from None
+        if reply.returncode:
+            raise ClientError('工作进程异常退出。可继续使用已保存的检查点。')
+        if not packet.get('ok'):
+            raise ClientError(packet.get('message') or '工作未完成。')
+        return packet['result']
+
+    @contextmanager
+    def _idle_operation(self, label):
+        with self._lock:
+            if (self._thread and self._thread.is_alive()) or self._exclusive:
+                raise ClientError('请等当前任务完成或暂停后重试。')
+            self._exclusive = label
+        try:
+            yield
+        finally:
+            with self._idle:
+                self._exclusive = None
+                self._idle.notify_all()
+
+    def settings(self):
+        return self._request('doctor')
+
+    def prepare_model(self):
+        with self._idle_operation('model_download'):
+            return self._request('prepare_model')
+
+    def import_project(self, path):
+        with self._idle_operation('settings'):
+            self.work.import_project(path)
+            return self.settings()
+
+    def save_settings(self, payload):
+        changes = dict(payload)
+        changes.pop('gpu', None)  # GPU info is reported by torch, never written.
+        if 'doubao_enabled' in changes:
+            changes['DOUBAO_ASR_ENABLED'] = changes.pop('doubao_enabled')
+        for old, name in (('model_path', 'model'), ('vad_path', 'vad_model')):
+            if old in changes:
+                previous = self.work.load()['values'].get(name)
+                value = changes.pop(old)
+                if previous != value and not (name == 'vad_model' and value == str(DEFAULT_VAD)):
+                    changes[name] = value
+        with self._idle_operation('settings'):
+            self.work.save(changes)
+            return self.settings()
+
+    def status(self):
+        with self._lock:
+            now = time.time()
+            jobs = []
+            for row in self._state['jobs']:
+                job = {field: row[field] for field in ('id', 'kind', 'title', 'course_title', 'date', 'status', 'error', 'claim') if field in row}
+                if row['status'] in ('running', 'paused', 'failed', 'blocked'):
+                    job.update(self._progress(row['id']))
+                if row['kind'] == 'campus':
+                    try:
+                        claim = json.loads((self.workspace/'claims'/row['id']/'status.json').read_text(encoding='utf-8'))
+                        job['claim'] = claim['status']
+                    except (OSError, ValueError, KeyError):
+                        pass
+                started = row.get('attempt_started_at')
+                finished = now if row['status'] == 'running' else row.get('attempt_finished_at')
+                if started is not None and finished is not None:
+                    job['elapsed_seconds'] = max(0, finished - started)
+                jobs.append(job)
+            running = bool(self._thread and self._thread.is_alive())
+            return {'jobs': jobs, 'running': running, 'busy': running or self._exclusive is not None,
+                    'active_job': self._focused_job(),
+                    'active_jobs': list(self._active),
+                    'paused': self._state['paused']}
+
+    def _progress(self, job_id):
+        root = self.workspace/'jobs'/job_id
+
+        def read(name):
+            try:
+                data = json.loads((root/name).read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return {}
+            return data if isinstance(data, dict) else {}
+
+        stage = read('stage.json')
+        state = {key: stage[key] for key in ('stage', 'time', 'stage_started_at', 'checkpoint_at', 'progress',
+                 'saved_blocks', 'planned_blocks', 'eta_seconds', 'decoded_bytes') if key in stage}
+        if state.get('stage') == 'acquisition':
+            acquisition = read('acquisition-progress.json')
+            updated = acquisition.get('updated')
+            if isinstance(updated, (int, float)) and updated >= (state.get('stage_started_at') or 0):
+                state['acquisition_step'] = acquisition.get('step')
+                state['decoded_bytes'] = acquisition.get('decoded_bytes')
+        return state
+
+    def _focused_job(self):
+        return next((job_id for job_id in self._active if self._progress(job_id).get('stage') == 'asr'),
+                    next(iter(self._active), None))
+
+    def hardware_sample(self):
+        with self._lock:
+            job_id = self._focused_job()
+        if job_id is None:
+            return None
+        path = self.workspace/'jobs'/job_id/'hardware-device.json'
+        try:
+            gpu = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            gpu = None
+        if not isinstance(gpu, dict):
+            gpu = None
+        return dict(self._hardware.sample(gpu), job_id=job_id)
+
+    def scan(self):
+        with self._idle_operation('scan'):
+            rows = self._request('scan')
+            with self._lock:
+                seen = {job.get('sub_id') for job in self._state['jobs']}
+                self._found = {row['id']: row for row in rows if row['id'] not in seen}
+                return list(self._found.values())
+
+    def _add(self, targets):
+        with self._lock:
+            if self._exclusive:
+                raise ClientError('请等当前操作完成后再加入队列。')
+            known = {job.get('sub_id') for job in self._state['jobs']}
+            now = max(time.time_ns(), 1 + max((int(r['id']) for r in self._state['jobs']), default=0))
+            for index, item in enumerate(targets):
+                if item.get('sub_id') and item['sub_id'] in known:
+                    raise ClientError('课次已经在本机队列里。')
+                self._state['jobs'].append(dict(item, id=str(now+index), status='queued'))
+                known.add(item.get('sub_id'))
+            self._save()
+            self._start()
+            self._idle.notify_all()
+        return self.status()
+
+    def enqueue(self, lecture_ids):
+        with self._lock:
+            if not isinstance(lecture_ids, list) or not lecture_ids or len(set(lecture_ids)) != len(lecture_ids):
+                raise ClientError('请选择要识别的课次。')
+            chosen = set(lecture_ids)
+            if not chosen.issubset(self._found):
+                raise ClientError('课次列表已变化，请重新检查新回放。')
+            targets = [dict(row, kind='campus') for sid, row in self._found.items() if sid in chosen]
+            result = self._add(targets)
+            for sid in chosen:
+                self._found.pop(sid, None)
+            return result
+
+    def enqueue_file(self, path, title='', course_title='本机导入'):
+        path = Path(path).expanduser().resolve()
+        if not path.is_file():
+            raise ClientError('未找到所选音视频文件。')
+        return self._add([{'kind': 'file', 'path': str(path), 'title': title or path.stem,
+                           'course_title': course_title,
+                           'date': datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()}])
+
+    def _start(self):
+        if (self._state['paused'] or self._exclusive or (self._thread and self._thread.is_alive())
+                or not any(job['status'] == 'queued' for job in self._state['jobs'])):
+            return
+        self._thread = threading.Thread(target=self._run_queue, name='icourse-windows-queue', daemon=True)
+        self._thread.start()
+
+    def _run_queue(self):
+        try:
+            with self._idle:
+                while True:
+                    pending = next((r for r in self._state['jobs'] if r['status'] == 'queued'), None)
+                    if not self._active and (self._state['paused'] or pending is None):
+                        return
+                    ready = len(self._active) < 2 and all(
+                        self._progress(job_id).get('stage') in AFTER_ACQUISITION for job_id in self._active
+                    )
+                    if pending is not None and ready and not self._state['paused']:
+                        self._launch_job(pending)
+                    else:
+                        self._idle.wait(timeout=.35)
+        finally:
+            with self._lock:
+                self._thread = None
+                self._start()
+
+    def _launch_job(self, job):
+        job_id = job['id']
+        job_root = self._job_store(job_id).root
+        for name in ('pause', 'hardware-device.json', 'stage.json', 'acquisition-progress.json'):
+            (job_root/name).unlink(missing_ok=True)
+        job.update(status='running', attempt_started_at=time.time())
+        job.pop('attempt_finished_at', None)
+        job.pop('error', None)
+        self._save()
+        thread = threading.Thread(target=self._run_job, args=(job,), name=f'icourse-windows-{job_id}', daemon=True)
+        self._active[job_id] = thread
+        thread.start()
+
+    def _run_job(self, job):
+        try:
+            result = self._request('run', job=dict(job))
+        except Exception as error:
+            detail = str(error) if isinstance(error, ClientError) else type(error).__name__
+            result = {'status': 'failed', 'error': detail}
+        with self._idle:
+            job.update(result)
+            job['attempt_finished_at'] = time.time()
+            self._active.pop(job['id'])
+            if result['status'] in ('paused', 'blocked'):
+                self._pause_locked()
+            try:
+                self._save()
+            finally:
+                self._idle.notify_all()
+
+    def _pause_locked(self):
+        self._state['paused'] = True
+        for job_id in self._active:
+            self._job_store(job_id).root.joinpath('pause').touch(exist_ok=True)
+
+    def pause(self):
+        with self._idle:
+            if not (self._active or any(r['status'] == 'queued' for r in self._state['jobs'])):
+                return self.status()
+            self._pause_locked()
+            self._save()
+            self._idle.notify_all()
+        return self.status()
+
+    def resume(self):
+        with self._lock:
+            if self._exclusive or (self._thread and self._thread.is_alive()):
+                raise ClientError('正在保存检查点，请稍候。')
+            for job in self._state['jobs']:
+                if job['status'] in ('paused', 'blocked', 'failed'):
+                    job['status'] = 'queued'
+                    job.pop('error', None)
+            self._state['paused'] = False
+            self._save()
+            self._start()
+        return self.status()
+
+    def list_notes(self):
+        with self._cache_lock:
+            rows = list(list_remote(self.workspace, self._key))
+        with self._lock:
+            for job in self._state['jobs']:
+                store = self._job_store(job['id'])
+                if not store.exists('note.enc'):
+                    continue
+                note = store.read('note.enc')
+                rows.append({key: note[key] for key in ('id', 'title', 'course_title', 'term_label', 'date', 'source', 'publishable')} |
+                            {'status': job['status'], 'approved': bool(job.get('approval_sha256')),
+                             'course_id': note.get('course_id')})
+        return sorted(rows, key=lambda row: (row.get('date') or '', row['id']), reverse=True)
+
+    def _local_job(self, note_id):
+        if not re.fullmatch(r'local:[0-9]{1,24}', str(note_id)):
+            raise ClientError('请选择一份本机笔记。')
+        job = next((j for j in self._state['jobs'] if 'local:'+j['id'] == note_id), None)
+        if job is None:
+            raise ClientError('本机笔记不存在。')
+        return job
+
+    def read_note(self, note_id):
+        if str(note_id).startswith('data:'):
+            with self._cache_lock:
+                return read_remote(self.workspace, self._key, note_id)
+        with self._lock:
+            job = self._local_job(note_id)
+            note = self._job_store(job['id']).read('note.enc')
+            return dict(note, approved=bool(job.get('approval_sha256')), status=job['status'])
+
+    def approve(self, note_id):
+        with self._lock:
+            job = self._local_job(note_id)
+            note = self.read_note(note_id)
+            if not note.get('publishable') or job['status'] not in ('awaiting_content_review', 'awaiting_publication'):
+                raise ClientError('此笔记尚不能进入发布。')
+            candidate = self._job_store(job['id']).read_bytes('candidate.db.enc')
+            job.update(approval_sha256=hashlib.sha256(note['summary'].encode()).hexdigest(),
+                       approval_candidate_sha256=hashlib.sha256(candidate).hexdigest(),
+                       status='awaiting_publication')
+            self._save()
+
+    def _approved_job(self, note_id):
+        job = self._local_job(note_id)
+        if job['status'] != 'awaiting_publication' or not job.get('approval_sha256'):
+            raise ClientError('发布前请先审核通过。')
+        return job
+
+    def compare_remote(self, note_id):
+        # Batch dialog can compare several lectures simultaneously. Comparison
+        # is read-only and uses the immutable candidate of an approved job.
+        with self._lock:
+            request = dict(self._approved_job(note_id))
+        return self._request('compare', job=request)
+
+    def keep_remote(self, note_id, *, remote_sha256):
+        with self._idle_operation('keep_remote'):
+            with self._lock:
+                job = self._approved_job(note_id)
+                request = dict(job, remote_sha256=remote_sha256)
+            result = self._request('keep_remote', job=request)
+            with self._lock:
+                job.update(status='superseded')
+                job.pop('publication_issue', None)
+                self._save()
+            return result
+
+    def _publish_one(self, note_id, *, overwrite_sha256=None, expected_sha256=None, email=False, dry_run=False):
+        with self._lock:
+            job = self._approved_job(note_id)
+            request = dict(job, overwrite_sha256=overwrite_sha256, expected_sha256=expected_sha256,
+                           email=bool(email and not dry_run), dry_run=dry_run)
+        try:
+            result = self._request('publish', job=request)
+        except ClientError as error:
+            if not dry_run:
+                with self._lock:
+                    job['publication_issue'] = str(error)
+                    job['publication_checked_at'] = time.time_ns()
+                    self._save()
+            raise
+        if not dry_run:
+            with self._lock:
+                job['status'] = result['status']
+                job.pop('publication_issue', None)
+                if result.get('email_status') in ('unconfirmed', 'receipt_pending', 'not_sent'):
+                    job['publication_issue'] = result['message']
+                    job['publication_checked_at'] = time.time_ns()
+                self._save()
+        return result
+
+    def publish(self, note_id, *, overwrite_sha256=None, expected_sha256=None, email=False, dry_run=False):
+        with self._idle_operation('publish'):
+            return self._publish_one(note_id, overwrite_sha256=overwrite_sha256, expected_sha256=expected_sha256,
+                                     email=email, dry_run=dry_run)
+
+    def publish_many(self, requests, *, email=False, dry_run=False):
+        ids = [request['note_id'] for request in requests]
+        if not ids or len(set(ids)) != len(ids):
+            raise ClientError('请选择要推送的课次。')
+        with self._idle_operation('publish'):
+            results = []
+            for request in requests:
+                try:
+                    result = self._publish_one(request['note_id'], overwrite_sha256=request.get('overwrite_sha256'),
+                                               expected_sha256=request.get('expected_sha256'), email=email, dry_run=dry_run)
+                except ClientError as error:
+                    result = {'status': 'failed', 'message': str(error)}
+                results.append(dict(result, note_id=request['note_id']))
+            return {'results': results}
+
+    def _attention_items(self):
+        items = list(self._cloud_items)
+        for job in self._state['jobs']:
+            status = job['status']
+            kind = None
+            if job.get('publication_issue'):
+                title, detail, kind = '推送或邮件待核对', job['publication_issue'], 'publication'
+                version = job.get('publication_checked_at', '')
+            elif status in ('failed', 'blocked'):
+                title, detail, kind = '识别待处理', job.get('error', ''), 'recognition'
+                version = job.get('attempt_finished_at', '')
+            elif status in ('awaiting_content_review', 'awaiting_publication'):
+                title = '待审核' if status == 'awaiting_content_review' else '待推送'
+                detail, kind = ' · '.join((job['date'], job['title'])), 'review' if status == 'awaiting_content_review' else 'publication'
+                version = job.get('approval_sha256', '')
+            if kind:
+                item = {'id': f'{kind}:{job["id"]}:{status}:{version}', 'kind': kind,
+                        'title': title+' · '+job['course_title'], 'detail': detail}
+                if kind == 'review':
+                    item['note_id'] = 'local:'+job['id']
+                items.append(item)
+        return items
+
+    def attention(self):
+        if (self.work.load()['values'].get('DB_ENCRYPTION_KEY') and time.monotonic()-self._cloud_checked >= 300
+                and self._cloud_lock.acquire(blocking=False)):
+            try:
+                self._cloud_checked = time.monotonic()
+                try:
+                    items = self._request('cloud')
+                except ClientError:
+                    items = [{'id': 'cloud:unavailable', 'kind': 'sync', 'title': '无法读取云端运行状态',
+                              'detail': '请检查 GitHub 登录和网络。'}]
+                with self._lock:
+                    self._cloud_items = items
+            finally:
+                self._cloud_lock.release()
+        with self._lock:
+            acknowledged = self._state.get('acknowledged_attention', [])
+            return [item for item in self._attention_items() if item['id'] not in acknowledged]
+
+    def acknowledge_attention(self, ids):
+        with self._lock:
+            current = {item['id'] for item in self._attention_items()}
+            acknowledged = set(self._state.get('acknowledged_attention', []))
+            self._state['acknowledged_attention'] = sorted(current.intersection(acknowledged.union(ids)))
+            self._save()
+
+    def sync_notes(self):
+        with self._idle_operation('sync'), self._cache_lock:
+            return self._request('sync')
+
+    def export_markdown(self, note_id, path):
+        write_markdown(self.read_note(note_id), path)

@@ -48,7 +48,7 @@ try:
      r['local_pending']=False
      for status_path in ROOT.parent.glob('local-latest-'+cid+'-'+sid+'-*/execution-status.json'):
       local=json.loads(status_path.read_text())
-      if local.get('status') in ('running','awaiting_content_review','awaiting_review','awaiting_publication','publishing','published'):
+      if local.get('status') in ('running','awaiting_content_review','awaiting_review','awaiting_publication','publishing','published','no_content'):
        r['local_pending']=True
      rows.append(r)
      if available and selected and not r['deleted'] and not r['has_summary'] and not r['local_not_needed'] and not r['local_pending']:new.append(r)
@@ -64,7 +64,8 @@ try:
      else:deferred.append(dict(item,resource_error='NoPlayableURL',resource_diagnostics=diagnostic))
     except Exception as e:deferred.append(dict(item,resource_available=False,resource_error=type(e).__name__))
    new=ready
-   backup=Store(ROOT/'recovery',key);raw=(ROOT/'baseline-inventory.db').read_bytes();backup.save_bytes('inventory-baseline.db.enc',raw);assert backup.read_bytes('inventory-baseline.db.enc')==raw
+   if os.environ.get('ICOURSE_SHARED_INVENTORY_SNAPSHOTS')!='1':
+    backup=Store(ROOT/'recovery',key);raw=(ROOT/'baseline-inventory.db').read_bytes();backup.save_bytes('inventory-baseline.db.enc',raw);assert backup.read_bytes('inventory-baseline.db.enc')==raw
    result={'status':'complete','today':today,'baseline_revision':revision,'mode':mode,'courses':courses,'unrecognized_available':new,'deferred_unavailable':deferred,'source_sha':json.loads((ROOT/'source.json').read_text())['sha'],'selection_rule':'available, within subscription/session rules, not deleted, no existing summary'}
    (ROOT/'inventory.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
   finally:client.close_media_session();vpn.session.close();conn.close()

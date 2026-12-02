@@ -59,3 +59,4 @@ _shard_inspect/
 .local-history-refresh/
 .env.local
 .venv-local/
+.venv-windows/

@@ -7,6 +7,19 @@ import tempfile
 from pathlib import Path
 
 
+def require_disclosed_coverage(plan, coverage, summary):
+    from src.pipeline.recognition_coverage import missing_recognition_notice, validate_coverage_report
+
+    if not coverage:
+        raise ValueError('缺少识别覆盖率记录')
+    try:
+        report = validate_coverage_report(plan, coverage)
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError('识别缺口超出范围或记录不一致') from error
+    if not report['complete'] and missing_recognition_notice(report) not in summary:
+        raise ValueError('笔记缺少识别缺口及对应时段的说明')
+
+
 class DataChanged(Exception):
     pass
 

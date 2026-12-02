@@ -71,7 +71,7 @@ def repair_missing(plan, results, audio_path, state, checkpoint, *, api_key):
     if shards_seen != set(range(len(plan['shards']))):
         raise ValueError('Missing original shards before fallback')
     repaired = copy.deepcopy(results)
-    if not api_key:
+    if not api_key and 'asr_fallback' not in state:
         return repaired
     rows = sorted((r for result in results for r in result['chunks']), key=lambda r: r['chunk_id'])
     binding = {'plan_hash': fingerprint(plan), 'source_hash': fingerprint(rows),
@@ -104,7 +104,7 @@ def repair_missing(plan, results, audio_path, state, checkpoint, *, api_key):
                     item = next((a for a in attempts if a['interval'] == interval), None)
                     overlaps = any(interval['start_ms'] < a['interval']['end_ms']
                                    and a['interval']['start_ms'] < interval['end_ms'] for a in attempts)
-                    if (item is None and not overlaps and not state.get('failed')
+                    if (api_key and item is None and not overlaps and not state.get('failed')
                             and len(attempts) < MAX_CLOUD_CLIPS
                             and state.get('seconds', 0)+seconds <= MAX_CLOUD_SECONDS):
                         item = {'interval': interval, 'seconds': seconds, 'status': 'reserved'}

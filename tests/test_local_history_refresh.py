@@ -271,23 +271,37 @@ class LocalHistoryTests(unittest.TestCase):
                 entry.verify_resume(manifest,args)
             args.audio_mode='aac_auto'; entry.verify_resume(manifest,args)
 
-    def test_cli_default_retains_cloud_review_and_missing_services_block(self):
+    def test_cli_full_review_checks_alignment_only_when_doubao_is_enabled(self):
         with patch.object(entry,'REPO',self.root), patch.dict(os.environ,GITHUB_REPOSITORY='owner/repository'), \
              patch.object(entry,'doctor',return_value=0) as doctor:
             entry.main(['doctor'])
             self.assertTrue(doctor.call_args.args[0].cloud_review)
             self.assertEqual(doctor.call_args.args[0].review_scope, 'theory')
-        args=SimpleNamespace(model=self.root,vad_model=self.root/'vad',run_dir=self.root/'run',
-                             cloud_review=True,audio_mode='aac_auto',aligner=self.root/'missing')
-        with patch.object(entry.sys,'platform','darwin'), patch('builtins.print') as output:
-            self.assertEqual(entry.doctor(args),2)
-            result=json.loads(output.call_args.args[0])
-            self.assertFalse(result['alignment_model_exists'])
+        vad = self.root/'vad'
+        vad.touch()
+        args = SimpleNamespace(model=self.root, vad_model=vad, run_dir=self.root/'run',
+                               cloud_review=True, audio_mode='aac_auto', aligner=self.root/'missing')
+        from src.runtime import config
+        with patch.object(entry.sys, 'platform', 'darwin'), patch('builtins.print') as output, \
+             patch.object(entry.importlib.util, 'find_spec', return_value=object()), \
+             patch.object(entry.shutil, 'which', return_value='/tool'), \
+             patch.dict(os.environ, DB_ENCRYPTION_KEY='k'*32), \
+             patch.object(config, 'STUDENT_ID', 'test'), patch.object(config, 'PASSWORD', 'test'), \
+             patch.object(config, 'COURSE_IDS', ['10']), \
+             patch.object(config, 'resolve_model_providers', return_value=[{'name': 'deepseek'}]):
+            with patch.object(config, 'DOUBAO_ASR_API_KEY', ''):
+                self.assertEqual(entry.doctor(args), 0)
+                self.assertFalse(json.loads(output.call_args.args[0])['cloud_review'])
+                self.assertIsNone(entry.review_identity(args))
+            with patch.object(config, 'DOUBAO_ASR_API_KEY', 'test'):
+                self.assertEqual(entry.doctor(args), 2)
+                self.assertFalse(json.loads(output.call_args.args[0])['alignment_model_exists'])
 
     def test_aligner_weights_and_review_dependencies_are_frozen(self):
         aligner=self.root/'aligner';aligner.mkdir();atomic(aligner/'model.safetensors',b'first')
         args=SimpleNamespace(cloud_review=True,aligner=aligner)
-        with patch('scripts.local_history_refresh.importlib.metadata.version',return_value='test'):
+        with patch('scripts.local_history_refresh.importlib.metadata.version', return_value='test'), \
+             patch('src.runtime.config.DOUBAO_ASR_API_KEY', 'test'):
             first=entry.review_identity(args)
             atomic(aligner/'model.safetensors',b'second')
             self.assertNotEqual(first,entry.review_identity(args))
@@ -419,6 +433,37 @@ class LocalHistoryTests(unittest.TestCase):
             self.assertTrue(self.store.exists('backup-'+revision+'.db.enc'))
             self.assertEqual(self.store.read('publication.enc')['status'],'published')
 
+    def test_silent_new_recording_is_terminal_and_skips_review_and_resume(self):
+        target = dict(self.targets[0], before_hash=None, preview_only=True)
+        manifest = dict(self.manifest, targets=[target], review_scope='theory')
+        tag = target['course_id']+'-'+target['sub_id']
+        plan, results = fixture()
+        plan['audio_seconds'] = 1800
+        rows = [dict(row, text='') for result in results for row in result['chunks']]
+        lecture = {'sub_id': target['sub_id'], 'date': target['date']}
+        spec = {'course_id': target['course_id'], 'course_title': '课程', 'lecture': lecture, 'plan': plan,
+                'mode': 'sharded', 'media_seconds': 1800, 'requested_audio_acquisition': manifest['audio_acquisition']}
+        self.store.save(tag+'.enc', {'rows': rows, 'final_rows': rows, 'review': {}, 'access_mode': 'direct',
+                                     'ppt_complete': True, 'spec': spec})
+        client = MagicMock()
+        client.get_course_detail.return_value = {'title': '课程', 'lectures': [lecture]}
+        from src.runtime import config
+        with patch.object(entry, 'verify_resume'), patch.object(entry, 'doctor', return_value=0), \
+             patch.object(runtime, 'check_actions', return_value=[]), patch.object(runtime, 'file_hash', return_value='a'*64), \
+             patch('src.api.auth_recovery.initial_authenticated_session'), \
+             patch('src.api.media_client.create_media_client', return_value=client), \
+             patch('src.runtime.scheduler.Scheduler'), patch('scripts.local_history.backends.MLXTranscriber'), \
+             patch('src.ai.summarizer.Summarizer') as summarizer, \
+             patch.object(config, 'COURSE_SESSION_RULES', {}), patch.object(config, 'COURSE_SESSION_EXCLUSIONS', {}):
+            args = SimpleNamespace(hours=1, retry_failed=False)
+            self.assertEqual(entry.run(self.store, manifest, args), 0)
+            self.assertEqual(self.store.read('progress.enc')['lectures'][tag], {'status': 'no_content'})
+            self.assertEqual(entry.run(self.store, manifest, args), 0)
+            client.get_course_detail.assert_called_once()
+            summarizer.return_value.summarize.assert_not_called()
+            entry.review(self.store, manifest)
+        self.assertIn('未发现可整理的课堂内容', (self.store.root/'review.md').read_text())
+
     def test_end_to_end_local_candidate_uses_normal_runner_without_services(self):
         self._normal_runner()
 
@@ -444,6 +489,10 @@ class LocalHistoryTests(unittest.TestCase):
     def test_fifteen_second_gap_stops_before_summary(self):
         with self.assertRaisesRegex(ValueError,'incomplete'):
             self._normal_runner(full_review=True,missing_asr=True,failed_fallback=True,gap_seconds=15)
+        checkpoint = self.store.read('10-1.enc')
+        self.assertTrue(checkpoint['rows'])
+        self.assertNotIn('final_rows', checkpoint)
+        self.assertEqual(checkpoint['review']['attempts'][0]['status'], 'failed')
 
     def test_automatic_glossary_is_frozen_and_saved_in_candidate(self):
         self._normal_runner(full_review=True,automatic_terms=True)

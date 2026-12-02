@@ -102,6 +102,26 @@ class PreparedLectureTests(unittest.TestCase):
             self.assertIsNotNone(db.get_lecture('1')['processed_at']);self.assertIsNone(db.get_lecture('1')['summary'])
             llm.summarize.assert_not_called();db.conn.close()
 
+    def test_existing_review_without_doubao_keeps_visual_evidence(self):
+        from src.ai.qwen_review_ledger import review_prepared
+
+        material = dict(full_chunks=[], vad_windows=[], review_scope='full', audio_seconds=600)
+        state = {'homework': {'candidates': [{'text': '合成作业线索'}]}}
+        checkpoint = MagicMock()
+        frames = [{'candidate_id': 'fixture', 'seconds': seconds,
+                   'references': [{'source': 'deepseek_vision', 'legible': True, 'text': '第11页'}]}
+                  for seconds in (10, 20)]
+        visual = MagicMock(return_value={'status': 'ok', 'frames': frames, 'candidate_ids': ['fixture']})
+        with patch('src.runtime.config.DOUBAO_ASR_API_KEY', ''), \
+             patch('src.ai.doubao_asr.rescue_intervals_pcm') as rescue:
+            result = review_prepared(material, [], MagicMock(), state, checkpoint, homework_ocr=visual)
+        self.assertTrue(state['complete'])
+        self.assertTrue(state['homework']['cloud_unavailable'])
+        self.assertEqual(result['homework']['visual']['status'], 'references_supported')
+        self.assertEqual(result['homework']['visual']['frames'], frames)
+        visual.assert_called_once()
+        rescue.assert_not_called()
+
     def test_production_queue_accepts_more_than_five_total_tasks_and_uncapped_audio(self):
         plan,_=fixture(slot=255);validate_plan(plan)
         plan['course_slot']=256

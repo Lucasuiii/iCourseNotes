@@ -1,0 +1,35 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from windows_app.note_features import search_notes, unique_path
+
+
+class Fixture:
+    def read_note(self, note_id):
+        if note_id == 'bad':
+            raise ValueError('unreadable')
+        return {'summary': '数学与几何', 'transcript': '教授讲解 Fourier 变换'}
+
+
+class NotesFeatureTests(unittest.TestCase):
+    def test_searches_summary_transcript_metadata_and_reports_unreadable(self):
+        rows = [{'id': 'ok', 'title': '第一讲'}, {'id': 'bad', 'title': '坏课'}]
+        self.assertEqual(search_notes(Fixture(), rows, 'fourier')[0][0][0], 'ok')
+        self.assertEqual(search_notes(Fixture(), rows, '几何')[0][0][0], 'ok')
+        found, omitted = search_notes(Fixture(), rows, '坏课')
+        self.assertEqual(found, [('bad', '')])
+        self.assertEqual(omitted, 1)
+
+    def test_unique_export_names_do_not_overwrite_existing_files(self):
+        note = {'date': '2026-01-01', 'course_title': '课/程', 'title': '第一讲'}
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            first = unique_path(path, note, '.md', set())
+            first.write_text('existing', encoding='utf-8')
+            used = set()
+            second = unique_path(path, note, '.md', used)
+            third = unique_path(path, note, '.md', used)
+            self.assertEqual(len({first, second, third}), 3)
+            self.assertEqual(first.read_text(encoding='utf-8'), 'existing')
+            self.assertNotIn('/', second.name)

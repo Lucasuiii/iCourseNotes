@@ -136,6 +136,9 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        DOUBAO_ASR_ENABLED: ${{ vars.DOUBAO_ASR_ENABLED }}
+        SUMMARY_PROVIDER_ORDER: ${{ vars.SUMMARY_PROVIDER_ORDER }}
+        GEMINI_SUMMARY_MODELS: ${{ vars.GEMINI_SUMMARY_MODELS }}
         DOUBAO_ASR_API_KEY: ${{ secrets.DOUBAO_ASR_API_KEY }}
       run: python -m scripts.sharded_qwen_pilot gather
     - uses: actions/upload-artifact@v4

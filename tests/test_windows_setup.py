@@ -1,0 +1,122 @@
+"""First-run configuration, migration and Windows UIS wiring."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from windows_app.settings import ClientError, Settings, diagnostic
+from windows_app import worker
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(prefix='设置 fixture ')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.settings = Settings(self.root/'workspace')
+
+    def test_import_old_project_keeps_working_settings_and_normalizes_uis(self):
+        project = self.root/'课程源码'
+        private = project/'.local-history-refresh'
+        private.mkdir(parents=True)
+        (private/'settings.json').write_text(json.dumps({'env_files':['.env.local'],
+                                                        'key_file':'.local-history-refresh/db.key'}), encoding='utf-8')
+        (private/'db.key').write_text('a'*40, encoding='utf-8')
+        (project/'.env.local').write_text('StuId=123456\nUISPsw="password $(literal)"\n'
+            'UIS_OTP_SECRET=jbsw y3dp-ehpk3pxp\nCOURSE_IDS=12, 13\nDEEPSEEK_API_KEY=old\n', encoding='utf-8')
+        self.settings.save({'DEEPSEEK_API_KEY': 'saved'})
+        previous_key = self.settings.load()['local_key']
+        self.settings.import_project(project)
+        saved = self.settings.load()['values']
+        self.assertEqual(saved['DB_ENCRYPTION_KEY'], 'a'*40)
+        self.assertEqual(saved['STUID'], '123456')
+        self.assertEqual(saved['UISPSW'], 'password $(literal)')
+        self.assertEqual(saved['UIS_OTP_SECRET'], 'JBSWY3DPEHPK3PXP')
+        self.assertEqual(saved['COURSE_IDS'], '12,13')
+        self.assertEqual(saved['DEEPSEEK_API_KEY'], 'saved')
+        self.assertEqual(self.settings.load()['local_key'], previous_key)
+        with patch.dict(os.environ, {}, clear=True):
+            worker.configure(self.settings.load())
+            self.assertEqual(os.environ['StuId'], '123456')
+            self.assertEqual(os.environ['UIS_OTP_SECRET'], 'JBSWY3DPEHPK3PXP')
+        checks = diagnostic(saved, check_gpu=False)
+        self.assertNotIn('campus_credentials', checks['recognition_missing'])
+        self.assertNotIn('summary_provider', checks['recognition_missing'])
+        self.assertNotIn('JBSWY3DPEHPK3PXP', repr(checks))
+
+    def test_import_refuses_external_configuration_or_wrong_notebook(self):
+        project = self.root/'project'
+        private = project/'.local-history-refresh'
+        private.mkdir(parents=True)
+        (self.root/'outside').write_text('STUID=222222\n', encoding='utf-8')
+        (private/'settings.json').write_text(json.dumps({'env_files':['../outside']}), encoding='utf-8')
+        with self.assertRaises(ClientError):
+            self.settings.import_project(project)
+        self.settings.save({'DB_ENCRYPTION_KEY': 'saved'*8})
+        (private/'settings.json').unlink()
+        (project/'.env.local').write_text('DB_ENCRYPTION_KEY='+'x'*40+'\nSTUID=333333\n', encoding='utf-8')
+        with self.assertRaises(ClientError):
+            self.settings.import_project(project)
+        self.assertNotIn('STUID', self.settings.load()['values'])
+
+    def test_pasting_single_use_code_is_rejected_without_changing_saved_config(self):
+        self.settings.save({'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'})
+        with self.assertRaises(ClientError):
+            self.settings.save({'UIS_OTP_SECRET': '123456'})
+        self.assertEqual(self.settings.load()['values']['UIS_OTP_SECRET'], 'JBSWY3DPEHPK3PXP')
+
+    def test_worker_applies_uis_settings_before_importing_auth(self):
+        self.settings.save({'STUID': '654321', 'UISPSW': 'fixture secret',
+                            'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'})
+        script = '''
+from windows_app import worker
+
+def scan(root, settings):
+    from src.runtime import config
+    from src.api.webvpn import AuthenticationError
+    assert config.STUDENT_ID == '654321'
+    assert config.PASSWORD == 'fixture secret'
+    assert config.UIS_OTP_SECRET == 'JBSWY3DPEHPK3PXP'
+    raise AuthenticationError('second_factor_rejected')
+
+worker.scan = scan
+worker.main()
+'''
+        request = {'root': str(self.root), 'settings': self.settings.load(), 'command': 'scan'}
+        env = {key: value for key, value in os.environ.items() if key not in ('StuId', 'UISPsw', 'UIS_OTP_SECRET')}
+        process = subprocess.run([sys.executable, '-c', script], input=json.dumps(request).encode(),
+                                 env=env, capture_output=True, check=True, timeout=30)
+        packet = json.loads(process.stdout)
+        self.assertFalse(packet['ok'])
+        self.assertIn('核对绑定密钥', packet['message'])
+        self.assertNotIn('fixture secret', packet['message'])
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
+    def test_wizard_uses_a_masked_totp_field_and_preserves_failed_input(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication, QLineEdit
+        from windows_app.setup_ui import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        controller = unittest.mock.Mock(workspace=self.settings.root)
+        controller.save_settings.side_effect = self.settings.save
+
+        def call(action, callback, **_):
+            callback(action())
+
+        dialog = SetupDialog(controller, call, {}, first_launch=True)
+        self.assertEqual(dialog.pages.currentIndex(), 0)
+        dialog._show_page(1)
+        otp = dialog.edits['UIS_OTP_SECRET']
+        self.assertEqual(otp.echoMode(), QLineEdit.EchoMode.Password)
+        otp.setText('123456')
+        dialog._save()
+        self.assertIn('Base32', dialog.feedback.text())
+        self.assertEqual(otp.text(), '123456')
+        self.assertFalse(dialog.busy)

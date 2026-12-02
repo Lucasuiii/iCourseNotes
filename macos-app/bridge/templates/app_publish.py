@@ -40,7 +40,6 @@ def load_candidate(request):
  from PIL import Image
  manifest=f.LOCAL.read('manifest.enc');assert manifest['targets']==[{'slot':0,'course_id':CID,'sub_id':SID,'date':DAY,'before_hash':None,'preview_only':True}]
  path,fresh=candidate_files(f.LOCAL,manifest['targets'][0]);state=f.LOCAL.read(CID+'-'+SID+'.enc')
- coverage=state['recognition_coverage'];assert coverage['complete'] is True and coverage['missing_seconds']==0,'Incomplete recognition'
  plan=state['spec']['plan'];rows=state.get('final_rows',state['rows']);assert len(rows)==len(plan['blocks'])
  for block,row in zip(plan['blocks'],rows):validate_block_row(block,row)
  assert [r['chunk_id'] for r in rows]==list(range(len(plan['blocks'])))
@@ -50,9 +49,10 @@ def load_candidate(request):
  for fig in figures.get('figures',[]):
   raw=base64.b64decode(fig['data'],validate=True);assert f.sha(raw)==fig['id'];Image.open(io.BytesIO(raw)).verify()
  summary=fresh['lecture']['summary']
+ bridge_path=Path(os.environ.get('ICOURSE_APP_BRIDGE') or f.BASE/'local-app/bridge/app_bridge.py')
  fresh,meta,figures,summary=apply_figure_recovery(fresh,meta,audit,figures,summary)
  if f.RECOVERY.exists('app-summary-formatting.enc'):
-  bridge_spec=importlib.util.spec_from_file_location('formatting_bridge',f.BASE/'local-app/bridge/app_bridge.py')
+  bridge_spec=importlib.util.spec_from_file_location('formatting_bridge',bridge_path)
   bridge=importlib.util.module_from_spec(bridge_spec);bridge_spec.loader.exec_module(bridge)
   artifact=f.RECOVERY.read('app-summary-formatting.enc')
   summary=bridge.apply_summary_formatting(summary,artifact,CID,SID,DAY)
@@ -65,7 +65,7 @@ def load_candidate(request):
     q=json.loads(x['value']);q['summary_formatting_update']={'kind':'summary_formatting','base_summary_sha256':artifact['base_summary_sha256'],'summary_sha256':artifact['summary_sha256'],'original_model_review':audit,'final_text_reviewed_by_model':False,'model_calls':0};x['value']=json.dumps(q,ensure_ascii=False)
   meta={x['key']:x['value'] for x in fresh['meta']}
  if f.RECOVERY.exists('app-editorial-revision.enc'):
-  bridge_spec=importlib.util.spec_from_file_location('editorial_bridge',f.BASE/'local-app/bridge/app_bridge.py')
+  bridge_spec=importlib.util.spec_from_file_location('editorial_bridge',bridge_path)
   bridge=importlib.util.module_from_spec(bridge_spec);bridge_spec.loader.exec_module(bridge)
   artifact=f.RECOVERY.read('app-editorial-revision.enc')
   summary,figures=bridge.apply_editorial_revision(summary,figures,artifact,CID,SID,DAY)
@@ -78,6 +78,8 @@ def load_candidate(request):
   meta={x['key']:x['value'] for x in fresh['meta']}
   audit=dict(audit, status='independently_corrected', original_model_status=audit['status'],
              final_text_reviewed_by_model=False)
+ from publication_support import require_disclosed_coverage
+ require_disclosed_coverage(plan,state.get('recognition_coverage'),summary)
  # Exactly the text the user read in the app; anything else is refused.
  assert f.sha(summary.encode())==request['summary_sha256'],'Reviewed summary differs from candidate'
  assert not f.RECOVERY.exists('final-reviewed-editorial-artifact.enc'),'Manual editorial artifact exists; use its delivery flow'

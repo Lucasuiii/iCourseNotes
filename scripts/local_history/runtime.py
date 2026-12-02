@@ -6,10 +6,11 @@ from pathlib import Path
 import shutil
 import time
 
-from scripts.local_history.storage import file_hash, private_dir
+from scripts.local_history.storage import atomic, file_hash, private_dir
+from scripts.local_history.progress import StageProgress
 from src.pipeline import history_refresh as policy
-from src.pipeline.qwen_plan import (build_audio_plan, fingerprint, validate_plan,
-                                    validate_block_row, incomplete_row)
+from src.pipeline.pcm_recognition import plan_pcm, recognize_pcm_blocks
+from src.pipeline.qwen_plan import fingerprint, incomplete_row
 
 
 class Paused(RuntimeError):
@@ -68,67 +69,26 @@ def check_actions(repository, *, allow_active=False):
     return sorted(set(active))
 
 
-def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_cloud_repair=False):
-    """A saved complete block never invokes inference again; gaps are retried."""
-    import numpy as np
-    validate_plan(plan)
-    known = {}
-    for row in rows:
-        index = row['chunk_id']
-        if type(index) is not int or not 0 <= index < len(plan['blocks']) or index in known:
-            raise ValueError('Invalid saved block identities')
-        validate_block_row(plan['blocks'][index], row)
-        if allow_cloud_repair or not incomplete_row(row):
-            known[index] = row
-    transcriber.set_terms(plan['recognition_terms'])
-    transcriber.last_vad_windows = plan['vad_windows']
-    try:
-        with open(audio, 'rb') as stream:
-            def load(block):
-                stream.seek(round(block['start']*16000)*4)
-                return np.frombuffer(stream.read(block['samples']*4), dtype='<f4').copy()
-            pending=[b for b in plan['blocks'] if b['chunk_id'] not in known]
-            size=getattr(type(transcriber),'batch_size',1)
-            if size not in (1,2): raise ValueError('Unsupported local batch size')
-            for offset in range(0,len(pending),size):
-                blocks=pending[offset:offset+size]
-                remaining = budget(deadline)
-                def commit(values):
-                    for result in values:
-                        index=result['chunk_id']
-                        if index not in {b['chunk_id'] for b in blocks}:
-                            raise ValueError('Batch returned an unrelated block')
-                        validate_block_row(plan['blocks'][index],result)
-                        if index in known:
-                            if known[index]!=result: raise ValueError('Batch changed a saved block')
-                            continue
-                        known[index]=result
-                        save([known[i] for i in sorted(known)])
-                        if incomplete_row(result) and not allow_cloud_repair:
-                            raise RuntimeError('Recognition has unresolved audio gaps; old data is preserved')
-                kwargs={'timeout':remaining,'keep_model':True}
-                if size==2: kwargs['checkpoint']=commit
-                results=transcriber.recognize_blocks(blocks,load,**kwargs)
-                commit(results)
-                if any(b['chunk_id'] not in known for b in blocks):
-                    raise ValueError('Batch failed to return every pending block')
-        return [known[i] for i in sorted(known)]
-    finally:
-        transcriber.release_model()
+def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_cloud_repair=False,
+                       timeout_remaining=None):
+    """Use the shared PCM runner under the Mac's deadline and batch schedule."""
+    size = getattr(type(transcriber), 'batch_size', 1)
+    if size not in (1, 2):
+        raise ValueError('Unsupported local batch size')
+    return recognize_pcm_blocks(transcriber, plan, audio, rows, save,
+                                timeout_remaining=timeout_remaining or (lambda: budget(deadline)),
+                                batch_size=size, allow_gaps=allow_cloud_repair)
 
 
 def candidate_files(store, target):
     tag = target['course_id']+'-'+target['sub_id']
     state = store.read(tag+'.enc')
     from src.runtime.audio_preparation import validate_prepared_audio
-    from src.pipeline.prepared_lecture import assemble_material
+    from src.pipeline.prepared_lecture import assemble_material, results_from_rows
     spec, review = state['spec'], state['review']
     validate_prepared_audio(spec)
     rows = state.get('final_rows', state.get('rows', []))
-    results = [{ 'shard_id': s['shard_id'], 'plan_hash': fingerprint(spec['plan']),
-                'complete': not any(incomplete_row(r) for r in rows if r['chunk_id'] in s['chunk_ids']),
-                'chunks': [r for r in rows if r['chunk_id'] in s['chunk_ids']]}
-               for s in spec['plan']['shards']]
+    results = results_from_rows(spec['plan'], rows)
     material = assemble_material(spec['plan'], results, media_seconds=spec.get('media_seconds'), allow_short_missing=True)
     stored = state.get('recognition_coverage')
     if stored is not None:
@@ -181,7 +141,8 @@ def candidate_files(store, target):
     return path, fresh
 
 
-def process(store, manifest, target, deadline, *, allow_active_actions=False):
+def process(store, manifest, target, deadline, *, allow_active_actions=False,
+            transcriber_factory=None, pause_requested=None):
     from functools import partial
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
@@ -189,24 +150,42 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     from src.ai.summarizer import Summarizer
     from src.data.database import Database
     from src.pipeline.ppt_pipeline import PPTPipeline
-    from src.pipeline.lecture_runner import LectureRunner
-    from src.pipeline.prepared_lecture import finalization_material
-    from src.runtime.audio_preparation import (collect_decode_diagnostics, resolve_channel_phase,
-        validate_prepared_audio)
+    from src.pipeline.lecture_runner import LectureRunner, LectureStatus
+    from src.pipeline.prepared_lecture import (
+        finalization_material, finalize_recognition, require_resolved_recognition, results_from_rows,
+    )
+    from src.runtime.audio_preparation import completed_decode
     from src.runtime.reporter import Reporter
     from src.runtime.scheduler import Scheduler
-    from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
+    def remaining():
+        if pause_requested is not None and pause_requested():
+            raise Paused('Local run paused at a checkpoint')
+        return budget(deadline)
+
     course, sub = target['course_id'], target['sub_id']
     tag = course+'-'+sub
     root = private_dir(store.root/tag)
     state = store.read(tag+'.enc') if store.exists(tag+'.enc') else {'rows': [], 'review': {}}
+    progress = StageProgress(store.root) if pause_requested is not None else None
     def save():
         store.save(tag+'.enc', state)
     def stage(value):
         state['stage'] = value; save()
+        if progress is not None:
+            progress.stage(value)
+            return
         # Plain stage name only: lets a pipelined queue start the next lecture safely.
-        from scripts.local_history.storage import atomic
         atomic(store.root/'stage.json', json.dumps({'stage': value, 'time': time.time()}).encode())
+    acquisition = {}
+    def acquisition_progress(step, decoded_bytes=None):
+        now = time.time()
+        if acquisition.get('step') != step:
+            acquisition.update(step=step, started=now)
+        acquisition.update(updated=now, decoded_bytes=decoded_bytes)
+        try:
+            atomic(store.root/'acquisition-progress.json', json.dumps(acquisition).encode())
+        except OSError:
+            pass
     audio = root/'audio.raw'
     reporter = Reporter()
     scheduler = Scheduler(reporter)
@@ -214,12 +193,15 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     configure_audio_downloader(scheduler.audio_downloader, audio_mode=manifest['audio_acquisition'])
     size=manifest.get('mlx_batch_size',1)
     if size not in (1,2): raise ValueError('Unsupported frozen batch size')
-    transcriber = (MLXBatchTranscriber if size==2 else MLXTranscriber)(manifest['model_path'])
+    if transcriber_factory is None:
+        from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
+        transcriber_factory = MLXBatchTranscriber if size == 2 else MLXTranscriber
+    transcriber = transcriber_factory(manifest['model_path'])
     db = Database(str(root/'candidate.db'))
     vpn = client = None
     try:
         # Campus check is intentionally deferred until actual work, never doctor/plan.
-        budget(deadline)
+        remaining()
         active = check_actions(manifest['repository'], allow_active=allow_active_actions)
         state['campus_preflight'] = {'allow_active_actions': allow_active_actions,
                                      'active_actions': active}
@@ -248,7 +230,6 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
         os.chmod(root/'candidate.db', 0o600)
         if manifest.get('automatic_terms') and 'glossary_snapshot' not in state:
             from src.ai.automatic_glossary import AutomaticGlossary
-            from scripts.local_history.storage import atomic
             history_path = root/'glossary-history.db'
             atomic(history_path, store.read_bytes('baseline.db.enc'))
             history = Database(str(history_path))
@@ -264,26 +245,37 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             if shutil.disk_usage(root).free < 4*1024**3:
                 raise RuntimeError('Less than 4 GiB free; acquisition paused before download')
             stage('acquisition')
+            acquisition_progress('waiting_slot')
+            scheduler.audio_downloader.acquisition_progress = acquisition_progress
             scheduler.audio_downloader.schedule(client, course, sub, preserve_timestamps=True)
-            handle = scheduler.audio_downloader.get(sub, timeout=min(180, budget(deadline)))
+            handle = scheduler.audio_downloader.get(sub, timeout=min(180, remaining()))
             if handle is None:
                 state['acquisition_failure'] = scheduler.audio_downloader.startup_failure(sub)
                 save()
                 raise RuntimeError('Audio acquisition did not start')
+            reader = getattr(handle, 'media_transport', None)
+            transport = reader.audit() if reader is not None else {}
+            mode = transport.get('mode')
+            step = {'aac_ranges': 'aac_decode', 'aac_mp4_fallback': 'mp4_fallback',
+                    'signed_range_relay': 'mp4_decode'}.get(mode, 'audio_decode')
             last_size, changed = -1, time.monotonic()
+            reported = changed
+            acquisition_progress(step, 0)
             while handle.process.poll() is None:
-                budget(deadline)
+                remaining()
                 size = Path(handle.path).stat().st_size if Path(handle.path).exists() else 0
                 if size != last_size:
                     last_size, changed = size, time.monotonic()
+                if size > (acquisition.get('decoded_bytes') or 0) and changed - reported >= 2:
+                    acquisition_progress(step, size)
+                    reported = changed
                 if time.monotonic()-changed > 300:
                     raise TimeoutError('Audio acquisition stopped making progress')
                 time.sleep(.5)
-            phase = resolve_channel_phase(handle.path)
-            if phase.get('channel_mix') == 'side':
+            acquisition_progress('audio_validation', Path(handle.path).stat().st_size if Path(handle.path).exists() else 0)
+            diagnostics = completed_decode(handle, timeout=remaining(), retained=True)
+            if diagnostics['channel_mix'] == 'side':
                 print('[Audio] 检测到反相立体声：普通单声道混音会抵消人声，已改用差分声道。', flush=True)
-            diagnostics = collect_decode_diagnostics(handle, retained=True)
-            diagnostics.update(phase)
             state['audio_diagnostics'] = diagnostics; save()
             spec = {'mode': 'sharded', 'course_id': course, 'course_title': detail['title'],
                     'campus_access':mode,
@@ -291,19 +283,14 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
                     'lecture': lecture, 'audio_seconds': diagnostics['audio_seconds'],
                     'media_seconds': diagnostics['media_seconds'], 'audio_diagnostics': diagnostics,
                     'preparation_timing': {'stream_eof': True}}
-            validate_prepared_audio(spec)
             shutil.copyfile(handle.path, audio); audio.chmod(0o600)
             scheduler.audio_downloader.release(sub)
             stage('vad')
-            with open(audio, 'rb') as stream:
-                chunks = transcriber.prepare_pcm_stream(stream.read, lambda: True, lambda: b'', lambda: 0,
-                    audio_path=str(audio), timeout=budget(deadline))
-            plan = build_audio_plan({'selection': {'course_id': course, 'sub_id': sub},
-                    'audio_seconds': diagnostics['audio_seconds'], 'full_chunks': [dict(start=a, end=b) for a,b in chunks],
-                    'recognition_terms': (state['glossary_snapshot']['terms'] if manifest.get('automatic_terms')
-                                          else course_terms(detail['title'])[:30]), 'vad_windows': transcriber.last_vad_windows},
-                    reference={'kind': 'local'}, course_slot=0, run_id=manifest['run_id'],
-                    audio_sha256=file_hash(audio), production=True)
+            terms = state['glossary_snapshot']['terms'] if manifest.get('automatic_terms') else course_terms(detail['title'])[:30]
+            plan = plan_pcm(
+                transcriber, audio, selection={'course_id': course, 'sub_id': sub}, audio_seconds=diagnostics['audio_seconds'],
+                terms=terms, run_id=manifest['run_id'], reference={'kind': 'local'}, timeout_remaining=remaining,
+            )
             # This is reference segmentation provenance, not a claim that converted
             # MLX weights equal the production Hugging Face revision.
             plan['local_backend'] = manifest['backend']
@@ -321,12 +308,11 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             raise ValueError('Saved audio acquisition mode differs from the frozen plan')
         if file_hash(audio) != plan['audio_sha256']:
             raise ValueError('Saved audio changed; resume refused')
-        budget(deadline)
+        remaining()
         prepared_figures = []
         if not state.get('ppt_complete'):
             stage('ppt')
-            with db.conn:
-                db.conn.execute("UPDATE ppt_pages SET ocr_status='pending' WHERE sub_id=? AND ocr_status='failed'", (sub,))
+            db.retry_failed_ppt_pages(sub)
             ppt = PPTPipeline(db, scheduler, reporter)
             stats = ppt.submit(client, course, sub, defer_ocr=True).drain()
             prepared_figures = ppt.figure_frames(sub)
@@ -335,29 +321,19 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             state['ppt_complete'] = True; save()
         def save_rows(rows):
             state['rows'] = rows; save()
+            if progress is not None:
+                progress.blocks(plan, rows)
         if 'final_rows' not in state:
             from scripts.local_history.gpu_lock import exclusive_gpu
-            with exclusive_gpu(lambda: stage('gpu_wait')):
+            with exclusive_gpu(lambda: stage('gpu_wait'), check=remaining if pause_requested is not None else None):
                 stage('asr')
-                budget(deadline)
+                if progress is not None:
+                    progress.begin_asr(plan, state['rows'])
+                remaining()
                 state['rows'] = transcribe_pending(transcriber, plan, audio, state['rows'], save_rows, deadline,
-                                                  allow_cloud_repair=manifest.get('cloud_review',False))
+                                                  allow_cloud_repair=True, timeout_remaining=remaining)
         else:
             stage('asr')
-        rows = state.get('final_rows',state['rows'])
-        results = [{'shard_id': s['shard_id'], 'plan_hash': fingerprint(plan),
-                    'complete': not any(incomplete_row(r) for r in rows if r['chunk_id'] in s['chunk_ids']),
-                    'chunks': [r for r in rows if r['chunk_id'] in s['chunk_ids']]}
-                   for s in plan['shards']]
-        if any(incomplete_row(row) for row in rows) and 'final_rows' not in state:
-            budget(deadline);stage('asr_fallback')
-            from src.ai.qwen_missing_fallback import repair_missing
-            results = repair_missing(plan,results,str(audio),state['review'],save,
-                                     api_key=config.DOUBAO_ASR_API_KEY)
-        state['final_rows'] = sorted([row for result in results for row in result['chunks']],
-                                     key=lambda row:row['chunk_id']);save()
-        material = finalization_material(spec, results, audio_path=str(audio))
-        state['recognition_coverage'] = material['recognition_coverage'];save()
         if 'official_support' not in spec:
             try:
                 support = (client.get_transcript_segments(sub) or []) if config.USE_OFFICIAL_TRANSCRIPT else []
@@ -365,25 +341,35 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             except Exception:
                 spec['official_support'] = []
             save()
-        material['official_support'] = spec['official_support']
         review = state['review']
-        failures = [a for a in review.get('attempts', []) if a['status'] not in ('complete', 'no_speech')]
-        retained_missing = (not material['complete'] and material['recognition_coverage']['accepted']
-                            and failures and review.get('failed')
-                            and all(a['status'] == 'failed' and a['interval'].get('kind') == 'missing_asr'
-                                    for a in failures))
-        if review.get('error_type') or ((review.get('failed') or failures) and not retained_missing):
-            raise RuntimeError('Cloud review contains an uncertain/failed call; manual inspection required')
-        budget(deadline)
+        api_key = config.DOUBAO_ASR_API_KEY if manifest.get('cloud_review') else ''
+        if 'final_rows' in state:
+            material = finalization_material(spec, results_from_rows(plan, state['final_rows']), audio_path=str(audio))
+            require_resolved_recognition(material, review)
+        else:
+            rows = state['rows']
+            if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):
+                remaining()
+                stage('asr_fallback')
+            material = finalize_recognition(spec, results_from_rows(plan, rows), audio=str(audio), review=review,
+                                            checkpoint=save, api_key=api_key)
+            state['final_rows'] = material['full_chunks']
+            state['recognition_coverage'] = material['recognition_coverage']
+            save()
+        remaining()
         stage('summary')
         summarizer = Summarizer()
         runner = LectureRunner(client, db, scheduler, transcriber, summarizer, reporter)
         # Reuse the normal material quality, assignment evidence and summary prompt.
-        if not runner.run(course, spec['course_title'], spec['lecture'], prepared_asr=material,
-                review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures):
+        result = runner.run_result(course, spec['course_title'], spec['lecture'], prepared_asr=material,
+                                    review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures)
+        if result.status == LectureStatus.NO_CONTENT and target.get('preview_only'):
+            stage('no_content')
+            return 'no_content'
+        if result.error is not None:
+            raise result.error
+        if not result.summary:
             raise RuntimeError('Lecture finalization did not produce a complete summary')
-        if not manifest.get('cloud_review') and not config.DOUBAO_ASR_API_KEY and not review.get('error_type') and review.get('homework', {}).get('cloud_unavailable'):
-            review.update(complete=True, local_policy='local_asr_without_cloud_rescue')
         row = db.get_lecture(sub)
         db.write_meta('qwen_pipeline:'+sub, json.dumps({'complete': True,
             'plan_hash': fingerprint(plan), 'audio_sha256': plan['audio_sha256'],
@@ -398,7 +384,6 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
     except Exception as error:
         from src.pipeline.summary_review import SummaryReviewBlocked, export_draft
         if isinstance(error, SummaryReviewBlocked):
-            from scripts.local_history.storage import atomic
             try:
                 export_draft(db, sub, root, atomic)
             except Exception as export_error:

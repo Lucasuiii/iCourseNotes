@@ -12,9 +12,9 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" integrity="sha384-zh0CIslj+VczCZtlzBcjt5ppRcsAmDnRem7ESsYwWwg3m/OaJ2l4x7YBZl9Kxxib" crossorigin="anonymous">
 
   <!-- Custom CSS -->
-  <link rel="stylesheet" href="css/app.css?v=20261013-separate">
+  <link rel="stylesheet" href="css/app.css?v=20261201-editorial">
 </head>
-<body class="bg-gray-50 min-h-[100dvh]" x-data="app()" x-cloak>
+<body class="min-h-[100dvh]" x-data="app()" x-cloak>
 
 <!-- ╔══════════════════════════════════════════════════════╗
      ║  UNIFIED BAR                                         ║
@@ -22,136 +22,204 @@
      ║  Desktop: single bar = header + tabs merged         ║
      ╚══════════════════════════════════════════════════════╝ -->
 <header x-show="view !== 'setup'"
-        class="sticky top-0 z-30 bg-white border-b border-gray-200 px-4 flex items-center justify-between h-14">
+        class="app-header px-3.5 md:px-5 flex items-center justify-between gap-2">
 
-  <!-- Left: back arrow or logo -->
-  <div class="flex items-center gap-2 min-w-0">
+  <!-- Left: sidebar toggle (detail) + back arrow + title -->
+  <div class="flex items-center gap-1.5 min-w-0">
+    <button x-show="view === 'detail'" type="button" @click="toggleSidebar()"
+            class="app-icon-btn flex-shrink-0"
+            :class="{ 'is-active': sidebarOpen }"
+            :aria-expanded="sidebarOpen"
+            aria-label="切换课程侧边栏"
+            title="切换侧边栏">
+      <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+        <path stroke-linecap="round" d="M9 4v16"/>
+      </svg>
+    </button>
     <button x-show="['lectures','detail','settings','subscriptions'].includes(view)"
-            @click="goBack()" class="p-1 -ml-1 text-gray-600 hover:text-gray-900 flex-shrink-0">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            type="button" @click="goBack()"
+            class="app-icon-btn flex-shrink-0"
+            aria-label="返回"
+            title="返回">
+      <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
       </svg>
     </button>
-    <h1 class="text-base font-bold text-gray-800 truncate" x-text="
+    <h1 class="text-[15px] truncate"
+        :class="view === 'courses' ? 'app-brand text-base' : 'font-semibold'"
+        x-text="
       view === 'lectures' ? currentCourse?.title :
-      view === 'detail'   ? currentLecture?.sub_title :
-      view === 'settings' ? 'Settings' :
+      view === 'detail'   ? (currentLecture?.sub_title || currentCourse?.title) :
+      view === 'settings' ? '设置' :
       view === 'subscriptions' ? '编辑订阅' :
-      'iCourse'
+      view === 'search' ? '搜索笔记' :
+      'iCourseNotes'
     "></h1>
   </div>
 
-  <!-- Desktop center/right: tab nav (hidden on mobile — bottom nav handles it) -->
-  <div class="hidden md:flex items-center gap-1 ml-6">
-    <button @click="_go('courses')"
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
-            :class="['courses','lectures','detail'].includes(view)
-              ? 'bg-blue-50 text-blue-600'
-              : 'text-gray-500 hover:text-gray-800 hover:bg-gray-100'">
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+  <!-- Desktop center: tab nav (hidden on mobile — bottom nav handles it) -->
+  <div class="hidden md:flex items-center gap-1 ml-4 flex-shrink-0">
+    <button type="button" @click="_go('courses')"
+            class="app-nav-tab"
+            :class="{ 'is-active': ['courses','lectures','detail'].includes(view) }">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/>
       </svg>
-      Courses
+      <span>课程</span>
     </button>
-    <button @click="_go('search')"
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
-            :class="view === 'search'
-              ? 'bg-blue-50 text-blue-600'
-              : 'text-gray-500 hover:text-gray-800 hover:bg-gray-100'">
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button type="button" @click="_go('search')"
+            class="app-nav-tab"
+            :class="{ 'is-active': view === 'search' }">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
       </svg>
-      Search
+      <span>搜索</span>
     </button>
-    <button @click="openSubscriptions()"
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
-            :class="view === 'subscriptions'
-              ? 'bg-blue-50 text-blue-600'
-              : 'text-gray-500 hover:text-gray-800 hover:bg-gray-100'">
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button type="button" @click="openSubscriptions()"
+            class="app-nav-tab"
+            :class="{ 'is-active': view === 'subscriptions' }">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M19 11H5m14-4H5m14 8H5m14 4H5"/>
       </svg>
-      订阅
+      <span>订阅</span>
     </button>
-    <button @click="openSettings()"
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
-            :class="view === 'settings'
-              ? 'bg-blue-50 text-blue-600'
-              : 'text-gray-500 hover:text-gray-800 hover:bg-gray-100'">
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button type="button" @click="openSettings()"
+            class="app-nav-tab"
+            :class="{ 'is-active': view === 'settings' }">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/>
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
       </svg>
-      Settings
+      <span>设置</span>
     </button>
   </div>
 
   <!-- Right actions -->
-  <div class="flex items-center gap-1 ml-auto md:ml-4">
+  <div class="flex items-center gap-1.5 ml-auto flex-shrink-0">
     <!-- Refresh (courses view) -->
-    <button x-show="view === 'courses'" @click="refresh()"
-            class="p-2 text-gray-400 hover:text-blue-600">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button x-show="view === 'courses'" type="button" @click="refresh()"
+            class="app-icon-btn" aria-label="刷新课程" title="刷新数据">
+      <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M4 4v5h4.5M20 20v-5h-4.5M4.5 9A8 8 0 0119.5 15M19.5 15A8 8 0 014.5 9"/>
       </svg>
     </button>
-    <!-- Export (lectures view) -->
-    <button x-show="view === 'lectures' || view === 'detail'" @click="openExportDialog(view === 'detail' ? currentLecture?.sub_id : null)"
-            class="text-sm bg-blue-500 text-white px-3 py-1.5 rounded-lg hover:bg-blue-600">
+
+    <!-- Font size selector (detail view) -->
+    <div x-show="view === 'detail'" class="relative" @click.away="fontMenuOpen = false">
+      <button type="button" @click="fontMenuOpen = !fontMenuOpen"
+              class="app-icon-btn text-[13px] font-medium"
+              :class="{ 'is-active': fontMenuOpen }"
+              :aria-expanded="fontMenuOpen"
+              aria-label="调整阅读字号"
+              title="阅读字号">
+        <span style="font-family: var(--serif);">Aa</span>
+      </button>
+      <div x-show="fontMenuOpen" class="font-menu-popover" role="menu" aria-label="阅读字号">
+        <template x-for="opt in [
+          { scale: 0.92, label: '小', hint: '92%' },
+          { scale: 1,    label: '标准', hint: '100%' },
+          { scale: 1.1,  label: '大', hint: '110%' },
+          { scale: 1.22, label: '特大', hint: '122%' }
+        ]" :key="opt.scale">
+          <button type="button" role="menuitemradio"
+                  :aria-checked="readerScale === opt.scale"
+                  @click="setReaderScale(opt.scale)"
+                  class="font-menu-option"
+                  :class="{ 'is-active': readerScale === opt.scale }">
+            <span x-text="opt.label"></span>
+            <span class="text-[11px] ed-faint" x-text="opt.hint"></span>
+          </button>
+        </template>
+      </div>
+    </div>
+
+    <!-- Theme toggle -->
+    <button type="button" @click="toggleTheme()"
+            class="app-icon-btn"
+            :aria-label="isDarkTheme() ? '切换到浅色纸感主题' : '切换到深色暖炭主题'"
+            :title="isDarkTheme() ? '浅色纸感主题' : '深色暖炭主题'">
+      <svg x-show="!isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
+      </svg>
+      <svg x-show="isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4"/>
+        <path stroke-linecap="round" d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+      </svg>
+    </button>
+
+    <!-- Export (lectures & detail view) -->
+    <button x-show="view === 'lectures' || view === 'detail'" type="button"
+            @click="openExportDialog(view === 'detail' ? currentLecture?.sub_id : null)"
+            class="ed-btn ed-btn-primary px-3 py-1.5 text-xs md:text-[13px]">
       导出
     </button>
-    <button x-show="view === 'lectures'" @click="openDeleteDialog()"
-            class="text-sm bg-white text-red-500 border border-red-300 px-3 py-1.5 rounded-lg hover:bg-red-50">
+
+    <!-- Delete (lectures view) -->
+    <button x-show="view === 'lectures'" type="button" @click="openDeleteDialog()"
+            class="ed-btn ed-btn-danger-outline px-3 py-1.5 text-xs md:text-[13px]">
       删除
     </button>
+
     <!-- View toggle (detail view, desktop): cycle summary → transcript → PPT -->
     <button x-show="view === 'detail' && currentLecture"
+            type="button"
             @click="cycleDetailView()"
-            class="hidden md:block text-sm bg-gray-100 text-gray-700 px-3 py-1.5 rounded-lg hover:bg-gray-200"
+            class="hidden lg:inline-flex ed-btn ed-btn-secondary px-3 py-1.5 text-[13px]"
             x-text="nextDetailViewLabel()">
     </button>
   </div>
 </header>
 
+<!-- Reading progress bar (detail view) -->
+<div id="reading-progress" x-show="view === 'detail'"></div>
+
+<!-- Right-anchored TOC / Outline (detail summary view) -->
+<nav id="toc" hidden aria-label="笔记目录"></nav>
+<button id="toc-toggle" type="button" hidden aria-label="目录">
+  <span class="toc-label">目录</span>
+  <span class="toc-current"></span>
+</button>
+
 <!-- Mobile bottom nav (hidden on desktop) -->
 <nav x-show="['courses','lectures','detail','search','settings','subscriptions'].includes(view)"
-     class="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 safe-bottom z-30">
-  <div class="flex justify-around py-2">
-    <button @click="_go('courses')" class="flex flex-col items-center gap-0.5 px-4 py-1"
-            :class="['courses','lectures','detail'].includes(view) ? 'text-blue-600' : 'text-gray-400'">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+     class="app-bottom-nav md:hidden fixed bottom-0 left-0 right-0 safe-bottom z-30">
+  <div class="flex justify-around py-1.5">
+    <button type="button" @click="_go('courses')" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
+            :class="{ 'is-active': ['courses','lectures','detail'].includes(view) }">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/>
       </svg>
-      <span class="text-[10px]">Courses</span>
+      <span class="text-[10px]">课程</span>
     </button>
-    <button @click="_go('search')" class="flex flex-col items-center gap-0.5 px-4 py-1"
-            :class="view === 'search' ? 'text-blue-600' : 'text-gray-400'">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button type="button" @click="_go('search')" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
+            :class="{ 'is-active': view === 'search' }">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
       </svg>
-      <span class="text-[10px]">Search</span>
+      <span class="text-[10px]">搜索</span>
     </button>
-    <button @click="openSubscriptions()" class="flex flex-col items-center gap-0.5 px-4 py-1"
-            :class="view === 'subscriptions' ? 'text-blue-600' : 'text-gray-400'">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button type="button" @click="openSubscriptions()" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
+            :class="{ 'is-active': view === 'subscriptions' }">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M19 11H5m14-4H5m14 8H5m14 4H5"/>
       </svg>
       <span class="text-[10px]">订阅</span>
     </button>
-    <button @click="openSettings()" class="flex flex-col items-center gap-0.5 px-4 py-1"
-            :class="view === 'settings' ? 'text-blue-600' : 'text-gray-400'">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+    <button type="button" @click="openSettings()" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
+            :class="{ 'is-active': view === 'settings' }">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/>
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
       </svg>
-      <span class="text-[10px]">Settings</span>
+      <span class="text-[10px]">设置</span>
     </button>
   </div>
 </nav>
@@ -159,141 +227,170 @@
 <!-- ╔══════════════════════════════════════╗
      ║  MAIN CONTENT AREA                   ║
      ╚══════════════════════════════════════╝ -->
-<main class="pb-20 md:pb-6">
+<main :class="view === 'detail' ? '' : 'pb-20 md:pb-10'">
 
   <!-- ─── LOADING ─── -->
-  <div x-show="view === 'loading'" class="flex flex-col items-center justify-center h-[60vh] gap-4">
+  <div x-show="view === 'loading'" class="flex flex-col items-center justify-center h-[62vh] gap-4 px-4">
     <div class="spinner"></div>
-    <p class="text-gray-500 text-sm" x-text="loadingMsg"></p>
+    <p class="ed-muted text-sm" x-text="loadingMsg"></p>
   </div>
 
   <!-- ─── ERROR ─── -->
-  <div x-show="view === 'error'" class="max-w-lg mx-auto p-6 mt-12 text-center">
-    <div class="text-red-500 text-5xl mb-4">!</div>
-    <h2 class="text-lg font-bold text-gray-800 mb-2">Failed to load</h2>
-    <p class="text-sm text-red-600 mb-6 break-words" x-text="error"></p>
-    <div class="flex flex-col gap-3 items-center">
-      <button @click="refresh()" class="bg-blue-500 text-white px-6 py-2 rounded hover:bg-blue-600 text-sm">
-        Retry
-      </button>
-      <button @click="view = 'setup'" class="text-sm text-gray-500 underline">
-        Re-enter credentials
-      </button>
+  <div x-show="view === 'error'" class="max-w-md mx-auto p-6 mt-12">
+    <div class="ed-card p-7 text-center">
+      <div class="setup-mark mb-3">!</div>
+      <h2 class="ed-heading text-lg mb-2">无法加载课程笔记</h2>
+      <p class="text-sm ed-danger-text mb-6 break-words" x-text="error"></p>
+      <div class="flex flex-col gap-3 items-center">
+        <button type="button" @click="refresh()" class="ed-btn ed-btn-primary px-6 py-2 text-sm">
+          重试
+        </button>
+        <button type="button" @click="view = 'setup'" class="text-sm ed-muted underline underline-offset-4 hover:opacity-80">
+          重新输入密钥
+        </button>
+      </div>
     </div>
   </div>
 
   <!-- ─── SETUP WIZARD ─── -->
-  <div x-show="view === 'setup'" class="max-w-md mx-auto p-6 mt-8">
-    <h2 class="text-xl font-bold text-gray-800 mb-1">iCourseNotes</h2>
-    <p class="text-sm text-gray-500 mb-6">输入密钥，解锁你的课程笔记。</p>
-
-    <form id="unlock-form" name="unlock" autocomplete="on"
-          @submit.prevent="unlockFromForm($event)" class="space-y-4">
-      <div>
-        <label for="unlock-username" class="block text-xs text-gray-500 mb-1">密码条目名称</label>
-        <input id="unlock-username" type="text" name="username" autocomplete="username"
-               autocapitalize="none" spellcheck="false" placeholder="可选，填写你的密码条目名称"
-               aria-describedby="unlock-username-help"
-               class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-        <p id="unlock-username-help" class="text-xs text-gray-400 mt-1">可留空；仅供 Apple 密码等自动填充识别，无需注册账号。</p>
-      </div>
-      <div>
-        <label for="database-key" class="block text-xs text-gray-500 mb-1">数据库密钥</label>
-        <input id="database-key" name="password" x-model="setup.dbkey" type="password"
-               autocomplete="current-password" placeholder="输入原数据库密钥"
-               class="w-full border rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-blue-300 focus:outline-none">
-        <p class="text-xs text-gray-400 mt-1">在本机解密，密钥不会上传。可使用系统密码管理器填充。</p>
-      </div>
-
-      <button type="submit" :disabled="setupTesting"
-              class="w-full bg-blue-500 text-white py-2.5 rounded-lg font-medium hover:bg-blue-600 disabled:opacity-50 flex items-center justify-center gap-2">
-        <div x-show="setupTesting" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
-        <span x-text="setupTesting ? '正在解锁…' : '解锁笔记'"></span>
-      </button>
-
-      <div class="text-center">
-        <label class="text-sm text-blue-500 cursor-pointer hover:text-blue-600">
-          使用本机密钥文件
-          <input type="file" accept=".key,.txt" @change="unlockWithKeyFile($event)"
-                 :disabled="setupTesting" class="sr-only" aria-label="选择本机密钥文件">
-        </label>
-        <p class="text-xs text-gray-400 mt-1">选择仅含密钥的文件，不要选择 .env 配置。</p>
-      </div>
-      <p x-show="setupError" x-text="setupError" role="alert" class="text-sm text-red-600 bg-red-50 rounded-lg p-3"></p>
-    </form>
-
-      <details class="text-sm mt-4">
-        <summary class="text-gray-400 cursor-pointer">仓库与管理授权（可选）</summary>
-        <div class="mt-3 space-y-3">
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs text-gray-500 mb-1">Repo Owner</label>
-              <input x-model="repoOwner" type="text" placeholder="username"
-                     class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-            </div>
-            <div>
-              <label class="block text-xs text-gray-500 mb-1">Repo Name</label>
-              <input x-model="repoName" type="text" placeholder="iCourseNotes"
-                     class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-            </div>
-          </div>
-          <div>
-            <label class="block text-xs text-gray-500 mb-1">Data Branch</label>
-            <input x-model="dataBranch" type="text" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-          </div>
-          <div>
-            <label class="block text-xs text-gray-500 mb-1">
-              GitHub PAT（管理操作）
-              <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer"
-                 class="text-blue-500 underline ml-1">创建</a>
-            </label>
-            <input x-model="setup.token" name="management-token" type="password" autocomplete="off" placeholder="github_pat_..."
-                   class="w-full border rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-blue-300 focus:outline-none">
-            <p class="text-xs text-gray-400 mt-1">公开仓库查看笔记无需填写。保存订阅、导出邮件、删除或启动任务时需要管理授权。私有仓库或读取限流时也可填写。</p>
-            <p class="text-xs text-gray-400 mt-1">仅授权本仓库：Contents 只读，Actions 和 Secrets 读写。凭据仅保留在当前标签页会话。</p>
-          </div>
+  <div x-show="view === 'setup'" class="setup-shell">
+    <div class="max-w-md w-full mx-auto">
+      <div class="flex items-start justify-between mb-6 px-1">
+        <div>
+          <div class="setup-mark mb-2">∑</div>
+          <h2 class="ed-heading text-2xl">iCourseNotes</h2>
+          <p class="text-sm ed-muted mt-1">输入密钥，解锁你的课程笔记。</p>
         </div>
-      </details>
+        <button type="button" @click="toggleTheme()"
+                class="app-icon-btn mt-1"
+                :aria-label="isDarkTheme() ? '切换到浅色纸感主题' : '切换到深色暖炭主题'"
+                :title="isDarkTheme() ? '浅色纸感主题' : '深色暖炭主题'">
+          <svg x-show="!isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
+          </svg>
+          <svg x-show="isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="4"/>
+            <path stroke-linecap="round" d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="setup-card">
+        <form id="unlock-form" name="unlock" autocomplete="on"
+              @submit.prevent="unlockFromForm($event)" class="space-y-4">
+          <div>
+            <label for="unlock-username" class="block text-xs ed-muted mb-1.5">密码条目名称</label>
+            <input id="unlock-username" type="text" name="username" autocomplete="username"
+                   autocapitalize="none" spellcheck="false" placeholder="可选，填写你的密码条目名称"
+                   aria-describedby="unlock-username-help"
+                   class="ed-input w-full px-3 py-2 text-sm">
+            <p id="unlock-username-help" class="text-xs ed-faint mt-1">可留空；仅供 Apple 密码等自动填充识别，无需注册账号。</p>
+          </div>
+          <div>
+            <label for="database-key" class="block text-xs ed-muted mb-1.5">数据库密钥</label>
+            <input id="database-key" name="password" x-model="setup.dbkey" type="password"
+                   autocomplete="current-password" placeholder="输入原数据库密钥"
+                   class="ed-input w-full px-3 py-2 text-sm font-mono">
+            <p class="text-xs ed-faint mt-1">在本机解密，密钥不会上传。可使用系统密码管理器填充。</p>
+          </div>
+
+          <button type="submit" :disabled="setupTesting"
+                  class="ed-btn ed-btn-primary w-full py-2.5 text-sm">
+            <div x-show="setupTesting" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
+            <span x-text="setupTesting ? '正在解锁…' : '解锁笔记'"></span>
+          </button>
+
+          <div class="text-center pt-1">
+            <label class="text-sm ed-accent cursor-pointer hover:underline underline-offset-4">
+              使用本机密钥文件
+              <input type="file" accept=".key,.txt" @change="unlockWithKeyFile($event)"
+                     :disabled="setupTesting" class="sr-only" aria-label="选择本机密钥文件">
+            </label>
+            <p class="text-xs ed-faint mt-1">选择仅含密钥的文件，不要选择 .env 配置。</p>
+          </div>
+          <p x-show="setupError" x-text="setupError" role="alert" class="text-sm ed-alert-danger rounded-lg p-3"></p>
+        </form>
+
+        <details class="text-sm mt-5 pt-4 border-t ed-divider">
+          <summary class="ed-faint cursor-pointer hover:opacity-80 select-none">仓库与管理授权（可选）</summary>
+          <div class="mt-3 space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs ed-muted mb-1">Repo Owner</label>
+                <input x-model="repoOwner" type="text" placeholder="username"
+                       class="ed-input w-full px-3 py-2 text-sm">
+              </div>
+              <div>
+                <label class="block text-xs ed-muted mb-1">Repo Name</label>
+                <input x-model="repoName" type="text" placeholder="iCourseNotes"
+                       class="ed-input w-full px-3 py-2 text-sm">
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs ed-muted mb-1">Data Branch</label>
+              <input x-model="dataBranch" type="text" class="ed-input w-full px-3 py-2 text-sm">
+            </div>
+            <div>
+              <label class="block text-xs ed-muted mb-1">
+                GitHub PAT（管理操作）
+                <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer"
+                   class="ed-accent underline ml-1">创建</a>
+              </label>
+              <input x-model="setup.token" name="management-token" type="password" autocomplete="off" placeholder="github_pat_..."
+                     class="ed-input w-full px-3 py-2 text-sm font-mono">
+              <p class="text-xs ed-faint mt-1">公开仓库查看笔记无需填写。保存订阅、导出邮件、删除或启动任务时需要管理授权。私有仓库或读取限流时也可填写。</p>
+              <p class="text-xs ed-faint mt-1">仅授权本仓库：Contents 只读，Actions 和 Secrets 读写。凭据仅保留在当前标签页会话。</p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
   </div>
 
   <!-- ─── COURSES ─── -->
-  <div x-show="view === 'courses'" class="view-enter max-w-2xl mx-auto p-4">
+  <div x-show="view === 'courses'" class="view-enter max-w-2xl mx-auto px-4 py-6 md:py-8">
+    <div class="flex items-baseline justify-between mb-5 px-1">
+      <h2 class="ed-heading text-2xl">课程笔记</h2>
+      <span x-show="courses.length > 0" class="text-xs ed-faint" x-text="courses.length + ' 门课程'"></span>
+    </div>
+
     <!-- Empty state -->
-    <div x-show="courses.length === 0" class="text-center py-16 text-gray-400">
-      <p class="text-lg mb-2">No courses yet</p>
-      <p class="text-sm">Make sure the workflow has run at least once.</p>
+    <div x-show="courses.length === 0" class="text-center py-20 ed-faint">
+      <div class="setup-mark mb-3 opacity-40">∑</div>
+      <p class="text-base mb-1.5">暂无课程笔记</p>
+      <p class="text-sm">请确认后台工作流已至少成功运行一次。</p>
     </div>
 
     <!-- Course cards -->
     <div class="space-y-3">
       <template x-for="c in courses" :key="c.course_id">
-        <div class="course-card flex items-start gap-2 bg-white rounded-xl shadow-sm border border-gray-100 p-3 hover:shadow-md transition-shadow">
+        <div class="course-card ed-card ed-card-interactive flex items-start gap-2 p-3">
           <button type="button" @click="toggleStar(c.course_id)"
-                  class="flex-shrink-0 min-h-11 min-w-11 text-lg leading-none rounded-lg hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-400"
-                  :class="isStarred(c.course_id) ? 'text-amber-400' : 'text-gray-300 hover:text-amber-400'"
+                  class="star-btn flex-shrink-0 min-h-11 min-w-11 text-lg leading-none rounded-lg"
+                  :class="{ 'is-starred': isStarred(c.course_id) }"
                   :aria-label="(isStarred(c.course_id) ? '取消置顶：' : '置顶：') + c.title"
                   :aria-pressed="isStarred(c.course_id)"
                   x-text="isStarred(c.course_id) ? '★' : '☆'"></button>
           <button type="button" @click="openCourse(c.course_id)"
-                  class="flex-1 min-w-0 min-h-11 text-left rounded-lg p-1 focus-visible:ring-2 focus-visible:ring-blue-400">
-          <div class="flex flex-col sm:flex-row items-start justify-between gap-2 sm:gap-3">
-            <div class="min-w-0 flex items-start gap-2">
-              <div class="min-w-0">
-                <h3 class="font-semibold text-gray-800 truncate" x-text="c.title"></h3>
-                <p class="text-sm text-gray-500 mt-0.5" x-text="c.teacher"></p>
+                  class="flex-1 min-w-0 min-h-11 text-left rounded-lg p-1">
+            <div class="flex flex-col sm:flex-row items-start justify-between gap-2 sm:gap-3">
+              <div class="min-w-0 flex items-start gap-2.5">
+                <span class="course-dot mt-2" :style="'background:' + courseTint(c.course_id)"></span>
+                <div class="min-w-0">
+                  <h3 class="font-semibold text-[15px] truncate" x-text="c.title"></h3>
+                  <p class="text-sm ed-muted mt-0.5" x-text="c.teacher"></p>
+                </div>
+              </div>
+              <div class="flex sm:flex-col items-center sm:items-end gap-2 sm:gap-0 flex-shrink-0 pl-4 sm:pl-0">
+                <span class="ed-pill" x-text="c.summary_count + ' 篇摘要'"></span>
+                <span class="text-xs ed-faint sm:mt-1.5" x-text="relTime(c.last_updated)"></span>
               </div>
             </div>
-            <div class="flex sm:flex-col items-center sm:items-end gap-2 sm:gap-0 flex-shrink-0">
-              <span class="text-xs font-medium bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full"
-                    x-text="c.summary_count + ' summaries'"></span>
-              <span class="text-xs text-gray-400 sm:mt-1" x-text="relTime(c.last_updated)"></span>
-            </div>
-          </div>
           </button>
           <button type="button" @click="openCourseDeleteDialog(c, $event.currentTarget)"
                   :disabled="courseDeleteBusy || subsSaving || courseDeleteRequested.includes(String(c.course_id))"
                   :aria-label="'删除课程：' + c.title"
-                  class="flex-shrink-0 min-h-11 px-2 text-xs text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-red-400"
+                  class="ed-btn ed-btn-ghost-danger flex-shrink-0 min-h-11 px-2.5 text-xs"
                   x-text="courseDeleteRequested.includes(String(c.course_id)) ? '待确认' : '删除'"></button>
         </div>
       </template>
@@ -301,21 +398,29 @@
   </div>
 
   <!-- ─── LECTURES ─── -->
-  <div x-show="view === 'lectures'" class="view-enter max-w-2xl mx-auto p-4">
-    <p x-show="currentCourse?.teacher" class="text-sm text-gray-500 mb-3" x-text="currentCourse?.teacher"></p>
-
-    <div x-show="lectures.length === 0" class="text-center py-16 text-gray-400">
-      <p>No lectures recorded yet.</p>
+  <div x-show="view === 'lectures'" class="view-enter max-w-2xl mx-auto px-4 py-6 md:py-8">
+    <div class="mb-5 px-1">
+      <div class="flex items-center gap-2 mb-1">
+        <span class="course-dot" :style="'background:' + courseTint(currentCourse?.course_id)"></span>
+        <span x-show="currentCourse?.teacher" class="text-xs font-medium ed-accent" x-text="currentCourse?.teacher"></span>
+      </div>
+      <h2 class="ed-heading text-2xl" x-text="currentCourse?.title"></h2>
+      <p x-show="lectures.length > 0" class="text-xs ed-faint mt-1.5"
+         x-text="lectures.length + ' 堂课次 · ' + getExportableLectures().length + ' 篇已生成摘要'"></p>
     </div>
 
-    <div class="space-y-2">
+    <div x-show="lectures.length === 0" class="text-center py-20 ed-faint">
+      <p>暂无课次记录。</p>
+    </div>
+
+    <div class="space-y-2.5">
       <template x-for="lec in lectures" :key="lec.sub_id">
-        <button @click="lec.state === 'ready' && openLecture(lec.sub_id)"
-                :class="lec.state === 'ready' ? 'hover:shadow-md active:bg-gray-50 cursor-pointer' : 'opacity-60 cursor-default'"
-                class="w-full text-left bg-white rounded-lg border border-gray-100 p-3.5 transition-shadow">
-          <div class="flex items-center justify-between gap-2">
-            <h4 class="font-medium text-gray-800 text-sm truncate" x-text="lec.sub_title || 'Untitled'"></h4>
-            <span class="flex-shrink-0 text-xs px-2 py-0.5 rounded-full"
+        <button type="button" @click="lec.state === 'ready' && openLecture(lec.sub_id)"
+                :class="lec.state === 'ready' ? 'ed-card-interactive cursor-pointer' : 'opacity-65 cursor-default'"
+                class="ed-card w-full text-left p-4">
+          <div class="flex items-center justify-between gap-2.5">
+            <h4 class="font-medium text-[15px] truncate" x-text="lectureEditorialTitle(lec)"></h4>
+            <span class="flex-shrink-0 text-xs px-2.5 py-0.5 rounded-full font-medium"
                   :class="{
                     'badge-ready': lec.state === 'ready',
                     'badge-processing': lec.state === 'processing',
@@ -323,481 +428,610 @@
                     'badge-skipped': lec.state === 'skipped',
                     'badge-failed': lec.state === 'failed'
                   }"
-                  x-text="lec.state === 'ready' ? 'Ready' :
-                          lec.state === 'processing' ? 'Summarizing…' :
-                          lec.state === 'waiting' ? 'Waiting' :
-                          lec.state === 'novideo' ? 'No Video' :
-                          lec.state === 'skipped' ? 'No Content' :
-                          'Failed: ' + (lec.error_stage || 'unknown')"></span>
+                  x-text="lec.state === 'ready' ? '已整理' :
+                          lec.state === 'processing' ? '整理中…' :
+                          lec.state === 'waiting' ? '等待中' :
+                          lec.state === 'novideo' ? '暂无录播' :
+                          lec.state === 'skipped' ? '无内容' :
+                          '失败: ' + (lec.error_stage || 'unknown')"></span>
           </div>
           <!-- Preview snippet for ready lectures -->
           <p x-show="lec.state === 'ready' && lec.summary"
-             class="text-xs text-gray-400 mt-1.5 line-clamp-2"
-             x-text="snippet(lec.summary, 100)"></p>
+             class="text-[13px] ed-muted mt-1.5 line-clamp-2 leading-relaxed"
+             x-text="snippet(lec.summary, 110)"></p>
           <!-- Error detail -->
           <p x-show="lec.state === 'failed' && lec.error_msg"
-             class="text-xs text-red-400 mt-1 truncate" x-text="lec.error_msg"></p>
+             class="text-xs ed-danger-text mt-1.5 truncate" x-text="lec.error_msg"></p>
         </button>
       </template>
     </div>
   </div>
 
-  <!-- ─── DETAIL (read mode) ─── -->
-  <div x-show="view === 'detail'" class="view-enter max-w-2xl mx-auto p-4">
-    <template x-if="currentLecture">
-      <div>
-        <!-- Metadata -->
-        <p x-show="detailView === 'summary' && currentLecture.summary_model"
-           class="text-xs text-gray-400 mb-4">
-          Generated by <span x-text="currentLecture.summary_model"></span>
-        </p>
+  <!-- ─── DETAIL (Editorial Reading Room) ─── -->
+  <div x-show="view === 'detail'" class="detail-shell view-enter"
+       :class="{ 'sidebar-docked': sidebarOpen && isWideDesktop }">
 
-        <!-- Prev / next lecture nav (top) -->
-        <nav class="mb-4 flex items-stretch gap-2 text-sm">
-          <button @click="gotoPrevLecture()"
-                  :disabled="!prevLecture()"
-                  class="flex-1 text-left px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 disabled:opacity-40 disabled:hover:bg-transparent">
-            <div class="text-xs text-gray-400">← 上一节</div>
-            <div class="truncate text-gray-700"
-                 x-text="prevLecture()?.sub_title || '（无）'"></div>
-          </button>
-          <button @click="gotoNextLecture()"
-                  :disabled="!nextLecture()"
-                  class="flex-1 text-right px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 disabled:opacity-40 disabled:hover:bg-transparent">
-            <div class="text-xs text-gray-400">下一节 →</div>
-            <div class="truncate text-gray-700"
-                 x-text="nextLecture()?.sub_title || '（无）'"></div>
-          </button>
-        </nav>
+    <!-- Overlay backdrop for sidebar on narrower screens -->
+    <div x-show="sidebarOpen && !isWideDesktop" x-transition.opacity
+         class="sidebar-backdrop" @click="sidebarOpen = false"></div>
 
-        <!-- Summary -->
-        <div x-show="detailView === 'summary'"
-             class="prose"
-             x-html="renderMd(currentLecture.summary || '', currentLecture.summary_figures)"
-             x-effect="detailView === 'summary' && currentLecture && $nextTick(() => activateKaTeX($el))">
-        </div>
-
-        <!-- Transcript -->
-        <div x-show="detailView === 'transcript'"
-             class="prose whitespace-pre-wrap text-sm text-gray-700"
-             x-text="currentLecture.transcript || '（暂无转录文本）'">
-        </div>
-
-        <!-- PPT OCR results — one block per kept page, with [页 N @ mm:ss] tag -->
-        <div x-show="detailView === 'ppt'" class="space-y-5 text-sm">
-          <p x-show="currentPptPages.length === 0" class="text-gray-400">
-            暂无 PPT 识别数据。
-          </p>
-          <template x-for="page in currentPptPages" :key="page.page_num">
-            <div class="border-l-2 border-gray-200 pl-3">
-              <div class="text-xs text-gray-400 mb-1"
-                   x-text="'[页 ' + page.page_num + ' @ ' + formatPptTimestamp(page.created_sec) + ']'">
-              </div>
-              <pre class="whitespace-pre-wrap text-gray-700 font-sans"
-                   x-text="page.text || ''"></pre>
-            </div>
-          </template>
-        </div>
-
-        <!-- Prev / next lecture nav (foot of detail view).  Wraps within the
-             current course's lecture list, in the same order the lectures
-             page renders.  Hidden on the only/last/first lecture as
-             appropriate; respects chronological (sub_title) ordering. -->
-        <nav class="mt-8 pt-4 border-t border-gray-100 flex items-stretch gap-2 text-sm">
-          <button @click="gotoPrevLecture()"
-                  :disabled="!prevLecture()"
-                  class="flex-1 text-left px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 disabled:opacity-40 disabled:hover:bg-transparent">
-            <div class="text-xs text-gray-400">← 上一节</div>
-            <div class="truncate text-gray-700"
-                 x-text="prevLecture()?.sub_title || '（无）'"></div>
-          </button>
-          <button @click="gotoNextLecture()"
-                  :disabled="!nextLecture()"
-                  class="flex-1 text-right px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 disabled:opacity-40 disabled:hover:bg-transparent">
-            <div class="text-xs text-gray-400">下一节 →</div>
-            <div class="truncate text-gray-700"
-                 x-text="nextLecture()?.sub_title || '（无）'"></div>
-          </button>
-        </nav>
-
-        <!-- Mobile cycle button (FAB-style) -->
-        <button x-show="currentLecture"
-                @click="cycleDetailView()"
-                class="md:hidden fixed left-5 bottom-24 text-xs bg-gray-100 text-gray-700 px-3 py-2 rounded-full shadow hover:bg-gray-200 z-20"
-                x-text="nextDetailViewLabel()">
+    <!-- Collapsible warm-paper sidebar (#f3efe7 / #22201c) -->
+    <aside id="reader-sidebar" class="reader-sidebar" :class="{ 'is-open': sidebarOpen }"
+           aria-label="课程与课次列表">
+      <div class="reader-sidebar-head">
+        <span class="text-xs font-semibold tracking-wider ed-muted">全部课程</span>
+        <button type="button" @click="toggleSidebar()"
+                class="app-icon-btn !min-w-7 !h-7 !px-1"
+                aria-label="收起侧边栏" title="收起侧边栏">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
+          </svg>
         </button>
       </div>
-    </template>
+      <div class="reader-sidebar-body">
+        <template x-for="course in courses" :key="course.course_id">
+          <div class="mb-0.5">
+            <button type="button" @click="toggleSidebarCourse(course.course_id)"
+                    class="sidebar-course-btn"
+                    :aria-expanded="isSidebarCourseExpanded(course.course_id)">
+              <svg class="w-3 h-3 ed-faint flex-shrink-0 transition-transform duration-150"
+                   :class="{ 'rotate-90': isSidebarCourseExpanded(course.course_id) }"
+                   fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+              </svg>
+              <span class="course-dot" :style="'background:' + courseTint(course.course_id)"></span>
+              <span class="truncate" x-text="course.title"></span>
+              <span class="sidebar-course-count" x-text="course.summary_count"></span>
+            </button>
+            <div x-show="isSidebarCourseExpanded(course.course_id)" class="sidebar-lec-list">
+              <template x-for="slec in sidebarLecturesFor(course.course_id)" :key="slec.sub_id">
+                <button type="button" @click="selectSidebarLecture(slec)"
+                        :disabled="slec.state !== 'ready'"
+                        class="sidebar-lec-btn"
+                        :class="{ 'is-active': currentLecture && String(currentLecture.sub_id) === String(slec.sub_id) }">
+                  <span class="sidebar-lec-date" x-text="lectureShortDate(slec)"></span>
+                  <span class="sidebar-lec-sub" x-text="lectureSession(slec) || lectureWeekday(slec)"></span>
+                </button>
+              </template>
+              <p x-show="sidebarLecturesFor(course.course_id).length === 0"
+                 class="text-xs ed-faint px-2 py-1">暂无课次</p>
+            </div>
+          </div>
+        </template>
+      </div>
+    </aside>
+
+    <!-- Reader main pane (Scheme B wide layout + right outline) -->
+    <div id="reader-pane" class="reader-pane">
+      <div id="reader-page" class="reader-page">
+        <template x-if="currentLecture">
+          <article>
+            <!-- Editorial Note Header -->
+            <header class="note-head">
+              <button type="button" class="note-kicker text-left"
+                      @click="currentCourse && openCourse(currentCourse.course_id)"
+                      x-text="currentCourse?.title || currentLecture.course_title || '课程笔记'"></button>
+              <h1 class="note-title" x-text="lectureEditorialTitle(currentLecture)"></h1>
+              <div class="note-meta">
+                <template x-for="(part, idx) in lectureMetaParts(currentLecture)" :key="idx">
+                  <span x-text="part"></span>
+                </template>
+              </div>
+
+              <!-- View mode switcher (摘要 / 转录 / PPT 识别) -->
+              <div class="detail-view-tabs" role="tablist" aria-label="视图切换">
+                <button type="button" role="tab" :aria-selected="detailView === 'summary'"
+                        @click="setDetailView('summary')"
+                        class="detail-view-tab" :class="{ 'is-active': detailView === 'summary' }">
+                  摘要
+                </button>
+                <button type="button" role="tab" :aria-selected="detailView === 'transcript'"
+                        @click="setDetailView('transcript')"
+                        class="detail-view-tab" :class="{ 'is-active': detailView === 'transcript' }">
+                  转录
+                </button>
+                <button type="button" role="tab" :aria-selected="detailView === 'ppt'"
+                        @click="setDetailView('ppt')"
+                        class="detail-view-tab" :class="{ 'is-active': detailView === 'ppt' }">
+                  PPT 识别<span x-show="currentPptPages.length > 0" class="ml-1 text-[11px] ed-faint" x-text="'(' + currentPptPages.length + ')'"></span>
+                </button>
+              </div>
+            </header>
+
+            <!-- Summary -->
+            <div x-show="detailView === 'summary'"
+                 id="detail-prose"
+                 class="prose"
+                 x-html="renderMd(currentLecture.summary || '', currentLecture.summary_figures)"
+                 x-effect="detailView === 'summary' && currentLecture && (currentLecture.sub_id, currentLecture.summary, $nextTick(() => enhanceDetailProse($el)))">
+            </div>
+
+            <!-- Transcript -->
+            <div x-show="detailView === 'transcript'"
+                 class="transcript-prose"
+                 x-text="currentLecture.transcript || '（暂无转录文本）'">
+            </div>
+
+            <!-- PPT OCR results — one block per kept page, with [页 N @ mm:ss] tag -->
+            <div x-show="detailView === 'ppt'" class="space-y-4 text-sm">
+              <p x-show="currentPptPages.length === 0" class="ed-faint py-8 text-center">
+                暂无 PPT 识别数据。
+              </p>
+              <template x-for="page in currentPptPages" :key="page.page_num">
+                <div class="ppt-page-card">
+                  <div class="ppt-page-tag"
+                       x-text="'[页 ' + page.page_num + ' @ ' + formatPptTimestamp(page.created_sec) + ']'">
+                  </div>
+                  <pre class="whitespace-pre-wrap font-sans leading-relaxed"
+                       x-text="page.text || ''"></pre>
+                </div>
+              </template>
+            </div>
+
+            <!-- Prev / next lecture nav -->
+            <nav class="note-neighbors" aria-label="切换同课程课次">
+              <button type="button" @click="gotoPrevLecture()" :disabled="!prevLecture()" aria-keyshortcuts="ArrowLeft">
+                <span class="neighbor-direction">← 上一节</span>
+                <span class="neighbor-lecture" x-text="prevLecture() ? lectureEditorialTitle(prevLecture()) : '（无）'"></span>
+              </button>
+              <button type="button" @click="gotoNextLecture()" :disabled="!nextLecture()" aria-keyshortcuts="ArrowRight">
+                <span class="neighbor-direction">下一节 →</span>
+                <span class="neighbor-lecture" x-text="nextLecture() ? lectureEditorialTitle(nextLecture()) : '（无）'"></span>
+              </button>
+            </nav>
+
+            <!-- Folded transcript & PPT appendix when reading Summary (matching macOS reader) -->
+            <div x-show="detailView === 'summary' && (transcriptParagraphs().length > 0 || currentPptPages.length > 0)"
+                 class="appendix">
+              <details x-show="transcriptParagraphs().length > 0" class="fold">
+                <summary>
+                  <span>课堂整理转录</span>
+                  <span class="count" x-text="transcriptCharCount().toLocaleString() + ' 字'"></span>
+                </summary>
+                <div class="fold-body">
+                  <template x-for="(para, idx) in transcriptParagraphs()" :key="idx">
+                    <p x-text="para"></p>
+                  </template>
+                </div>
+              </details>
+              <details x-show="currentPptPages.length > 0" class="fold">
+                <summary>
+                  <span>PPT 识别文本</span>
+                  <span class="count" x-text="currentPptPages.length + ' 页'"></span>
+                </summary>
+                <div class="fold-body space-y-3">
+                  <template x-for="page in currentPptPages" :key="'fold-' + page.page_num">
+                    <div class="ppt-page-card">
+                      <div class="ppt-page-tag"
+                           x-text="'[页 ' + page.page_num + ' @ ' + formatPptTimestamp(page.created_sec) + ']'"></div>
+                      <pre class="whitespace-pre-wrap font-sans text-sm leading-relaxed"
+                           x-text="page.text || ''"></pre>
+                    </div>
+                  </template>
+                </div>
+              </details>
+            </div>
+
+            <!-- Mobile cycle button (FAB-style) -->
+            <button x-show="currentLecture"
+                    type="button"
+                    @click="cycleDetailView()"
+                    class="mobile-detail-fab md:hidden fixed left-4 bottom-20 text-xs px-3.5 py-2 rounded-full z-20"
+                    x-text="nextDetailViewLabel()">
+            </button>
+          </article>
+        </template>
+      </div>
+    </div>
   </div>
 
   <!-- ─── SEARCH ─── -->
-  <div x-show="view === 'search'" class="view-enter max-w-2xl mx-auto p-4">
-    <div class="flex gap-2 mb-4 items-stretch">
+  <div x-show="view === 'search'" class="view-enter max-w-2xl mx-auto px-4 py-6 md:py-8">
+    <h2 class="ed-heading text-2xl mb-4 px-1">搜索笔记</h2>
+    <div class="flex flex-col sm:flex-row gap-2 mb-5 items-stretch">
       <div class="relative flex-[2]">
-        <svg class="absolute left-3 top-2.5 w-4 h-4 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <svg class="absolute left-3 top-2.5 w-4 h-4 ed-faint" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
         </svg>
         <input x-model="searchQuery" @input="doSearch()" type="text"
                placeholder="搜索课程笔记…" aria-label="搜索课程笔记" autofocus
-               class="w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
+               class="ed-input w-full pl-10 pr-4 py-2 text-sm">
       </div>
       <div class="relative flex-1 min-w-[150px]" @click.away="searchCourseOpen = false">
-        <button @click="searchCourseOpen = !searchCourseOpen"
-                class="w-full border rounded-lg px-3 py-2 text-sm bg-white text-left focus:ring-2 focus:ring-blue-300 focus:outline-none">
-          <span x-text="searchCourseLabel"></span>
-          <span class="float-right ml-2">▾</span>
+        <button type="button" @click="searchCourseOpen = !searchCourseOpen"
+                class="ed-input w-full px-3 py-2 text-sm text-left flex items-center justify-between">
+          <span class="truncate" x-text="searchCourseLabel"></span>
+          <span class="ml-2 ed-faint">▾</span>
         </button>
-        <div x-show="searchCourseOpen" class="absolute right-0 z-10 mt-1 bg-white border rounded-lg shadow-lg max-h-64 overflow-y-auto w-full min-w-[240px]">
+        <div x-show="searchCourseOpen" class="ed-dropdown absolute right-0 z-20 mt-1.5 max-h-72 overflow-y-auto w-full min-w-[240px]">
           <input x-model="searchCourseFilterQuery" type="text"
                  placeholder="搜索课程名…"
-                 class="w-full border-b px-3 py-2 text-sm sticky top-0 bg-white focus:outline-none">
-          <div class="border-b px-3 py-2">
-            <!-- <p class="text-xs text-gray-400 mb-1.5">搜索范围</p> -->
+                 class="ed-dropdown-search w-full px-3 py-2 text-sm sticky top-0">
+          <div class="border-b ed-divider px-3 py-2">
             <div class="flex flex-wrap gap-1.5">
               <button @click="toggleSearchDomain('summary')" type="button"
-                      class="text-xs px-3 py-1 rounded-full font-medium transition-colors"
-                      :class="searchDomains.summary
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-gray-100 text-gray-500 hover:bg-gray-200'">
+                      class="ed-pill cursor-pointer transition-colors"
+                      :class="searchDomains.summary ? '' : 'ed-pill-muted'">
                 摘要
               </button>
               <button @click="toggleSearchDomain('transcript')" type="button"
-                      class="text-xs px-3 py-1 rounded-full font-medium transition-colors"
-                      :class="searchDomains.transcript
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-gray-100 text-gray-500 hover:bg-gray-200'">
+                      class="ed-pill cursor-pointer transition-colors"
+                      :class="searchDomains.transcript ? '' : 'ed-pill-muted'">
                 转录
               </button>
               <button @click="toggleSearchDomain('ocr')" type="button"
-                      class="text-xs px-3 py-1 rounded-full font-medium transition-colors"
-                      :class="searchDomains.ocr
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-gray-100 text-gray-500 hover:bg-gray-200'">
+                      class="ed-pill cursor-pointer transition-colors"
+                      :class="searchDomains.ocr ? '' : 'ed-pill-muted'">
                 OCR
               </button>
             </div>
           </div>
           <template x-for="c in searchCourseOptionsFiltered" :key="c.course_id">
-            <label class="flex items-center gap-2 px-3 py-1.5 hover:bg-gray-50 text-sm cursor-pointer">
+            <label class="ed-dropdown-item flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer">
               <input type="checkbox" :checked="searchSelectedCourseIds.includes(String(c.course_id))"
                      @change="toggleSearchCourse(c.course_id, $event.target.checked)"
-                     class="rounded border-gray-300 text-blue-600">
+                     class="ed-checkbox rounded">
               <span class="truncate" x-text="c.title || c.course_id"></span>
             </label>
           </template>
-          <p x-show="searchCourseOptionsFiltered.length === 0" class="text-xs text-gray-400 px-3 py-2">无匹配课程</p>
+          <p x-show="searchCourseOptionsFiltered.length === 0" class="text-xs ed-faint px-3 py-2">无匹配课程</p>
         </div>
       </div>
     </div>
 
-    <div x-show="!searchQuery.trim()" class="text-center py-12 text-gray-500 text-sm">
+    <div x-show="!searchQuery.trim()" class="text-center py-14 ed-muted text-sm">
       <p>输入关键词，搜索已有课程笔记</p>
-      <p class="mt-2 text-xs text-gray-400">可在右侧选择课程和搜索范围。</p>
+      <p class="mt-2 text-xs ed-faint">可在右侧选择课程和搜索范围。</p>
     </div>
-    <div x-show="searchQuery.trim() && searchResults.length === 0" class="text-center py-12 text-gray-500 text-sm">
+    <div x-show="searchQuery.trim() && searchResults.length === 0" class="text-center py-14 ed-muted text-sm">
       没有匹配结果，请换一个关键词或调整搜索范围。
     </div>
 
-    <div class="space-y-2">
+    <div class="space-y-2.5">
       <template x-for="r in searchResults" :key="r.sub_id">
-        <button @click="openLecture(r.sub_id)"
-                class="w-full text-left bg-white rounded-lg border border-gray-100 p-3 hover:shadow-md transition-shadow active:bg-gray-50">
+        <button type="button" @click="openLecture(r.sub_id)"
+                class="ed-card ed-card-interactive w-full text-left p-3.5">
           <div class="flex items-center justify-between gap-2">
-            <p class="text-xs text-blue-600 font-medium truncate" x-text="r.course_title"></p>
-            <span class="text-[10px] uppercase tracking-wide text-gray-400 flex-shrink-0"
+            <p class="text-xs ed-accent font-semibold truncate" x-text="r.course_title"></p>
+            <span class="text-[11px] ed-faint flex-shrink-0"
               x-text="r.hit_field === 'transcript' ? '转录命中'
                 : r.hit_field === 'sub_title'  ? '标题命中'
                 : r.hit_field === 'ocr'        ? 'OCR命中'
                 : '摘要命中'"></span>
           </div>
-          <h4 class="font-medium text-gray-800 text-sm mt-0.5" x-text="r.sub_title || 'Untitled'"></h4>
-           <p class="text-xs text-gray-400 mt-1 line-clamp-2"
+          <h4 class="font-medium text-sm mt-1" x-text="r.sub_title || 'Untitled'"></h4>
+          <p class="text-xs ed-muted mt-1.5 line-clamp-2 leading-relaxed"
              x-html="highlight(r.hit_field === 'transcript' ? r.transcript
                     : r.hit_field === 'ocr' ? r.ppt_text
                     : r.summary, searchQuery)"></p>
         </button>
       </template>
     </div>
-    <div x-show="searchHasMore" class="text-center mt-2">
-      <button @click="loadMore()"
-              class="px-4 py-2 text-sm text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50">
+    <div x-show="searchHasMore" class="text-center mt-4">
+      <button type="button" @click="loadMore()"
+              class="ed-btn ed-btn-accent-outline px-5 py-2 text-sm">
         加载更多
       </button>
     </div>
   </div>
 
   <!-- ─── SUBSCRIPTIONS (three-column editor) ─── -->
-  <div x-show="view === 'subscriptions'" class="view-enter max-w-5xl mx-auto p-4">
+  <div x-show="view === 'subscriptions'" class="view-enter max-w-5xl mx-auto px-4 py-6 md:py-8">
+    <h2 class="ed-heading text-2xl mb-4 px-1">编辑订阅</h2>
     <div>
       <!-- ── Filter bar ── -->
-        <div class="flex flex-wrap gap-2 mb-4 items-end">
-          <!-- Term multi-select -->
-          <div class="relative" @click.away="subsTermOpen = false">
-            <label class="block text-xs text-gray-500 mb-1">学期</label>
-            <button @click="subsTermOpen = !subsTermOpen"
-                    class="border rounded-lg px-3 py-2 text-sm bg-white text-left min-w-[100px] focus:ring-2 focus:ring-blue-300 focus:outline-none">
-              <span x-text="subsTermLabel"></span>
-              <span class="float-right ml-2">▾</span>
-            </button>
-            <div x-show="subsTermOpen" class="absolute z-10 mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto min-w-[160px]">
-              <template x-for="t in allCoursesTerms" :key="t">
-                <label class="flex items-center gap-2 px-3 py-1.5 hover:bg-gray-50 text-sm cursor-pointer whitespace-nowrap">
-                  <input type="checkbox" :checked="subsTerms.includes(t)"
-                         @change="toggleSubsTerm(t, $event.target.checked)"
-                         class="rounded border-gray-300 text-blue-600">
-                  <span x-text="t"></span>
-                </label>
-              </template>
-            </div>
-          </div>
-          <!-- Department multi-select with search -->
-          <div class="relative" @click.away="subsDeptOpen = false">
-            <label class="block text-xs text-gray-500 mb-1">院系</label>
-            <button @click="subsDeptOpen = !subsDeptOpen"
-                    class="border rounded-lg px-3 py-2 text-sm bg-white text-left min-w-[100px] focus:ring-2 focus:ring-blue-300 focus:outline-none">
-              <span x-text="subsDeptLabel"></span>
-              <span class="float-right ml-2">▾</span>
-            </button>
-            <div x-show="subsDeptOpen" class="absolute z-10 mt-1 bg-white border rounded-lg shadow-lg max-h-64 overflow-y-auto min-w-[240px]">
-              <input x-model="deptSearchQuery" @input="onDeptSearchInput()" type="text"
-                     placeholder="搜索院系…"
-                     class="w-full border-b px-3 py-2 text-sm sticky top-0 bg-white focus:outline-none">
-              <template x-for="d in subsDeptFiltered" :key="d">
-                <label class="flex items-center gap-2 px-3 py-1.5 hover:bg-gray-50 text-sm cursor-pointer whitespace-nowrap">
-                  <input type="checkbox" :checked="subsDepts.includes(d)"
-                         @change="toggleSubsDept(d, $event.target.checked)"
-                         class="rounded border-gray-300 text-blue-600">
-                  <span x-text="d"></span>
-                </label>
-              </template>
-              <p x-show="subsDeptFiltered.length === 0" class="text-xs text-gray-400 px-3 py-2">无匹配</p>
-            </div>
-          </div>
-          <div class="flex-1 min-w-[120px]">
-            <label class="block text-xs text-gray-500 mb-1">课程名</label>
-            <input x-model="subsSearchTitle" @input="rebuildSubsFiltered()" type="text"
-                   placeholder="搜索…"
-                   class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-          </div>
-          <div class="flex-1 min-w-[120px]">
-            <label class="block text-xs text-gray-500 mb-1">教师</label>
-            <input x-model="subsSearchTeacher" @input="rebuildSubsFiltered()" type="text"
-                   placeholder="搜索…"
-                   class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-          </div>
-        </div>
-
-        <!-- ── Three columns (desktop) / three rows (mobile) ── -->
-        <div class="flex flex-col md:flex-row gap-0 items-stretch">
-
-          <!-- LEFT: Subscribed -->
-          <div class="flex-1 min-w-0 flex flex-col">
-            <div class="flex items-center justify-between px-2 py-1.5">
-              <h3 class="text-sm font-semibold text-gray-700">已订阅</h3>
-              <span class="text-xs text-gray-400" x-text="subscribedIds.length + '门'"></span>
-            </div>
-            <div class="bg-white border border-gray-200 rounded-lg overflow-y-auto max-h-[30vh] md:max-h-[55vh] divide-y divide-gray-100 flex-1">
-              <template x-for="c in subscribedCourses" :key="c.course_id">
-                <label class="flex items-start gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer text-sm">
-                  <input type="checkbox" class="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-400"
-                         :checked="subsSelLeft.includes(c.course_id)"
-                         @change="toggleSelLeft(c.course_id, $event.target.checked)">
-                  <div class="min-w-0 flex-1">
-                    <p class="font-medium text-gray-800 truncate">
-                      <span x-text="c.title || '(无题)'"></span>
-                      <span class="text-gray-400 font-normal" x-text="' (' + c.course_id + ')'"></span>
-                    </p>
-                    <p class="text-xs text-gray-500 truncate">
-                      <span x-text="c.teacher || '—'"></span>
-                      <span x-show="c.dept" class="text-gray-400"> · <span x-text="c.dept"></span></span>
-                    </p>
-                  </div>
-                </label>
-              </template>
-              <p x-show="subscribedCourses.length === 0" class="text-center text-gray-400 text-xs py-8">暂无</p>
-            </div>
-          </div>
-
-          <!-- Arrows: left ↔ middle -->
-          <div class="flex flex-row md:flex-col justify-center items-center py-2 md:py-0 px-1 gap-2 md:gap-1">
-            <button @click="moveToSubscribed()" title="加入订阅"
-                    class="w-7 h-7 flex items-center justify-center rounded border border-gray-300 hover:bg-blue-50 text-gray-600 hover:text-blue-600 disabled:opacity-30"
-                    :disabled="subsSelMiddle.length === 0">
-              <span class="text-lg leading-none inline-block rotate-90 md:rotate-0">◀</span>
-            </button>
-            <button @click="moveFromSubscribed()" title="移出订阅"
-                    class="w-7 h-7 flex items-center justify-center rounded border border-gray-300 hover:bg-orange-50 text-gray-600 hover:text-orange-600 disabled:opacity-30"
-                    :disabled="subsSelLeft.length === 0">
-              <span class="text-lg leading-none inline-block rotate-90 md:rotate-0">▶</span>
-            </button>
-          </div>
-
-          <!-- MIDDLE: Catalog search results -->
-          <div class="flex-1 md:flex-[2] min-w-0 flex flex-col">
-            <div class="flex items-center justify-between px-2 py-1.5">
-              <h3 class="text-sm font-semibold text-gray-700">搜索结果</h3>
-              <span class="text-xs text-gray-400"
-                    x-text="subsFilteredTotal > subsFiltered.length
-                            ? (subsFiltered.length + '/' + subsFilteredTotal + '门')
-                            : (subsFiltered.length + '门')"></span>
-            </div>
-            <div class="bg-white border border-gray-200 rounded-lg overflow-y-auto max-h-[30vh] md:max-h-[55vh] divide-y divide-gray-100 flex-1">
-              <template x-for="c in subsFiltered" :key="c.course_id + '@' + c.term">
-                <label class="flex items-start gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer text-sm">
-                  <input type="checkbox" class="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-400"
-                         :checked="subsSelMiddle.includes(c.course_id)"
-                         @change="toggleSelMiddle(c.course_id, $event.target.checked)">
-                  <div class="min-w-0 flex-1">
-                    <p class="font-medium text-gray-800 truncate">
-                      <span class="inline-block text-[10px] leading-none px-1.5 py-1 rounded font-semibold"
-                            :class="termBadgeClass(c.term)"
-                            x-text="c.term"></span>
-                      <span x-text="c.title || '(无题)'"></span>
-                      <span class="text-gray-400 font-normal" x-text="' (' + c.course_id + ')'"></span>
-                    </p>
-                    <p class="text-xs text-gray-500 truncate mt-0.5">
-                      <span x-text="c.teacher || '—'"></span>
-                      <span x-show="c.dept" class="text-gray-400"> · <span x-text="c.dept"></span></span>
-                    </p>
-                  </div>
-                </label>
-              </template>
-              <p x-show="subsFiltered.length === 0" class="text-center text-gray-400 text-xs py-8">没有匹配的课程</p>
-              <p x-show="subsFilteredTotal > subsFiltered.length"
-                 class="text-center text-gray-400 text-xs py-3 bg-gray-50 border-t border-gray-100">
-                仅显示前 <span x-text="subsFiltered.length"></span> 条（共
-                <span x-text="subsFilteredTotal"></span> 条），请细化搜索条件。
-              </p>
-            </div>
-          </div>
-
-          <!-- Arrows: middle ↔ right -->
-          <div class="flex flex-row md:flex-col justify-center items-center py-2 md:py-0 px-1 gap-2 md:gap-1">
-            <button @click="moveToSingleRun()" title="加入单次运行"
-                    class="w-7 h-7 flex items-center justify-center rounded border border-gray-300 hover:bg-green-50 text-gray-600 hover:text-green-600 disabled:opacity-30"
-                    :disabled="subsSelMiddle.length === 0">
-              <span class="text-lg leading-none inline-block rotate-90 md:rotate-0">▶</span>
-            </button>
-            <button @click="moveFromSingleRun()" title="移出篮子"
-                    class="w-7 h-7 flex items-center justify-center rounded border border-gray-300 hover:bg-orange-50 text-gray-600 hover:text-orange-600 disabled:opacity-30"
-                    :disabled="subsSelRight.length === 0">
-              <span class="text-lg leading-none inline-block rotate-90 md:rotate-0">◀</span>
-            </button>
-          </div>
-
-          <!-- RIGHT: Single-run basket -->
-          <div class="flex-1 min-w-0 flex flex-col">
-            <div class="flex items-center justify-between px-2 py-1.5">
-              <h3 class="text-sm font-semibold text-gray-700">单次运行</h3>
-              <span class="text-xs text-gray-400" x-text="singleRunIds.length + '门'"></span>
-            </div>
-            <div class="bg-white border border-gray-200 rounded-lg overflow-y-auto max-h-[30vh] md:max-h-[55vh] divide-y divide-gray-100 flex-1">
-              <template x-for="c in singleRunCourses" :key="c.course_id">
-                <label class="flex items-start gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer text-sm">
-                  <input type="checkbox" class="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-400"
-                         :checked="subsSelRight.includes(c.course_id)"
-                         @change="toggleSelRight(c.course_id, $event.target.checked)">
-                  <div class="min-w-0 flex-1">
-                    <p class="font-medium text-gray-800 truncate">
-                      <span x-text="c.title || '(无题)'"></span>
-                      <span class="text-gray-400 font-normal" x-text="' (' + c.course_id + ')'"></span>
-                    </p>
-                    <p class="text-xs text-gray-500 truncate">
-                      <span x-text="c.teacher || '—'"></span>
-                      <span x-show="c.dept" class="text-gray-400"> · <span x-text="c.dept"></span></span>
-                    </p>
-                  </div>
-                </label>
-              </template>
-              <p x-show="singleRunCourses.length === 0" class="text-center text-gray-400 text-xs py-8">空</p>
-            </div>
-          </div>
-
-        </div>
-
-        <!-- Save error -->
-        <p x-show="subsError" x-text="subsError"
-           class="text-sm text-red-600 bg-red-50 rounded-lg p-3 mt-3"></p>
-
-        <!-- Action buttons -->
-        <div class="mt-4 flex items-center justify-between gap-2">
-          <button @click="saveSubscriptions()" :disabled="subsSaving"
-                  class="px-5 py-2.5 bg-blue-500 text-white rounded-lg text-sm font-medium hover:bg-blue-600 disabled:opacity-50 flex items-center gap-2">
-            <div x-show="subsSaving" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
-            <span x-text="subsSaving ? '加密上传中…' : '保存订阅到 Secret'"></span>
+      <div class="flex flex-wrap gap-2.5 mb-4 items-end">
+        <!-- Term multi-select -->
+        <div class="relative" @click.away="subsTermOpen = false">
+          <label class="block text-xs ed-muted mb-1">学期</label>
+          <button type="button" @click="subsTermOpen = !subsTermOpen"
+                  class="ed-input px-3 py-2 text-sm text-left min-w-[112px] flex items-center justify-between">
+            <span x-text="subsTermLabel"></span>
+            <span class="ml-2 ed-faint">▾</span>
           </button>
+          <div x-show="subsTermOpen" class="ed-dropdown absolute z-20 mt-1.5 max-h-48 overflow-y-auto min-w-[160px]">
+            <template x-for="t in allCoursesTerms" :key="t">
+              <label class="ed-dropdown-item flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer whitespace-nowrap">
+                <input type="checkbox" :checked="subsTerms.includes(t)"
+                       @change="toggleSubsTerm(t, $event.target.checked)"
+                       class="ed-checkbox rounded">
+                <span x-text="t"></span>
+              </label>
+            </template>
+          </div>
+        </div>
+        <!-- Department multi-select with search -->
+        <div class="relative" @click.away="subsDeptOpen = false">
+          <label class="block text-xs ed-muted mb-1">院系</label>
+          <button type="button" @click="subsDeptOpen = !subsDeptOpen"
+                  class="ed-input px-3 py-2 text-sm text-left min-w-[112px] flex items-center justify-between">
+            <span x-text="subsDeptLabel"></span>
+            <span class="ml-2 ed-faint">▾</span>
+          </button>
+          <div x-show="subsDeptOpen" class="ed-dropdown absolute z-20 mt-1.5 max-h-64 overflow-y-auto min-w-[240px]">
+            <input x-model="deptSearchQuery" @input="onDeptSearchInput()" type="text"
+                   placeholder="搜索院系…"
+                   class="ed-dropdown-search w-full px-3 py-2 text-sm sticky top-0">
+            <template x-for="d in subsDeptFiltered" :key="d">
+              <label class="ed-dropdown-item flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer whitespace-nowrap">
+                <input type="checkbox" :checked="subsDepts.includes(d)"
+                       @change="toggleSubsDept(d, $event.target.checked)"
+                       class="ed-checkbox rounded">
+                <span x-text="d"></span>
+              </label>
+            </template>
+            <p x-show="subsDeptFiltered.length === 0" class="text-xs ed-faint px-3 py-2">无匹配</p>
+          </div>
+        </div>
+        <div class="flex-1 min-w-[130px]">
+          <label class="block text-xs ed-muted mb-1">课程名</label>
+          <input x-model="subsSearchTitle" @input="rebuildSubsFiltered()" type="text"
+                 placeholder="搜索…"
+                 class="ed-input w-full px-3 py-2 text-sm">
+        </div>
+        <div class="flex-1 min-w-[130px]">
+          <label class="block text-xs ed-muted mb-1">教师</label>
+          <input x-model="subsSearchTeacher" @input="rebuildSubsFiltered()" type="text"
+                 placeholder="搜索…"
+                 class="ed-input w-full px-3 py-2 text-sm">
+        </div>
+      </div>
+
+      <!-- ── Three columns (desktop) / three rows (mobile) ── -->
+      <div class="flex flex-col md:flex-row gap-0 items-stretch">
+
+        <!-- LEFT: Subscribed -->
+        <div class="flex-1 min-w-0 flex flex-col">
+          <div class="flex items-center justify-between px-2 py-1.5">
+            <h3 class="text-sm font-semibold">已订阅</h3>
+            <span class="text-xs ed-faint" x-text="subscribedIds.length + ' 门'"></span>
+          </div>
+          <div class="ed-panel overflow-y-auto max-h-[30vh] md:max-h-[55vh] ed-divide-y flex-1">
+            <template x-for="c in subscribedCourses" :key="c.course_id">
+              <label class="ed-list-row flex items-start gap-2 px-3 py-2 cursor-pointer text-sm">
+                <input type="checkbox" class="ed-checkbox mt-0.5 rounded"
+                       :checked="subsSelLeft.includes(c.course_id)"
+                       @change="toggleSelLeft(c.course_id, $event.target.checked)">
+                <div class="min-w-0 flex-1">
+                  <p class="font-medium truncate">
+                    <span x-text="c.title || '(无题)'"></span>
+                    <span class="ed-faint font-normal" x-text="' (' + c.course_id + ')'"></span>
+                  </p>
+                  <p class="text-xs ed-muted truncate">
+                    <span x-text="c.teacher || '—'"></span>
+                    <span x-show="c.dept" class="ed-faint"> · <span x-text="c.dept"></span></span>
+                  </p>
+                </div>
+              </label>
+            </template>
+            <p x-show="subscribedCourses.length === 0" class="text-center ed-faint text-xs py-8">暂无</p>
+          </div>
+        </div>
+
+        <!-- Arrows: left ↔ middle -->
+        <div class="flex flex-row md:flex-col justify-center items-center py-2 md:py-0 px-1.5 gap-2 md:gap-1.5">
+          <button type="button" @click="moveToSubscribed()" title="加入订阅"
+                  class="ed-btn ed-btn-outline w-8 h-8"
+                  :disabled="subsSelMiddle.length === 0">
+            <span class="text-base leading-none inline-block rotate-90 md:rotate-0">◀</span>
+          </button>
+          <button type="button" @click="moveFromSubscribed()" title="移出订阅"
+                  class="ed-btn ed-btn-outline w-8 h-8"
+                  :disabled="subsSelLeft.length === 0">
+            <span class="text-base leading-none inline-block rotate-90 md:rotate-0">▶</span>
+          </button>
+        </div>
+
+        <!-- MIDDLE: Catalog search results -->
+        <div class="flex-1 md:flex-[2] min-w-0 flex flex-col">
+          <div class="flex items-center justify-between px-2 py-1.5">
+            <h3 class="text-sm font-semibold">搜索结果</h3>
+            <span class="text-xs ed-faint"
+                  x-text="subsFilteredTotal > subsFiltered.length
+                          ? (subsFiltered.length + '/' + subsFilteredTotal + ' 门')
+                          : (subsFiltered.length + ' 门')"></span>
+          </div>
+          <div class="ed-panel overflow-y-auto max-h-[30vh] md:max-h-[55vh] ed-divide-y flex-1">
+            <template x-for="c in subsFiltered" :key="c.course_id + '@' + c.term">
+              <label class="ed-list-row flex items-start gap-2 px-3 py-2 cursor-pointer text-sm">
+                <input type="checkbox" class="ed-checkbox mt-0.5 rounded"
+                       :checked="subsSelMiddle.includes(c.course_id)"
+                       @change="toggleSelMiddle(c.course_id, $event.target.checked)">
+                <div class="min-w-0 flex-1">
+                  <p class="font-medium truncate">
+                    <span :class="termBadgeClass(c.term)" x-text="c.term"></span>
+                    <span x-text="c.title || '(无题)'"></span>
+                    <span class="ed-faint font-normal" x-text="' (' + c.course_id + ')'"></span>
+                  </p>
+                  <p class="text-xs ed-muted truncate mt-0.5">
+                    <span x-text="c.teacher || '—'"></span>
+                    <span x-show="c.dept" class="ed-faint"> · <span x-text="c.dept"></span></span>
+                  </p>
+                </div>
+              </label>
+            </template>
+            <p x-show="subsFiltered.length === 0" class="text-center ed-faint text-xs py-8">没有匹配的课程</p>
+            <p x-show="subsFilteredTotal > subsFiltered.length"
+               class="ed-list-footer text-center ed-faint text-xs py-3">
+              仅显示前 <span x-text="subsFiltered.length"></span> 条（共
+              <span x-text="subsFilteredTotal"></span> 条），请细化搜索条件。
+            </p>
+          </div>
+        </div>
+
+        <!-- Arrows: middle ↔ right -->
+        <div class="flex flex-row md:flex-col justify-center items-center py-2 md:py-0 px-1.5 gap-2 md:gap-1.5">
+          <button type="button" @click="moveToSingleRun()" title="加入单次运行"
+                  class="ed-btn ed-btn-outline w-8 h-8"
+                  :disabled="subsSelMiddle.length === 0">
+            <span class="text-base leading-none inline-block rotate-90 md:rotate-0">▶</span>
+          </button>
+          <button type="button" @click="moveFromSingleRun()" title="移出篮子"
+                  class="ed-btn ed-btn-outline w-8 h-8"
+                  :disabled="subsSelRight.length === 0">
+            <span class="text-base leading-none inline-block rotate-90 md:rotate-0">◀</span>
+          </button>
+        </div>
+
+        <!-- RIGHT: Single-run basket -->
+        <div class="flex-1 min-w-0 flex flex-col">
+          <div class="flex items-center justify-between px-2 py-1.5">
+            <h3 class="text-sm font-semibold">单次运行</h3>
+            <span class="text-xs ed-faint" x-text="singleRunIds.length + ' 门'"></span>
+          </div>
+          <div class="ed-panel overflow-y-auto max-h-[30vh] md:max-h-[55vh] ed-divide-y flex-1">
+            <template x-for="c in singleRunCourses" :key="c.course_id">
+              <label class="ed-list-row flex items-start gap-2 px-3 py-2 cursor-pointer text-sm">
+                <input type="checkbox" class="ed-checkbox mt-0.5 rounded"
+                       :checked="subsSelRight.includes(c.course_id)"
+                       @change="toggleSelRight(c.course_id, $event.target.checked)">
+                <div class="min-w-0 flex-1">
+                  <p class="font-medium truncate">
+                    <span x-text="c.title || '(无题)'"></span>
+                    <span class="ed-faint font-normal" x-text="' (' + c.course_id + ')'"></span>
+                  </p>
+                  <p class="text-xs ed-muted truncate">
+                    <span x-text="c.teacher || '—'"></span>
+                    <span x-show="c.dept" class="ed-faint"> · <span x-text="c.dept"></span></span>
+                  </p>
+                </div>
+              </label>
+            </template>
+            <p x-show="singleRunCourses.length === 0" class="text-center ed-faint text-xs py-8">空</p>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Save error -->
+      <p x-show="subsError" x-text="subsError"
+         class="text-sm ed-alert-danger rounded-lg p-3 mt-3"></p>
+
+      <!-- Action buttons -->
+      <div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <button type="button" @click="saveSubscriptions()" :disabled="subsSaving"
+                class="ed-btn ed-btn-primary px-5 py-2.5 text-sm">
+          <div x-show="subsSaving" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
+          <span x-text="subsSaving ? '加密上传中…' : '保存订阅到 Secret'"></span>
+        </button>
+        <div class="flex items-center gap-3 ml-auto">
           <label class="flex items-center gap-1.5 cursor-pointer select-none"
                  :class="singleRunIds.length === 0 ? 'opacity-40' : ''">
             <input type="checkbox" x-model="singleRunUseOfficial"
                    :disabled="singleRunIds.length === 0"
-                   class="w-3.5 h-3.5 rounded border-gray-300 text-emerald-500 focus:ring-emerald-400">
-            <span class="text-xs text-gray-500">官方字幕</span>
+                   class="ed-checkbox-good w-3.5 h-3.5 rounded">
+            <span class="text-xs ed-muted">官方字幕</span>
           </label>
-          <button @click="runSingleRunWorkflow()" :disabled="singleRunTriggering || singleRunIds.length === 0"
-                  class="px-5 py-2.5 bg-emerald-500 text-white rounded-lg text-sm font-medium hover:bg-emerald-600 disabled:opacity-50 flex items-center gap-2">
+          <button type="button" @click="runSingleRunWorkflow()" :disabled="singleRunTriggering || singleRunIds.length === 0"
+                  class="ed-btn ed-btn-good px-5 py-2.5 text-sm">
             <div x-show="singleRunTriggering" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
             <span x-text="singleRunTriggering ? '触发中…' : '▶ 单次运行'"></span>
           </button>
         </div>
-        <p class="text-xs text-gray-400 mt-1">
-          单次运行会触发 workflow 处理选中课程，结果发送到已配置的收件人。
-          保存需要 GitHub PAT 具备 <strong>Secrets: Read and write</strong> 权限。
-        </p>
       </div>
+      <p class="text-xs ed-faint mt-2">
+        单次运行会触发 workflow 处理选中课程，结果发送到已配置的收件人。
+        保存需要 GitHub PAT 具备 <strong>Secrets: Read and write</strong> 权限。
+      </p>
+    </div>
   </div>
 
   <!-- ─── SETTINGS ─── -->
-  <div x-show="view === 'settings'" class="view-enter max-w-md mx-auto p-6">
-    <h2 class="text-lg font-bold text-gray-800 mb-4">Credentials</h2>
+  <div x-show="view === 'settings'" class="view-enter max-w-md mx-auto px-4 py-6 md:py-8">
+    <h2 class="ed-heading text-2xl mb-5 px-1">设置</h2>
 
-    <div class="space-y-3">
-      <template x-for="field in [
-        {key: 'token', label: 'GitHub PAT（可选管理授权）'},
-        {key: 'dbkey', label: 'DB_ENCRYPTION_KEY'},
-      ]" :key="field.key">
-        <div>
-          <label class="block text-xs text-gray-500 mb-1" x-text="field.label"></label>
-          <div class="flex gap-2">
-            <input :type="showSecrets[field.key] ? 'text' : 'password'"
-                   autocomplete="off"
-                   x-model="settingsForm[field.key]"
-                   class="flex-1 border rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-blue-300 focus:outline-none">
-            <button @click="showSecrets[field.key] = !showSecrets[field.key]"
-                    class="text-xs text-gray-400 hover:text-gray-600 w-10"
-                    x-text="showSecrets[field.key] ? 'Hide' : 'Show'"></button>
+    <div class="ed-card p-5 space-y-5">
+      <div>
+        <h3 class="text-sm font-semibold mb-3">阅读外观</h3>
+        <div class="space-y-3">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-xs ed-muted">主题</span>
+            <div class="ed-segmented">
+              <template x-for="m in [
+                { id: 'system', label: '跟随系统' },
+                { id: 'light',  label: '浅色' },
+                { id: 'dark',   label: '深色' }
+              ]" :key="m.id">
+                <button type="button" @click="setThemeMode(m.id)"
+                        class="ed-segmented-btn"
+                        :class="{ 'is-active': themeMode === m.id }"
+                        x-text="m.label"></button>
+              </template>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-xs ed-muted">阅读字号</span>
+            <div class="ed-segmented">
+              <template x-for="s in [
+                { val: 0.92, label: '小' },
+                { val: 1,    label: '标准' },
+                { val: 1.1,  label: '大' },
+                { val: 1.22, label: '特大' }
+              ]" :key="s.val">
+                <button type="button" @click="setReaderScale(s.val)"
+                        class="ed-segmented-btn"
+                        :class="{ 'is-active': readerScale === s.val }"
+                        x-text="s.label"></button>
+              </template>
+            </div>
           </div>
         </div>
-      </template>
-    </div>
+      </div>
 
-    <h2 class="text-lg font-bold text-gray-800 mt-8 mb-4">Advanced</h2>
-    <div class="space-y-3">
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs text-gray-500 mb-1">Repo Owner</label>
-          <input x-model="repoOwner" type="text" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
-        </div>
-        <div>
-          <label class="block text-xs text-gray-500 mb-1">Repo Name</label>
-          <input x-model="repoName" type="text" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
+      <div class="pt-4 border-t ed-divider">
+        <h3 class="text-sm font-semibold mb-3">凭据（Credentials）</h3>
+        <div class="space-y-3">
+          <template x-for="field in [
+            {key: 'token', label: 'GitHub PAT（可选管理授权）'},
+            {key: 'dbkey', label: 'DB_ENCRYPTION_KEY'},
+          ]" :key="field.key">
+            <div>
+              <label class="block text-xs ed-muted mb-1" x-text="field.label"></label>
+              <div class="flex gap-2">
+                <input :type="showSecrets[field.key] ? 'text' : 'password'"
+                       autocomplete="off"
+                       x-model="settingsForm[field.key]"
+                       class="ed-input flex-1 px-3 py-2 text-sm font-mono">
+                <button type="button" @click="showSecrets[field.key] = !showSecrets[field.key]"
+                        class="ed-btn ed-btn-ghost text-xs w-12"
+                        x-text="showSecrets[field.key] ? '隐藏' : '显示'"></button>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
-      <div>
-        <label class="block text-xs text-gray-500 mb-1">Data Branch</label>
-        <input x-model="dataBranch" type="text" class="w-full border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none">
+
+      <div class="pt-4 border-t ed-divider">
+        <h3 class="text-sm font-semibold mb-3">仓库配置（Advanced）</h3>
+        <div class="space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs ed-muted mb-1">Repo Owner</label>
+              <input x-model="repoOwner" type="text" class="ed-input w-full px-3 py-2 text-sm">
+            </div>
+            <div>
+              <label class="block text-xs ed-muted mb-1">Repo Name</label>
+              <input x-model="repoName" type="text" class="ed-input w-full px-3 py-2 text-sm">
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs ed-muted mb-1">Data Branch</label>
+            <input x-model="dataBranch" type="text" class="ed-input w-full px-3 py-2 text-sm">
+          </div>
+        </div>
       </div>
-    </div>
 
-    <button @click="saveSettingsAndReload()"
-            class="w-full mt-6 bg-blue-500 text-white py-2.5 rounded-lg font-medium hover:bg-blue-600">
-      Save &amp; Reload
-    </button>
-
-    <div class="mt-8 pt-6 border-t border-gray-200">
-      <button @click="clearAllData()"
-              class="w-full text-sm text-red-500 hover:text-red-700 py-2">
-        Clear all credentials
+      <button type="button" @click="saveSettingsAndReload()"
+              class="ed-btn ed-btn-primary w-full py-2.5 text-sm">
+        保存并重新加载
       </button>
+
+      <div class="pt-4 border-t ed-divider">
+        <button type="button" @click="clearAllData()"
+                class="ed-btn ed-btn-ghost-danger w-full text-sm ed-danger-text py-2">
+          清除本会话所有凭据
+        </button>
+      </div>
     </div>
   </div>
 
@@ -805,52 +1039,52 @@
 
 <!-- ── DELETE DIALOG ── -->
 <div x-show="deleteDialogOpen" x-transition.opacity
-     class="fixed inset-0 z-50 bg-black/40 flex items-end md:items-center justify-center p-3"
+     class="ed-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center p-3"
      @click.self="closeDeleteDialog()">
-  <div class="w-full max-w-2xl bg-white rounded-xl shadow-xl max-h-[85vh] flex flex-col">
-    <div class="flex items-center justify-between px-4 py-3 border-b border-gray-200">
-      <h3 class="font-semibold text-gray-800">删除并永久忽略课次</h3>
-      <button @click="closeDeleteDialog()" class="text-gray-400 hover:text-gray-600 text-sm">关闭</button>
+  <div class="ed-dialog w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+    <div class="flex items-center justify-between px-5 py-3.5 border-b ed-divider">
+      <h3 class="ed-heading text-base">删除并永久忽略课次</h3>
+      <button type="button" @click="closeDeleteDialog()" class="ed-btn ed-btn-ghost px-2 py-1 text-xs">关闭</button>
     </div>
 
-    <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
-      <label class="inline-flex items-center gap-2 text-sm text-gray-700">
-        <input type="checkbox" class="rounded border-gray-300 text-red-500 focus:ring-red-400"
+    <div class="px-5 py-3 border-b ed-divider flex items-center justify-between">
+      <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
+        <input type="checkbox" class="ed-checkbox-danger rounded"
                :checked="isDeleteAllSelected()"
                @change="setDeleteAll($event.target.checked)">
         <span>全选</span>
       </label>
-      <span class="text-xs text-gray-500" x-text="'已选 ' + selectedDeleteCount() + ' / ' + getDeletableLectures().length"></span>
+      <span class="text-xs ed-faint" x-text="'已选 ' + selectedDeleteCount() + ' / ' + getDeletableLectures().length"></span>
     </div>
 
-    <div class="overflow-y-auto px-4 py-3 space-y-2">
+    <div class="overflow-y-auto px-5 py-3 space-y-2">
       <template x-for="lec in getDeletableLectures()" :key="lec.sub_id">
-        <label class="flex items-start gap-3 p-3 border border-gray-100 rounded-lg hover:bg-gray-50 cursor-pointer">
-          <input type="checkbox" class="mt-0.5 rounded border-gray-300 text-red-500 focus:ring-red-400"
+        <label class="ed-list-row flex items-start gap-3 p-3 border ed-divider rounded-lg cursor-pointer">
+          <input type="checkbox" class="ed-checkbox-danger mt-0.5 rounded"
                  :checked="deleteSelection[lec.sub_id]"
                  @change="toggleDeleteLecture(lec.sub_id, $event.target.checked)">
           <div class="min-w-0">
-            <p class="text-sm font-medium text-gray-800 truncate" x-text="lec.sub_title || 'Untitled'"></p>
-            <p class="text-xs text-gray-500 mt-1 line-clamp-2" x-text="lec.summary ? snippet(lec.summary, 100) : '忽略此课次，后续不再识别'"></p>
+            <p class="text-sm font-medium truncate" x-text="lec.sub_title || 'Untitled'"></p>
+            <p class="text-xs ed-muted mt-1 line-clamp-2" x-text="lec.summary ? snippet(lec.summary, 100) : '忽略此课次，后续不再识别'"></p>
           </div>
         </label>
       </template>
-      <p x-show="getDeletableLectures().length === 0" class="text-sm text-gray-500 text-center py-8">
+      <p x-show="getDeletableLectures().length === 0" class="text-sm ed-faint text-center py-8">
         当前课程无可删除的课次。
       </p>
     </div>
 
-    <div class="px-4 py-2 bg-red-50 border-t border-red-100 text-xs text-red-800 leading-relaxed">
+    <div class="px-5 py-2.5 ed-alert-danger border-x-0 border-b-0 text-xs leading-relaxed">
       <p>此操作将清除所选课次的转录、PPT OCR 和摘要，同时保留不含课程内容的忽略标记；以后运行不会重新生成或补发。不可撤销。</p>
     </div>
 
-    <div class="px-4 py-3 border-t border-gray-100 flex justify-end gap-2">
-      <button @click="closeDeleteDialog()" :disabled="deletingCourses"
-              class="px-4 py-2 text-sm rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+    <div class="px-5 py-3 border-t ed-divider flex justify-end gap-2">
+      <button type="button" @click="closeDeleteDialog()" :disabled="deletingCourses"
+              class="ed-btn ed-btn-outline px-4 py-2 text-sm">
         取消
       </button>
-      <button @click="confirmDelete()" :disabled="deletingCourses || selectedDeleteCount() === 0"
-              class="px-4 py-2 text-sm rounded-lg bg-red-500 text-white hover:bg-red-600 disabled:opacity-50"
+      <button type="button" @click="confirmDelete()" :disabled="deletingCourses || selectedDeleteCount() === 0"
+              class="ed-btn ed-btn-danger px-4 py-2 text-sm"
               x-text="deletingCourses ? '删除中…' : '确认删除'">
       </button>
     </div>
@@ -860,25 +1094,25 @@
 <!-- ── WHOLE COURSE DELETE DIALOG ── -->
 <div x-show="courseDeleteTarget" x-transition.opacity
      role="dialog" aria-modal="true" aria-labelledby="course-delete-title"
-     class="fixed inset-0 z-50 bg-black/40 flex items-end md:items-center justify-center p-3"
+     class="ed-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center p-3"
      @click.self="closeCourseDeleteDialog()" @keydown.escape.window="closeCourseDeleteDialog()"
      @keydown.tab="trapCourseDeleteFocus($event)">
-  <div class="w-full max-w-md bg-white rounded-xl shadow-xl p-5">
-    <h3 id="course-delete-title" class="font-semibold text-gray-800">删除整门课程</h3>
-    <p class="mt-3 font-medium text-gray-800 break-words" x-text="courseDeleteTarget?.title"></p>
-    <p class="mt-1 text-sm text-gray-500" x-text="courseDeleteTarget?.teacher"></p>
-    <p class="mt-4 text-sm text-gray-600 leading-relaxed">将取消这门课的订阅，并清除所有课次的摘要、转录、PPT 和课堂配图。其他课程不受影响。页面不提供撤销；已经发送的邮件仍会保留。</p>
+  <div class="ed-dialog w-full max-w-md p-5">
+    <h3 id="course-delete-title" class="ed-heading text-base">删除整门课程</h3>
+    <p class="mt-3 font-medium break-words" x-text="courseDeleteTarget?.title"></p>
+    <p class="mt-1 text-sm ed-muted" x-text="courseDeleteTarget?.teacher"></p>
+    <p class="mt-4 text-sm ed-muted leading-relaxed">将取消这门课的订阅，并清除所有课次的摘要、转录、PPT 和课堂配图。其他课程不受影响。页面不提供撤销；已经发送的邮件仍会保留。</p>
     <p x-show="courseDeleteError" x-text="courseDeleteError" role="alert"
-       class="mt-3 text-sm text-red-600 break-words"></p>
+       class="mt-3 text-sm ed-danger-text break-words"></p>
     <a x-show="courseDeleteTarget && courseDeleteRequested.includes(courseDeleteTarget.course_id)"
        :href="'https://github.com/' + encodeURIComponent(repoOwner) + '/' + encodeURIComponent(repoName) + '/actions'"
-       target="_blank" rel="noopener noreferrer" class="mt-2 inline-block text-sm text-blue-600 underline">查看 Actions</a>
+       target="_blank" rel="noopener noreferrer" class="mt-2 inline-block text-sm ed-accent underline">查看 Actions</a>
     <div class="mt-5 flex justify-end gap-2">
       <button type="button" x-ref="courseDeleteCancel" @click="closeCourseDeleteDialog()" :disabled="courseDeleteBusy"
-              class="min-h-11 px-4 text-sm rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">取消</button>
+              class="ed-btn ed-btn-outline min-h-11 px-4 text-sm">取消</button>
       <button type="button" @click="confirmCourseDelete()"
               :disabled="courseDeleteBusy || subsSaving || !courseDeleteTarget || courseDeleteRequested.includes(courseDeleteTarget.course_id)"
-              class="min-h-11 px-4 text-sm rounded-lg bg-red-500 text-white hover:bg-red-600 disabled:opacity-50"
+              class="ed-btn ed-btn-danger min-h-11 px-4 text-sm"
               x-text="courseDeleteBusy ? '提交中…' : '确认删除整门课'"></button>
     </div>
   </div>
@@ -886,68 +1120,68 @@
 
 <!-- ── EXPORT DIALOG ── -->
 <div x-show="exportDialogOpen" x-transition.opacity
-     class="fixed inset-0 z-50 bg-black/40 flex items-end md:items-center justify-center p-3"
+     class="ed-backdrop fixed inset-0 z-50 flex items-end md:items-center justify-center p-3"
      @click.self="closeExportDialog()">
-  <div class="w-full max-w-2xl bg-white rounded-xl shadow-xl max-h-[85vh] flex flex-col">
-    <div class="flex items-center justify-between px-4 py-3 border-b border-gray-200">
-      <h3 class="font-semibold text-gray-800">导出课程摘要</h3>
-      <button @click="closeExportDialog()" class="text-gray-400 hover:text-gray-600 text-sm">关闭</button>
+  <div class="ed-dialog w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+    <div class="flex items-center justify-between px-5 py-3.5 border-b ed-divider">
+      <h3 class="ed-heading text-base">导出课程摘要</h3>
+      <button type="button" @click="closeExportDialog()" class="ed-btn ed-btn-ghost px-2 py-1 text-xs">关闭</button>
     </div>
 
-    <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
-      <label class="inline-flex items-center gap-2 text-sm text-gray-700">
-        <input type="checkbox" class="rounded border-gray-300 text-blue-600 focus:ring-blue-400"
+    <div class="px-5 py-3 border-b ed-divider flex items-center justify-between">
+      <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
+        <input type="checkbox" class="ed-checkbox rounded"
                :checked="isExportAllSelected()"
                @change="setExportAll($event.target.checked)">
         <span>全选</span>
       </label>
-      <span class="text-xs text-gray-500" x-text="'已选 ' + selectedExportCount() + ' / ' + getExportableLectures().length"></span>
+      <span class="text-xs ed-faint" x-text="'已选 ' + selectedExportCount() + ' / ' + getExportableLectures().length"></span>
     </div>
 
-    <div class="overflow-y-auto px-4 py-3 space-y-2">
+    <div class="overflow-y-auto px-5 py-3 space-y-2">
       <template x-for="lec in getExportableLectures()" :key="lec.sub_id">
-        <label class="flex items-start gap-3 p-3 border border-gray-100 rounded-lg hover:bg-gray-50 cursor-pointer">
-          <input type="checkbox" class="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-400"
+        <label class="ed-list-row flex items-start gap-3 p-3 border ed-divider rounded-lg cursor-pointer">
+          <input type="checkbox" class="ed-checkbox mt-0.5 rounded"
                  :checked="isLectureSelected(lec.sub_id)"
                  @change="toggleLectureSelection(lec.sub_id, $event.target.checked)">
           <div class="min-w-0">
-            <p class="text-sm font-medium text-gray-800 truncate" x-text="lec.sub_title || 'Untitled'"></p>
-            <p class="text-xs text-gray-500 mt-1 line-clamp-2" x-text="snippet(lec.summary, 100)"></p>
+            <p class="text-sm font-medium truncate" x-text="lec.sub_title || 'Untitled'"></p>
+            <p class="text-xs ed-muted mt-1 line-clamp-2" x-text="snippet(lec.summary, 100)"></p>
           </div>
         </label>
       </template>
-      <p x-show="getExportableLectures().length === 0" class="text-sm text-gray-500 text-center py-8">
+      <p x-show="getExportableLectures().length === 0" class="text-sm ed-faint text-center py-8">
         当前课程暂无可导出的摘要。
       </p>
     </div>
 
-    <div class="px-4 py-2 bg-blue-50 border-t border-blue-100 text-xs text-blue-800 leading-relaxed space-y-1">
+    <div class="ed-alert-info px-5 py-2.5 text-xs leading-relaxed space-y-1">
       <p>下载 Markdown：保留公式；有配图时下载 ZIP，解压后图片与笔记一起使用。</p>
       <p>独立 PDF：一次生成每节各一个文件，直接下载，无需 ZIP、管理授权或邮件。浏览器询问时请允许多个下载。</p>
       <p>合并 PDF：所有勾选课次合为一个文件，预览后选择“存储为 PDF”。独立 PDF 保留可见排版；需要可复制文字时使用合并打印。</p>
     </div>
 
-    <div class="px-4 py-3 border-t border-gray-100 flex flex-wrap justify-end gap-2">
-      <button @click="downloadSelectedMarkdown()" :disabled="selectedExportCount() === 0"
-              class="px-4 py-2 text-sm rounded-lg bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50">下载 Markdown</button>
-      <button @click="printSelectedPdf()" :disabled="selectedExportCount() === 0"
-              class="px-4 py-2 text-sm rounded-lg border border-blue-300 text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+    <div class="px-5 py-3 border-t ed-divider flex flex-wrap justify-end gap-2">
+      <button type="button" @click="downloadSelectedMarkdown()" :disabled="selectedExportCount() === 0"
+              class="ed-btn ed-btn-primary px-4 py-2 text-sm">下载 Markdown</button>
+      <button type="button" @click="printSelectedPdf()" :disabled="selectedExportCount() === 0"
+              class="ed-btn ed-btn-accent-outline px-4 py-2 text-sm"
               x-text="'合并 ' + selectedExportCount() + ' 节为一个 PDF'">合并为一个 PDF</button>
-      <button @click="downloadSeparatePdfs()" :disabled="selectedExportCount() === 0 || downloadingPdfs"
-              class="px-4 py-2 text-sm rounded-lg bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50"
+      <button type="button" @click="downloadSeparatePdfs()" :disabled="selectedExportCount() === 0 || downloadingPdfs"
+              class="ed-btn ed-btn-primary px-4 py-2 text-sm"
               x-text="downloadingPdfs ? pdfDownloadProgress : '下载 ' + selectedExportCount() + ' 个独立 PDF'">下载独立 PDF</button>
-      <button @click="closeExportDialog()"
+      <button type="button" @click="closeExportDialog()"
               :disabled="exportingPdf"
-              class="px-4 py-2 text-sm rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+              class="ed-btn ed-btn-outline px-4 py-2 text-sm">
         取消
       </button>
-      <button @click="exportSelectedToClipboard()"
-              class="px-4 py-2 text-sm rounded-lg border border-green-300 text-green-700 hover:bg-green-50">
+      <button type="button" @click="exportSelectedToClipboard()"
+              class="ed-btn ed-btn-good-outline px-4 py-2 text-sm">
         复制 Markdown
       </button>
-      <button @click="exportSelectedToPdf()"
+      <button type="button" @click="exportSelectedToPdf()"
               :disabled="exportingPdf"
-              class="px-4 py-2 text-sm rounded-lg bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50"
+              class="ed-btn ed-btn-secondary px-4 py-2 text-sm"
               x-text="exportingPdf ? '触发中…' : '后台导出并寄送 PDF'">
       </button>
     </div>
@@ -957,7 +1191,7 @@
 <!-- ── TOAST ── -->
 <div x-show="toast" x-transition.opacity
      class="toast"
-     :class="toastType === 'error' ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'"
+     :class="toastType === 'error' ? 'toast-error' : 'toast-success'"
      x-text="toast"></div>
 
 <!-- ╔══════════════════════════════════════╗
@@ -985,7 +1219,7 @@
 <script defer src="js/render.js?v=20261012-export"></script>
 <script defer src="js/export.js?v=20261013-separate"></script>
 <script defer src="js/pdf-download.js?v=20261013-separate"></script>
-<script defer src="js/app.js?v=20261013-separate"></script>
+<script defer src="js/app.js?v=20261201-editorial"></script>
 <!-- Alpine.js LAST — auto-starts after all defer scripts -->
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js" integrity="sha384-5/joNqFnRyVWzXp99bHot6RHG+EksGp+USSgZwPar7T9SD9PKKER37n/8bXBAZGd" crossorigin="anonymous"></script>
 

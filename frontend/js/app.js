@@ -82,6 +82,198 @@ const _saveStarred = (set) => localStorage.setItem(
   _LS + "starred", JSON.stringify(Array.from(set))
 );
 
+/* Non-secret reader display preferences (theme, font scale, sidebar state). */
+const _VALID_SCALES = [0.92, 1, 1.1, 1.22];
+const _loadUiPrefs = () => {
+  try { return JSON.parse(localStorage.getItem(_LS + "ui")) || {}; }
+  catch { return {}; }
+};
+const _saveUiPrefs = (prefs) => {
+  try { localStorage.setItem(_LS + "ui", JSON.stringify(prefs)); } catch {}
+};
+
+function _applyThemeToDocument(mode) {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  if (mode === "light" || mode === "dark") {
+    document.documentElement.dataset.theme = mode;
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+}
+
+function _applyScaleToDocument(scale) {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  var numeric = _VALID_SCALES.includes(Number(scale)) ? Number(scale) : 1;
+  document.documentElement.style.setProperty("--scale", String(numeric));
+}
+
+/* Apply saved theme & font scale immediately before Alpine removes x-cloak. */
+(function _initSavedAppearance() {
+  var prefs = _loadUiPrefs();
+  if (prefs.theme === "light" || prefs.theme === "dark") _applyThemeToDocument(prefs.theme);
+  if (prefs.scale) _applyScaleToDocument(prefs.scale);
+})();
+
+/* Editorial course tint palette (matched to macOS NotesScreen.swift). */
+const _COURSE_TINTS = [
+  "#5c8cd9", "#5cad9e", "#d68c5c", "#9e80d1", "#cc7385", "#8ca866",
+];
+function _courseTint(courseId) {
+  var raw = String(courseId == null ? "" : courseId);
+  var num = parseInt(raw, 10);
+  if (!Number.isFinite(num)) {
+    num = 0;
+    for (var i = 0; i < raw.length; i++) num = (num * 31 + raw.charCodeAt(i)) | 0;
+  }
+  return _COURSE_TINTS[Math.abs(num) % _COURSE_TINTS.length];
+}
+
+const _WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+function _extractIsoDate(lec) {
+  if (!lec) return "";
+  var candidates = [lec.date, lec.sub_title];
+  for (var i = 0; i < candidates.length; i++) {
+    var m = String(candidates[i] || "").match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) {
+      return m[1] + "-" + String(m[2]).padStart(2, "0") + "-" + String(m[3]).padStart(2, "0");
+    }
+  }
+  return "";
+}
+function _weekdayFromIso(iso) {
+  if (!iso) return "";
+  var d = new Date(iso + "T12:00:00");
+  return isNaN(d.getTime()) ? "" : _WEEKDAYS[d.getDay()];
+}
+function _chineseDate(iso) {
+  var p = String(iso || "").split("-");
+  return p.length === 3 ? Number(p[1]) + " 月 " + Number(p[2]) + " 日" : String(iso || "");
+}
+function _lectureSessionLabel(lec) {
+  if (!lec) return "";
+  var raw = String(lec.sub_title || "").trim();
+  var iso = _extractIsoDate(lec);
+  if (!iso) return raw;
+  return raw.replace(new RegExp("^\\s*" + iso.replace(/-/g, "-0?") + "\\s*"), "").trim();
+}
+
+/* Editorial prose enhancements (ported from macOS web/note.js). */
+function _texOfFormula(el) {
+  var ann = el.querySelector('annotation[encoding="application/x-tex"]');
+  return ann ? ann.textContent.trim() : el.textContent;
+}
+function _headingBlockText(node) {
+  var copy = node.cloneNode(true);
+  copy.querySelectorAll(".katex").forEach(function (formula) {
+    formula.replaceWith(node.ownerDocument.createTextNode(_texOfFormula(formula)));
+  });
+  return (copy.textContent || "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+}
+function _markLeadIns(root) {
+  if (!root) return;
+  root.querySelectorAll("p > strong:first-child, li > strong:first-child").forEach(function (s) {
+    var before = s.previousSibling;
+    if (before && before.nodeType === 3 && before.textContent.trim()) return;
+    var after = s.nextSibling, text = s.textContent.trim();
+    var colon = /[：:]$/.test(text) || (after && after.nodeType === 3 && /^\s*[：:]/.test(after.textContent));
+    if (colon && text.length <= 14) s.classList.add("lead");
+  });
+}
+function _applyCallouts(root) {
+  if (!root) return;
+  Array.from(root.querySelectorAll(":scope > h3")).forEach(function (h) {
+    var kind = /课程事项提醒/.test(h.textContent)
+      ? "callout"
+      : /尚需确认/.test(h.textContent)
+        ? "callout pending"
+        : null;
+    if (!kind) return;
+    if (/课程事项提醒/.test(h.textContent)) h.textContent = "作业与课程事项";
+    var box = root.ownerDocument.createElement("section");
+    box.className = kind;
+    h.parentNode.insertBefore(box, h);
+    var node = h;
+    while (node && !(node !== h && node.tagName === "H3")) {
+      var next = node.nextSibling;
+      box.appendChild(node);
+      node = next;
+    }
+  });
+}
+
+var _editorialObserversInstalled = false;
+function _installEditorialEnhancers() {
+  if (_editorialObserversInstalled || typeof document === "undefined") return;
+  _editorialObserversInstalled = true;
+
+  // Enhance classroom figure lightbox dialog with caption, hint, and click-to-zoom.
+  if (typeof MutationObserver === "function" && document.body) {
+    new MutationObserver(function (records) {
+      records.forEach(function (r) {
+        r.addedNodes.forEach(function (node) {
+          if (!node || node.tagName !== "DIALOG" || !node.classList || !node.classList.contains("summary-figure-modal")) return;
+          var img = node.querySelector("img");
+          if (!img) return;
+          if (img.alt && !node.querySelector(".modal-caption")) {
+            var cap = document.createElement("div");
+            cap.className = "modal-caption";
+            cap.textContent = img.alt;
+            node.appendChild(cap);
+          }
+          if (!node.querySelector(".modal-hint")) {
+            var hint = document.createElement("div");
+            hint.className = "modal-hint";
+            hint.textContent = "点击图片查看原始尺寸 · Esc 关闭";
+            node.appendChild(hint);
+          }
+          img.addEventListener("click", function (e) {
+            e.stopPropagation();
+            node.classList.toggle("zoomed");
+          });
+        });
+      });
+    }).observe(document.body, { childList: true });
+  }
+
+  // Copy KaTeX formulas inside the reader as clean LaTeX ($...$ / $$...$$).
+  document.addEventListener("copy", function (e) {
+    var prose = document.getElementById("detail-prose");
+    if (!prose || !e.clipboardData) return;
+    var selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    if (!selection || !selection.rangeCount || selection.isCollapsed) return;
+    var range = selection.getRangeAt(0).cloneRange();
+    if (!range.intersectsNode(prose)) return;
+    if (!prose.contains(range.startContainer)) range.setStart(prose, 0);
+    if (!prose.contains(range.endContainer)) range.setEnd(prose, prose.childNodes.length);
+    if (range.collapsed) return;
+    var edge = function (node) {
+      var el = node.nodeType === 1 ? node : node.parentElement;
+      return el && (el.closest(".katex-display") || el.closest(".katex"));
+    };
+    var a = edge(range.startContainer), b = edge(range.endContainer);
+    if (a) range.setStartBefore(a);
+    if (b) range.setEndAfter(b);
+    var box = document.createElement("div");
+    box.style.cssText = "position:fixed;left:-99999px;top:0;width:700px;white-space:normal";
+    box.appendChild(range.cloneContents());
+    if (!box.querySelector(".katex")) return;
+    box.querySelectorAll(".katex-display").forEach(function (d) {
+      var p = document.createElement("p");
+      p.textContent = "$$" + _texOfFormula(d) + "$$";
+      d.replaceWith(p);
+    });
+    box.querySelectorAll(".katex").forEach(function (k) {
+      k.replaceWith("$" + _texOfFormula(k) + "$");
+    });
+    box.querySelectorAll(".summary-figure-button, button").forEach(function (n) { n.remove(); });
+    document.body.appendChild(box);
+    var text = (box.innerText || box.textContent || "").replace(/\n{3,}/g, "\n\n").trim();
+    document.body.removeChild(box);
+    e.clipboardData.setData("text/plain", text);
+    e.preventDefault();
+  });
+}
+
 function _relativeTime(iso) {
   if (!iso) return "";
   const d = Date.now() - new Date(iso).getTime();
@@ -283,9 +475,39 @@ document.addEventListener("alpine:init", () => {
     singleRunUseOfficial: true,
     /* Per-browser pinned-courses set, lazily synced to localStorage. */
     starred: _loadStarred(),
+    /* Reader appearance & layout state (non-secret UI preferences). */
+    themeMode: (function () {
+      var t = _loadUiPrefs().theme;
+      return (t === "light" || t === "dark") ? t : "system";
+    })(),
+    systemDark: typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+    readerScale: (function () {
+      var s = Number(_loadUiPrefs().scale);
+      return _VALID_SCALES.includes(s) ? s : 1;
+    })(),
+    fontMenuOpen: false,
+    isWideDesktop: typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
+    sidebarOpen: (function () {
+      var prefs = _loadUiPrefs();
+      var wide = typeof window !== "undefined" ? window.innerWidth >= 1280 : true;
+      if (!wide) return false;
+      return typeof prefs.sidebarOpen === "boolean" ? prefs.sidebarOpen : true;
+    })(),
+    sidebarExpandedCourses: {},
+    sidebarLecturesMap: {},
+    _readerHeads: [],
+    tocExpanded: false,
+    _readerListenersBound: false,
+    _paneResizeObserver: null,
 
     async init() {
       _purgeLegacyPersistentSecrets();
+      _installEditorialEnhancers();
+      this._bindReaderListeners();
+      _applyThemeToDocument(this.themeMode);
+      _applyScaleToDocument(this.readerScale);
       const detected = ICS.github.detectRepo();
       const s = _loadSettings();
       this.repoOwner = s.owner || (detected?.owner ?? "");
@@ -330,6 +552,8 @@ document.addEventListener("alpine:init", () => {
         }
 
         this.courses = this._sortCoursesByStar(ICS.db.getCourses());
+        this.sidebarLecturesMap = {};
+        this._clearTocUi();
         this.view = "courses";
       } catch (e) {
         this.error = e.message;
@@ -345,12 +569,16 @@ document.addEventListener("alpine:init", () => {
     _go(view, params) {
       params = params || {};
       this.error = null;
+      this.fontMenuOpen = false;
       if (view === "courses") {
         this.courses = this._sortCoursesByStar(ICS.db.getCourses());
       }
       else if (view === "lectures" && params.courseId) {
         this.currentCourse = this.courses.find(x => x.course_id === params.courseId) || { course_id: params.courseId, title: "...", teacher: "" };
         this.lectures = ICS.db.getLectures(params.courseId);
+        this.sidebarLecturesMap = Object.assign({}, this.sidebarLecturesMap, {
+          [String(params.courseId)]: this.lectures,
+        });
       }
       else if (view === "detail" && params.subId) {
         this.currentLecture = ICS.db.getLecture(params.subId);
@@ -370,11 +598,22 @@ document.addEventListener("alpine:init", () => {
                    teacher: this.currentLecture.teacher || "" };
             this.lectures = ICS.db.getLectures(cid);
           }
+          this.sidebarLecturesMap = Object.assign({}, this.sidebarLecturesMap, {
+            [cid]: this.lectures,
+          });
+          this.sidebarExpandedCourses = Object.assign({}, this.sidebarExpandedCourses, {
+            [cid]: true,
+          });
         }
         this.detailView = "summary";
       }
       this.view = view;
       if (view !== "lectures") this.exportDialogOpen = false;
+      if (view !== "detail") {
+        this._clearTocUi();
+      } else {
+        this.$nextTick?.(() => this._layoutDetailReader());
+      }
     },
     _sortCoursesByStar(list) {
       // Stable two-key sort: starred first (descending = pinned), then
@@ -449,10 +688,22 @@ document.addEventListener("alpine:init", () => {
 
     /* Three-state detail viewer.  The button shown to the user always
        advertises the *next* state so the label reads as an action. */
+    setDetailView(mode) {
+      if (!_DETAIL_VIEW_CYCLE.includes(mode)) return;
+      this.detailView = mode;
+      this.$nextTick?.(() => {
+        if (this.detailView === "summary") {
+          this._layoutDetailReader();
+          this._onDetailScroll();
+        } else {
+          this._clearTocUi();
+        }
+      });
+    },
     cycleDetailView() {
       var idx = _DETAIL_VIEW_CYCLE.indexOf(this.detailView);
       if (idx === -1) idx = 0;
-      this.detailView = _DETAIL_VIEW_CYCLE[(idx + 1) % _DETAIL_VIEW_CYCLE.length];
+      this.setDetailView(_DETAIL_VIEW_CYCLE[(idx + 1) % _DETAIL_VIEW_CYCLE.length]);
     },
     nextDetailViewLabel() {
       var idx = _DETAIL_VIEW_CYCLE.indexOf(this.detailView);
@@ -461,6 +712,354 @@ document.addEventListener("alpine:init", () => {
       return "切换到" + _DETAIL_VIEW_LABEL[next];
     },
     formatPptTimestamp(sec) { return _formatTimestamp(sec); },
+
+    /* ── Theme & Font Scale ── */
+    isDarkTheme() {
+      return this.themeMode === "dark" || (this.themeMode === "system" && this.systemDark);
+    },
+    setThemeMode(mode) {
+      this.themeMode = (mode === "light" || mode === "dark") ? mode : "system";
+      _applyThemeToDocument(this.themeMode);
+      var prefs = _loadUiPrefs();
+      if (this.themeMode === "system") delete prefs.theme;
+      else prefs.theme = this.themeMode;
+      _saveUiPrefs(prefs);
+    },
+    toggleTheme() {
+      this.setThemeMode(this.isDarkTheme() ? "light" : "dark");
+    },
+    setReaderScale(scale) {
+      var numeric = _VALID_SCALES.includes(Number(scale)) ? Number(scale) : 1;
+      this.readerScale = numeric;
+      this.fontMenuOpen = false;
+      _applyScaleToDocument(numeric);
+      var prefs = _loadUiPrefs();
+      prefs.scale = numeric;
+      _saveUiPrefs(prefs);
+      this.$nextTick?.(() => {
+        this._layoutDetailReader();
+        this._onDetailScroll();
+      });
+    },
+
+    /* ── Collapsible Warm-Paper Sidebar (detail view) ── */
+    toggleSidebar() {
+      this.sidebarOpen = !this.sidebarOpen;
+      if (this.isWideDesktop) {
+        var prefs = _loadUiPrefs();
+        prefs.sidebarOpen = this.sidebarOpen;
+        _saveUiPrefs(prefs);
+      }
+      this.$nextTick?.(() => {
+        this._layoutDetailReader();
+        setTimeout(() => this._layoutDetailReader(), 220);
+      });
+    },
+    isSidebarCourseExpanded(courseId) {
+      return !!this.sidebarExpandedCourses[String(courseId)];
+    },
+    toggleSidebarCourse(courseId) {
+      var cid = String(courseId);
+      var nextOpen = !this.sidebarExpandedCourses[cid];
+      this.sidebarExpandedCourses = Object.assign({}, this.sidebarExpandedCourses, { [cid]: nextOpen });
+      if (nextOpen && !this.sidebarLecturesMap[cid] && ICS.db && typeof ICS.db.getLectures === "function") {
+        this.sidebarLecturesMap = Object.assign({}, this.sidebarLecturesMap, {
+          [cid]: ICS.db.getLectures(courseId),
+        });
+      }
+    },
+    sidebarLecturesFor(courseId) {
+      var cid = String(courseId);
+      if (this.sidebarLecturesMap[cid]) return this.sidebarLecturesMap[cid];
+      if (this.currentCourse && String(this.currentCourse.course_id) === cid) return this.lectures || [];
+      return [];
+    },
+    selectSidebarLecture(lec) {
+      if (!lec || lec.state !== "ready") return;
+      if (this.currentLecture && String(this.currentLecture.sub_id) === String(lec.sub_id)) {
+        if (!this.isWideDesktop) this.sidebarOpen = false;
+        return;
+      }
+      this._go("detail", { subId: lec.sub_id });
+      this._scrollToTop();
+      if (!this.isWideDesktop) this.sidebarOpen = false;
+    },
+
+    /* ── Editorial Reader: Callouts, Lead-ins, TOC & Scheme B Layout ── */
+    enhanceDetailProse(el) {
+      if (!el) return;
+      ICS.render.activateKaTeX(el);
+      _applyCallouts(el);
+      _markLeadIns(el);
+      this._buildToc(el);
+    },
+    _buildToc(root) {
+      if (!root) { this._readerHeads = []; this._clearTocUi(); return; }
+      this._readerHeads = Array.from(root.querySelectorAll("h1, h2, h3, h4, h5, h6")).map(function (node, index) {
+        node.id = "sec-" + index;
+        return { node: node, heading: _headingBlockText(node), level: Number(node.tagName[1]) };
+      });
+      if (!this._readerHeads.length) {
+        this._clearTocUi();
+        return;
+      }
+      this._drawOutline();
+    },
+    _drawOutline() {
+      if (typeof document === "undefined") return;
+      var toc = document.getElementById("toc");
+      if (!toc) return;
+      if (!this._readerHeads.length) {
+        this._clearTocUi();
+        return;
+      }
+      var esc = function (s) { return ICS.render.escapeHtmlText(s == null ? "" : s); };
+      var shallow = this._readerHeads.filter(function (item) { return item.level <= 3; });
+      if (!shallow.length) shallow = this._readerHeads;
+      var toggle = shallow.length < this._readerHeads.length
+        ? '<span class="toc-depth-group" role="group" aria-label="目录层级">' +
+            '<button type="button" class="toc-depth" data-depth="shallow" aria-pressed="' + (!this.tocExpanded) + '">章节</button>' +
+            '<button type="button" class="toc-depth" data-depth="all" aria-pressed="' + this.tocExpanded + '">全部</button>' +
+          "</span>"
+        : "";
+      var items = this.tocExpanded ? this._readerHeads : shallow;
+      toc.innerHTML = '<div class="toc-title"><span>目录</span>' + toggle + "</div>" +
+        items.map(function (item) {
+          var label = esc(item.heading);
+          return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + "</a>";
+        }).join("");
+      toc.hidden = false;
+      this._layoutDetailReader();
+      this._onDetailScroll();
+    },
+    _clearTocUi() {
+      if (typeof document === "undefined") return;
+      var root = document.documentElement;
+      if (root) {
+        root.classList.remove("toc-open");
+        root.classList.remove("toc-drawer");
+      }
+      var toc = document.getElementById("toc");
+      if (toc) { toc.hidden = true; toc.style.left = ""; toc.style.width = ""; }
+      var toggle = document.getElementById("toc-toggle");
+      if (toggle) toggle.hidden = true;
+      var bar = document.getElementById("reading-progress");
+      if (bar) bar.style.width = "0";
+      var page = document.getElementById("reader-page");
+      if (page) {
+        page.style.maxWidth = "";
+        page.style.marginLeft = "";
+        page.style.marginRight = "";
+      }
+    },
+    _layoutDetailReader() {
+      if (typeof document === "undefined") return;
+      var root = document.documentElement;
+      var pane = document.getElementById("reader-pane");
+      var page = document.getElementById("reader-page");
+      var toc = document.getElementById("toc");
+      var tocToggle = document.getElementById("toc-toggle");
+      if (!pane || !page || !toc || !tocToggle) return;
+      var hasOutline = this.view === "detail" && this.detailView === "summary" && this._readerHeads.length > 0;
+      if (!hasOutline) {
+        this._clearTocUi();
+        return;
+      }
+      var scale = parseFloat(getComputedStyle(root).getPropertyValue("--scale")) || 1;
+      var paneRect = pane.getBoundingClientRect();
+      var width = Math.round(paneRect.width) || document.documentElement.clientWidth;
+      var paneLeft = Math.round(paneRect.left);
+      var readingWidth = 700 * scale;
+      var maxPageWidth = Math.round(1000 * scale);
+      var outlineWidth = Math.min(252, Math.max(200, Math.round(width * 0.175)));
+      var minGap = 20, minLeft = 20, minRight = 24;
+      var available = width - outlineWidth - minGap - minLeft - minRight;
+      var alongside = available >= readingWidth;
+      var drawer = !alongside;
+
+      root.classList.toggle("toc-drawer", drawer);
+      if (!drawer) root.classList.remove("toc-open");
+      toc.hidden = false;
+      tocToggle.hidden = !drawer;
+
+      if (alongside) {
+        var pageWidth = Math.min(maxPageWidth, available);
+        var free = width - pageWidth - outlineWidth;
+        var right = Math.min(56, Math.max(minRight, Math.round((free - minGap) * 0.24)));
+        var tocOffset = width - right - outlineWidth;
+        var mainFree = tocOffset - pageWidth;
+        var gap = Math.min(56, Math.max(minGap, Math.round(mainFree * 0.28)));
+        var left = Math.max(minLeft, mainFree - gap);
+
+        page.style.maxWidth = pageWidth + "px";
+        page.style.marginLeft = left + "px";
+        page.style.marginRight = "0";
+        toc.style.left = (paneLeft + tocOffset) + "px";
+        toc.style.width = outlineWidth + "px";
+      } else {
+        page.style.maxWidth = "";
+        page.style.marginLeft = "";
+        page.style.marginRight = "";
+        toc.style.left = "";
+        toc.style.width = "";
+      }
+    },
+    _onDetailScroll() {
+      if (typeof document === "undefined" || this.view !== "detail") return;
+      var bar = document.getElementById("reading-progress");
+      var max = document.documentElement.scrollHeight - window.innerHeight;
+      if (bar) {
+        bar.style.width = (max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0) + "%";
+      }
+      var toc = document.getElementById("toc");
+      var tocToggle = document.getElementById("toc-toggle");
+      if (!toc || toc.hidden) return;
+      var links = toc.querySelectorAll("a");
+      var current = null;
+      links.forEach(function (link) {
+        var id = (link.getAttribute("href") || "").replace(/^#/, "");
+        var heading = id ? document.getElementById(id) : null;
+        if (heading && heading.getBoundingClientRect().top < 150) current = heading.id;
+      });
+      var label = "";
+      links.forEach(function (a) {
+        var on = current && a.getAttribute("href") === "#" + current;
+        a.classList.toggle("active", !!on);
+        if (on) label = a.textContent;
+      });
+      var curEl = tocToggle && tocToggle.querySelector(".toc-current");
+      if (curEl) curEl.textContent = label;
+    },
+    _bindReaderListeners() {
+      if (this._readerListenersBound || typeof window === "undefined" || typeof document === "undefined") return;
+      this._readerListenersBound = true;
+      var self = this;
+
+      if (typeof window.matchMedia === "function") {
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+        var onScheme = function (e) { self.systemDark = !!e.matches; };
+        if (typeof mq.addEventListener === "function") mq.addEventListener("change", onScheme);
+      }
+
+      window.addEventListener("scroll", function () {
+        if (self.view === "detail") self._onDetailScroll();
+      }, { passive: true });
+
+      window.addEventListener("resize", function () {
+        var wide = window.innerWidth >= 1280;
+        if (wide !== self.isWideDesktop) {
+          self.isWideDesktop = wide;
+          if (!wide) self.sidebarOpen = false;
+        }
+        if (self.view === "detail") self._layoutDetailReader();
+      });
+
+      if (typeof ResizeObserver === "function") {
+        var pane = document.getElementById("reader-pane");
+        if (pane) {
+          this._paneResizeObserver = new ResizeObserver(function () {
+            if (self.view === "detail") self._layoutDetailReader();
+          });
+          this._paneResizeObserver.observe(pane);
+        }
+      }
+
+      var tocToggle = document.getElementById("toc-toggle");
+      if (tocToggle) {
+        tocToggle.addEventListener("click", function (e) {
+          e.stopPropagation();
+          document.documentElement.classList.toggle("toc-open");
+        });
+      }
+      var toc = document.getElementById("toc");
+      if (toc) {
+        toc.addEventListener("click", function (e) {
+          if (e.target.closest("a")) {
+            document.documentElement.classList.remove("toc-open");
+          }
+          var depthBtn = e.target.closest(".toc-depth");
+          if (depthBtn) {
+            var wantExpanded = depthBtn.dataset.depth === "all";
+            if (wantExpanded !== self.tocExpanded) {
+              self.tocExpanded = wantExpanded;
+              self._drawOutline();
+            }
+            var nextBtn = toc.querySelector('.toc-depth[data-depth="' + depthBtn.dataset.depth + '"]');
+            if (nextBtn) nextBtn.focus({ preventScroll: true });
+          }
+        });
+      }
+      document.addEventListener("click", function (e) {
+        if (!e.target.closest("#toc") && !e.target.closest("#toc-toggle")) {
+          document.documentElement.classList.remove("toc-open");
+        }
+      });
+      window.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+          document.documentElement.classList.remove("toc-open");
+          self.fontMenuOpen = false;
+          if (!self.isWideDesktop && self.sidebarOpen) self.sidebarOpen = false;
+          if (self.exportDialogOpen) self.closeExportDialog();
+          if (self.deleteDialogOpen) self.closeDeleteDialog();
+          return;
+        }
+        if (self.view !== "detail" || !self.currentLecture) return;
+        if (e.defaultPrevented || e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+        if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
+        if (document.querySelector("dialog[open]") || self.exportDialogOpen || self.deleteDialogOpen || self.courseDeleteTarget) return;
+        var sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+        if (sel && !sel.isCollapsed) return;
+        if (e.key === "ArrowLeft" && self.prevLecture()) {
+          e.preventDefault();
+          self.gotoPrevLecture();
+        } else if (e.key === "ArrowRight" && self.nextLecture()) {
+          e.preventDefault();
+          self.gotoNextLecture();
+        }
+      });
+    },
+
+    /* Editorial formatting helpers */
+    courseTint(courseId) { return _courseTint(courseId); },
+    lectureShortDate(lec) {
+      var iso = _extractIsoDate(lec);
+      return iso ? _chineseDate(iso) : (lec?.sub_title || "Untitled");
+    },
+    lectureWeekday(lec) {
+      return _weekdayFromIso(_extractIsoDate(lec));
+    },
+    lectureSession(lec) {
+      return _lectureSessionLabel(lec);
+    },
+    lectureEditorialTitle(lec) {
+      if (!lec) return "";
+      var iso = _extractIsoDate(lec);
+      var session = _lectureSessionLabel(lec);
+      if (iso) return _chineseDate(iso) + (session ? "　" + session : "");
+      return lec.sub_title || "Untitled";
+    },
+    lectureMetaParts(lec) {
+      if (!lec) return [];
+      var parts = [];
+      var iso = _extractIsoDate(lec);
+      if (iso) {
+        var wk = _weekdayFromIso(iso);
+        parts.push(iso + (wk ? " " + wk : ""));
+      }
+      var teacher = this.currentCourse?.teacher || lec.teacher;
+      if (teacher) parts.push(teacher);
+      var figs = Array.isArray(lec.summary_figures) ? lec.summary_figures.length : 0;
+      if (figs > 0) parts.push(figs + " 张课堂配图");
+      if (lec.summary_model) parts.push(lec.summary_model);
+      return parts;
+    },
+    transcriptParagraphs() {
+      var raw = String(this.currentLecture?.transcript || "").replace(/^#\s*课堂整理转录\s*/, "");
+      return raw.split(/\n+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    },
+    transcriptCharCount() {
+      return this.transcriptParagraphs().join("").length;
+    },
 
     getExportableLectures() {
       return (this.lectures || []).filter((lec) => !lec.deleted_at && lec.summary && lec.summary.trim());
@@ -890,6 +1489,8 @@ document.addEventListener("alpine:init", () => {
       }
       _sessionBlobCache.clear();
       try { indexedDB.deleteDatabase(_legacyIdbName); } catch (e) {}
+      this._clearTocUi();
+      this.sidebarLecturesMap = {};
       this.view = "setup";
       this.setup = { token: "", dbkey: "" };
     },
@@ -947,13 +1548,13 @@ document.addEventListener("alpine:init", () => {
     },
     // ── Term badge color (cyclic palette for the search results) ─────
     _TERM_COLORS: [
-      "bg-blue-100 text-blue-700",
-      "bg-emerald-100 text-emerald-700",
-      "bg-purple-100 text-purple-700",
-      "bg-amber-100 text-amber-700",
-      "bg-rose-100 text-rose-700",
-      "bg-cyan-100 text-cyan-700",
-      "bg-orange-100 text-orange-700",
+      "term-badge term-badge-0",
+      "term-badge term-badge-1",
+      "term-badge term-badge-2",
+      "term-badge term-badge-3",
+      "term-badge term-badge-4",
+      "term-badge term-badge-5",
+      "term-badge term-badge-6",
     ],
     termBadgeClass(term) {
       var idx = 0;

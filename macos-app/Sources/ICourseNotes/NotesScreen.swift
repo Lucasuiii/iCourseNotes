@@ -288,6 +288,13 @@ struct NotesScreen: View {
         return NSColor(srgbRed: 0xf3 / 255.0, green: 0xef / 255.0, blue: 0xe7 / 255.0, alpha: 1)
     })
 
+    private static let readerBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        if appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua {
+            return NSColor(srgbRed: 0x1b / 255.0, green: 0x1a / 255.0, blue: 0x18 / 255.0, alpha: 1)
+        }
+        return NSColor(srgbRed: 0xfb / 255.0, green: 0xf9 / 255.0, blue: 0xf4 / 255.0, alpha: 1)
+    })
+
     private var list: some View {
         @Bindable var model = model
         return List(selection: $model.selectedNote) {
@@ -479,7 +486,7 @@ struct NotesScreen: View {
         return VStack(spacing: 0) {
             if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
-                Color(nsColor: .textBackgroundColor)
+                Self.readerBackground
                 NoteWebView(payload: visiblePayload, noteID: visiblePayload == nil ? nil : loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
@@ -488,7 +495,7 @@ struct NotesScreen: View {
                 if loading { ProgressView().controlSize(.large) }
                 if let loadError {
                     EmptyState(icon: "exclamationmark.triangle", title: "无法读取笔记", message: loadError)
-                        .background(Color(nsColor: .textBackgroundColor))
+                        .background(Self.readerBackground)
                 }
             }
         }

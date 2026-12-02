@@ -162,10 +162,68 @@ function _texOfFormula(el) {
   var ann = el.querySelector('annotation[encoding="application/x-tex"]');
   return ann ? ann.textContent.trim() : el.textContent;
 }
+const _TEX_SYMBOLS = {
+  Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", iff: "⇔", implies: "⇒",
+  to: "→", rightarrow: "→", leftarrow: "←", leftrightarrow: "↔", mapsto: "↦",
+  uparrow: "↑", downarrow: "↓", nearrow: "↗", searrow: "↘",
+  le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠",
+  approx: "≈", equiv: "≡", sim: "∼", simeq: "≃", cong: "≅", propto: "∝",
+  pm: "±", mp: "∓", times: "×", cdot: "·", div: "÷", circ: "∘",
+  oplus: "⊕", otimes: "⊗", infty: "∞", partial: "∂", nabla: "∇",
+  forall: "∀", exists: "∃", neg: "¬", lnot: "¬", land: "∧", wedge: "∧", lor: "∨", vee: "∨",
+  cup: "∪", cap: "∩", setminus: "∖", subset: "⊂", subseteq: "⊆", supset: "⊃", supseteq: "⊇",
+  "in": "∈", notin: "∉", emptyset: "∅", varnothing: "∅",
+  sum: "∑", prod: "∏", "int": "∫", bigcup: "⋃", bigcap: "⋂", sqcup: "⊔", bigsqcup: "⨆",
+  perp: "⊥", parallel: "∥", angle: "∠", triangle: "△", ldots: "…", dots: "…", cdots: "…", mid: "|", ell: "ℓ",
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε",
+  zeta: "ζ", eta: "η", theta: "θ", vartheta: "θ", iota: "ι", kappa: "κ",
+  lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", varpi: "ϖ",
+  rho: "ρ", varrho: "ρ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ",
+  phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ",
+  Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+};
+const _TEX_BB = { R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ", E: "𝔼", P: "ℙ", "1": "1" };
+const _TEX_CAL = { A: "𝒜", B: "ℬ", C: "𝒞", F: "ℱ", G: "𝒢", H: "ℋ", L: "ℒ", N: "𝒩", O: "𝒪", P: "𝒫", S: "𝒮" };
+const _TEX_SUP = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "+": "⁺", "-": "⁻", "(": "⁽", ")": "⁾", n: "ⁿ", i: "ⁱ", p: "ᵖ", k: "ᵏ", T: "ᵀ", "*": "∗" };
+const _TEX_SUB = { "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉", "+": "₊", "-": "₋", "(": "₍", ")": "₎", a: "ₐ", e: "ₑ", i: "ᵢ", j: "ⱼ", k: "ₖ", m: "ₘ", n: "ₙ", p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", x: "ₓ" };
+
+function _mapScript(str, table) {
+  var out = "";
+  for (var i = 0; i < str.length; i++) {
+    if (!table[str[i]]) return null;
+    out += table[str[i]];
+  }
+  return out;
+}
+function _prettyTex(tex) {
+  var s = String(tex || "").trim();
+  if (!s) return "";
+  s = s.replace(/\\\{/g, "\uE000").replace(/\\\}/g, "\uE001");
+  s = s.replace(/\\(?:left|right|bigl?|bigr?|Bigl?|Bigr?|biggl?|biggr?)(?![A-Za-z])/g, "");
+  s = s.replace(/\\(?:quad|qquad|,|;|:|!| )/g, " ");
+  s = s.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "$1/$2");
+  s = s.replace(/\\sqrt\s*\{([^{}]+)\}/g, "√($1)");
+  s = s.replace(/\\mathbb\s*\{([A-Za-z0-9])\}/g, function (_, c) { return _TEX_BB[c] || c; });
+  s = s.replace(/\\mathcal\s*\{([A-Za-z])\}/g, function (_, c) { return _TEX_CAL[c] || c; });
+  s = s.replace(/\\(?:text|mathrm|mathbf|boldsymbol|mathit|mathsf|operatorname|bar|overline|hat|tilde|vec|underline)\s*\{([^{}]*)\}/g, "$1");
+  s = s.replace(/\\([A-Za-z]+)/g, function (full, name) { return _TEX_SYMBOLS[name] != null ? _TEX_SYMBOLS[name] : full; });
+  s = s.replace(/\^\{([^{}]+)\}|\^([A-Za-z0-9*])/g, function (_, grp, ch) {
+    var raw = grp != null ? grp : ch;
+    var mapped = _mapScript(raw, _TEX_SUP);
+    return mapped != null ? mapped : "^" + raw;
+  });
+  s = s.replace(/_\{([^{}]+)\}|_([A-Za-z0-9])/g, function (_, grp, ch) {
+    var raw = grp != null ? grp : ch;
+    var mapped = _mapScript(raw, _TEX_SUB);
+    return mapped != null ? mapped : "_" + raw;
+  });
+  return s.replace(/[{}]/g, "").replace(/\uE000/g, "{").replace(/\uE001/g, "}").replace(/\s+/g, " ").trim();
+}
 function _headingBlockText(node) {
   var copy = node.cloneNode(true);
   copy.querySelectorAll(".katex").forEach(function (formula) {
-    formula.replaceWith(node.ownerDocument.createTextNode(_texOfFormula(formula)));
+    formula.replaceWith(node.ownerDocument.createTextNode(_prettyTex(_texOfFormula(formula))));
   });
   return (copy.textContent || "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
 }

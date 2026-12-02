@@ -3,7 +3,7 @@ name: Windows client
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'codex/windows-preview-*']
     tags: ['windows-app-v*']
 permissions:
   contents: read

@@ -489,6 +489,10 @@ class LocalHistoryTests(unittest.TestCase):
     def test_fifteen_second_gap_stops_before_summary(self):
         with self.assertRaisesRegex(ValueError,'incomplete'):
             self._normal_runner(full_review=True,missing_asr=True,failed_fallback=True,gap_seconds=15)
+        checkpoint = self.store.read('10-1.enc')
+        self.assertTrue(checkpoint['rows'])
+        self.assertNotIn('final_rows', checkpoint)
+        self.assertEqual(checkpoint['review']['attempts'][0]['status'], 'failed')
 
     def test_automatic_glossary_is_frozen_and_saved_in_candidate(self):
         self._normal_runner(full_review=True,automatic_terms=True)

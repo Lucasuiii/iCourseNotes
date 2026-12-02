@@ -378,10 +378,10 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False):
             budget(deadline);stage('asr_fallback')
             from src.ai.qwen_missing_fallback import repair_missing
             results = repair_missing(plan,results,str(audio),review,save,api_key=api_key)
-        state['final_rows'] = sorted([row for result in results for row in result['chunks']],
-                                     key=lambda row:row['chunk_id']);save()
         material = finalization_material(spec, results, audio_path=str(audio))
-        state['recognition_coverage'] = material['recognition_coverage'];save()
+        state['final_rows'] = material['full_chunks']
+        state['recognition_coverage'] = material['recognition_coverage']
+        save()
         if 'official_support' not in spec:
             try:
                 support = (client.get_transcript_segments(sub) or []) if config.USE_OFFICIAL_TRANSCRIPT else []

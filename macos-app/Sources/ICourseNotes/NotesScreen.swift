@@ -35,7 +35,12 @@ struct NoteMeta {
 
 struct NotesScreen: View {
     @Environment(AppModel.self) private var model
+    let toolbarBridge: NotesToolbarBridge
     @AppStorage("readerScale") private var scale = 1.0
+    @AppStorage("notesSidebarVisible") private var sidebarVisible = true
+    @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
+    @State private var dragStartWidth: Double?
+    @State private var hoveringDivider = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var searchInCourse = false
@@ -102,6 +107,43 @@ struct NotesScreen: View {
                 index + 1 < rows.count ? rows[index + 1] : nil)
     }
 
+    private func syncToolbarBridge() {
+        toolbarBridge.canExportCurrent = canExportCurrent
+        toolbarBridge.canReturnToReading = searchReturn != nil
+        toolbarBridge.onExportPDF = { transcript in exportCurrent(transcript: transcript) }
+        toolbarBridge.onExportMarkdown = { exportCurrentMarkdown() }
+        toolbarBridge.onReturnToReading = { returnToReading() }
+    }
+
+    private var sidebarDivider: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor))
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 7)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside && !hoveringDivider {
+                            hoveringDivider = true
+                            NSCursor.resizeLeftRight.push()
+                        } else if !inside && hoveringDivider {
+                            hoveringDivider = false
+                            NSCursor.pop()
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                if dragStartWidth == nil { dragStartWidth = sidebarWidth }
+                                let base = dragStartWidth ?? sidebarWidth
+                                sidebarWidth = min(280, max(200, base + value.translation.width))
+                            }
+                            .onEnded { _ in dragStartWidth = nil }
+                    )
+            }
+    }
+
     private func navigate(_ direction: ReaderDirection) {
         guard canExportCurrent, model.exporting == nil else { return }
         let notes = adjacentNotes
@@ -110,48 +152,40 @@ struct NotesScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                sidebarHeader
-                list.clipped()
+        HStack(spacing: 0) {
+            if sidebarVisible {
+                VStack(spacing: 0) {
+                    sidebarHeader
+                    list.clipped()
+                }
+                .frame(width: min(280, max(200, sidebarWidth)))
+                .background(Self.sidebarBackground)
+                sidebarDivider
             }
-            .background(Self.sidebarBackground, ignoresSafeAreaEdges: .all)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
-        } detail: {
             reader
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("")
-        .focusedSceneValue(\.focusNoteSearch, { searchFocused = true })
-        .toolbar {
-            ToolbarItemGroup {
-                if searchReturn != nil {
-                    Button(action: returnToReading) { Label("返回阅读位置", systemImage: "arrow.uturn.backward") }
-                        .help("返回搜索前读到的位置")
-                }
-                Menu {
-                    Button("当前笔记导出为 PDF…") { exportCurrent(transcript: false) }
-                        .disabled(!canExportCurrent)
-                    Button("当前笔记导出为 PDF（含整理转录）…") { exportCurrent(transcript: true) }
-                        .disabled(!canExportCurrent)
-                    Button("当前笔记导出为 Markdown…") { exportCurrentMarkdown() }
-                        .disabled(!canExportCurrent)
-                    Divider()
-                    Button("批量导出 PDF…") { model.showBatchExport = true }
-                    Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
-                } label: { Label("导出", systemImage: "square.and.arrow.up") }
-                .help("导出 PDF 或 Markdown")
-                .disabled(model.exporting != nil)
-                Menu {
-                    Picker("字号", selection: $scale) {
-                        Text("小").tag(0.92)
-                        Text("标准").tag(1.0)
-                        Text("大").tag(1.1)
-                        Text("特大").tag(1.22)
-                    }
-                    .pickerStyle(.inline)
-                } label: { Label("字号", systemImage: "textformat.size") }
-                .help("阅读字号")
+        .focusedSceneValue(\.focusNoteSearch, {
+            if !sidebarVisible {
+                sidebarVisible = true
+                Task { @MainActor in searchFocused = true }
+            } else {
+                searchFocused = true
             }
+        })
+        .onAppear { syncToolbarBridge() }
+        .onChange(of: canExportCurrent) { _, _ in syncToolbarBridge() }
+        .onChange(of: loadedNoteID) { _, _ in syncToolbarBridge() }
+        .onChange(of: payload) { _, _ in syncToolbarBridge() }
+        .onChange(of: searchReturn?.id) { _, _ in syncToolbarBridge() }
+        .onDisappear {
+            if hoveringDivider { NSCursor.pop(); hoveringDivider = false }
+            toolbarBridge.canExportCurrent = false
+            toolbarBridge.canReturnToReading = false
+            toolbarBridge.onExportPDF = nil
+            toolbarBridge.onExportMarkdown = nil
+            toolbarBridge.onReturnToReading = nil
         }
         .sheet(isPresented: $model.showBatchExport) { BatchExportSheet() }
         .sheet(isPresented: $model.showBatchMarkdownExport) { BatchMarkdownExportSheet() }

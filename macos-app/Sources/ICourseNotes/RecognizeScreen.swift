@@ -34,20 +34,6 @@ struct RecognizeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("")
-        .toolbar {
-            ToolbarItemGroup {
-                if let qs = model.status?.queues, qs.count > 1 {
-                    Menu {
-                        ForEach(qs) { q in
-                            Button("\(shortTime(q.startedDate)) · \(q.lectures.map { $0.courseTitle ?? "" }.joined(separator: "、")) · \(Labels.status(q.status))") {
-                                model.selectedQueue = q.control; Task { await model.refreshStatus() }
-                            }
-                        }
-                    } label: { Label("历史队列", systemImage: "clock.arrow.circlepath") }
-                    .help("查看以前的识别队列")
-                }
-            }
-        }
         .confirmationDialog("开始本机识别？", isPresented: $confirmStart) {
             Button("开始识别 \(model.selection.count) 堂") { Task { await model.startRecognition() } }
             Button("取消", role: .cancel) {}

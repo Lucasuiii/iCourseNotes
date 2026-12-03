@@ -16,31 +16,9 @@ from scripts.production_db import snapshot, lecture_snapshot, merge_lecture
 from scripts import production_qwen as pipeline
 from src.data.database import Database
 from src.pipeline.prepared_lecture import assemble_material, cached_material
-from test_lecture_quality_gate import _load_runner_class
+from recognition_fixtures import _load_runner_class, database, fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def fixture(slot=0, run='99'):
-    plan = build_audio_plan({'selection': {'course_id':'10','sub_id':'1'}, 'audio_seconds':600,
-        'full_chunks':[{'start':0,'end':120},{'start':119,'end':239}],
-        'recognition_terms':['条件期望'], 'vad_windows':[[0,120],[119,239]]},
-        reference={'pipeline':'production'}, course_slot=slot, run_id=run,
-        audio_sha256='a'*64, production=True)
-    results=[]
-    for shard in plan['shards']:
-        rows=[dict(plan['blocks'][i], text=('定义随机变量的分布与期望。'*70 if i==0 else '计算方差并使用条件概率公式。'*70))
-              for i in shard['chunk_ids']]
-        results.append({'plan_hash':fingerprint(plan),'shard_id':shard['shard_id'],
-                        'complete':True,'chunks':rows,'attempts':[]})
-    return plan, results
-
-
-def database(path, *, summary=None):
-    db=Database(str(path));db.upsert_course('10','概率论','教师')
-    db.insert_lecture('1','10','课次','2026-10-04')
-    if summary: db.update_summary('1',summary,'test');db.mark_processed('1')
-    return db
 
 
 class PreparedLectureTests(unittest.TestCase):

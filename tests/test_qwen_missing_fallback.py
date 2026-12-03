@@ -13,8 +13,9 @@ from src.ai.qwen_missing_fallback import repair_missing
 from src.ai.qwen_review_ledger import review_prepared, validate_ledger
 from src.ai.qwen_transcriber import IncompleteQwenRecognitionError
 from src.pipeline.prepared_lecture import assemble_material
-from test_qwen_production_pipeline import database, snapshot, pipeline
-from test_lecture_quality_gate import _load_runner_class
+from recognition_fixtures import _load_runner_class, database
+from scripts.production_db import snapshot
+from scripts import production_qwen as pipeline
 
 
 def fixture(spans=((0, 4),), *, partial=False, audio_sha256='a'*64, run_id='99'):

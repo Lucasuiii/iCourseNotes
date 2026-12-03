@@ -4,31 +4,7 @@ import types
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-
-
-def _load_runner_class():
-    """Import the runner without loading native ASR/OCR engines in unit tests."""
-    sherpa = types.ModuleType("sherpa_onnx")
-    rapid = types.ModuleType("rapidocr_onnxruntime")
-    rapid.RapidOCR = object
-    imagehash = types.ModuleType("imagehash")
-    imagehash.dhash = lambda _image: "0" * 16
-    crypto = types.ModuleType("Crypto")
-    crypto_cipher = types.ModuleType("Crypto.Cipher")
-    crypto_cipher.AES = object
-    crypto_cipher.PKCS1_v1_5 = object
-    crypto_public_key = types.ModuleType("Crypto.PublicKey")
-    crypto_public_key.RSA = object
-    with patch.dict(sys.modules, {
-        "sherpa_onnx": sherpa,
-        "rapidocr_onnxruntime": rapid,
-        "imagehash": imagehash,
-        "Crypto": crypto,
-        "Crypto.Cipher": crypto_cipher,
-        "Crypto.PublicKey": crypto_public_key,
-    }):
-        module = importlib.import_module("src.pipeline.lecture_runner")
-    return module.LectureRunner
+from recognition_fixtures import _load_runner_class
 
 
 class LectureQualityGateIntegrationTests(unittest.TestCase):

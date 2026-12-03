@@ -1,7 +1,7 @@
 """The local and cloud finalizers share source scope and transcript assembly."""
 import unittest
 from src.pipeline.prepared_lecture import finalization_material, assemble_material
-from test_qwen_production_pipeline import fixture
+from recognition_fixtures import fixture
 
 
 class PreparedMaterialPolicyTests(unittest.TestCase):

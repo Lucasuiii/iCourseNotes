@@ -8,6 +8,7 @@ data/*
 *.wav
 tests/*
 !tests/test_*.py
+!tests/recognition_fixtures.py
 temp/
 # ASR models (downloaded at runtime)
 sherpa-onnx-sense-voice-*/

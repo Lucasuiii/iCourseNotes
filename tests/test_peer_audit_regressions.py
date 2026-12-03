@@ -124,7 +124,7 @@ class UnknownDurationTests(unittest.TestCase):
     def test_production_prepare_preserves_unknown_duration_through_encrypted_checkpoint(self):
         import numpy as np
         from scripts import production_qwen as pipeline
-        from test_qwen_production_pipeline import database
+        from recognition_fixtures import database
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{
                 'RUNNER_TEMP':tmp,'GITHUB_RUN_ID':'99','COURSE_SLOT':'0','DB_ENCRYPTION_KEY':'k'*32,
                 'QWEN_PRODUCTION_TASK':'true','AUTO_COURSE_TERMS':'false','PUBLISH_RESULTS':'false',

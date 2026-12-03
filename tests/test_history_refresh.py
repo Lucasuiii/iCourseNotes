@@ -21,7 +21,7 @@ from scripts import history_refresh as entry
 from scripts import production_qwen as runtime
 from scripts.production_db import snapshot, lecture_snapshot
 from scripts import production_pool as pool
-from test_qwen_production_pipeline import fixture
+from recognition_fixtures import fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 ISOLATED = {'AUTO_COURSE_TERMS': 'false', 'PUBLISH_RESULTS': 'false', 'SEND_EMAIL': 'false',

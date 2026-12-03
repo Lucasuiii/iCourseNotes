@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 from scripts.local_history.backends import MLXBatchTranscriber, MLXTranscriber
 from scripts.local_history import runtime
-from test_qwen_production_pipeline import fixture
+from recognition_fixtures import fixture
 
 
 class BatchBackendTests(unittest.TestCase):

@@ -3,7 +3,7 @@ import copy
 import unittest
 from src.pipeline.prepared_lecture import assemble_material, validate_material, validate_audio_duration
 from src.pipeline.recognition_coverage import recognition_coverage
-from test_qwen_production_pipeline import fixture
+from recognition_fixtures import fixture
 
 
 def with_gaps(spans):

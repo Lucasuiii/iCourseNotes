@@ -19,7 +19,7 @@ from scripts.qwen_sharding import validate_result
 from src.pipeline.asr_queue import SharedQueue, initial_queue, validate_queue
 from src.pipeline.prepared_lecture import assemble_material
 from test_shared_asr_queue import plan_for, decoded, MemoryStore
-from test_qwen_production_pipeline import database
+from recognition_fixtures import database
 from scripts import production_qwen as pipeline, production_pool as pool
 
 MODULES={'torch':SimpleNamespace(inference_mode=nullcontext),

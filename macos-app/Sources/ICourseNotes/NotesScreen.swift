@@ -41,6 +41,7 @@ struct NotesScreen: View {
     @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
     @State private var dragStartWidth: Double?
     @State private var hoveringDivider = false
+    @State private var tocToggleSignal = 0
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var searchInCourse = false
@@ -111,6 +112,7 @@ struct NotesScreen: View {
         toolbarBridge.onExportPDF = { transcript in exportCurrent(transcript: transcript) }
         toolbarBridge.onExportMarkdown = { exportCurrentMarkdown() }
         toolbarBridge.onReturnToReading = { returnToReading() }
+        toolbarBridge.onToggleToc = { tocToggleSignal += 1 }
     }
 
     private var sidebarDivider: some View {
@@ -181,9 +183,12 @@ struct NotesScreen: View {
             if hoveringDivider { NSCursor.pop(); hoveringDivider = false }
             toolbarBridge.canExportCurrent = false
             toolbarBridge.canReturnToReading = false
+            toolbarBridge.showTocButton = false
+            toolbarBridge.tocOpen = false
             toolbarBridge.onExportPDF = nil
             toolbarBridge.onExportMarkdown = nil
             toolbarBridge.onReturnToReading = nil
+            toolbarBridge.onToggleToc = nil
         }
         .sheet(isPresented: $model.showBatchExport) { BatchExportSheet() }
         .sheet(isPresented: $model.showBatchMarkdownExport) { BatchMarkdownExportSheet() }
@@ -307,7 +312,7 @@ struct NotesScreen: View {
                 .padding(.top, 4)
                 .padding(.bottom, 2)
             ForEach(local) { row in
-                SidebarNoteButton(row: row, showCourse: true, selected: model.selectedNote == row) {
+                SidebarNoteButton(row: row, showCourse: true, selected: model.selectedNote == row, accent: model.accent) {
                     model.selectedNote = row
                 }
             }
@@ -324,7 +329,7 @@ struct NotesScreen: View {
                 if group.expanded {
                     VStack(alignment: .leading, spacing: 1.5) {
                         ForEach(group.notes) { row in
-                            SidebarNoteButton(row: row, showCourse: false, selected: model.selectedNote == row) {
+                            SidebarNoteButton(row: row, showCourse: false, selected: model.selectedNote == row, accent: model.accent) {
                                 model.selectedNote = row
                             }
                         }
@@ -371,14 +376,14 @@ struct NotesScreen: View {
             .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(searchFocused ? AppTheme.accent : AppTheme.cardBorder,
+                    .strokeBorder(searchFocused ? AppTheme.accent(for: model.accent) : AppTheme.cardBorder,
                                   lineWidth: searchFocused ? 1.5 : 0.8)
                     .allowsHitTesting(false)
             }
             .overlay {
                 if searchFocused {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(AppTheme.accentSoft, lineWidth: 2.5)
+                        .stroke(AppTheme.accentSoft(for: model.accent), lineWidth: 2.5)
                         .padding(-1.5)
                         .allowsHitTesting(false)
                 }
@@ -429,7 +434,7 @@ struct NotesScreen: View {
                     .padding(.horizontal, 8).padding(.vertical, 6)
             }
             ForEach(searchResults) { result in
-                SidebarSearchRow(result: result, selected: model.selectedNote == result.row) {
+                SidebarSearchRow(result: result, selected: model.selectedNote == result.row, accent: model.accent) {
                     open(result)
                 }
             }
@@ -481,9 +486,15 @@ struct NotesScreen: View {
                 AppTheme.paperBackground
                 NoteWebView(payload: visiblePayload, noteID: visiblePayload == nil ? nil : loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
+                            accent: model.accent.rawValue,
+                            tocToggleSignal: tocToggleSignal,
                             neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
                                                        next: readerLabel(adjacent.next)),
-                            report: $report, onNavigate: navigate)
+                            report: $report, onNavigate: navigate,
+                            onTocDrawerChange: { active, open in
+                                toolbarBridge.showTocButton = active
+                                toolbarBridge.tocOpen = open
+                            })
                 if loading { ProgressView().controlSize(.large) }
                 if let loadError {
                     EmptyState(icon: "exclamationmark.triangle", title: "无法读取笔记", message: loadError)
@@ -593,22 +604,23 @@ private struct SidebarNoteButton: View {
     let row: NoteRow
     var showCourse = false
     let selected: Bool
+    let accent: AppAccent
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
-            NoteListRow(row: row, showCourse: showCourse, selected: selected)
-                .padding(.leading, showCourse ? 10 : 10)
+            NoteListRow(row: row, showCourse: showCourse, selected: selected, accent: accent)
+                .padding(.leading, 10)
                 .padding(.trailing, 8)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(selected ? AppTheme.accentSoft : (hovered ? AppTheme.hoverFill : Color.clear),
+                .background(selected ? AppTheme.accentSoft(for: accent) : (hovered ? AppTheme.hoverFill : Color.clear),
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(alignment: .leading) {
                     if selected {
                         RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(AppTheme.accent)
+                            .fill(AppTheme.accent(for: accent))
                             .frame(width: 2.5)
                             .padding(.vertical, 5)
                             .padding(.leading, 2)
@@ -625,6 +637,7 @@ private struct SidebarNoteButton: View {
 private struct SidebarSearchRow: View {
     let result: NoteSearchResult
     let selected: Bool
+    let accent: AppAccent
     let action: () -> Void
     @State private var hovered = false
 
@@ -633,7 +646,7 @@ private struct SidebarSearchRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(result.row.courseTitle)
                     .font(.callout.weight(selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? AppTheme.accent : Color.primary)
+                    .foregroundStyle(selected ? AppTheme.accent(for: accent) : Color.primary)
                     .lineLimit(1)
                 Text([shortDate(result.row.date), result.heading ?? sessionLabel(result.row.title, date: result.row.date)]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
@@ -643,7 +656,7 @@ private struct SidebarSearchRow: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? AppTheme.accentSoft : (hovered ? AppTheme.hoverFill : Color.clear),
+            .background(selected ? AppTheme.accentSoft(for: accent) : (hovered ? AppTheme.hoverFill : Color.clear),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -656,13 +669,15 @@ struct NoteListRow: View {
     let row: NoteRow
     var showCourse = true
     var selected = false
+    var accent: AppAccent = .clay
     var body: some View {
+        let accentColor = AppTheme.accent(for: accent)
         if row.isArchive && row.date.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 if showCourse { Text(row.courseTitle).font(.caption).foregroundStyle(.secondary) }
                 Text(row.title)
                     .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? AppTheme.accent : Color.primary)
+                    .foregroundStyle(selected ? accentColor : Color.primary)
                     .lineLimit(2)
             }
             .padding(.vertical, 1)
@@ -672,14 +687,14 @@ struct NoteListRow: View {
                     Circle().fill(courseTint(row.courseId)).frame(width: 5, height: 5)
                     Text(row.courseTitle)
                         .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? AppTheme.accent : Color.primary)
+                        .foregroundStyle(selected ? accentColor : Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     badge
                 }
                 Text("\(shortDate(row.date)) \(weekday(row.date)) · \(sessionLabel(row.title, date: row.date))")
                     .font(.caption)
-                    .foregroundStyle(selected ? AppTheme.accent.opacity(0.78) : Color.secondary)
+                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
                     .lineLimit(1)
                     .padding(.leading, 11)
             }
@@ -688,16 +703,20 @@ struct NoteListRow: View {
             HStack(spacing: 6) {
                 Text(shortDate(row.date))
                     .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? AppTheme.accent : Color.primary)
+                    .foregroundStyle(selected ? accentColor : Color.primary)
                     .monospacedDigit()
-                    .frame(width: 58, alignment: .leading)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 62, alignment: .leading)
                 Text(weekday(row.date))
                     .font(.system(size: 11))
-                    .foregroundStyle(selected ? AppTheme.accent.opacity(0.78) : Color.secondary)
-                    .frame(width: 26, alignment: .leading)
+                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 26, alignment: .leading)
                 Text(sessionLabel(row.title, date: row.date))
                     .font(.system(size: 11))
-                    .foregroundStyle(selected ? AppTheme.accent.opacity(0.78) : Color.secondary)
+                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 badge

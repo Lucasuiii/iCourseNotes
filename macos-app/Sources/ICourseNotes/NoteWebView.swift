@@ -50,9 +50,12 @@ struct NoteWebView: NSViewRepresentable {
     let positionKey: String
     let request: ReaderRequest?
     let scale: Double
+    let accent: String
+    let tocToggleSignal: Int
     let neighbors: ReaderNeighbors
     @Binding var report: RenderReport
     let onNavigate: (ReaderDirection) -> Void
+    let onTocDrawerChange: (Bool, Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -90,6 +93,8 @@ struct NoteWebView: NSViewRepresentable {
         var previousNoteID: String?
         var shownRequest: UUID?
         var shownScale: Double?
+        var shownAccent: String?
+        var lastTocToggleSignal: Int = 0
         var shownNeighbors: ReaderNeighbors?
         private var keyboardMonitor: Any?
 
@@ -125,9 +130,17 @@ struct NoteWebView: NSViewRepresentable {
 
         func apply() {
             guard ready, let web else { return }
+            if parent.accent != shownAccent {
+                shownAccent = parent.accent
+                web.evaluateJavaScript("ICSApp.setAccent(\(encode(parent.accent)))")
+            }
             if parent.scale != shownScale {
                 shownScale = parent.scale
                 web.evaluateJavaScript("ICSApp.setScale(\(parent.scale))")
+            }
+            if parent.tocToggleSignal != lastTocToggleSignal {
+                lastTocToggleSignal = parent.tocToggleSignal
+                web.evaluateJavaScript("ICSApp.toggleToc()")
             }
             let noteChanged = parent.noteID != shownNoteID || parent.payload != shownPayload
             let request = parent.request.flatMap { $0.noteID == parent.noteID && $0.id != shownRequest ? $0 : nil }
@@ -165,7 +178,12 @@ struct NoteWebView: NSViewRepresentable {
             switch body["type"] as? String {
             case "ready":
                 ready = true; shownPayload = nil; shownNoteID = nil; shownRequest = nil
-                shownScale = nil; shownNeighbors = nil; apply()
+                shownScale = nil; shownAccent = nil; shownNeighbors = nil
+                lastTocToggleSignal = parent.tocToggleSignal; apply()
+            case "tocDrawer":
+                let active = body["active"] as? Bool ?? false
+                let open = body["open"] as? Bool ?? false
+                DispatchQueue.main.async { self.parent.onTocDrawerChange(active, open) }
             case "navigate":
                 if let raw = body["direction"] as? String, let direction = ReaderDirection(rawValue: raw) {
                     parent.onNavigate(direction)

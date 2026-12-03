@@ -109,6 +109,20 @@
       </svg>
     </button>
 
+    <!-- Narrow-screen TOC toggle (Scheme 3A: header button instead of floating pill over text) -->
+    <button x-show="view === 'detail' && detailView === 'summary' && tocDrawerActive"
+            type="button"
+            @click.stop="toggleTocDrawer()"
+            class="app-icon-btn"
+            :class="{ 'is-active': tocDrawerOpen }"
+            :aria-expanded="tocDrawerOpen"
+            aria-label="展开或收起目录"
+            title="目录">
+      <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M8 12h12M8 18h12M4 12h.01M4 18h.01"/>
+      </svg>
+    </button>
+
     <!-- Font size selector (detail view) -->
     <div x-show="view === 'detail'" class="relative" @click.away="fontMenuOpen = false">
       <button type="button" @click="fontMenuOpen = !fontMenuOpen"
@@ -138,19 +152,55 @@
       </div>
     </div>
 
-    <!-- Theme toggle -->
-    <button type="button" @click="toggleTheme()"
-            class="app-icon-btn"
-            :aria-label="isDarkTheme() ? '切换到浅色纸感主题' : '切换到深色暖炭主题'"
-            :title="isDarkTheme() ? '浅色纸感主题' : '深色暖炭主题'">
-      <svg x-show="!isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
-      </svg>
-      <svg x-show="isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="4"/>
-        <path stroke-linecap="round" d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
-      </svg>
-    </button>
+    <!-- Appearance & Accent menu (跟随系统 / 浅色 / 深色 + 6 重点色) -->
+    <div class="relative" @click.away="appearanceMenuOpen = false">
+      <button type="button" @click="appearanceMenuOpen = !appearanceMenuOpen"
+              class="app-icon-btn"
+              :class="{ 'is-active': appearanceMenuOpen }"
+              :aria-expanded="appearanceMenuOpen"
+              aria-label="外观与重点色"
+              title="外观与重点色">
+        <svg x-show="!isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4"/>
+          <path stroke-linecap="round" d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+        </svg>
+        <svg x-show="isDarkTheme()" class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
+        </svg>
+      </button>
+      <div x-show="appearanceMenuOpen" class="appearance-menu-popover" role="menu" aria-label="外观与重点色">
+        <div class="appearance-menu-label">外观</div>
+        <template x-for="opt in [
+          { id: 'system', label: '跟随系统' },
+          { id: 'light',  label: '浅色' },
+          { id: 'dark',   label: '深色' }
+        ]" :key="opt.id">
+          <button type="button" role="menuitemradio"
+                  :aria-checked="themeMode === opt.id"
+                  @click="setThemeMode(opt.id)"
+                  class="font-menu-option"
+                  :class="{ 'is-active': themeMode === opt.id }">
+            <span x-text="opt.label"></span>
+            <span x-show="themeMode === opt.id" class="text-xs">✓</span>
+          </button>
+        </template>
+        <div class="appearance-menu-divider"></div>
+        <div class="appearance-menu-label">重点色</div>
+        <template x-for="opt in accentOptions" :key="opt.id">
+          <button type="button" role="menuitemradio"
+                  :aria-checked="accentMode === opt.id"
+                  @click="setAccentMode(opt.id)"
+                  class="font-menu-option"
+                  :class="{ 'is-active': accentMode === opt.id }">
+            <span class="flex items-center gap-2">
+              <span class="accent-swatch-dot" :style="'background:' + (isDarkTheme() ? opt.dark : opt.light)"></span>
+              <span x-text="opt.label"></span>
+            </span>
+            <span x-show="accentMode === opt.id" class="text-xs">✓</span>
+          </button>
+        </template>
+      </div>
+    </div>
 
     <!-- Export (lectures & detail view) -->
     <button x-show="view === 'lectures' || view === 'detail'" type="button"

@@ -16,6 +16,7 @@
   var positionTimer = 0;
   var positionDirty = false;
   var progressFadeTimer = 0;
+  var lastTocDrawerState = '';
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
 
   function post(message) {
@@ -173,19 +174,30 @@
     onScroll();
   }
 
+  function notifyTocDrawer() {
+    var root = document.documentElement;
+    var active = root.classList.contains('toc-drawer') && !toc.hidden && !opts.print;
+    var open = active && root.classList.contains('toc-open');
+    var key = (active ? '1' : '0') + ':' + (open ? '1' : '0');
+    if (key === lastTocDrawerState) return;
+    lastTocDrawerState = key;
+    post({ type: 'tocDrawer', active: active, open: open });
+  }
+
   /* Anchor the outline closer to the right edge and give the article wider reading room.
-     In a narrow reader, keep the full article width and fold the outline into the current section pill. */
+     Keep side-by-side layout down to compact desktop panes (~850px); when narrower,
+     hand off the outline toggle to the native macOS toolbar so nothing overlaps text. */
   function layout() {
     var root = document.documentElement;
     var scale = parseFloat(getComputedStyle(root).getPropertyValue('--scale')) || 1;
     var width = document.documentElement.clientWidth;
-    var readingWidth = 700 * scale;
+    var minReading = 620 * scale;
     var maxPageWidth = Math.round(1000 * scale);
-    var outlineWidth = Math.min(252, Math.max(200, Math.round(width * .175)));
-    var minGap = 20, minLeft = 20, minRight = 24;
+    var outlineWidth = Math.min(252, Math.max(176, Math.round(width * .175)));
+    var minGap = 16, minLeft = 20, minRight = 18;
     var available = width - outlineWidth - minGap - minLeft - minRight;
     var hasOutline = !toc.hidden && !opts.print;
-    var alongside = hasOutline && available >= readingWidth;
+    var alongside = hasOutline && available >= minReading;
     var drawer = hasOutline && !alongside;
     var pageWidth = Math.min(maxPageWidth, available);
     var free = width - pageWidth - outlineWidth;
@@ -193,18 +205,29 @@
     var tocLeft = width - right - outlineWidth;
     var mainFree = tocLeft - pageWidth;
     var gap = Math.min(56, Math.max(minGap, Math.round(mainFree * .28)));
-    var left = mainFree - gap;
+    var left = Math.max(minLeft, mainFree - gap);
 
     root.classList.toggle('toc-drawer', drawer);
     if (!drawer) root.classList.remove('toc-open');
-    tocToggle.hidden = !drawer;
+    // Native macOS toolbar hosts the narrow-window TOC toggle (Scheme 3A); keep in-page pill hidden.
+    tocToggle.hidden = true;
     page.style.maxWidth = alongside ? pageWidth + 'px' : '';
     page.style.marginLeft = alongside ? left + 'px' : '';
     toc.style.left = alongside ? tocLeft + 'px' : '';
     toc.style.width = alongside ? outlineWidth + 'px' : '';
+    notifyTocDrawer();
   }
-  function closeToc() { document.documentElement.classList.remove('toc-open'); }
-  tocToggle.addEventListener('click', function (e) { e.stopPropagation(); document.documentElement.classList.toggle('toc-open'); });
+  function closeToc() {
+    if (!document.documentElement.classList.contains('toc-open')) return;
+    document.documentElement.classList.remove('toc-open');
+    notifyTocDrawer();
+  }
+  function toggleToc() {
+    if (!document.documentElement.classList.contains('toc-drawer')) return;
+    document.documentElement.classList.toggle('toc-open');
+    notifyTocDrawer();
+  }
+  tocToggle.addEventListener('click', function (e) { e.stopPropagation(); toggleToc(); });
   toc.addEventListener('click', function (e) {
     if (e.target.closest('a')) { interruptRestoration(); closeToc(); }
     var depthBtn = e.target.closest('.toc-depth');
@@ -625,6 +648,13 @@
       note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout();
     },
     setScale: function (x) { document.documentElement.style.setProperty('--scale', x); layout(); onScroll(); },
+    setAccent: function (name) {
+      var valid = ['clay', 'sage', 'cobalt', 'iris', 'plum', 'ink'];
+      var next = valid.indexOf(name) >= 0 ? name : 'clay';
+      if (next === 'clay') delete document.documentElement.dataset.accent;
+      else document.documentElement.dataset.accent = next;
+    },
+    toggleToc: toggleToc,
   };
   post({ type: 'ready' });
 })();

@@ -13,6 +13,11 @@
   --progress-end: rgba(181, 83, 42, .72);
   --select: rgba(196, 98, 45, .22);
   --mark: rgba(240, 178, 62, .38);
+  --handout-ink: #783b21;
+  --handout-mark: #f2dbac;
+  --handout-rule: #cfc5b5;
+  --handout-tint: rgba(175, 145, 95, .07);
+  --handout-edge: #cfa976;
   --callout: #fdf4e3;
   --callout-edge: #e0a23b;
   --pending: #eef1f5;
@@ -35,11 +40,100 @@
     --progress-end: rgba(232, 147, 95, .78);
     --select: rgba(232, 147, 95, .32);
     --mark: rgba(214, 158, 60, .30);
+    --handout-ink: #f6c59f;
+    --handout-mark: #684931;
+    --handout-rule: #62574c;
+    --handout-tint: rgba(232, 180, 120, .06);
+    --handout-edge: #8a6d4d;
     --callout: #2c2619;
     --callout-edge: #c98d2e;
     --pending: #22252a;
     --pending-edge: #6c7789;
     --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.35);
+  }
+}
+
+/* Accent presets with harmonized (analogous, non-identical) highlighter & handout tokens */
+:root[data-accent="sage"] {
+  --accent: #2e6f56; --accent-soft: rgba(46, 111, 86, .10);
+  --progress-start: rgba(46, 111, 86, .26); --progress-end: rgba(46, 111, 86, .72);
+  --select: rgba(46, 111, 86, .22);
+  --mark: rgba(178, 212, 114, .40);
+  --handout-ink: #1f5440; --handout-mark: rgba(162, 204, 122, .40);
+  --handout-tint: rgba(46, 111, 86, .055); --handout-edge: rgba(46, 111, 86, .45);
+}
+:root[data-accent="cobalt"] {
+  --accent: #2d5fa8; --accent-soft: rgba(45, 95, 168, .10);
+  --progress-start: rgba(45, 95, 168, .26); --progress-end: rgba(45, 95, 168, .72);
+  --select: rgba(45, 95, 168, .22);
+  --mark: rgba(116, 202, 224, .36);
+  --handout-ink: #1e4682; --handout-mark: rgba(116, 198, 224, .38);
+  --handout-tint: rgba(45, 95, 168, .055); --handout-edge: rgba(45, 95, 168, .42);
+}
+:root[data-accent="iris"] {
+  --accent: #6848a8; --accent-soft: rgba(104, 72, 168, .10);
+  --progress-start: rgba(104, 72, 168, .26); --progress-end: rgba(104, 72, 168, .72);
+  --select: rgba(104, 72, 168, .22);
+  --mark: rgba(224, 150, 208, .35);
+  --handout-ink: #4d3282; --handout-mark: rgba(218, 152, 208, .36);
+  --handout-tint: rgba(104, 72, 168, .055); --handout-edge: rgba(104, 72, 168, .42);
+}
+:root[data-accent="plum"] {
+  --accent: #a23b5e; --accent-soft: rgba(162, 59, 94, .10);
+  --progress-start: rgba(162, 59, 94, .26); --progress-end: rgba(162, 59, 94, .72);
+  --select: rgba(162, 59, 94, .22);
+  --mark: rgba(244, 176, 126, .38);
+  --handout-ink: #7d2947; --handout-mark: rgba(242, 176, 134, .40);
+  --handout-tint: rgba(162, 59, 94, .055); --handout-edge: rgba(162, 59, 94, .42);
+}
+:root[data-accent="ink"] {
+  --accent: #3b3935; --accent-soft: rgba(59, 57, 53, .09);
+  --progress-start: rgba(59, 57, 53, .22); --progress-end: rgba(59, 57, 53, .62);
+  --select: rgba(80, 74, 64, .20);
+  --mark: rgba(218, 194, 134, .40);
+  --handout-ink: #2c2a26; --handout-mark: rgba(206, 186, 138, .38);
+  --handout-tint: rgba(60, 55, 48, .048); --handout-edge: rgba(60, 55, 48, .32);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-accent="sage"]:not(.print) {
+    --accent: #6cc49d; --accent-soft: rgba(108, 196, 157, .14);
+    --progress-start: rgba(108, 196, 157, .28); --progress-end: rgba(108, 196, 157, .78);
+    --select: rgba(108, 196, 157, .30);
+    --mark: rgba(148, 188, 92, .30);
+    --handout-ink: #8cdbb6; --handout-mark: rgba(112, 154, 78, .38);
+    --handout-tint: rgba(108, 196, 157, .06); --handout-edge: rgba(108, 196, 157, .42);
+  }
+  :root[data-accent="cobalt"]:not(.print) {
+    --accent: #78a9f0; --accent-soft: rgba(120, 169, 240, .14);
+    --progress-start: rgba(120, 169, 240, .28); --progress-end: rgba(120, 169, 240, .78);
+    --select: rgba(120, 169, 240, .30);
+    --mark: rgba(92, 176, 206, .30);
+    --handout-ink: #9cc2f7; --handout-mark: rgba(68, 134, 164, .40);
+    --handout-tint: rgba(120, 169, 240, .065); --handout-edge: rgba(120, 169, 240, .42);
+  }
+  :root[data-accent="iris"]:not(.print) {
+    --accent: #b093eb; --accent-soft: rgba(176, 147, 235, .14);
+    --progress-start: rgba(176, 147, 235, .28); --progress-end: rgba(176, 147, 235, .78);
+    --select: rgba(176, 147, 235, .30);
+    --mark: rgba(198, 126, 188, .30);
+    --handout-ink: #c7b1f5; --handout-mark: rgba(154, 92, 146, .40);
+    --handout-tint: rgba(176, 147, 235, .065); --handout-edge: rgba(176, 147, 235, .42);
+  }
+  :root[data-accent="plum"]:not(.print) {
+    --accent: #e484a3; --accent-soft: rgba(228, 132, 163, .14);
+    --progress-start: rgba(228, 132, 163, .28); --progress-end: rgba(228, 132, 163, .78);
+    --select: rgba(228, 132, 163, .30);
+    --mark: rgba(222, 148, 102, .30);
+    --handout-ink: #f0a4bc; --handout-mark: rgba(174, 108, 72, .40);
+    --handout-tint: rgba(228, 132, 163, .065); --handout-edge: rgba(228, 132, 163, .42);
+  }
+  :root[data-accent="ink"]:not(.print) {
+    --accent: #c8c2b6; --accent-soft: rgba(200, 194, 182, .12);
+    --progress-start: rgba(200, 194, 182, .24); --progress-end: rgba(200, 194, 182, .68);
+    --select: rgba(200, 194, 182, .26);
+    --mark: rgba(182, 162, 112, .28);
+    --handout-ink: #ddd7cb; --handout-mark: rgba(146, 130, 92, .36);
+    --handout-tint: rgba(210, 204, 192, .055); --handout-edge: rgba(200, 194, 182, .35);
   }
 }
 [hidden] { display: none !important; }
@@ -172,8 +266,8 @@ body { font: calc(17.5px * var(--scale))/1.95 var(--sans); letter-spacing: .012e
 #toc-toggle .toc-current { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
 #toc-toggle .toc-current:empty { display: none; }
 html.toc-drawer #toc { display: none; }
-html.toc-drawer.toc-open #toc { display: block; left: auto; right: 16px; top: 50px; width: min(280px, calc(100vw - 32px)); max-height: calc(100vh - 76px);
-  padding: 14px 16px 12px 10px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow); z-index: 6; }
+html.toc-drawer.toc-open #toc { display: block; left: auto; right: 14px; top: 10px; width: min(280px, calc(100vw - 28px)); max-height: calc(100vh - 36px);
+  padding: 14px 16px 12px 10px; border-radius: 12px; background: var(--card); border: 1px solid var(--rule); box-shadow: var(--shadow); z-index: 6; }
 
 /* transcripts at the end */
 .note-neighbors {
@@ -255,26 +349,12 @@ html:not(.print) .callout p, html:not(.print) .callout li { font-size: .94em; li
 
 /* In-flow notes from the instructor's handout keep the full formula width. */
 .prose .handout-supplement {
-  --handout-ink: #783b21;
-  --handout-mark: #f2dbac;
-  --handout-rule: #cfc5b5;
-  --handout-tint: rgba(175, 145, 95, .07);
-  --handout-edge: #cfa976;
   margin: 1.85em -18px;
   padding: 15px 18px 14px 16px;
   border-left: 2px solid var(--handout-edge);
   border-radius: 0 8px 8px 0;
   background: var(--handout-tint);
   font-family: var(--serif);
-}
-@media (prefers-color-scheme: dark) {
-  html:not(.print) .prose .handout-supplement {
-    --handout-ink: #f6c59f;
-    --handout-mark: #684931;
-    --handout-rule: #62574c;
-    --handout-tint: rgba(232, 180, 120, .06);
-    --handout-edge: #8a6d4d;
-  }
 }
 @media (max-width: 640px) {
   .prose .handout-supplement {
@@ -283,6 +363,10 @@ html:not(.print) .callout p, html:not(.print) .callout li { font-size: .94em; li
   }
 }
 html.print .prose .handout-supplement {
+  --handout-ink: #783b21;
+  --handout-mark: #f2dbac;
+  --handout-tint: rgba(175, 145, 95, .07);
+  --handout-edge: #cfa976;
   margin: 1.5em 0;
   padding: 12px 14px 11px 13px;
   border-radius: 0 6px 6px 0;

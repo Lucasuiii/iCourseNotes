@@ -41,7 +41,7 @@ struct ICourseLocalApp: App {
         Window("iCourseNotes", id: "main") {
             RootView(appearance: $appearance)
                 .environment(model)
-                .tint(AppTheme.accent)
+                .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)
                 .onAppear { model.startup() }
                 .onChange(of: appearance, initial: true) { _, newAppearance in
@@ -79,9 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class NotesToolbarBridge {
     var canExportCurrent = false
     var canReturnToReading = false
+    var showTocButton = false
+    var tocOpen = false
     var onExportPDF: ((Bool) -> Void)?
     var onExportMarkdown: (() -> Void)?
     var onReturnToReading: (() -> Void)?
+    var onToggleToc: (() -> Void)?
 }
 
 struct RootView: View {
@@ -105,12 +108,10 @@ struct RootView: View {
             }
         }
         .toolbar {
-            // Keep shared controls anchored across all three tabs:
-            // left [✓] (+ [◧] on 笔记), center [识别 | 笔记 | 同步], right [page actions] [☀︎].
-            ToolbarItem(placement: .navigation) {
+            // Single navigation group + centered principal + single trailing primaryAction group
+            // keeps [✓] pinned left, [识别|笔记|同步] centered, and [page actions + ☀︎] pinned far-right.
+            ToolbarItemGroup(placement: .navigation) {
                 if model.bridge != nil { AttentionButton() }
-            }
-            ToolbarItem(placement: .navigation) {
                 if model.bridge != nil, model.section == .notes {
                     Button {
                         notesSidebarVisible.toggle()
@@ -150,6 +151,12 @@ struct RootView: View {
                         }
                         .help("返回搜索前读到的位置")
                     }
+                    if notesToolbar.showTocButton {
+                        Button { notesToolbar.onToggleToc?() } label: {
+                            Label("目录", systemImage: "list.bullet.indent")
+                        }
+                        .help(notesToolbar.tocOpen ? "收起目录" : "展开目录")
+                    }
                     Menu {
                         Button("当前笔记导出为 PDF…") { notesToolbar.onExportPDF?(false) }
                             .disabled(!notesToolbar.canExportCurrent)
@@ -174,8 +181,6 @@ struct RootView: View {
                     } label: { Label("字号", systemImage: "textformat.size") }
                     .help("阅读字号")
                 }
-            }
-            ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Picker("外观", selection: $appearance) {
                         ForEach(AppAppearance.allCases) { option in
@@ -183,12 +188,19 @@ struct RootView: View {
                         }
                     }
                     .pickerStyle(.inline)
+                    Divider()
+                    Picker("重点色", selection: $model.accent) {
+                        ForEach(AppAccent.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
                 } label: {
                     Label("外观", systemImage: appearance.icon)
                 }
-                .accessibilityLabel("外观")
-                .accessibilityValue(appearance.title)
-                .help("外观 · \(appearance.title)")
+                .accessibilityLabel("外观与重点色")
+                .accessibilityValue("\(appearance.title)，\(model.accent.title)")
+                .help("外观 · \(appearance.title) · 重点色 · \(model.accent.title)")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

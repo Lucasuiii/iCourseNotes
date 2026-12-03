@@ -32,6 +32,9 @@ final class AppModel {
     var section: AppSection = .notes {
         didSet { if section == .notes && oldValue != .notes { Task { await loadNotes() } } }
     }
+    var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
+        didSet { UserDefaults.standard.set(accent.rawValue, forKey: "appAccent") }
+    }
     var bridge: Bridge?
     let macmon = Macmon()
 

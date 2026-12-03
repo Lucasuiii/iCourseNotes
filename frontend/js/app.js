@@ -82,8 +82,17 @@ const _saveStarred = (set) => localStorage.setItem(
   _LS + "starred", JSON.stringify(Array.from(set))
 );
 
-/* Non-secret reader display preferences (theme, font scale, sidebar state). */
+/* Non-secret reader display preferences (theme, accent, font scale, sidebar state). */
 const _VALID_SCALES = [0.92, 1, 1.1, 1.22];
+const _VALID_ACCENTS = ["clay", "sage", "cobalt", "iris", "plum", "ink"];
+const _ACCENT_OPTIONS = [
+  { id: "clay",   label: "赤陶", light: "#b5532a", dark: "#e8935f" },
+  { id: "sage",   label: "松墨", light: "#2e6f56", dark: "#6cc49d" },
+  { id: "cobalt", label: "群青", light: "#2d5fa8", dark: "#78a9f0" },
+  { id: "iris",   label: "靛紫", light: "#6848a8", dark: "#b093eb" },
+  { id: "plum",   label: "落梅", light: "#a23b5e", dark: "#e484a3" },
+  { id: "ink",    label: "松烟", light: "#3b3935", dark: "#c8c2b6" },
+];
 const _loadUiPrefs = () => {
   try { return JSON.parse(localStorage.getItem(_LS + "ui")) || {}; }
   catch { return {}; }
@@ -101,16 +110,24 @@ function _applyThemeToDocument(mode) {
   }
 }
 
+function _applyAccentToDocument(name) {
+  if (typeof document === "undefined" || !document.documentElement) return;
+  var next = _VALID_ACCENTS.includes(name) ? name : "clay";
+  if (next === "clay") delete document.documentElement.dataset.accent;
+  else document.documentElement.dataset.accent = next;
+}
+
 function _applyScaleToDocument(scale) {
   if (typeof document === "undefined" || !document.documentElement) return;
   var numeric = _VALID_SCALES.includes(Number(scale)) ? Number(scale) : 1;
   document.documentElement.style.setProperty("--scale", String(numeric));
 }
 
-/* Apply saved theme & font scale immediately before Alpine removes x-cloak. */
+/* Apply saved theme, accent & font scale immediately before Alpine removes x-cloak. */
 (function _initSavedAppearance() {
   var prefs = _loadUiPrefs();
   if (prefs.theme === "light" || prefs.theme === "dark") _applyThemeToDocument(prefs.theme);
+  if (prefs.accent) _applyAccentToDocument(prefs.accent);
   if (prefs.scale) _applyScaleToDocument(prefs.scale);
 })();
 
@@ -538,6 +555,14 @@ document.addEventListener("alpine:init", () => {
       var t = _loadUiPrefs().theme;
       return (t === "light" || t === "dark") ? t : "system";
     })(),
+    accentMode: (function () {
+      var a = _loadUiPrefs().accent;
+      return _VALID_ACCENTS.includes(a) ? a : "clay";
+    })(),
+    accentOptions: _ACCENT_OPTIONS,
+    appearanceMenuOpen: false,
+    tocDrawerActive: false,
+    tocDrawerOpen: false,
     systemDark: typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
       : false,
@@ -783,8 +808,23 @@ document.addEventListener("alpine:init", () => {
       else prefs.theme = this.themeMode;
       _saveUiPrefs(prefs);
     },
+    setAccentMode(name) {
+      var next = _VALID_ACCENTS.includes(name) ? name : "clay";
+      this.accentMode = next;
+      _applyAccentToDocument(next);
+      var prefs = _loadUiPrefs();
+      if (next === "clay") delete prefs.accent;
+      else prefs.accent = next;
+      _saveUiPrefs(prefs);
+    },
     toggleTheme() {
       this.setThemeMode(this.isDarkTheme() ? "light" : "dark");
+    },
+    toggleTocDrawer() {
+      if (typeof document === "undefined" || !this.tocDrawerActive) return;
+      var next = !document.documentElement.classList.contains("toc-open");
+      document.documentElement.classList.toggle("toc-open", next);
+      this.tocDrawerOpen = next;
     },
     setReaderScale(scale) {
       var numeric = _VALID_SCALES.includes(Number(scale)) ? Number(scale) : 1;
@@ -897,6 +937,8 @@ document.addEventListener("alpine:init", () => {
         root.classList.remove("toc-open");
         root.classList.remove("toc-drawer");
       }
+      this.tocDrawerActive = false;
+      this.tocDrawerOpen = false;
       var toc = document.getElementById("toc");
       if (toc) { toc.hidden = true; toc.style.left = ""; toc.style.width = ""; }
       var toggle = document.getElementById("toc-toggle");
@@ -931,18 +973,21 @@ document.addEventListener("alpine:init", () => {
       var paneRect = pane.getBoundingClientRect();
       var width = Math.round(paneRect.width) || document.documentElement.clientWidth;
       var paneLeft = Math.round(paneRect.left);
-      var readingWidth = 700 * scale;
+      var minReading = 620 * scale;
       var maxPageWidth = Math.round(1000 * scale);
-      var outlineWidth = Math.min(252, Math.max(200, Math.round(width * 0.175)));
-      var minGap = 20, minLeft = 20, minRight = 24;
+      var outlineWidth = Math.min(252, Math.max(176, Math.round(width * 0.175)));
+      var minGap = 16, minLeft = 20, minRight = 18;
       var available = width - outlineWidth - minGap - minLeft - minRight;
-      var alongside = available >= readingWidth;
+      var alongside = available >= minReading;
       var drawer = !alongside;
 
       root.classList.toggle("toc-drawer", drawer);
       if (!drawer) root.classList.remove("toc-open");
+      this.tocDrawerActive = drawer;
+      this.tocDrawerOpen = drawer && root.classList.contains("toc-open");
       toc.hidden = false;
-      tocToggle.hidden = !drawer;
+      // Scheme 3A: top header hosts the narrow-screen TOC button; keep floating pill hidden.
+      tocToggle.hidden = true;
 
       if (alongside) {
         var pageWidth = Math.min(maxPageWidth, available);
@@ -1049,6 +1094,7 @@ document.addEventListener("alpine:init", () => {
         toc.addEventListener("click", function (e) {
           if (e.target.closest("a")) {
             document.documentElement.classList.remove("toc-open");
+            self.tocDrawerOpen = false;
           }
           var depthBtn = e.target.closest(".toc-depth");
           if (depthBtn) {
@@ -1065,12 +1111,15 @@ document.addEventListener("alpine:init", () => {
       document.addEventListener("click", function (e) {
         if (!e.target.closest("#toc") && !e.target.closest("#toc-toggle")) {
           document.documentElement.classList.remove("toc-open");
+          self.tocDrawerOpen = false;
         }
       });
       window.addEventListener("keydown", function (e) {
         if (e.key === "Escape") {
           document.documentElement.classList.remove("toc-open");
+          self.tocDrawerOpen = false;
           self.fontMenuOpen = false;
+          self.appearanceMenuOpen = false;
           if (!self.isWideDesktop && self.sidebarOpen) self.sidebarOpen = false;
           if (self.exportDialogOpen) self.closeExportDialog();
           if (self.deleteDialogOpen) self.closeDeleteDialog();

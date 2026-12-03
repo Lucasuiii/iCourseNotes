@@ -1,6 +1,45 @@
 import AppKit
 import SwiftUI
 
+enum AppAccent: String, CaseIterable, Identifiable {
+    case clay, sage, cobalt, iris, plum, ink
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .clay: return "赤陶"
+        case .sage: return "松墨"
+        case .cobalt: return "群青"
+        case .iris: return "靛紫"
+        case .plum: return "落梅"
+        case .ink: return "松烟"
+        }
+    }
+
+    var lightRGB: (CGFloat, CGFloat, CGFloat) {
+        switch self {
+        case .clay:   return (0xb5 / 255, 0x53 / 255, 0x2a / 255)
+        case .sage:   return (0x2e / 255, 0x6f / 255, 0x56 / 255)
+        case .cobalt: return (0x2d / 255, 0x5f / 255, 0xa8 / 255)
+        case .iris:   return (0x68 / 255, 0x48 / 255, 0xa8 / 255)
+        case .plum:   return (0xa2 / 255, 0x3b / 255, 0x5e / 255)
+        case .ink:    return (0x3b / 255, 0x39 / 255, 0x35 / 255)
+        }
+    }
+
+    var darkRGB: (CGFloat, CGFloat, CGFloat) {
+        switch self {
+        case .clay:   return (0xe8 / 255, 0x93 / 255, 0x5f / 255)
+        case .sage:   return (0x6c / 255, 0xc4 / 255, 0x9d / 255)
+        case .cobalt: return (0x78 / 255, 0xa9 / 255, 0xf0 / 255)
+        case .iris:   return (0xb0 / 255, 0x93 / 255, 0xeb / 255)
+        case .plum:   return (0xe4 / 255, 0x84 / 255, 0xa3 / 255)
+        case .ink:    return (0xc8 / 255, 0xc2 / 255, 0xb6 / 255)
+        }
+    }
+}
+
 /// Shared warm-paper editorial palette matching web/note.css in both Light and Dark appearances.
 enum AppTheme {
     private static func dynamic(light: (CGFloat, CGFloat, CGFloat, CGFloat),
@@ -31,18 +70,25 @@ enum AppTheme {
         light: (60 / 255, 50 / 255, 30 / 255, 0.055),
         dark:  (255 / 255, 245 / 255, 225 / 255, 0.06)
     )
-    static let accent = dynamic(
-        light: (0xb5 / 255, 0x53 / 255, 0x2a / 255, 1),
-        dark:  (0xe8 / 255, 0x93 / 255, 0x5f / 255, 1)
-    )
-    static let accentSoft = dynamic(
-        light: (0xb5 / 255, 0x53 / 255, 0x2a / 255, 0.11),
-        dark:  (0xe8 / 255, 0x93 / 255, 0x5f / 255, 0.15)
-    )
     static let guideLine = dynamic(
         light: (60 / 255, 50 / 255, 30 / 255, 0.11),
         dark:  (255 / 255, 245 / 255, 225 / 255, 0.10)
     )
+
+    static func accent(for preset: AppAccent) -> Color {
+        let l = preset.lightRGB, d = preset.darkRGB
+        return dynamic(light: (l.0, l.1, l.2, 1), dark: (d.0, d.1, d.2, 1))
+    }
+
+    static func accentSoft(for preset: AppAccent) -> Color {
+        let l = preset.lightRGB, d = preset.darkRGB
+        let la: CGFloat = preset == .ink ? 0.095 : 0.11
+        let da: CGFloat = preset == .ink ? 0.13 : 0.15
+        return dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da))
+    }
+
+    static let accent = accent(for: .clay)
+    static let accentSoft = accentSoft(for: .clay)
 }
 
 extension Color {

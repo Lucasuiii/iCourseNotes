@@ -15,6 +15,7 @@
   var expandedOutline = false;
   var positionTimer = 0;
   var positionDirty = false;
+  var progressFadeTimer = 0;
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
 
   function post(message) {
@@ -360,9 +361,20 @@
            homework: !!content.querySelector('.callout:not(.pending)') });
   }
 
-  function onScroll() {
+  function onScroll(fromUserScroll) {
     var max = document.documentElement.scrollHeight - innerHeight;
-    bar.style.width = (max > 0 ? Math.min(100, scrollY / max * 100) : 0) + '%';
+    var pct = max > 0 ? Math.min(100, scrollY / max * 100) : 0;
+    bar.style.width = pct + '%';
+    var showProgress = scrollY > 12 && pct > 0;
+    bar.classList.toggle('visible', showProgress);
+    if (showProgress && fromUserScroll) {
+      bar.classList.add('active');
+      clearTimeout(progressFadeTimer);
+      progressFadeTimer = setTimeout(function () { bar.classList.remove('active'); }, 1200);
+    } else if (!showProgress) {
+      clearTimeout(progressFadeTimer);
+      bar.classList.remove('active');
+    }
     var links = toc.querySelectorAll('a'), current = null;
     links.forEach(function (link) {
       var heading = document.getElementById(link.hash.slice(1));
@@ -457,7 +469,7 @@
 
   function interruptRestoration() { restoration = null; searchVisit = false; }
   addEventListener('scroll', function () {
-    onScroll();
+    onScroll(true);
     if (!opts.readerID || !note || restoration || searchVisit) return;
     positionDirty = true;
     if (!positionTimer) positionTimer = setTimeout(savePosition, 120);

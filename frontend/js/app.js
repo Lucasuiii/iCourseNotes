@@ -902,7 +902,11 @@ document.addEventListener("alpine:init", () => {
       var toggle = document.getElementById("toc-toggle");
       if (toggle) toggle.hidden = true;
       var bar = document.getElementById("reading-progress");
-      if (bar) bar.style.width = "0";
+      if (bar) {
+        bar.style.width = "0";
+        bar.classList.remove("visible", "active");
+      }
+      clearTimeout(this._progressFadeTimer);
       var page = document.getElementById("reader-page");
       if (page) {
         page.style.maxWidth = "";
@@ -962,12 +966,23 @@ document.addEventListener("alpine:init", () => {
         toc.style.width = "";
       }
     },
-    _onDetailScroll() {
+    _onDetailScroll(fromUserScroll) {
       if (typeof document === "undefined" || this.view !== "detail") return;
       var bar = document.getElementById("reading-progress");
       var max = document.documentElement.scrollHeight - window.innerHeight;
+      var pct = max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0;
       if (bar) {
-        bar.style.width = (max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0) + "%";
+        bar.style.width = pct + "%";
+        var showProgress = window.scrollY > 12 && pct > 0;
+        bar.classList.toggle("visible", showProgress);
+        if (showProgress && fromUserScroll) {
+          bar.classList.add("active");
+          clearTimeout(this._progressFadeTimer);
+          this._progressFadeTimer = setTimeout(function () { bar.classList.remove("active"); }, 1200);
+        } else if (!showProgress) {
+          clearTimeout(this._progressFadeTimer);
+          bar.classList.remove("active");
+        }
       }
       var toc = document.getElementById("toc");
       var tocToggle = document.getElementById("toc-toggle");
@@ -1000,7 +1015,7 @@ document.addEventListener("alpine:init", () => {
       }
 
       window.addEventListener("scroll", function () {
-        if (self.view === "detail") self._onDetailScroll();
+        if (self.view === "detail") self._onDetailScroll(true);
       }, { passive: true });
 
       window.addEventListener("resize", function () {

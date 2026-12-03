@@ -18,6 +18,8 @@
   --accent-hover: #9a4420;
   --accent-soft: rgba(181, 83, 42, .09);
   --accent-soft-strong: rgba(181, 83, 42, .16);
+  --progress-start: rgba(181, 83, 42, .28);
+  --progress-end: rgba(181, 83, 42, .72);
   --select: rgba(196, 98, 45, .22);
   --mark: rgba(240, 178, 62, .38);
   --callout: #fdf4e3;
@@ -62,6 +64,8 @@
     --accent-hover: #f0a575;
     --accent-soft: rgba(232, 147, 95, .12);
     --accent-soft-strong: rgba(232, 147, 95, .22);
+    --progress-start: rgba(232, 147, 95, .28);
+    --progress-end: rgba(232, 147, 95, .78);
     --select: rgba(232, 147, 95, .32);
     --mark: rgba(214, 158, 60, .30);
     --callout: #2c2619;
@@ -102,6 +106,8 @@
   --accent-hover: #f0a575;
   --accent-soft: rgba(232, 147, 95, .12);
   --accent-soft-strong: rgba(232, 147, 95, .22);
+  --progress-start: rgba(232, 147, 95, .28);
+  --progress-end: rgba(232, 147, 95, .78);
   --select: rgba(232, 147, 95, .32);
   --mark: rgba(214, 158, 60, .30);
   --callout: #2c2619;
@@ -229,17 +235,24 @@ html, body {
   color: var(--accent);
 }
 
-/* ── Reading Progress Bar ── */
+/* ── Reading Progress Bar (1.5px soft gradient, auto-fade after scroll) ── */
 #reading-progress {
   position: fixed;
   top: var(--header-h);
   left: 0;
-  height: 2px;
+  height: 1.5px;
   width: 0;
-  background: var(--accent);
+  border-radius: 0 1px 1px 0;
+  background: linear-gradient(to right, var(--progress-start), var(--progress-end));
   z-index: 31;
   pointer-events: none;
-  transition: width .1s linear;
+  opacity: 0;
+  transition: width .1s linear, opacity .35s ease;
+}
+#reading-progress.visible { opacity: .16; }
+#reading-progress.visible.active {
+  opacity: .85;
+  transition: width .1s linear, opacity .15s ease;
 }
 
 /* ── Unified Editorial Surfaces, Buttons, Inputs ── */
@@ -1007,14 +1020,18 @@ html, body {
 }
 .callout .summary-figure-button { margin-top: .6em; }
 
-/* ── Handout Supplement Inset (from macOS note.css) ── */
+/* ── Handout Supplement Inset (4A: full formula width + subtle warm tint & left rail) ── */
 .prose .handout-supplement {
   --handout-ink: #783b21;
   --handout-mark: #f2dbac;
   --handout-rule: #cfc5b5;
-  margin: 1.75em 0;
-  padding-top: .75em;
-  border-top: 1px solid var(--handout-rule);
+  --handout-tint: rgba(175, 145, 95, .07);
+  --handout-edge: #cfa976;
+  margin: 1.85em -18px;
+  padding: 15px 18px 14px 16px;
+  border-left: 2px solid var(--handout-edge);
+  border-radius: 0 8px 8px 0;
+  background: var(--handout-tint);
   font-family: var(--serif);
 }
 @media (prefers-color-scheme: dark) {
@@ -1022,23 +1039,29 @@ html, body {
     --handout-ink: #f6c59f;
     --handout-mark: #684931;
     --handout-rule: #62574c;
+    --handout-tint: rgba(232, 180, 120, .06);
+    --handout-edge: #8a6d4d;
   }
 }
 :root[data-theme="dark"] .prose .handout-supplement {
   --handout-ink: #f6c59f;
   --handout-mark: #684931;
   --handout-rule: #62574c;
+  --handout-tint: rgba(232, 180, 120, .06);
+  --handout-edge: #8a6d4d;
 }
-.prose .handout-supplement::after {
-  display: block;
-  width: 48px;
-  margin-top: .85em;
-  border-bottom: 1px solid var(--handout-rule);
-  content: "";
+@media (max-width: 640px) {
+  .prose .handout-supplement {
+    margin: 1.6em -10px;
+    padding: 13px 12px 12px 11px;
+  }
 }
 .prose .handout-supplement > p:first-child {
   margin-bottom: .7em;
   break-after: avoid;
+}
+.prose .handout-supplement > p:last-child {
+  margin-bottom: 0;
 }
 .prose .handout-supplement > p:first-child > strong {
   color: var(--handout-ink);
@@ -1678,6 +1701,11 @@ mark {
     max-width: none !important;
     margin: 0 !important;
     padding: 0 !important;
+  }
+  .prose .handout-supplement {
+    margin: 1.5em 0 !important;
+    padding: 12px 14px 11px 13px !important;
+    border-radius: 0 6px 6px 0 !important;
   }
   .summary-classroom-figure {
     max-height: 300px;

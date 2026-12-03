@@ -2,40 +2,40 @@ import AppKit
 import SwiftUI
 
 enum AppAccent: String, CaseIterable, Identifiable {
-    case clay, sage, cobalt, iris, plum, ink
+    case clay, things, linear, perplexity, bear, graphite
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .clay: return "赤陶"
-        case .sage: return "松墨"
-        case .cobalt: return "群青"
-        case .iris: return "靛紫"
-        case .plum: return "落梅"
-        case .ink: return "松烟"
+        case .things: return "晴蓝"
+        case .linear: return "极光靛"
+        case .perplexity: return "青岚"
+        case .bear: return "绯红"
+        case .graphite: return "石墨"
         }
     }
 
     var lightRGB: (CGFloat, CGFloat, CGFloat) {
         switch self {
-        case .clay:   return (0xb5 / 255, 0x53 / 255, 0x2a / 255)
-        case .sage:   return (0x2e / 255, 0x6f / 255, 0x56 / 255)
-        case .cobalt: return (0x2d / 255, 0x5f / 255, 0xa8 / 255)
-        case .iris:   return (0x68 / 255, 0x48 / 255, 0xa8 / 255)
-        case .plum:   return (0xa2 / 255, 0x3b / 255, 0x5e / 255)
-        case .ink:    return (0x3b / 255, 0x39 / 255, 0x35 / 255)
+        case .clay:       return (0xb5 / 255, 0x53 / 255, 0x2a / 255)
+        case .things:     return (0x2f / 255, 0x6c / 255, 0xb0 / 255)
+        case .linear:     return (0x5e / 255, 0x6a / 255, 0xd2 / 255)
+        case .perplexity: return (0x1e / 255, 0x7a / 255, 0x78 / 255)
+        case .bear:       return (0xb5 / 255, 0x44 / 255, 0x46 / 255)
+        case .graphite:   return (0x44 / 255, 0x41 / 255, 0x3c / 255)
         }
     }
 
     var darkRGB: (CGFloat, CGFloat, CGFloat) {
         switch self {
-        case .clay:   return (0xe8 / 255, 0x93 / 255, 0x5f / 255)
-        case .sage:   return (0x6c / 255, 0xc4 / 255, 0x9d / 255)
-        case .cobalt: return (0x78 / 255, 0xa9 / 255, 0xf0 / 255)
-        case .iris:   return (0xb0 / 255, 0x93 / 255, 0xeb / 255)
-        case .plum:   return (0xe4 / 255, 0x84 / 255, 0xa3 / 255)
-        case .ink:    return (0xc8 / 255, 0xc2 / 255, 0xb6 / 255)
+        case .clay:       return (0xe8 / 255, 0x93 / 255, 0x5f / 255)
+        case .things:     return (0x73 / 255, 0xaa / 255, 0xe8 / 255)
+        case .linear:     return (0x90 / 255, 0x9b / 255, 0xf5 / 255)
+        case .perplexity: return (0x5e / 255, 0xc4 / 255, 0xc0 / 255)
+        case .bear:       return (0xe4 / 255, 0x80 / 255, 0x82 / 255)
+        case .graphite:   return (0xc8 / 255, 0xc2 / 255, 0xb6 / 255)
         }
     }
 }
@@ -82,8 +82,8 @@ enum AppTheme {
 
     static func accentSoft(for preset: AppAccent) -> Color {
         let l = preset.lightRGB, d = preset.darkRGB
-        let la: CGFloat = preset == .ink ? 0.095 : 0.11
-        let da: CGFloat = preset == .ink ? 0.13 : 0.15
+        let la: CGFloat = preset == .graphite ? 0.095 : 0.105
+        let da: CGFloat = preset == .graphite ? 0.13 : 0.15
         return dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da))
     }
 

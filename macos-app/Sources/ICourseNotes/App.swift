@@ -100,16 +100,22 @@ struct RootView: View {
             if model.bridge == nil {
                 ProjectPicker()
             } else {
-                switch model.section {
-                case .recognize: RecognizeScreen()
-                case .notes: NotesScreen(toolbarBridge: notesToolbar)
-                case .sync: SyncScreen()
+                ZStack {
+                    // Keep NotesScreen + WKWebView mounted across section switches for 0ms instant return.
+                    NotesScreen(toolbarBridge: notesToolbar, isActive: model.section == .notes)
+                        .opacity(model.section == .notes ? 1 : 0)
+                        .allowsHitTesting(model.section == .notes)
+                        .accessibilityHidden(model.section != .notes)
+                    if model.section == .recognize {
+                        RecognizeScreen()
+                    } else if model.section == .sync {
+                        SyncScreen()
+                    }
                 }
             }
         }
         .toolbar {
-            // Single navigation group + centered principal + single trailing primaryAction group
-            // keeps [✓] pinned left, [识别|笔记|同步] centered, and [page actions + ☀︎] pinned far-right.
+            // Left navigation group + centered principal + flexible spacer + far-right primaryAction group.
             ToolbarItemGroup(placement: .navigation) {
                 if model.bridge != nil { AttentionButton() }
                 if model.bridge != nil, model.section == .notes {
@@ -122,6 +128,9 @@ struct RootView: View {
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 }
             }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $model.section) {
                     ForEach(AppSection.allCases) { s in
@@ -130,6 +139,9 @@ struct RootView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 216)
+            }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 if model.currentQueue?.coordinatorAlive == true { RunningChip() }

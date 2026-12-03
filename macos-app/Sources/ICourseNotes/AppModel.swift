@@ -30,7 +30,7 @@ struct Toast: Identifiable, Equatable {
 @MainActor @Observable
 final class AppModel {
     var section: AppSection = .notes {
-        didSet { if section == .notes && oldValue != .notes { Task { await loadNotes() } } }
+        didSet { if section == .notes && oldValue != .notes && notes == nil { Task { await loadNotes() } } }
     }
     var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
         didSet { UserDefaults.standard.set(accent.rawValue, forKey: "appAccent") }
@@ -60,6 +60,8 @@ final class AppModel {
     }
     private(set) var noteSearchRevision = 0
     @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
+    @ObservationIgnored private var notePayloadCache: [NoteRow.ID: Data] = [:]
+    @ObservationIgnored private var noteCacheOrder: [NoteRow.ID] = []
     var syncing = false
     var selectedNote: NoteRow?
     var remote: RemoteInfo?
@@ -118,6 +120,7 @@ final class AppModel {
     func setProject(_ url: URL) {
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.init)
+        clearNoteCache()
         notes = nil
         selectedNote = nil
         if bridge == nil { show("所选目录不是 iCourse 项目根目录", error: true) } else { startup() }
@@ -305,10 +308,22 @@ final class AppModel {
         return seen
     }
 
+    func clearNoteCache(_ id: NoteRow.ID? = nil) {
+        if let id {
+            notePayloadCache.removeValue(forKey: id)
+            noteCacheOrder.removeAll { $0 == id }
+        } else {
+            notePayloadCache.removeAll()
+            noteCacheOrder.removeAll()
+        }
+    }
+
     func loadNotes() async {
         guard let bridge else { return }
         do {
+            let previousSync = notes?.syncedAt
             notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
+            if previousSync != notes?.syncedAt { clearNoteCache() }
             if notes?.syncedAt == nil { await syncNotes() }
         } catch { show(error.localizedDescription, error: true) }
     }
@@ -320,6 +335,7 @@ final class AppModel {
         do {
             let r = try await bridge.run(["notes-sync"], as: ActionResponse.self, timeout: 400)
             if r.ok {
+                clearNoteCache()
                 notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
                 show("已同步 data 最新笔记")
             } else {
@@ -328,7 +344,10 @@ final class AppModel {
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func fetchNote(_ row: NoteRow) async throws -> Data {
+    func fetchNote(_ row: NoteRow, bypassCache: Bool = false) async throws -> Data {
+        if !bypassCache, let cached = notePayloadCache[row.id] {
+            return cached
+        }
         guard let bridge else { throw BridgeError(message: "未找到项目目录") }
         let args = row.control.map { ["note", "--control", $0] } ?? ["note", "--sub-id", row.subId]
         let data = try await bridge.raw(args, timeout: 60)
@@ -338,7 +357,15 @@ final class AppModel {
         if obj["ok"] as? Bool != true {
             throw BridgeError(message: obj["message"] as? String ?? "读取失败：\(obj["error_type"] as? String ?? "未知")")
         }
-        return try JSONSerialization.data(withJSONObject: obj["note"] ?? [:])
+        let payload = try JSONSerialization.data(withJSONObject: obj["note"] ?? [:])
+        notePayloadCache[row.id] = payload
+        noteCacheOrder.removeAll { $0 == row.id }
+        noteCacheOrder.append(row.id)
+        if noteCacheOrder.count > 24, let evicted = noteCacheOrder.first {
+            noteCacheOrder.removeFirst()
+            notePayloadCache.removeValue(forKey: evicted)
+        }
+        return payload
     }
 
     func noteSearchIndex() async throws -> NoteSearchIndex {

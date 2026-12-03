@@ -53,87 +53,87 @@
   }
 }
 
-/* Accent presets with harmonized (analogous, non-identical) highlighter & handout tokens */
-:root[data-accent="sage"] {
-  --accent: #2e6f56; --accent-soft: rgba(46, 111, 86, .10);
-  --progress-start: rgba(46, 111, 86, .26); --progress-end: rgba(46, 111, 86, .72);
-  --select: rgba(46, 111, 86, .22);
-  --mark: rgba(178, 212, 114, .40);
-  --handout-ink: #1f5440; --handout-mark: rgba(162, 204, 122, .40);
-  --handout-tint: rgba(46, 111, 86, .055); --handout-edge: rgba(46, 111, 86, .45);
+/* Big-tech signature accent presets calibrated for warm paper (#fbf9f4) & warm charcoal (#1b1a18) */
+:root[data-accent="things"] {
+  --accent: #2f6cb0; --accent-soft: rgba(47, 108, 176, .10);
+  --progress-start: rgba(47, 108, 176, .26); --progress-end: rgba(47, 108, 176, .72);
+  --select: rgba(47, 108, 176, .22);
+  --mark: rgba(136, 204, 224, .34);
+  --handout-ink: #214f84; --handout-mark: rgba(146, 198, 224, .36);
+  --handout-tint: rgba(47, 108, 176, .05); --handout-edge: rgba(47, 108, 176, .38);
 }
-:root[data-accent="cobalt"] {
-  --accent: #2d5fa8; --accent-soft: rgba(45, 95, 168, .10);
-  --progress-start: rgba(45, 95, 168, .26); --progress-end: rgba(45, 95, 168, .72);
-  --select: rgba(45, 95, 168, .22);
-  --mark: rgba(116, 202, 224, .36);
-  --handout-ink: #1e4682; --handout-mark: rgba(116, 198, 224, .38);
-  --handout-tint: rgba(45, 95, 168, .055); --handout-edge: rgba(45, 95, 168, .42);
+:root[data-accent="linear"] {
+  --accent: #5e6ad2; --accent-soft: rgba(94, 106, 210, .10);
+  --progress-start: rgba(94, 106, 210, .26); --progress-end: rgba(94, 106, 210, .72);
+  --select: rgba(94, 106, 210, .22);
+  --mark: rgba(196, 174, 244, .34);
+  --handout-ink: #424da8; --handout-mark: rgba(190, 176, 242, .36);
+  --handout-tint: rgba(94, 106, 210, .052); --handout-edge: rgba(94, 106, 210, .40);
 }
-:root[data-accent="iris"] {
-  --accent: #6848a8; --accent-soft: rgba(104, 72, 168, .10);
-  --progress-start: rgba(104, 72, 168, .26); --progress-end: rgba(104, 72, 168, .72);
-  --select: rgba(104, 72, 168, .22);
-  --mark: rgba(224, 150, 208, .35);
-  --handout-ink: #4d3282; --handout-mark: rgba(218, 152, 208, .36);
-  --handout-tint: rgba(104, 72, 168, .055); --handout-edge: rgba(104, 72, 168, .42);
+:root[data-accent="perplexity"] {
+  --accent: #1e7a78; --accent-soft: rgba(30, 122, 120, .10);
+  --progress-start: rgba(30, 122, 120, .26); --progress-end: rgba(30, 122, 120, .72);
+  --select: rgba(30, 122, 120, .22);
+  --mark: rgba(164, 214, 178, .36);
+  --handout-ink: #145957; --handout-mark: rgba(154, 208, 176, .38);
+  --handout-tint: rgba(30, 122, 120, .052); --handout-edge: rgba(30, 122, 120, .40);
 }
-:root[data-accent="plum"] {
-  --accent: #a23b5e; --accent-soft: rgba(162, 59, 94, .10);
-  --progress-start: rgba(162, 59, 94, .26); --progress-end: rgba(162, 59, 94, .72);
-  --select: rgba(162, 59, 94, .22);
-  --mark: rgba(244, 176, 126, .38);
-  --handout-ink: #7d2947; --handout-mark: rgba(242, 176, 134, .40);
-  --handout-tint: rgba(162, 59, 94, .055); --handout-edge: rgba(162, 59, 94, .42);
+:root[data-accent="bear"] {
+  --accent: #b54446; --accent-soft: rgba(181, 68, 70, .10);
+  --progress-start: rgba(181, 68, 70, .26); --progress-end: rgba(181, 68, 70, .72);
+  --select: rgba(181, 68, 70, .22);
+  --mark: rgba(244, 186, 138, .38);
+  --handout-ink: #872d2f; --handout-mark: rgba(242, 186, 146, .40);
+  --handout-tint: rgba(181, 68, 70, .052); --handout-edge: rgba(181, 68, 70, .40);
 }
-:root[data-accent="ink"] {
-  --accent: #3b3935; --accent-soft: rgba(59, 57, 53, .09);
-  --progress-start: rgba(59, 57, 53, .22); --progress-end: rgba(59, 57, 53, .62);
+:root[data-accent="graphite"] {
+  --accent: #44413c; --accent-soft: rgba(68, 65, 60, .095);
+  --progress-start: rgba(68, 65, 60, .22); --progress-end: rgba(68, 65, 60, .62);
   --select: rgba(80, 74, 64, .20);
-  --mark: rgba(218, 194, 134, .40);
-  --handout-ink: #2c2a26; --handout-mark: rgba(206, 186, 138, .38);
-  --handout-tint: rgba(60, 55, 48, .048); --handout-edge: rgba(60, 55, 48, .32);
+  --mark: rgba(218, 196, 138, .38);
+  --handout-ink: #2c2a26; --handout-mark: rgba(208, 188, 140, .36);
+  --handout-tint: rgba(68, 65, 60, .048); --handout-edge: rgba(68, 65, 60, .30);
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-accent="sage"]:not(.print) {
-    --accent: #6cc49d; --accent-soft: rgba(108, 196, 157, .14);
-    --progress-start: rgba(108, 196, 157, .28); --progress-end: rgba(108, 196, 157, .78);
-    --select: rgba(108, 196, 157, .30);
-    --mark: rgba(148, 188, 92, .30);
-    --handout-ink: #8cdbb6; --handout-mark: rgba(112, 154, 78, .38);
-    --handout-tint: rgba(108, 196, 157, .06); --handout-edge: rgba(108, 196, 157, .42);
+  :root[data-accent="things"]:not(.print) {
+    --accent: #73aae8; --accent-soft: rgba(115, 170, 232, .15);
+    --progress-start: rgba(115, 170, 232, .28); --progress-end: rgba(115, 170, 232, .78);
+    --select: rgba(115, 170, 232, .30);
+    --mark: rgba(104, 180, 206, .28);
+    --handout-ink: #9ec4f0; --handout-mark: rgba(66, 122, 158, .38);
+    --handout-tint: rgba(115, 170, 232, .06); --handout-edge: rgba(115, 170, 232, .38);
   }
-  :root[data-accent="cobalt"]:not(.print) {
-    --accent: #78a9f0; --accent-soft: rgba(120, 169, 240, .14);
-    --progress-start: rgba(120, 169, 240, .28); --progress-end: rgba(120, 169, 240, .78);
-    --select: rgba(120, 169, 240, .30);
-    --mark: rgba(92, 176, 206, .30);
-    --handout-ink: #9cc2f7; --handout-mark: rgba(68, 134, 164, .40);
-    --handout-tint: rgba(120, 169, 240, .065); --handout-edge: rgba(120, 169, 240, .42);
+  :root[data-accent="linear"]:not(.print) {
+    --accent: #909bf5; --accent-soft: rgba(144, 155, 245, .15);
+    --progress-start: rgba(144, 155, 245, .28); --progress-end: rgba(144, 155, 245, .78);
+    --select: rgba(144, 155, 245, .30);
+    --mark: rgba(168, 144, 226, .28);
+    --handout-ink: #b4bdf8; --handout-mark: rgba(102, 94, 174, .40);
+    --handout-tint: rgba(144, 155, 245, .06); --handout-edge: rgba(144, 155, 245, .40);
   }
-  :root[data-accent="iris"]:not(.print) {
-    --accent: #b093eb; --accent-soft: rgba(176, 147, 235, .14);
-    --progress-start: rgba(176, 147, 235, .28); --progress-end: rgba(176, 147, 235, .78);
-    --select: rgba(176, 147, 235, .30);
-    --mark: rgba(198, 126, 188, .30);
-    --handout-ink: #c7b1f5; --handout-mark: rgba(154, 92, 146, .40);
-    --handout-tint: rgba(176, 147, 235, .065); --handout-edge: rgba(176, 147, 235, .42);
+  :root[data-accent="perplexity"]:not(.print) {
+    --accent: #5ec4c0; --accent-soft: rgba(94, 196, 192, .15);
+    --progress-start: rgba(94, 196, 192, .28); --progress-end: rgba(94, 196, 192, .78);
+    --select: rgba(94, 196, 192, .30);
+    --mark: rgba(126, 186, 144, .28);
+    --handout-ink: #8ddbd8; --handout-mark: rgba(66, 136, 120, .38);
+    --handout-tint: rgba(94, 196, 192, .06); --handout-edge: rgba(94, 196, 192, .40);
   }
-  :root[data-accent="plum"]:not(.print) {
-    --accent: #e484a3; --accent-soft: rgba(228, 132, 163, .14);
-    --progress-start: rgba(228, 132, 163, .28); --progress-end: rgba(228, 132, 163, .78);
-    --select: rgba(228, 132, 163, .30);
-    --mark: rgba(222, 148, 102, .30);
-    --handout-ink: #f0a4bc; --handout-mark: rgba(174, 108, 72, .40);
-    --handout-tint: rgba(228, 132, 163, .065); --handout-edge: rgba(228, 132, 163, .42);
+  :root[data-accent="bear"]:not(.print) {
+    --accent: #e48082; --accent-soft: rgba(228, 128, 130, .15);
+    --progress-start: rgba(228, 128, 130, .28); --progress-end: rgba(228, 128, 130, .78);
+    --select: rgba(228, 128, 130, .30);
+    --mark: rgba(222, 156, 110, .28);
+    --handout-ink: #f0a8aa; --handout-mark: rgba(168, 108, 76, .38);
+    --handout-tint: rgba(228, 128, 130, .06); --handout-edge: rgba(228, 128, 130, .40);
   }
-  :root[data-accent="ink"]:not(.print) {
-    --accent: #c8c2b6; --accent-soft: rgba(200, 194, 182, .12);
+  :root[data-accent="graphite"]:not(.print) {
+    --accent: #c8c2b6; --accent-soft: rgba(200, 194, 182, .13);
     --progress-start: rgba(200, 194, 182, .24); --progress-end: rgba(200, 194, 182, .68);
     --select: rgba(200, 194, 182, .26);
-    --mark: rgba(182, 162, 112, .28);
-    --handout-ink: #ddd7cb; --handout-mark: rgba(146, 130, 92, .36);
-    --handout-tint: rgba(210, 204, 192, .055); --handout-edge: rgba(200, 194, 182, .35);
+    --mark: rgba(182, 162, 114, .28);
+    --handout-ink: #ddd7cb; --handout-mark: rgba(146, 130, 94, .36);
+    --handout-tint: rgba(200, 194, 182, .055); --handout-edge: rgba(200, 194, 182, .34);
   }
 }
 [hidden] { display: none !important; }

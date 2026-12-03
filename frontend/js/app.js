@@ -84,14 +84,14 @@ const _saveStarred = (set) => localStorage.setItem(
 
 /* Non-secret reader display preferences (theme, accent, font scale, sidebar state). */
 const _VALID_SCALES = [0.92, 1, 1.1, 1.22];
-const _VALID_ACCENTS = ["clay", "sage", "cobalt", "iris", "plum", "ink"];
+const _VALID_ACCENTS = ["clay", "things", "linear", "perplexity", "bear", "graphite"];
 const _ACCENT_OPTIONS = [
-  { id: "clay",   label: "赤陶", light: "#b5532a", dark: "#e8935f" },
-  { id: "sage",   label: "松墨", light: "#2e6f56", dark: "#6cc49d" },
-  { id: "cobalt", label: "群青", light: "#2d5fa8", dark: "#78a9f0" },
-  { id: "iris",   label: "靛紫", light: "#6848a8", dark: "#b093eb" },
-  { id: "plum",   label: "落梅", light: "#a23b5e", dark: "#e484a3" },
-  { id: "ink",    label: "松烟", light: "#3b3935", dark: "#c8c2b6" },
+  { id: "clay",       label: "赤陶",   light: "#b5532a", dark: "#e8935f" },
+  { id: "things",     label: "晴蓝",   light: "#2f6cb0", dark: "#73aae8" },
+  { id: "linear",     label: "极光靛", light: "#5e6ad2", dark: "#909bf5" },
+  { id: "perplexity", label: "青岚",   light: "#1e7a78", dark: "#5ec4c0" },
+  { id: "bear",       label: "绯红",   light: "#b54446", dark: "#e48082" },
+  { id: "graphite",   label: "石墨",   light: "#44413c", dark: "#c8c2b6" },
 ];
 const _loadUiPrefs = () => {
   try { return JSON.parse(localStorage.getItem(_LS + "ui")) || {}; }

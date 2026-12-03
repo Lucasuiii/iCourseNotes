@@ -36,6 +36,7 @@ struct NoteMeta {
 struct NotesScreen: View {
     @Environment(AppModel.self) private var model
     let toolbarBridge: NotesToolbarBridge
+    let isActive: Bool
     @AppStorage("readerScale") private var scale = 1.0
     @AppStorage("notesSidebarVisible") private var sidebarVisible = true
     @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
@@ -166,15 +167,19 @@ struct NotesScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("")
-        .focusedSceneValue(\.focusNoteSearch, {
+        .focusedSceneValue(\.focusNoteSearch, isActive ? {
             if !sidebarVisible {
                 sidebarVisible = true
                 Task { @MainActor in searchFocused = true }
             } else {
                 searchFocused = true
             }
-        })
+        } : nil)
         .onAppear { syncToolbarBridge() }
+        .onChange(of: isActive) { _, active in
+            if !active && hoveringDivider { NSCursor.pop(); hoveringDivider = false }
+            if active { syncToolbarBridge() }
+        }
         .onChange(of: canExportCurrent) { _, _ in syncToolbarBridge() }
         .onChange(of: loadedNoteID) { _, _ in syncToolbarBridge() }
         .onChange(of: payload) { _, _ in syncToolbarBridge() }
@@ -195,7 +200,7 @@ struct NotesScreen: View {
         .sheet(isPresented: $showApproval) {
             if let row = model.selectedNote, let control = row.control, let sha = meta.summarySha {
                 ApprovalSheet(row: row, control: control, summarySha: sha, report: report) {
-                    Task { await load(row); await model.loadNotes() }
+                    Task { model.clearNoteCache(row.id); await load(row, bypassCache: true); await model.loadNotes() }
                 }
             }
         }
@@ -487,6 +492,7 @@ struct NotesScreen: View {
                 NoteWebView(payload: visiblePayload, noteID: visiblePayload == nil ? nil : loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             accent: model.accent.rawValue,
+                            isActive: isActive,
                             tocToggleSignal: tocToggleSignal,
                             neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
                                                        next: readerLabel(adjacent.next)),
@@ -529,7 +535,7 @@ struct NotesScreen: View {
                 Label("检测到未排版的数学表达式", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
             }
             if meta.approved {
-                Button("撤回审核") { Task { await model.unapprove(meta.control ?? ""); if let r = model.selectedNote { await load(r) } } }
+                Button("撤回审核") { Task { await model.unapprove(meta.control ?? ""); if let r = model.selectedNote { model.clearNoteCache(r.id); await load(r, bypassCache: true) } } }
                 Button("去同步") { model.section = .sync }.buttonStyle(.borderedProminent)
             } else if meta.publishable {
                 Button("审核通过…") { showApproval = true }.buttonStyle(.borderedProminent)
@@ -550,12 +556,12 @@ struct NotesScreen: View {
         Task { await model.exportCurrentMarkdown(row, payload: payload) }
     }
 
-    private func load(_ row: NoteRow) async {
+    private func load(_ row: NoteRow, bypassCache: Bool = false) async {
         guard model.selectedNote == row else { return }
         loading = true; loadError = nil
         defer { if model.selectedNote == row { loading = false } }
         do {
-            let data = try await model.fetchNote(row)
+            let data = try await model.fetchNote(row, bypassCache: bypassCache)
             guard model.selectedNote == row else { return }
             payload = data
             loadedNoteID = row.id

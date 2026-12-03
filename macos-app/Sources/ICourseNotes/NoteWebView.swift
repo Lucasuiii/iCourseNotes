@@ -51,6 +51,7 @@ struct NoteWebView: NSViewRepresentable {
     let request: ReaderRequest?
     let scale: Double
     let accent: String
+    let isActive: Bool
     let tocToggleSignal: Int
     let neighbors: ReaderNeighbors
     @Binding var report: RenderReport
@@ -105,7 +106,7 @@ struct NoteWebView: NSViewRepresentable {
             keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let web = self.web, let window = web.window, event.window === window,
                       window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil,
-                      self.parent.payload != nil,
+                      self.parent.isActive, self.parent.payload != nil,
                       event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return event }
                 let responder = window.firstResponder
                 if responder is NSText || responder is NSTextField { return event }

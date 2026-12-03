@@ -649,7 +649,7 @@
     },
     setScale: function (x) { document.documentElement.style.setProperty('--scale', x); layout(); onScroll(); },
     setAccent: function (name) {
-      var valid = ['clay', 'sage', 'cobalt', 'iris', 'plum', 'ink'];
+      var valid = ['clay', 'things', 'linear', 'perplexity', 'bear', 'graphite'];
       var next = valid.indexOf(name) >= 0 ? name : 'clay';
       if (next === 'clay') delete document.documentElement.dataset.accent;
       else document.documentElement.dataset.accent = next;

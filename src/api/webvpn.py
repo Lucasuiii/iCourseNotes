@@ -347,6 +347,7 @@ class WebVPNSession:
         self.session.headers.update({"User-Agent": config.USER_AGENT})
         self.logged_in = False
         self.auth_diagnostics = []
+        self.auth_hop_trace = None
         self.auth_phase = 'unknown'
         self._preflight_context = None
 
@@ -364,6 +365,12 @@ class WebVPNSession:
     def _record_icourse_auth(self, stage, response, data=None, **flags):
         self.auth_diagnostics.append(auth_observation(stage,response,data,**flags))
         self.auth_diagnostics = self.auth_diagnostics[-32:]
+
+    def _auth_get(self, url, **kwargs):
+        if self.auth_hop_trace is None:
+            return self.session.get(url, **kwargs)
+        with self.auth_hop_trace.capture(self.auth_phase):
+            return self.session.get(url, **kwargs)
 
     def _auth_json(self, response):
         try:
@@ -562,7 +569,7 @@ class WebVPNSession:
         # /login instantly (status 302); a hot session returns 200.  Fail
         # fast on cold — login_with_retry() in main.py will re-login.
         self.auth_phase = 'icourse_portal_warmup'
-        warmup = self.session.get(
+        warmup = self._auth_get(
             self.portal_url, allow_redirects=False, timeout=5,
         )
         self._record_icourse_auth('portal_warmup',warmup)
@@ -746,7 +753,7 @@ class WebVPNSession:
             ticket_url = self.route_url(ticket_url)
 
         self.auth_phase = 'icourse_ticket_follow'
-        resp = self.session.get(
+        resp = self._auth_get(
             ticket_url, allow_redirects=True, timeout=90
         )
         self._record_icourse_auth('ticket_follow',resp)
@@ -757,7 +764,7 @@ class WebVPNSession:
             f"{config.ICOURSE_BASE}/userapi/v1/infosimple"
         )
         self.auth_phase = 'icourse_api_verification'
-        resp = self.session.get(test_url, timeout=60)
+        resp = self._auth_get(test_url, timeout=60)
         self._record_icourse_auth('api_verification_http',resp)
         if resp.status_code == 200:
             try:
@@ -1043,7 +1050,7 @@ class WebVPNSession:
         """Follow a one-use CAS ticket once; recovery requires a fresh ticket."""
         self.auth_phase = 'webvpn_ticket_follow'
         try:
-            resp = self.session.get(ticket_url, allow_redirects=True, timeout=60)
+            resp = self._auth_get(ticket_url, allow_redirects=True, timeout=60)
         except requests.exceptions.Timeout:
             has_ticket = any("wengine_vpn_ticket" in c.name for c in self.session.cookies)
             self.auth_diagnostics.append({'stage':'webvpn_ticket_follow',
@@ -1068,7 +1075,7 @@ class WebVPNSession:
         # A ticket endpoint may return a login page with HTTP 200. Neither
         # that status nor the mere presence of a stale cookie proves login.
         try:
-            resp=self.session.get(config.WEBVPN_BASE+'/',allow_redirects=False,timeout=5)
+            resp=self._auth_get(config.WEBVPN_BASE+'/',allow_redirects=False,timeout=5)
         except requests.exceptions.Timeout:
             self.auth_diagnostics.append({'stage':'webvpn_session_probe','transport_error':'timeout'})
             self.auth_diagnostics=self.auth_diagnostics[-32:]

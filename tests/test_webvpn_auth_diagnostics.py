@@ -18,6 +18,70 @@ def response(data=None, *, text='', url='https://private/?lck=private-context', 
 
 
 class AuthDiagnosticTests(unittest.TestCase):
+    def test_hop_trace_observes_native_redirect_cookie_timing_and_redacts(self):
+        from email.message import Message
+        from urllib3.response import HTTPResponse
+        import requests
+        from src.api.auth_hop_trace import AuthHopTrace
+
+        vpn = WebVPNSession()
+        self.addCleanup(vpn.session.close)
+        trace = AuthHopTrace(vpn.session)
+        vpn.auth_hop_trace = trace
+        adapter = vpn.session.get_adapter('https://webvpn.fudan.edu.cn/')
+        sets = [
+            ('Location', '/?token=private-query'),
+            ('Set-Cookie', 'wengine_vpn_ticket=private-session; Secure; Path=/'),
+            ('Set-Cookie', 'other_cookie=private-other; Secure; Path=/'),
+        ]
+
+        def fixed_reply(request, status, headers):
+            response = requests.Response()
+            response.status_code = status
+            response.request = request
+            response.url = request.url
+            response.headers.update(dict(headers))
+            email_headers = Message()
+            for name, value in headers:
+                email_headers.add_header(name, value)
+            response.raw = HTTPResponse(headers=headers)
+            response.raw._original_response = SimpleNamespace(msg=email_headers)
+            response._content = b''
+            response._content_consumed = True
+            return response
+
+        def send(request, **kwargs):
+            if request.path_url.startswith('/login?'):
+                self.assertEqual(kwargs['timeout'], 60)
+                self.assertNotIn('Cookie', request.headers)
+                return fixed_reply(request, 302, sets)
+            self.assertIn('wengine_vpn_ticket=', request.headers['Cookie'])
+            self.assertIn(kwargs['timeout'], (60, 5))
+            return fixed_reply(request, 200, [])
+
+        with patch.object(adapter, 'send', side_effect=send) as original:
+            vpn._establish_session('https://webvpn.fudan.edu.cn/login?ticket=private-ticket')
+            self.assertIs(adapter.send, original)
+            self.assertEqual(original.call_count, 3)
+        self.assertEqual([(row['stage'], row['hop'], row['http_status'],
+                           row['webvpn_cookie_before'], row['webvpn_cookie_after']) for row in trace.rows],
+                         [('webvpn_ticket_follow', 1, 302, False, True),
+                          ('webvpn_ticket_follow', 2, 200, True, True),
+                          ('webvpn_session_probe', 1, 200, True, True)])
+        self.assertEqual(trace.rows[0]['request'], {'host': 'webvpn', 'path_type': 'login'})
+        self.assertEqual(trace.rows[0]['redirect'], {'host': 'webvpn', 'path_type': 'home'})
+        self.assertTrue(trace.rows[0]['sets_webvpn_cookie'])
+        self.assertTrue(trace.rows[0]['sets_other_cookie'])
+        self.assertTrue(trace.rows[0]['response_headers_received'])
+        self.assertNotIn('private', json.dumps(trace.rows))
+
+        with patch.object(adapter, 'send', side_effect=requests.exceptions.ReadTimeout('private')):
+            with self.assertRaises(requests.exceptions.ReadTimeout):
+                vpn._verify_webvpn_session()
+        self.assertFalse(trace.rows[-1]['response_headers_received'])
+        self.assertIsNone(trace.rows[-1]['http_status'])
+        self.assertNotIn('private', json.dumps(trace.rows))
+
     def test_portal_timeout_does_not_replay_a_consumed_ticket(self):
         import requests
         vpn=WebVPNSession();vpn.session=MagicMock();vpn.session.cookies=[]

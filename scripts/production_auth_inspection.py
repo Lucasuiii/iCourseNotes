@@ -9,7 +9,8 @@ import sys
 import time
 
 from scripts.production_result_export import encrypt, identity
-from src.api.webvpn import AuthenticationError, WebVPNSession
+from src.api.auth_hop_trace import AuthHopTrace
+from src.api.webvpn import WebVPNSession, authentication_failure
 
 
 def inspect():
@@ -20,6 +21,8 @@ def inspect():
     result={'authentication_only':True,'source_context_run_id':run,'source_context_slot':slot,
             'attempts':1,'media_requests':0,'model_calls':0,'verified':False}
     vpn=WebVPNSession();stage='webvpn_login';began=time.monotonic()
+    trace=AuthHopTrace(vpn.session)
+    vpn.auth_hop_trace=trace
     try:
         vpn.login();result['webvpn_login_returned']=True
         stage='icourse_authentication'
@@ -27,10 +30,12 @@ def inspect():
         result.update(verified=True,status='complete')
     except Exception as error:
         result.update(status='failed',failure_stage=stage,failure_type=type(error).__name__)
-        if isinstance(error,AuthenticationError): result['failure_reason']=error.reason
+        failure=authentication_failure(error,vpn=vpn)
+        result['failure_phase']=failure['failure_phase']
+        result['failure_reason']=failure['failure']
         raise
     finally:
-        result.update(seconds=time.monotonic()-began,diagnostics=vpn.auth_diagnostics)
+        result.update(seconds=time.monotonic()-began,diagnostics=vpn.auth_diagnostics,auth_hops=trace.rows)
         try:vpn.session.close()
         finally:
             out=Path(os.environ['RUNNER_TEMP'])/'qwen-shards'/'out';out.mkdir(parents=True,exist_ok=True,mode=0o700)

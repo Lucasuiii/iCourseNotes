@@ -245,7 +245,7 @@ class SummaryReviewTests(unittest.TestCase):
         self.assertIsNone(audit.read_state(self.db, '2'))
 
     def test_runner_does_not_save_or_mark_complete_after_blocking_review(self):
-        from test_lecture_quality_gate import _load_runner_class
+        from recognition_fixtures import _load_runner_class
         Runner = _load_runner_class()
         llm = MagicMock(); llm.summarize.return_value = (self.text, 'test')
         llm.summary_review_client.return_value = (self.api, 'deepseek-flash')
@@ -448,7 +448,7 @@ class SummaryReviewTests(unittest.TestCase):
         self.assertEqual(self.api.with_options.return_value.chat.completions.create.call_count, 1)
 
     def test_runner_saves_corrected_summary_and_resumes_without_repeating_calls(self):
-        from test_lecture_quality_gate import _load_runner_class
+        from recognition_fixtures import _load_runner_class
         Runner = _load_runner_class(); llm = MagicMock(); llm.summarize.return_value = (self.text, 'test')
         llm.summary_review_client.return_value = (self.api, 'deepseek-flash')
         corrected = '在0<=x<1时，{I_A<=x}=A的补集。'

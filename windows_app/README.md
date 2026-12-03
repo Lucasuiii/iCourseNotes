@@ -56,4 +56,4 @@ Windows 客户端使用 NVIDIA CUDA 本地执行 Qwen3-ASR。识别需要 Window
 
 ## 验证范围
 
-Windows CI 会在无 GPU 的 GitHub runner 上运行 `test_windows*.py`，构建安装包，在临时目录安装并运行 Qt 阅读和 PDF 导出测试，再上传安装包。在具备 NVIDIA GPU 的机器上，仍需实际下载模型并跑一堂可访问的课程，验证驱动、模型和识别全流程。
+PR、`main` 及 Windows 预览分支的推送会在 Windows runner 上运行客户端与 UIS 测试。推送 `windows-app-v*` 版本标签，或在 GitHub Actions 手动运行「Windows client」工作流时，还会构建安装包，在临时目录安装并运行 Qt 阅读与 PDF 导出测试，再上传安装包。在具备 NVIDIA GPU 的机器上，仍需实际下载模型并跑一堂可访问的课程，验证驱动、模型和识别全流程。

@@ -256,7 +256,7 @@ class SharedQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError): queue.restore_rows([dict(decoded(block), text='different')], 3)
 
     def test_completed_dynamic_results_pass_lecture_runner_sqlite_save_without_asr(self):
-        from test_lecture_quality_gate import _load_runner_class
+        from recognition_fixtures import _load_runner_class
         from src.data.database import Database
         plan = plan_for(2); queue = SharedQueue(plan, MemoryStore(initial_queue(plan)))
         while (claim := queue.claim('worker', 1)) is not None:

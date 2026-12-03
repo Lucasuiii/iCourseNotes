@@ -264,9 +264,9 @@ class AutomaticGlossaryTests(unittest.TestCase):
             load.assert_not_called()
 
     def test_prepared_frozen_terms_override_current_db_for_review_and_save(self):
-        from test_qwen_production_pipeline import fixture, database
+        from recognition_fixtures import fixture, database
         from src.pipeline.prepared_lecture import assemble_material
-        from test_lecture_quality_gate import _load_runner_class
+        from recognition_fixtures import _load_runner_class
         plan, results = fixture(); prepared = assemble_material(plan, results)
         with tempfile.TemporaryDirectory() as tmp:
             db = database(Path(tmp)/'db.sqlite'); llm = MagicMock()

@@ -355,7 +355,7 @@ class AssignmentVisualTests(unittest.TestCase):
 
 class AssignmentRunnerTests(unittest.TestCase):
     def test_corroborated_vision_subquestions_reach_saved_summary(self):
-        from test_lecture_quality_gate import _load_runner_class
+        from recognition_fixtures import _load_runner_class
         from src.ai.homework_vision import validated_frames
         from src.ai.homework_visual_evidence import assess_visual
         Runner = _load_runner_class(); db = MagicMock(); db.get_done_ppt_pages.return_value = []
@@ -380,7 +380,7 @@ class AssignmentRunnerTests(unittest.TestCase):
         self.assertEqual(data, raw)
 
     def test_saved_summary_contains_notice_without_mutating_raw_transcript(self):
-        from test_lecture_quality_gate import _load_runner_class
+        from recognition_fixtures import _load_runner_class
         Runner = _load_runner_class(); db = MagicMock(); db.get_done_ppt_pages.return_value = []
         llm = MagicMock(); llm.summarize.return_value = ('仅包含数学知识的摘要', 'test')
         runner = Runner(None, db, MagicMock(), MagicMock(), llm, MagicMock())

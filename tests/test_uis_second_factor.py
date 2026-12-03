@@ -43,7 +43,7 @@ class FakeClock:
     def sleep(self, seconds): self.slept.append(seconds); self.now += seconds
 
 
-class WindowTests(unittest.TestCase):
+class WindowFixture:
     def setUp(self):
         self.clock = FakeClock(1000.0)
         for patcher in (patch.object(webvpn, '_otp_clock', self.clock.time), patch.object(webvpn, '_otp_sleep', self.clock.sleep),
@@ -56,6 +56,8 @@ class WindowTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
         return folder.name + '/otp-window'
 
+
+class WindowTests(WindowFixture, unittest.TestCase):
     def test_a_window_is_never_submitted_twice(self):
         first = next_totp(SEED)
         self.assertEqual(first, totp(SEED, now=1000.0))
@@ -85,7 +87,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(sorted(results), [0, 1])
 
 
-class SecondFactorFlowTests(WindowTests):
+class SecondFactorFlowTests(WindowFixture, unittest.TestCase):
     def session(self, *replies):
         vpn = fixtures.AuthDiagnosticTests().session(execute=response(SECOND))
         posts = list(vpn.session.post.side_effect)

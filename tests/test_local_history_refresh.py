@@ -22,7 +22,7 @@ from src.pipeline.qwen_plan import fingerprint
 from src.ai.qwen_transcriber import QwenTranscriber, QwenTokenBudgetError
 from scripts.local_history.backends import MLXTranscriber
 from test_history_refresh import historical, final_candidate
-from test_qwen_production_pipeline import fixture
+from recognition_fixtures import fixture, write_silent_pcm
 
 
 class LocalHistoryTests(unittest.TestCase):
@@ -112,7 +112,7 @@ class LocalHistoryTests(unittest.TestCase):
     def test_block_resume_never_repeats_complete_inference(self):
         plan, results = fixture()
         rows = sorted([r for v in results for r in v['chunks']], key=lambda r:r['chunk_id'])
-        audio = self.root/'audio.raw'; atomic(audio, b'\0'*(600*16000*4))
+        audio = self.root/'audio.raw'; write_silent_pcm(audio, seconds=600)
         model = MagicMock()
         model.recognize_blocks.return_value = [rows[1]]
         save = MagicMock()
@@ -124,7 +124,7 @@ class LocalHistoryTests(unittest.TestCase):
 
     def test_incomplete_block_is_saved_but_cannot_finalize(self):
         plan, _ = fixture()
-        audio = self.root/'audio.raw'; atomic(audio, b'\0'*(600*16000*4))
+        audio = self.root/'audio.raw'; write_silent_pcm(audio, seconds=600)
         model = MagicMock()
         model.recognize_blocks.return_value = [dict(plan['blocks'][0], text='', quality_state='missing_audio',
             missing_intervals=[{'start':0,'end':120,'error_code':'retry_timeout'}])]
@@ -511,7 +511,7 @@ class LocalHistoryTests(unittest.TestCase):
 
     def _normal_runner(self, full_review=False,missing_asr=False,failed_fallback=False,gap_seconds=1,automatic_terms=False,resume=False):
         target = self.targets[0]
-        audio = self.root/'source.raw'; atomic(audio, b'\0'*(600*16000*4))
+        audio = self.root/'source.raw'; write_silent_pcm(audio, seconds=600)
         class FakeASR(QwenTranscriber):
             def __init__(self, *args): super().__init__()
             def _init(self): self._model = object()

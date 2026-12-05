@@ -175,7 +175,7 @@ struct PerfPoint: Decodable, Hashable {
 
 // MARK: scan
 
-enum RecognitionMode: String, CaseIterable, Identifiable {
+enum SummaryProvider: String, CaseIterable, Identifiable {
     case deepSeek = "DeepSeek"
     case gemini = "Gemini"
 
@@ -413,6 +413,7 @@ enum Labels {
         case "running": return "识别中"
         case "paused": return "已暂停"
         case "failed": return "失败"
+        case "no_content": return "无可整理内容"
         case "superseded": return "已重新识别"
         case "publication_failed": return "发布失败"
         case "awaiting_content_review", "awaiting_review": return "待审核"

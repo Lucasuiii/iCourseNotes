@@ -29,8 +29,7 @@ struct NoteMeta: Sendable {
     var control: String?
 
     init() {}
-    init(_ data: Data) {
-        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    init(_ o: [String: Any]) {
         summarySha = o["summary_sha256"] as? String
         publishable = o["publishable"] as? Bool ?? false
         blockReason = o["publish_block_reason"] as? String
@@ -39,6 +38,12 @@ struct NoteMeta: Sendable {
         isLocal = o["source"] as? String == "local"
         control = o["control"] as? String
     }
+}
+
+struct NoteDocument: Sendable {
+    let id = UUID()
+    let payload: Data
+    let meta: NoteMeta
 }
 
 struct NotesScreen: View {
@@ -60,10 +65,10 @@ struct NotesScreen: View {
     @State private var searchMessage: String?
     @State private var readerRequest: ReaderRequest?
     @State private var searchReturn: ReaderRequest?
-    @State private var payload: Data?
+    @State private var loadedDocument: NoteDocument?
     @State private var payloadVersion = 0
-    @State private var loadedNoteID: NoteRow.ID?
-    @State private var meta = NoteMeta()
+    @State private var loadedRequest: ReaderLoadKey?
+    @State private var reloadRevision = 0
     @State private var loading = false
     @State private var loadError: String?
     @State private var report = RenderReport()
@@ -79,6 +84,11 @@ struct NotesScreen: View {
         let query: String
         let courseID: String?
         let term: String?
+        let revision: Int
+    }
+
+    private struct ReaderLoadKey: Equatable {
+        let row: NoteRow?
         let revision: Int
     }
 
@@ -99,11 +109,12 @@ struct NotesScreen: View {
     }
 
     private var positionKey: String { ReaderPosition.storageKey(model.bridge?.projectRoot) }
+    private var readerLoadKey: ReaderLoadKey { .init(row: model.selectedNote, revision: reloadRevision) }
+    private var loadedNoteID: NoteRow.ID? { loadedRequest?.row?.id }
+    private var meta: NoteMeta { loadedDocument?.meta ?? NoteMeta() }
+    private var hasCurrentDocument: Bool { loadedDocument != nil && loadedRequest == readerLoadKey }
 
-    private var canExportCurrent: Bool {
-        guard let selectedNote = model.selectedNote else { return false }
-        return !loading && payload != nil && loadedNoteID == selectedNote.id
-    }
+    private var canExportCurrent: Bool { !loading && hasCurrentDocument }
 
     private var adjacentNotes: (previous: NoteRow?, next: NoteRow?) {
         guard let current = model.selectedNote else { return (nil, nil) }
@@ -200,6 +211,7 @@ struct NotesScreen: View {
         .onAppear {
             loadExpansionIfNeeded()
             syncToolbarBridge()
+            openLastNote()
         }
         .onChange(of: isActive) { _, active in
             if !active && hoveringDivider { NSCursor.pop(); hoveringDivider = false }
@@ -211,6 +223,7 @@ struct NotesScreen: View {
         .onChange(of: searchReturn?.id) { _, _ in syncToolbarBridge() }
         .onDisappear {
             if hoveringDivider { NSCursor.pop(); hoveringDivider = false }
+            focusSearchTarget.action = nil
             toolbarBridge.canExportCurrent = false
             toolbarBridge.canReturnToReading = false
             toolbarBridge.showTocButton = false
@@ -225,31 +238,21 @@ struct NotesScreen: View {
         .sheet(isPresented: $showApproval) {
             if let row = model.selectedNote, let control = row.control, let sha = meta.summarySha {
                 ApprovalSheet(row: row, control: control, summarySha: sha, report: report) {
-                    Task { model.clearNoteCache(row.id); await load(row, bypassCache: true); await model.loadNotes() }
+                    reloadNote(row)
+                    Task { await model.loadNotes() }
                 }
             }
         }
         .task(id: searchKey) { await search(searchKey) }
+        .task(id: readerLoadKey) { [request = readerLoadKey] in await load(request) }
         .onChange(of: model.selectedNote) { _, row in
-            if let row {
-                if !row.isLocal { chosenTerm = row.termLabel }
-                UserDefaults.standard.set(row.id, forKey: positionKey + ".lastNote")
-                Task { await load(row) }
-            } else {
-                payload = nil
-                payloadVersion &+= 1
-                loadedNoteID = nil
-                loading = false
-                loadError = nil
-            }
+            guard let row else { return }
+            if !row.isLocal { chosenTerm = row.termLabel }
+            UserDefaults.standard.set(row.id, forKey: positionKey + ".lastNote")
             // Opening a note (e.g. from 待处理) reveals it once; a later manual collapse is kept.
-            if let row, !row.isLocal {
+            if !row.isLocal {
                 setCourseExpanded(true, key: row.termLabel + "|" + row.courseTitle)
             }
-        }
-        .task {
-            openLastNote()
-            if let row = model.selectedNote, payload == nil { await load(row) }
         }
         .onChange(of: model.noteRows.count) { _, _ in
             openLastNote()
@@ -512,16 +515,16 @@ struct NotesScreen: View {
 
     private var reader: some View {
         let adjacent = adjacentNotes
-        let visiblePayload = loadedNoteID == model.selectedNote?.id ? payload : nil
+        let visible = hasCurrentDocument
         return VStack(spacing: 0) {
             if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
-                NoteWebView(payload: visiblePayload, payloadVersion: visiblePayload == nil ? 0 : payloadVersion,
-                            noteID: visiblePayload == nil ? nil : loadedNoteID,
+                NoteWebView(payload: loadedDocument?.payload, payloadVersion: payloadVersion,
+                            noteID: loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             accent: model.accent.rawValue,
-                            isActive: isActive,
+                            isActive: isActive && visible,
                             tocToggleSignal: tocToggleSignal,
                             neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
                                                        next: readerLabel(adjacent.next)),
@@ -530,6 +533,10 @@ struct NotesScreen: View {
                                 if toolbarBridge.showTocButton != active { toolbarBridge.showTocButton = active }
                                 if toolbarBridge.tocOpen != open { toolbarBridge.tocOpen = open }
                             })
+                    // Keep the rendered document available while the next read is in flight.
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
                 if loading { ProgressView().controlSize(.large) }
                 if let loadError {
                     EmptyState(icon: "exclamationmark.triangle", title: "无法读取笔记", message: loadError)
@@ -564,7 +571,13 @@ struct NotesScreen: View {
                 Label("检测到未排版的数学表达式", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
             }
             if meta.approved {
-                Button("撤回审核") { Task { await model.unapprove(meta.control ?? ""); if let r = model.selectedNote { model.clearNoteCache(r.id); await load(r, bypassCache: true) } } }
+                Button("撤回审核") {
+                    guard let row = model.selectedNote, let control = meta.control else { return }
+                    Task {
+                        await model.unapprove(control)
+                        reloadNote(row)
+                    }
+                }
                 Button("去同步") { model.section = .sync }.buttonStyle(.borderedProminent)
             } else if meta.publishable {
                 Button("审核通过…") { showApproval = true }.buttonStyle(.borderedProminent)
@@ -576,33 +589,46 @@ struct NotesScreen: View {
     }
 
     private func exportCurrent(transcript: Bool) {
-        guard canExportCurrent, let row = model.selectedNote, let payload else { return }
+        guard canExportCurrent, let row = model.selectedNote, let payload = loadedDocument?.payload else { return }
         Task { await model.exportCurrent(row, payload: payload, transcript: transcript) }
     }
 
     private func exportCurrentMarkdown() {
-        guard canExportCurrent, let row = model.selectedNote, let payload else { return }
+        guard canExportCurrent, let row = model.selectedNote, let payload = loadedDocument?.payload else { return }
         Task { await model.exportCurrentMarkdown(row, payload: payload) }
     }
 
-    private func load(_ row: NoteRow, bypassCache: Bool = false) async {
-        guard model.selectedNote == row else { return }
-        loading = true; loadError = nil
-        defer { if model.selectedNote == row { loading = false } }
+    private func reloadNote(_ row: NoteRow) {
+        model.clearNoteCache(row.id)
+        if model.selectedNote?.id == row.id { reloadRevision &+= 1 }
+    }
+
+    private func load(_ request: ReaderLoadKey) async {
+        guard !Task.isCancelled, request == readerLoadKey else { return }
+        loadError = nil
+        guard let row = request.row else {
+            loadedDocument = nil
+            loadedRequest = nil
+            loading = false
+            return
+        }
+        if loadedRequest == request, loadedDocument != nil {
+            loading = false
+            return
+        }
+        loading = true
+        defer { if !Task.isCancelled, request == readerLoadKey { loading = false } }
         do {
-            let data = try await model.fetchNote(row, bypassCache: bypassCache)
-            let parsedMeta = await Task.detached(priority: .userInitiated) { NoteMeta(data) }.value
-            guard model.selectedNote == row else { return }
-            payload = data
-            payloadVersion &+= 1
-            loadedNoteID = row.id
-            meta = parsedMeta
+            let document = try await model.fetchNoteDocument(row)
+            guard !Task.isCancelled, request == readerLoadKey else { return }
+            if loadedDocument?.id != document.id {
+                loadedDocument = document
+                payloadVersion &+= 1
+            }
+            loadedRequest = request
         } catch {
-            guard model.selectedNote == row else { return }
+            guard !Task.isCancelled, request == readerLoadKey else { return }
             loadError = error.localizedDescription
-            payload = nil
-            payloadVersion &+= 1
-            meta = NoteMeta()
         }
     }
 }

@@ -147,10 +147,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.ai.course_glossary import course_terms
-    from src.ai.summarizer import Summarizer
     from src.data.database import Database
-    from src.pipeline.ppt_pipeline import PPTPipeline
-    from src.pipeline.lecture_runner import LectureRunner, LectureStatus
     from src.pipeline.prepared_lecture import (
         finalization_material, finalize_recognition, require_resolved_recognition, results_from_rows,
     )
@@ -163,6 +160,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         return budget(deadline)
 
     course, sub = target['course_id'], target['sub_id']
+    transcript_only = manifest.get('transcript_only', False)
     tag = course+'-'+sub
     root = private_dir(store.root/tag)
     state = store.read(tag+'.enc') if store.exists(tag+'.enc') else {'rows': [], 'review': {}}
@@ -197,7 +195,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
         transcriber_factory = MLXBatchTranscriber if size == 2 else MLXTranscriber
     transcriber = transcriber_factory(manifest['model_path'])
-    db = Database(str(root/'candidate.db'))
+    db = None if transcript_only else Database(str(root/'candidate.db'))
     vpn = client = None
     try:
         # Campus check is intentionally deferred until actual work, never doctor/plan.
@@ -225,9 +223,10 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if not lecture_is_selected(course, lecture, config.COURSE_SESSION_RULES,
                 config.COURSE_SESSION_OVERRIDE_DATES, exclusions=config.COURSE_SESSION_EXCLUSIONS):
             raise ValueError('Frozen recording is excluded by current session rules')
-        db.upsert_course(course, detail['title'], detail.get('teacher', ''))
-        db.insert_lecture(sub, course, lecture.get('sub_title', ''), target['date'])
-        os.chmod(root/'candidate.db', 0o600)
+        if db is not None:
+            db.upsert_course(course, detail['title'], detail.get('teacher', ''))
+            db.insert_lecture(sub, course, lecture.get('sub_title', ''), target['date'])
+            os.chmod(root/'candidate.db', 0o600)
         if manifest.get('automatic_terms') and 'glossary_snapshot' not in state:
             from src.ai.automatic_glossary import AutomaticGlossary
             history_path = root/'glossary-history.db'
@@ -310,7 +309,8 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             raise ValueError('Saved audio changed; resume refused')
         remaining()
         prepared_figures = []
-        if not state.get('ppt_complete'):
+        if db is not None and not state.get('ppt_complete'):
+            from src.pipeline.ppt_pipeline import PPTPipeline
             stage('ppt')
             db.retry_failed_ppt_pages(sub)
             ppt = PPTPipeline(db, scheduler, reporter)
@@ -334,7 +334,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
                                                   allow_cloud_repair=True, timeout_remaining=remaining)
         else:
             stage('asr')
-        if 'official_support' not in spec:
+        if not transcript_only and 'official_support' not in spec:
             try:
                 support = (client.get_transcript_segments(sub) or []) if config.USE_OFFICIAL_TRANSCRIPT else []
                 spec['official_support'] = support if isinstance(support,list) and len(json.dumps(support,ensure_ascii=False))<=20000 else []
@@ -357,7 +357,18 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             state['recognition_coverage'] = material['recognition_coverage']
             save()
         remaining()
+        if transcript_only:
+            if not material['transcript'].strip():
+                stage('no_content')
+                return 'no_content'
+            state['transcript_segments'] = material['segments']
+            state['recognition_coverage'] = material['recognition_coverage']
+            state.pop('last_error_type', None)
+            stage('transcript_ready')
+            return 'transcript_ready'
         stage('summary')
+        from src.ai.summarizer import Summarizer
+        from src.pipeline.lecture_runner import LectureRunner, LectureStatus
         summarizer = Summarizer()
         runner = LectureRunner(client, db, scheduler, transcriber, summarizer, reporter)
         # Reuse the normal material quality, assignment evidence and summary prompt.
@@ -383,7 +394,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         stage('complete')
     except Exception as error:
         from src.pipeline.summary_review import SummaryReviewBlocked, export_draft
-        if isinstance(error, SummaryReviewBlocked):
+        if db is not None and isinstance(error, SummaryReviewBlocked):
             try:
                 export_draft(db, sub, root, atomic)
             except Exception as export_error:
@@ -406,7 +417,8 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
     finally:
         transcriber.release_model()
         scheduler.shutdown()
-        db.conn.close()
+        if db is not None:
+            db.conn.close()
         if client is not None:
             client.close_media_session()
         if vpn is not None:

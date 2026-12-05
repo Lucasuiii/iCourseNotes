@@ -467,6 +467,53 @@ class LocalHistoryTests(unittest.TestCase):
     def test_end_to_end_local_candidate_uses_normal_runner_without_services(self):
         self._normal_runner()
 
+    def test_transcript_only_cli_and_runtime_skip_summary_and_replay(self):
+        target = dict(self.targets[0], before_hash=None, preview_only=True)
+        manifest = dict(self.manifest, targets=[target], review_scope='theory', transcript_only=True)
+        tag = target['course_id']+'-'+target['sub_id']
+        plan, results = fixture()
+        plan['audio_seconds'] = 1800
+        rows = [row for result in results for row in result['chunks']]
+        lecture = {'sub_id': target['sub_id'], 'date': target['date']}
+        spec = {'course_id': target['course_id'], 'course_title': '课程', 'lecture': lecture, 'plan': plan,
+                'mode': 'sharded', 'media_seconds': 1800, 'requested_audio_acquisition': manifest['audio_acquisition']}
+        self.store.save(tag+'.enc', {'rows': rows, 'final_rows': rows, 'review': {},
+                                     'access_mode': 'direct', 'spec': spec})
+        client = MagicMock()
+        client.get_course_detail.return_value = {'title': '课程', 'lectures': [lecture]}
+        from src.runtime import config
+        with (
+            patch.object(entry, 'REPO', self.root),
+            patch.dict(os.environ, DB_ENCRYPTION_KEY='k'*64, GITHUB_REPOSITORY=manifest['repository']),
+            patch.object(entry, 'verify_resume'),
+            patch.object(entry, 'doctor', return_value=0) as doctor,
+            patch.object(runtime, 'check_actions', return_value=[]),
+            patch.object(runtime, 'file_hash', return_value='a'*64),
+            patch('src.api.auth_recovery.initial_authenticated_session'),
+            patch('src.api.media_client.create_media_client', return_value=client),
+            patch('src.runtime.scheduler.Scheduler'),
+            patch('scripts.local_history.backends.MLXTranscriber'),
+            patch('src.ai.summarizer.Summarizer') as summarizer,
+            patch('src.pipeline.ppt_pipeline.PPTPipeline') as ppt,
+            patch.object(config, 'COURSE_SESSION_RULES', {}),
+            patch.object(config, 'COURSE_SESSION_EXCLUSIONS', {}),
+        ):
+            self.store.save('manifest.enc', manifest)
+            args = ['--run-dir', str(self.store.root), '--transcript-only']
+            self.assertEqual(entry.main(args + ['run']), 0)
+            self.assertEqual(entry.main(args + ['run']), 0)
+            self.assertTrue(doctor.call_args.args[0].transcript_only)
+            client.get_course_detail.assert_called_once()
+            summarizer.assert_not_called()
+            ppt.assert_not_called()
+            with self.assertRaisesRegex(ValueError, '没有可审核或发布'):
+                entry.main(args + ['review'])
+        self.assertEqual(self.store.read('progress.enc')['lectures'][tag], {'status': 'transcript_ready'})
+        state = self.store.read(tag+'.enc')
+        self.assertEqual(state['stage'], 'transcript_ready')
+        self.assertTrue(any(segment['text'].strip() for segment in state['transcript_segments']))
+        self.assertFalse((self.store.root/tag/'candidate.db').exists())
+
     def test_full_review_calls_alignment_video_vision_and_cloud_rescue(self):
         self._normal_runner(full_review=True)
 

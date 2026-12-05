@@ -69,8 +69,9 @@ final class AppModel {
     private(set) var noteSearchRevision = 0
     @ObservationIgnored private var lastPollAt: Double = 0
     @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
-    @ObservationIgnored private var notePayloadCache: [NoteRow.ID: Data] = [:]
+    @ObservationIgnored private var noteDocumentCache: [NoteRow.ID: NoteDocument] = [:]
     @ObservationIgnored private var noteCacheOrder: [NoteRow.ID] = []
+    @ObservationIgnored private var inFlightNoteLoads: [NoteRow.ID: (id: UUID, task: Task<NoteDocument, Error>)] = [:]
     @ObservationIgnored private var externalImportAttempts: [String: Double] = [:]
     @ObservationIgnored private var observedGeminiSummaries: [String: String] = [:]
     private var importingExternalSummary = false
@@ -108,6 +109,7 @@ final class AppModel {
         let e = PDFExporter(); pdfExporter = e; return e
     }
     private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var pollRefresh: (id: UUID, task: Task<Void, Never>)?
     private var cloudTask: Task<Void, Never>?
 
     init() {
@@ -130,6 +132,10 @@ final class AppModel {
     }
 
     func setProject(_ url: URL) {
+        pollTask?.cancel()
+        pollRefresh?.task.cancel()
+        pollRefresh = nil
+        lastPollAt = 0
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.init)
         clearNoteCache()
@@ -192,9 +198,7 @@ final class AppModel {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshStatus()
-                await self?.refreshPublication()
-                self?.lastPollAt = Date().timeIntervalSince1970
+                await self?.refreshPolledStatus()
                 let running = self?.currentQueue?.coordinatorAlive ?? false
                 let busy = running || (self?.publicationBusy == true)
                 let active = NSApp.isActive
@@ -205,23 +209,40 @@ final class AppModel {
     }
 
     func refreshPollIfStale(after seconds: Double = 5) {
-        let age = Date().timeIntervalSince1970 - lastPollAt
-        if age > seconds {
+        guard pollRefresh == nil, Date().timeIntervalSince1970 - lastPollAt > seconds else { return }
+        Task { await refreshPolledStatus() }
+    }
+
+    private func refreshPolledStatus() async {
+        if let pollRefresh {
+            await pollRefresh.task.value
+            return
+        }
+        // A foreground refresh can finish just before the regular timer fires.
+        guard bridge != nil, Date().timeIntervalSince1970 - lastPollAt >= 2 else { return }
+        let id = UUID()
+        let task = Task { [weak self] in
+            await self?.refreshStatus()
+            guard !Task.isCancelled else { return }
+            await self?.refreshPublication()
+        }
+        pollRefresh = (id, task)
+        await task.value
+        if pollRefresh?.id == id {
             lastPollAt = Date().timeIntervalSince1970
-            Task {
-                await refreshStatus()
-                await refreshPublication()
-            }
+            pollRefresh = nil
         }
     }
 
     func refreshStatus() async {
         guard let bridge else { return }
+        let queue = selectedQueue
         var args = ["status"]
-        if let sel = selectedQueue { args += ["--queue", sel] }
+        if let queue { args += ["--queue", queue] }
         if let sub = activeLecture?.subId ?? currentQueue?.currentSubId { args += ["--history-sub", sub] }
         do {
             let fresh = try await bridge.run(args, as: StatusResponse.self, timeout: 40)
+            guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot, selectedQueue == queue else { return }
             if fresh.hasMeaningfulChange(from: status) {
                 status = fresh
             }
@@ -259,6 +280,7 @@ final class AppModel {
                 await importReadySummary(control: item.control)
             }
         } catch {
+            guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot, selectedQueue == queue else { return }
             let message = error.localizedDescription
             if statusError != message { statusError = message }
         }
@@ -417,10 +439,13 @@ final class AppModel {
 
     func clearNoteCache(_ id: NoteRow.ID? = nil) {
         if let id {
-            notePayloadCache.removeValue(forKey: id)
+            inFlightNoteLoads.removeValue(forKey: id)?.task.cancel()
+            noteDocumentCache.removeValue(forKey: id)
             noteCacheOrder.removeAll { $0 == id }
         } else {
-            notePayloadCache.removeAll()
+            for load in inFlightNoteLoads.values { load.task.cancel() }
+            inFlightNoteLoads.removeAll()
+            noteDocumentCache.removeAll()
             noteCacheOrder.removeAll()
         }
     }
@@ -430,12 +455,16 @@ final class AppModel {
         do {
             let previousSync = notes?.syncedAt
             let fresh = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
+            guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             if notes != fresh {
                 notes = fresh
             }
             if previousSync != fresh.syncedAt { clearNoteCache() }
             if syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
-        } catch { show(error.localizedDescription, error: true) }
+        } catch {
+            guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
+            show(error.localizedDescription, error: true)
+        }
     }
 
     func syncNotes() async {
@@ -454,32 +483,70 @@ final class AppModel {
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func fetchNote(_ row: NoteRow, bypassCache: Bool = false) async throws -> Data {
-        if !bypassCache, let cached = notePayloadCache[row.id] {
+    func fetchNote(_ row: NoteRow) async throws -> Data {
+        try await fetchNoteDocument(row).payload
+    }
+
+    func fetchNoteDocument(_ row: NoteRow) async throws -> NoteDocument {
+        try Task.checkCancellation()
+        if let cached = noteDocumentCache[row.id] {
             return cached
         }
         guard let bridge else { throw BridgeError(message: "未找到项目目录") }
+        let task: Task<NoteDocument, Error>
+        if let running = inFlightNoteLoads[row.id] {
+            task = running.task
+        } else {
+            let id = UUID()
+            task = Task { [weak self] in
+                defer {
+                    if self?.inFlightNoteLoads[row.id]?.id == id { self?.inFlightNoteLoads.removeValue(forKey: row.id) }
+                }
+                let document = try await Self.readNoteDocument(row, bridge: bridge)
+                try Task.checkCancellation()
+                guard let self, self.inFlightNoteLoads[row.id]?.id == id else { throw CancellationError() }
+                self.cacheNoteDocument(document, for: row.id)
+                return document
+            }
+            inFlightNoteLoads[row.id] = (id, task)
+        }
+        do {
+            let document = try await task.value
+            try Task.checkCancellation()
+            return document
+        } catch is CancellationError {
+            try Task.checkCancellation()
+            guard self.bridge?.projectRoot == bridge.projectRoot else { throw CancellationError() }
+            // A sync may invalidate the shared read while this reader is still waiting.
+            return try await fetchNoteDocument(row)
+        }
+    }
+
+    private nonisolated static func readNoteDocument(_ row: NoteRow, bridge: Bridge) async throws -> NoteDocument {
         var args = row.control.map { ["note", "--control", $0] } ?? ["note", "--sub-id", row.subId]
         if row.isExternal { args.append("--external") }
         let data = try await bridge.raw(args, timeout: 60)
-        // Parse and re-encode the MB-sized note JSON off the main actor to avoid UI hitches.
-        let payload = try await Task.detached(priority: .userInitiated) { () throws -> Data in
-            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw BridgeError(message: "笔记数据无效")
-            }
-            if obj["ok"] as? Bool != true {
-                throw BridgeError(message: obj["message"] as? String ?? "读取失败：\(obj["error_type"] as? String ?? "未知")")
-            }
-            return try JSONSerialization.data(withJSONObject: obj["note"] ?? [:])
-        }.value
-        notePayloadCache[row.id] = payload
-        noteCacheOrder.removeAll { $0 == row.id }
-        noteCacheOrder.append(row.id)
+        try Task.checkCancellation()
+        guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw BridgeError(message: "笔记数据无效")
+        }
+        guard result["ok"] as? Bool == true else {
+            throw BridgeError(message: result["message"] as? String ?? "读取失败：\(result["error_type"] as? String ?? "未知")")
+        }
+        guard let note = result["note"] as? [String: Any] else {
+            throw BridgeError(message: "笔记数据无效")
+        }
+        return NoteDocument(payload: try JSONSerialization.data(withJSONObject: note), meta: NoteMeta(note))
+    }
+
+    private func cacheNoteDocument(_ document: NoteDocument, for id: NoteRow.ID) {
+        noteDocumentCache[id] = document
+        noteCacheOrder.removeAll { $0 == id }
+        noteCacheOrder.append(id)
         if noteCacheOrder.count > 24, let evicted = noteCacheOrder.first {
             noteCacheOrder.removeFirst()
-            notePayloadCache.removeValue(forKey: evicted)
+            noteDocumentCache.removeValue(forKey: evicted)
         }
-        return payload
     }
 
     func noteSearchIndex() async throws -> NoteSearchIndex {
@@ -572,6 +639,7 @@ final class AppModel {
         do {
             let previous = publication
             let fresh = try await bridge.run(["push-batch-status"], as: PublicationState.self)
+            guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             if publication != fresh {
                 publication = fresh
             }
@@ -586,6 +654,7 @@ final class AppModel {
             }
             if previous != nil && newlyCompleted { await syncNotes(); await checkRemote() }
         } catch {
+            guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             // Keep the last safe snapshot, but say that it is old.
             publicationError = error.localizedDescription
         }

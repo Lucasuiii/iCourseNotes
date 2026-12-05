@@ -318,7 +318,7 @@ def queue_snapshot(root, crypto):
 
 REVIEW_STAGES = ('awaiting_content_review', 'awaiting_review', 'awaiting_publication', 'publishing',
                  'publication_failed', 'completed', 'delivered')
-_SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'published', 'not_needed', 'superseded')
+_SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'published', 'not_needed', 'no_content', 'superseded')
 
 
 def after_review_status(lectures, current):

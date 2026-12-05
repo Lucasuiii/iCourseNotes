@@ -374,22 +374,13 @@ struct LectureRunCard: View {
                              lecture.transcriptOnly == true ? Self.transcriptSteps : Self.steps,
                              current: currentStep, status: lecture.status)
                 if let progress = lecture.acquisitionProgress {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let active = lecture.workerAlive == true && ["running", "starting"].contains(lecture.status)
-                        let elapsed = (active ? context.date.timeIntervalSince1970 : progress.updated) - progress.started
-                        let idle = context.date.timeIntervalSince1970 - progress.updated
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label(active ? progress.title : "最后进展 · \(progress.title)", systemImage: "waveform")
-                                .font(.callout.weight(.medium))
-                            HStack(spacing: 12) {
-                                if active { Text("当前步骤 \(Labels.duration(max(0, elapsed)))") }
-                                if let bytes = progress.decodedBytes, bytes > 0 {
-                                    Text("已解码约 \(Labels.duration(bytes / 64_000)) 音频")
-                                }
-                                if active && idle >= 2 { Text("距上次进展 \(Labels.duration(idle))") }
-                            }
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    let active = lecture.workerAlive == true && ["running", "starting"].contains(lecture.status)
+                    if active {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            acquisitionProgressView(progress, active: true, now: context.date.timeIntervalSince1970)
                         }
+                    } else {
+                        acquisitionProgressView(progress, active: false, now: progress.updated)
                     }
                 }
                 if let why = lecture.failureExplanation {
@@ -448,6 +439,23 @@ struct LectureRunCard: View {
                     }
                 }
             }
+        }
+    }
+
+    private func acquisitionProgressView(_ progress: AcquisitionProgress, active: Bool, now: Double) -> some View {
+        let elapsed = (active ? now : progress.updated) - progress.started
+        let idle = now - progress.updated
+        return VStack(alignment: .leading, spacing: 4) {
+            Label(active ? progress.title : "最后进展 · \(progress.title)", systemImage: "waveform")
+                .font(.callout.weight(.medium))
+            HStack(spacing: 12) {
+                if active { Text("当前步骤 \(Labels.duration(max(0, elapsed)))") }
+                if let bytes = progress.decodedBytes, bytes > 0 {
+                    Text("已解码约 \(Labels.duration(bytes / 64_000)) 音频")
+                }
+                if active && idle >= 2 { Text("距上次进展 \(Labels.duration(idle))") }
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
     }
 

@@ -65,6 +65,7 @@ final class AppModel {
     }
     private(set) var noteRows: [NoteRow] = []
     private(set) var courses: [String] = []
+    private(set) var termLabels: [String] = []
     private(set) var noteSearchRevision = 0
     @ObservationIgnored private var lastPollAt: Double = 0
     @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
@@ -405,6 +406,13 @@ final class AppModel {
         var seenSet: Set<String> = []
         for r in rows where seenSet.insert(r.courseTitle).inserted { seen.append(r.courseTitle) }
         courses = seen
+
+        var terms: [String] = []
+        var seenTerms: Set<String> = []
+        for r in rows.sorted(by: { $0.term > $1.term }) where seenTerms.insert(r.termLabel).inserted {
+            terms.append(r.termLabel)
+        }
+        termLabels = terms
     }
 
     func clearNoteCache(_ id: NoteRow.ID? = nil) {

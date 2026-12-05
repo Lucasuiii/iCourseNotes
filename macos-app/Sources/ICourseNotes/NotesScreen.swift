@@ -1,11 +1,19 @@
 import SwiftUI
 
+/// Reference-equatable command target so `.focusedSceneValue` never churns SwiftUI focus state on re-render.
+@MainActor
+final class NoteSearchFocusTarget: Equatable {
+    var action: (() -> Void)?
+    nonisolated static func == (lhs: NoteSearchFocusTarget, rhs: NoteSearchFocusTarget) -> Bool { lhs === rhs }
+    func invoke() { action?() }
+}
+
 private struct FocusNoteSearchKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = NoteSearchFocusTarget
 }
 
 extension FocusedValues {
-    var focusNoteSearch: (() -> Void)? {
+    var focusNoteSearch: NoteSearchFocusTarget? {
         get { self[FocusNoteSearchKey.self] }
         set { self[FocusNoteSearchKey.self] = newValue }
     }
@@ -65,6 +73,7 @@ struct NotesScreen: View {
     @AppStorage("courseExpansion") private var expansionRaw = "{}"
     @State private var expandedMap: [String: Bool] = [:]
     @State private var expansionLoaded = false
+    @State private var focusSearchTarget = NoteSearchFocusTarget()
 
     private struct SearchKey: Equatable {
         let query: String
@@ -112,12 +121,22 @@ struct NotesScreen: View {
     }
 
     private func syncToolbarBridge() {
-        toolbarBridge.canExportCurrent = canExportCurrent
-        toolbarBridge.canReturnToReading = searchReturn != nil
+        let canExport = canExportCurrent
+        let canReturn = searchReturn != nil
+        if toolbarBridge.canExportCurrent != canExport { toolbarBridge.canExportCurrent = canExport }
+        if toolbarBridge.canReturnToReading != canReturn { toolbarBridge.canReturnToReading = canReturn }
         toolbarBridge.onExportPDF = { transcript in exportCurrent(transcript: transcript) }
         toolbarBridge.onExportMarkdown = { exportCurrentMarkdown() }
         toolbarBridge.onReturnToReading = { returnToReading() }
         toolbarBridge.onToggleToc = { tocToggleSignal += 1 }
+        focusSearchTarget.action = {
+            if !sidebarVisible {
+                sidebarVisible = true
+                Task { @MainActor in searchFocused = true }
+            } else {
+                searchFocused = true
+            }
+        }
     }
 
     private var sidebarDivider: some View {
@@ -177,14 +196,7 @@ struct NotesScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("")
-        .focusedSceneValue(\.focusNoteSearch, isActive ? {
-            if !sidebarVisible {
-                sidebarVisible = true
-                Task { @MainActor in searchFocused = true }
-            } else {
-                searchFocused = true
-            }
-        } : nil)
+        .focusedSceneValue(\.focusNoteSearch, isActive ? focusSearchTarget : nil)
         .onAppear {
             loadExpansionIfNeeded()
             syncToolbarBridge()
@@ -294,12 +306,8 @@ struct NotesScreen: View {
         model.selectedNote = row
     }
 
-    /// Term labels newest first.
-    private var termLabels: [String] {
-        var seen: [String] = []
-        for r in model.noteRows.sorted(by: { $0.term > $1.term }) where !seen.contains(r.termLabel) { seen.append(r.termLabel) }
-        return seen
-    }
+    /// Term labels newest first (pre-sorted in AppModel).
+    private var termLabels: [String] { model.termLabels }
     /// The chosen term, defaulting to the newest (current) one.
     private var activeTerm: String { termLabels.contains(chosenTerm) ? chosenTerm : (termLabels.first ?? "") }
 
@@ -519,8 +527,8 @@ struct NotesScreen: View {
                                                        next: readerLabel(adjacent.next)),
                             report: $report, onNavigate: navigate,
                             onTocDrawerChange: { active, open in
-                                toolbarBridge.showTocButton = active
-                                toolbarBridge.tocOpen = open
+                                if toolbarBridge.showTocButton != active { toolbarBridge.showTocButton = active }
+                                if toolbarBridge.tocOpen != open { toolbarBridge.tocOpen = open }
                             })
                 if loading { ProgressView().controlSize(.large) }
                 if let loadError {

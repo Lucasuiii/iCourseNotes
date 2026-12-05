@@ -35,7 +35,6 @@ struct ICourseLocalApp: App {
     @State private var model = AppModel()
     @AppStorage("appAppearance") private var appearance = AppAppearance.system
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
-    @FocusedValue(\.focusNoteSearch) private var focusNoteSearch
 
     var body: some Scene {
         Window("iCourseNotes", id: "main") {
@@ -52,11 +51,7 @@ struct ICourseLocalApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            CommandGroup(after: .textEditing) {
-                Button("搜索笔记…") { focusNoteSearch?() }
-                    .keyboardShortcut("f")
-                    .disabled(focusNoteSearch == nil)
-            }
+            NoteSearchCommands()
             CommandMenu("识别") {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
@@ -71,20 +66,33 @@ struct ICourseLocalApp: App {
     }
 }
 
+/// Isolated so @FocusedValue updates only this menu command and never invalidates ICourseLocalApp.body.
+private struct NoteSearchCommands: Commands {
+    @FocusedValue(\.focusNoteSearch) private var focusTarget
+
+    var body: some Commands {
+        CommandGroup(after: .textEditing) {
+            Button("搜索笔记…") { focusTarget?.invoke() }
+                .keyboardShortcut("f")
+                .disabled(focusTarget == nil)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-@Observable
+@MainActor @Observable
 final class NotesToolbarBridge {
     var canExportCurrent = false
     var canReturnToReading = false
     var showTocButton = false
     var tocOpen = false
-    var onExportPDF: ((Bool) -> Void)?
-    var onExportMarkdown: (() -> Void)?
-    var onReturnToReading: (() -> Void)?
-    var onToggleToc: (() -> Void)?
+    @ObservationIgnored var onExportPDF: ((Bool) -> Void)?
+    @ObservationIgnored var onExportMarkdown: (() -> Void)?
+    @ObservationIgnored var onReturnToReading: (() -> Void)?
+    @ObservationIgnored var onToggleToc: (() -> Void)?
 }
 
 struct RootView: View {

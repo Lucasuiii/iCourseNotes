@@ -216,7 +216,9 @@ struct NoteWebView: NSViewRepresentable {
                 let r = RenderReport(katex: body["katex"] as? Int ?? 0, katexErrors: body["katexErrors"] as? Int ?? 0,
                                      figures: body["figures"] as? Int ?? 0,
                                      unformattedMath: body["unformattedMath"] as? Bool ?? false)
-                DispatchQueue.main.async { self.parent.report = r }
+                DispatchQueue.main.async {
+                    if self.parent.report != r { self.parent.report = r }
+                }
             default: break
             }
         }

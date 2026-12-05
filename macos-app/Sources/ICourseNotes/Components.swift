@@ -75,23 +75,35 @@ enum AppTheme {
         dark:  (255 / 255, 245 / 255, 225 / 255, 0.10)
     )
 
-    static func accent(for preset: AppAccent) -> Color {
+    private static let accentCache: [AppAccent: Color] = Dictionary(uniqueKeysWithValues: AppAccent.allCases.map { preset in
         let l = preset.lightRGB, d = preset.darkRGB
-        return dynamic(light: (l.0, l.1, l.2, 1), dark: (d.0, d.1, d.2, 1))
-    }
+        return (preset, dynamic(light: (l.0, l.1, l.2, 1), dark: (d.0, d.1, d.2, 1)))
+    })
 
-    static func accentSoft(for preset: AppAccent) -> Color {
+    private static let accentSoftCache: [AppAccent: Color] = Dictionary(uniqueKeysWithValues: AppAccent.allCases.map { preset in
         let l = preset.lightRGB, d = preset.darkRGB
         let la: CGFloat = preset == .graphite ? 0.095 : 0.105
         let da: CGFloat = preset == .graphite ? 0.13 : 0.15
-        return dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da))
-    }
+        return (preset, dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da)))
+    })
 
-    static func accentBorder(for preset: AppAccent) -> Color {
+    private static let accentBorderCache: [AppAccent: Color] = Dictionary(uniqueKeysWithValues: AppAccent.allCases.map { preset in
         let l = preset.lightRGB, d = preset.darkRGB
         let la: CGFloat = preset == .graphite ? 0.24 : 0.28
         let da: CGFloat = preset == .graphite ? 0.28 : 0.34
-        return dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da))
+        return (preset, dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da)))
+    })
+
+    static func accent(for preset: AppAccent) -> Color {
+        accentCache[preset] ?? accentCache[.clay]!
+    }
+
+    static func accentSoft(for preset: AppAccent) -> Color {
+        accentSoftCache[preset] ?? accentSoftCache[.clay]!
+    }
+
+    static func accentBorder(for preset: AppAccent) -> Color {
+        accentBorderCache[preset] ?? accentBorderCache[.clay]!
     }
 
     static let accent = accent(for: .clay)

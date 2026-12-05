@@ -154,6 +154,7 @@ def make_plan(store, args):
                     'model_path': str(args.model.resolve()), 'backend': backend_identity(args.model),
                     'mlx_batch_size':getattr(args,'mlx_batch_size',1),
                     'vad_sha256': file_hash(args.vad_model), 'cloud_review': args.cloud_review,
+                    'transcript_only': getattr(args, 'transcript_only', False),
                     'review_scope': getattr(args, 'review_scope', 'theory'),
                     'review_runtime': review_identity(args),
                     'audio_acquisition': args.audio_mode,
@@ -176,6 +177,7 @@ def verify_resume(manifest, args):
             or manifest['model_path'] != str(args.model.resolve())
             or manifest['vad_sha256'] != file_hash(args.vad_model)
             or manifest['cloud_review'] != args.cloud_review
+            or manifest.get('transcript_only', False) != getattr(args, 'transcript_only', False)
             or manifest.get('review_scope', 'full') != getattr(args, 'review_scope', 'full')
             or manifest.get('review_runtime') != review_identity(args)
             or manifest.get('audio_acquisition') != args.audio_mode
@@ -198,7 +200,7 @@ def run(store, manifest, args):
     for target in manifest['targets']:
         tag = target['course_id']+'-'+target['sub_id']
         previous = progress['lectures'].get(tag, {})
-        if previous.get('status') in ('published', 'no_content'):
+        if previous.get('status') in ('published', 'no_content', 'transcript_ready'):
             continue
         if previous.get('status') == 'complete':
             candidate_files(store, target)
@@ -212,7 +214,8 @@ def run(store, manifest, args):
         try:
             outcome = process(store, manifest, target, deadline,
                               allow_active_actions=getattr(args, 'allow_active_actions', False))
-            progress['lectures'][tag] = {'status': 'no_content' if outcome == 'no_content' else 'complete'}
+            lesson_status = outcome if outcome in ('no_content', 'transcript_ready') else 'complete'
+            progress['lectures'][tag] = {'status': lesson_status}
         except PreflightBlocked as error:
             progress['lectures'][tag] = {'status': 'blocked', 'reason': error.code, 'actions': error.runs}
             progress['status'] = 'blocked'
@@ -356,6 +359,7 @@ def review_new_preview(store, manifest):
 
 
 def doctor(args):
+    transcript_only = getattr(args, 'transcript_only', False)
     packages = ['requests', 'Crypto', 'numpy', 'openai', 'PIL', 'markdown', 'psutil', 'rapidocr_onnxruntime',
                 'imagehash', 'cryptography', 'sherpa_onnx', 'mlx', 'mlx_qwen3_asr']
     missing = [p for p in packages if importlib.util.find_spec(p) is None]
@@ -366,15 +370,16 @@ def doctor(args):
               'campus_credentials': bool(config.STUDENT_ID and config.PASSWORD),
               'database_key': len(os.environ.get('DB_ENCRYPTION_KEY', '')) >= 32,
               'subscribed_courses': len(config.COURSE_IDS),
-              'summary_provider': bool(config.resolve_model_providers()),
+              'summary_provider': None if transcript_only else bool(config.resolve_model_providers()),
               'cloud_review': bool(args.cloud_review and config.DOUBAO_ASR_API_KEY),
               'free_disk_gib': round(shutil.disk_usage(args.run_dir.parent).free/1024**3, 1),
               'review_scope': getattr(args, 'review_scope', 'full'),
               'audio_acquisition': args.audio_mode,
               'campus_logins': 0, 'inference_calls': 0, 'publication': False, 'email': False}
     good = not missing and sys.platform == 'darwin' and all(result[k] for k in
-        ('ffmpeg', 'git', 'gh', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses', 'summary_provider'))
-    if result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
+        ('ffmpeg', 'git', 'gh', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
+    good = good and (transcript_only or result['summary_provider'])
+    if not transcript_only and result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
         result['alignment_model_exists'] = args.aligner.is_dir() and (args.aligner/'model.safetensors').is_file()
         result['homework_vision_provider'] = any(p['name']=='deepseek' for p in config.resolve_model_providers())
@@ -410,6 +415,8 @@ def main(argv=None):
                         help='运行时先做无凭据校园直连探测；不可用才使用 WebVPN，实际路径保存后续跑保持一致')
     parser.add_argument('--automatic-terms',action='store_true',
                         help='与 main 一致的可选术语学习；只采用更早课次的已核实证据，结果随候选保存')
+    parser.add_argument('--transcript-only', action='store_true',
+                        help='保存识别后的转录，交给外部成稿流程')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('doctor', help='只检查环境；不登录、不加载模型')
     plan = commands.add_parser('plan', help='读取现有 data，冻结课次；不调用校园或模型')
@@ -484,6 +491,8 @@ def main(argv=None):
             raise ValueError('Frozen plan belongs to a different repository')
         if args.command == 'run':
             return run(store, manifest, args) or 0
+        if manifest.get('transcript_only'):
+            raise ValueError('转录任务没有可审核或发布的候选笔记')
         if args.command == 'review':
             return review(store, manifest, args.completed_only) or 0
         if any(t.get('preview_only') for t in manifest['targets']):

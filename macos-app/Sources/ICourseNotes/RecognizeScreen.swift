@@ -8,7 +8,7 @@ struct RecognizeScreen: View {
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
     @State private var showOverview = false
-    @AppStorage("recognitionProvider") private var recognitionMode = RecognitionMode.deepSeek
+    @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
     @AppStorage("recognitionGeminiModel") private var geminiModel = GeminiModel.hydrogen
     @AppStorage("recognitionGeminiEffort") private var geminiEffort = GeminiEffort.medium
 
@@ -40,14 +40,14 @@ struct RecognizeScreen: View {
         }
         .background(AppTheme.paperBackground)
         .navigationTitle("")
-        .confirmationDialog("用 \(recognitionMode.rawValue) 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
+        .confirmationDialog("用 \(summaryProvider.rawValue) 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
-                let variant = recognitionMode == .gemini ? geminiModel.variant(geminiEffort) : nil
+                let variant = summaryProvider == .gemini ? geminiModel.variant(geminiEffort) : nil
                 Task { await model.startRecognition(agyModel: variant) }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            if recognitionMode == .gemini {
+            if summaryProvider == .gemini {
                 Text("本机转录后，将文字交给 Antigravity 的 Gemini 4 \(geminiModel.title) 成稿，再自动导入笔记。")
             } else {
                 Text("按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
@@ -142,7 +142,7 @@ struct RecognizeScreen: View {
                     .fill(AppTheme.accent(for: model.accent))
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
-                Text(recognitionMode == .gemini
+                Text(summaryProvider == .gemini
                      ? "本机转录后交由 Antigravity Gemini 4 \(geminiModel.title) 成稿，完成后自动导入「笔记」（已有转录直接复用）"
                      : "单 bf16 模型双块识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)
@@ -157,13 +157,13 @@ struct RecognizeScreen: View {
 
     private var providerControls: some View {
         HStack(spacing: 8) {
-            Picker("成稿方式", selection: $recognitionMode) {
-                ForEach(RecognitionMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+            Picker("成稿方式", selection: $summaryProvider) {
+                ForEach(SummaryProvider.allCases) { provider in Text(provider.rawValue).tag(provider) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            if recognitionMode == .gemini {
+            if summaryProvider == .gemini {
                 compactChoiceMenu(prefix: "模型", value: geminiModel.title) {
                     Picker("Gemini 模型", selection: $geminiModel) {
                         ForEach(GeminiModel.allCases) { Text($0.title).tag($0) }

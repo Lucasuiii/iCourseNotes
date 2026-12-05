@@ -238,7 +238,7 @@ struct LectureRunCard: View {
     static let steps: [(String, String)] = [("acquisition", "获取"), ("vad", "切分"), ("ppt", "课件"), ("asr", "识别"),
                                             ("summary", "摘要"), ("candidate_validation", "校验"), ("independent_review", "审核")]
     static let settled: Set<String> = ["completed", "completed_editorial", "complete", "delivered", "published",
-                                      "superseded", "not_needed", "transcript_ready"]
+                                      "superseded", "not_needed", "no_content", "transcript_ready"]
     private static let transcriptSteps = [("acquisition", "获取"), ("vad", "切分"), ("asr", "识别"), ("transcript_ready", "导出")]
     private static let geminiSteps = [("acquisition", "获取"), ("vad", "切分"), ("asr", "识别"), ("agy_summary", "成稿")]
 

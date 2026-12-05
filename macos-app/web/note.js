@@ -11,7 +11,13 @@
   var page = document.getElementById('page');
   var neighbors = {};
   var pageScrollFrame = 0;
+  var scrollFrame = 0;
+  var scrollPendingFromUser = false;
+  var resizeFrame = 0;
   var readerHeads = [];
+  var tocItems = [];
+  var lastActiveTocId = null;
+  var tocCurrentLabel = tocToggle ? tocToggle.querySelector('.toc-current') : null;
   var expandedOutline = false;
   var positionTimer = 0;
   var positionDirty = false;
@@ -39,7 +45,7 @@
     if (note.review && note.review.status === 'passed') meta.push('<span class="good">理论审核通过</span>');
     else if (note.review && note.review.status === 'revised') meta.push('<span class="quiet">按审核意见修订一次</span>');
     if (note.coverage && note.coverage.missing_seconds) meta.push('<span class="warn">识别缺口 ' + note.coverage.missing_seconds + ' 秒</span>');
-    meta.push(imported ? '本地导入' : note.source === 'local' ? '本机结果' : '已发布');
+    meta.push(note.source === 'external' ? '外部成稿' : imported ? '本地导入' : note.source === 'local' ? '本机结果' : '已发布');
     if (imported && note.order_inferred) meta.push('推定课序');
     return '<header class="note-head"><div class="note-kicker">' + esc(note.course_title) + '</div>' +
       '<h1 class="note-title">' + (note.date ? chineseDate(note.date) + (session ? '　' + esc(session) : '') : esc(session)) + '</h1>' +
@@ -164,11 +170,18 @@
         '<button type="button" class="toc-depth" data-depth="shallow" aria-pressed="' + (!expandedOutline) + '">章节</button>' +
         '<button type="button" class="toc-depth" data-depth="all" aria-pressed="' + expandedOutline + '">全部</button>' +
       '</span>' : '';
+    var visibleHeads = expandedOutline ? readerHeads : shallow;
     toc.innerHTML = '<div class="toc-title"><span>目录</span>' + toggle + '</div>' +
-      (expandedOutline ? readerHeads : shallow).map(function (item) {
+      visibleHeads.map(function (item) {
         var label = esc(item.label || item.heading);
         return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + '</a>';
       }).join('');
+    var links = toc.querySelectorAll('a');
+    tocItems = [];
+    for (var i = 0; i < visibleHeads.length && i < links.length; i++) {
+      tocItems.push({ a: links[i], heading: visibleHeads[i].node, id: visibleHeads[i].node.id, label: visibleHeads[i].label || visibleHeads[i].heading });
+    }
+    lastActiveTocId = null;
     toc.hidden = false;
     layout();
     onScroll();
@@ -243,7 +256,14 @@
   });
   document.addEventListener('click', function (e) { if (!e.target.closest('#toc')) closeToc(); });
   addEventListener('keydown', function (e) { if (e.key === 'Escape') closeToc(); });
-  addEventListener('resize', layout);
+  function scheduleLayout() {
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(function () {
+      resizeFrame = 0;
+      layout();
+    });
+  }
+  addEventListener('resize', scheduleLayout);
 
   function transcriptFold(text) {
     var paras = String(text || '').replace(/^# 课堂整理转录\s*/, '').split(/\n+/).filter(function (x) { return x.trim(); });
@@ -385,10 +405,18 @@
   }
 
   function onScroll(fromUserScroll) {
+    // Phase 1: batch all layout reads before any style/class mutations to avoid layout thrashing.
     var max = document.documentElement.scrollHeight - innerHeight;
-    var pct = max > 0 ? Math.min(100, scrollY / max * 100) : 0;
-    bar.style.width = pct + '%';
-    var showProgress = scrollY > 12 && pct > 0;
+    var y = scrollY;
+    var pct = max > 0 ? Math.min(100, y / max * 100) : 0;
+    var current = null;
+    for (var i = 0; i < tocItems.length; i++) {
+      if (tocItems[i].heading.getBoundingClientRect().top < 120) current = tocItems[i].id;
+    }
+
+    // Phase 2: apply DOM writes.
+    bar.style.width = pct.toFixed(2) + '%';
+    var showProgress = y > 12 && pct > 0;
     bar.classList.toggle('visible', showProgress);
     if (showProgress && fromUserScroll) {
       bar.classList.add('active');
@@ -398,18 +426,16 @@
       clearTimeout(progressFadeTimer);
       bar.classList.remove('active');
     }
-    var links = toc.querySelectorAll('a'), current = null;
-    links.forEach(function (link) {
-      var heading = document.getElementById(link.hash.slice(1));
-      if (heading && heading.getBoundingClientRect().top < 120) current = heading.id;
-    });
-    var label = '';
-    links.forEach(function (a) {
-      var on = a.getAttribute('href') === '#' + current;
-      a.classList.toggle('active', on);
-      if (on) label = a.textContent;
-    });
-    tocToggle.querySelector('.toc-current').textContent = label;
+    if (current !== lastActiveTocId) {
+      lastActiveTocId = current;
+      var label = '';
+      for (var j = 0; j < tocItems.length; j++) {
+        var on = tocItems[j].id === current;
+        tocItems[j].a.classList.toggle('active', on);
+        if (on) label = tocItems[j].label;
+      }
+      if (tocCurrentLabel) tocCurrentLabel.textContent = label;
+    }
   }
   var restoration = null;
   var searchVisit = false;
@@ -492,10 +518,18 @@
 
   function interruptRestoration() { restoration = null; searchVisit = false; }
   addEventListener('scroll', function () {
-    onScroll(true);
+    scrollPendingFromUser = true;
+    if (!scrollFrame) {
+      scrollFrame = requestAnimationFrame(function () {
+        var fromUser = scrollPendingFromUser;
+        scrollPendingFromUser = false;
+        scrollFrame = 0;
+        onScroll(fromUser);
+      });
+    }
     if (!opts.readerID || !note || restoration || searchVisit) return;
     positionDirty = true;
-    if (!positionTimer) positionTimer = setTimeout(savePosition, 120);
+    if (!positionTimer) positionTimer = setTimeout(savePosition, 180);
   }, { passive: true });
   addEventListener('keydown', function (event) {
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) interruptRestoration();
@@ -525,6 +559,7 @@
     return a ? a.textContent.trim() : el.textContent;
   }
   var selectedMath = new Set();
+  var hasTextHighlight = false;
   var customSelection = !!(window.CSS && CSS.highlights && window.Highlight);
   document.documentElement.classList.toggle('custom-selection', customSelection);
 
@@ -540,33 +575,62 @@
 
   function highlightText(range) {
     if (!customSelection) return;
-    var highlight = new Highlight();
-    if (range) {
-      var root = range.commonAncestorContainer;
-      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      var text = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
-      for (; text; text = walker.nextNode()) {
-        if (!range.intersectsNode(text) || !text.parentElement ||
-            text.parentElement.closest('.katex, button, .note-neighbors') ||
-            getComputedStyle(text.parentElement).webkitUserSelect === 'none') continue;
-        var start = text === range.startContainer ? range.startOffset : 0;
-        var end = text === range.endContainer ? range.endOffset : text.length;
-        if (start >= end) continue;
-        var glyphs = document.createRange();
-        glyphs.setStart(text, start);
-        glyphs.setEnd(text, end);
-        highlight.add(glyphs);
+    if (!range) {
+      if (hasTextHighlight) {
+        CSS.highlights.delete('reader-selection');
+        hasTextHighlight = false;
       }
+      return;
     }
-    if (highlight.size) CSS.highlights.set('reader-selection', highlight);
-    else CSS.highlights.delete('reader-selection');
+    var highlight = new Highlight();
+    var root = range.commonAncestorContainer;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var text = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
+    var skipCache = new Map();
+    for (; text; text = walker.nextNode()) {
+      var parent = text.parentElement;
+      if (!parent || !range.intersectsNode(text)) continue;
+      var skip = skipCache.get(parent);
+      if (skip === undefined) {
+        skip = !!parent.closest('.katex, button, .note-neighbors') ||
+               getComputedStyle(parent).webkitUserSelect === 'none';
+        skipCache.set(parent, skip);
+      }
+      if (skip) continue;
+      var start = text === range.startContainer ? range.startOffset : 0;
+      var end = text === range.endContainer ? range.endOffset : text.length;
+      if (start >= end) continue;
+      var glyphs = document.createRange();
+      glyphs.setStart(text, start);
+      glyphs.setEnd(text, end);
+      highlight.add(glyphs);
+    }
+    if (highlight.size) {
+      CSS.highlights.set('reader-selection', highlight);
+      hasTextHighlight = true;
+    } else if (hasTextHighlight) {
+      CSS.highlights.delete('reader-selection');
+      hasTextHighlight = false;
+    }
   }
 
   function markSelectedMath() {
     var range = readerSelection();
-    var next = new Set(range ? Array.from(content.querySelectorAll('.katex')).filter(function (k) {
-      return range.intersectsNode(k);
-    }) : []);
+    if (!range) {
+      if (selectedMath.size) {
+        selectedMath.forEach(function (k) { k.classList.remove('selected'); });
+        selectedMath = new Set();
+      }
+      highlightText(null);
+      return;
+    }
+    var scope = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+    var katexNodes = scope && content.contains(scope) ? scope.querySelectorAll('.katex') : content.querySelectorAll('.katex');
+    var next = new Set();
+    if (scope && scope.closest && scope.closest('.katex')) next.add(scope.closest('.katex'));
+    for (var i = 0; i < katexNodes.length; i++) {
+      if (range.intersectsNode(katexNodes[i])) next.add(katexNodes[i]);
+    }
     selectedMath.forEach(function (k) { if (!next.has(k)) k.classList.remove('selected'); });
     next.forEach(function (k) { if (!selectedMath.has(k)) k.classList.add('selected'); });
     selectedMath = next;
@@ -642,6 +706,8 @@
       savePosition();
       interruptRestoration();
       readerHeads = [];
+      tocItems = [];
+      lastActiveTocId = null;
       cancelPageScroll();
       if (readerSelection()) getSelection().removeAllRanges();
       markSelectedMath();

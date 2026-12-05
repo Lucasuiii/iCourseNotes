@@ -25,7 +25,8 @@ def lecture_state(control):
 # Pipelining: the next lecture may start once every running one is past acquisition, so its
 # login and audio fetch overlap the previous recognition, and its recognition overlaps the
 # previous summary. The GPU lock in the backend still keeps a single model loaded.
-MAX_WORKERS=2;POLL=float(os.environ.get('ICOURSE_QUEUE_POLL','5'));PAST_ACQUISITION={'vad','ppt','gpu_wait','asr','asr_fallback','summary','candidate_validation','complete'}
+MAX_WORKERS=1 if any(item.get('agy_model') for item in targets) else 2
+POLL=float(os.environ.get('ICOURSE_QUEUE_POLL','5'));PAST_ACQUISITION={'vad','ppt','gpu_wait','asr','asr_fallback','summary','candidate_validation','complete','transcript_ready'}
 def stage_of(item,since):
  try:
   v=json.loads((Path(item['control'])/('lecture-'+item['sub_id'])/'stage.json').read_text())
@@ -34,6 +35,11 @@ def stage_of(item,since):
 def plan(item):
  current=lecture_state(Path(item['control']))
  if not current:return []
+ if item.get('agy_model'):
+  if current.get('status')=='transcript_ready':return ['--summary-only']
+  if current.get('phase')=='agy_summary':
+   if RETRY and current.get('status') in ('failed','running'):return ['--summary-only']
+   return None
  if current.get('status')=='paused':return ['--resume']
  if current.get('status')=='failed' and RETRY:return ['--resume','--retry-failed']
  return None
@@ -72,10 +78,9 @@ try:
  if pause_hit and (pending or any(v.get('status')=='paused' for v in state['lectures'].values())):state['status']='paused'
  else:
   finals=[lecture_state(Path(x['control'])).get('status') for x in targets]
-  if all(s in ('awaiting_content_review','completed','delivered','no_content') for s in finals):
-   state['status']='awaiting_content_review' if 'awaiting_content_review' in finals else 'completed'
-  else:
-   state['status']='finished_with_failures'
+  if finals and all(s=='completed' for s in finals):state['status']='completed'
+  elif all(s=='transcript_ready' for s in finals):state['status']='transcript_ready'
+  else:state['status']='awaiting_content_review' if all(s in ('awaiting_content_review','completed','delivered') for s in finals) else 'finished_with_failures'
  state.update(finished=time.time(),worker_pid=None,active_sub_ids=[],active_worker_pids=[]);save(state)
 except BaseException as e:state.update(status='paused' if isinstance(e,KeyboardInterrupt) else 'coordinator_failed',error_type=type(e).__name__,finished=time.time());save(state)
 finally:

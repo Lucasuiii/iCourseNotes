@@ -87,15 +87,22 @@ enum AppTheme {
         return dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da))
     }
 
+    static func accentBorder(for preset: AppAccent) -> Color {
+        let l = preset.lightRGB, d = preset.darkRGB
+        let la: CGFloat = preset == .graphite ? 0.24 : 0.28
+        let da: CGFloat = preset == .graphite ? 0.28 : 0.34
+        return dynamic(light: (l.0, l.1, l.2, la), dark: (d.0, d.1, d.2, da))
+    }
+
     static let accent = accent(for: .clay)
     static let accentSoft = accentSoft(for: .clay)
 }
 
 extension Color {
-    static func status(_ s: String?) -> Color {
+    static func status(_ s: String?, accent: Color = .accentColor) -> Color {
         switch s ?? "" {
-        case "running", "starting", "publishing": return .blue
-        // Three meanings only: orange needs you, red failed, blue is the system working; the rest is quiet.
+        case "running", "starting", "publishing": return accent
+        // Three meanings only: orange needs you, red failed, accent is the system working; the rest is quiet.
         case "paused", "awaiting_content_review", "awaiting_review", "awaiting_publication": return .orange
         case "failed", "publication_failed", "coordinator_failed", "interrupted", "finished_with_failures", "blocked_resource": return .red
         default: return .secondary
@@ -104,10 +111,11 @@ extension Color {
 }
 
 struct StatusPill: View {
+    @Environment(AppModel.self) private var model
     let status: String?
     var label: String? = nil
     var body: some View {
-        let c = Color.status(status)
+        let c = Color.status(status, accent: AppTheme.accent(for: model.accent))
         HStack(spacing: 5) {
             Circle().fill(c).frame(width: 6, height: 6)
                 .overlay {
@@ -179,26 +187,79 @@ struct ToastView: View {
     }
 }
 
+private final class FormatCache: @unchecked Sendable {
+    static let shared = FormatCache()
+    private let lock = NSLock()
+    private let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.unitsStyle = .short
+        return f
+    }()
+    private let todayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "今天 HH:mm"
+        return f
+    }()
+    private let otherDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 HH:mm"
+        return f
+    }()
+    private let isoFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private let weekdayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+    private var weekdayCache: [String: String] = [:]
+
+    func relativeString(for date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return relativeFormatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    func shortTimeString(for date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let formatter = Calendar.current.isDateInToday(date) ? todayFormatter : otherDayFormatter
+        return formatter.string(from: date)
+    }
+
+    func weekdayString(for iso: String) -> String {
+        guard !iso.isEmpty else { return "" }
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = weekdayCache[iso] { return cached }
+        guard let d = isoFormatter.date(from: iso) else {
+            weekdayCache[iso] = ""
+            return ""
+        }
+        let idx = isoFormatter.calendar.component(.weekday, from: d) - 1
+        let name = (0..<weekdayNames.count).contains(idx) ? weekdayNames[idx] : ""
+        if weekdayCache.count > 2048 { weekdayCache.removeAll(keepingCapacity: true) }
+        weekdayCache[iso] = name
+        return name
+    }
+}
+
 func relative(_ date: Date?) -> String {
     guard let date else { return "—" }
-    let f = RelativeDateTimeFormatter()
-    f.locale = Locale(identifier: "zh_CN")
-    f.unitsStyle = .short
-    return f.localizedString(for: date, relativeTo: Date())
+    return FormatCache.shared.relativeString(for: date)
 }
 
 func shortTime(_ date: Date?) -> String {
     guard let date else { return "—" }
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "zh_CN")
-    f.dateFormat = Calendar.current.isDateInToday(date) ? "今天 HH:mm" : "M月d日 HH:mm"
-    return f.string(from: date)
+    return FormatCache.shared.shortTimeString(for: date)
 }
 
 func weekday(_ iso: String) -> String {
-    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-    guard let d = f.date(from: iso) else { return "" }
-    return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][Calendar.current.component(.weekday, from: d) - 1]
+    FormatCache.shared.weekdayString(for: iso)
 }
 
 func shortDate(_ iso: String) -> String {

@@ -15,9 +15,37 @@ struct StatusResponse: Decodable {
     let source: SourceInfo?
     let freeDiskGib: Double?
     let history: [PerfPoint]?
+    let externalSummariesReady: [ExternalSummaryReady]?
+
+    /// Compares everything that affects the UI (ignoring polling timestamp `time` and sub-0.1 GiB disk noise).
+    func hasMeaningfulChange(from old: StatusResponse?) -> Bool {
+        guard let old else { return true }
+        if ok != old.ok || latestControl != old.latestControl || workerActive != old.workerActive ||
+           cryptoError != old.cryptoError || source != old.source ||
+           queues != old.queues || history != old.history ||
+           externalSummariesReady != old.externalSummariesReady {
+            return true
+        }
+        let a = freeDiskGib.map { Int(($0 * 10).rounded()) }
+        let b = old.freeDiskGib.map { Int(($0 * 10).rounded()) }
+        return a != b
+    }
 }
 
-struct SourceInfo: Decodable { let path: String?; let sha: String? }
+struct ExternalSummaryReady: Decodable, Equatable {
+    let control: String
+    let readyAt: Double
+}
+
+struct ExternalSummaryImport: Decodable {
+    let ok: Bool
+    let changed: Bool?
+    let subId: String?
+    let message: String?
+    let errorType: String?
+}
+
+struct SourceInfo: Decodable, Equatable { let path: String?; let sha: String? }
 
 struct QueueInfo: Decodable, Identifiable, Hashable {
     var id: String { control }
@@ -38,7 +66,9 @@ struct QueueInfo: Decodable, Identifiable, Hashable {
     var canResume: Bool {
         appManaged && !coordinatorAlive && (
             lectures.contains { $0.status == "paused" } ||
-            (["not_started", "interrupted"].contains(status) && lectures.contains { $0.status == "pending" })
+            (["not_started", "interrupted", "paused"].contains(status) && lectures.contains {
+                $0.status == "pending" || ($0.agyModel != nil && $0.status == "transcript_ready")
+            })
         )
     }
     var canRetryFailed: Bool {
@@ -56,6 +86,10 @@ struct LectureRun: Decodable, Identifiable, Hashable {
     let control: String
     let output: String?
     let status: String
+    let transcriptOnly: Bool?
+    let agyModel: String?
+    let summaryVersion: String?
+    let summaryError: String?
     let phase: String?
     let errorType: String?
     let dataCommit: String?
@@ -87,9 +121,10 @@ struct LectureRun: Decodable, Identifiable, Hashable {
             return "这次失败的识别已由新任务用当前代码重新识别；原检查点和音频保留在原目录。"
         }
         guard ["failed", "paused"].contains(status) else { return nil }
+        if let summaryError { return summaryError }
         switch failureReason {
         case "no_speech_old_downmix": return "所有识别块都是空的：旧版本把双声道混成单声道时，反相录音会互相抵消。续跑只能沿用旧代码，请点“检查新回放”重新选择这堂课，用当前代码从头识别。"
-        case "no_speech": return "所有识别块都是空的：录音里没有识别到语音，已停在摘要之前。"
+        case "no_speech": return "所有识别块都是空的：录音里没有识别到语音。"
         default: return nil
         }
     }
@@ -140,6 +175,35 @@ struct PerfPoint: Decodable, Hashable {
 
 // MARK: scan
 
+enum RecognitionMode: String, CaseIterable, Identifiable {
+    case deepSeek = "DeepSeek"
+    case gemini = "Gemini"
+
+    var id: Self { self }
+}
+
+enum GeminiModel: String, CaseIterable, Identifiable {
+    case hydrogen, neon, carbon
+
+    var id: Self { self }
+    var title: String { rawValue.capitalized }
+    var efforts: [GeminiEffort] {
+        self == .carbon ? [.low, .medium, .high] : GeminiEffort.allCases
+    }
+
+    func variant(_ effort: GeminiEffort) -> String {
+        let selected = efforts.contains(effort) ? effort : .medium
+        return "gemini-4-\(rawValue)-\(selected.rawValue)"
+    }
+}
+
+enum GeminiEffort: String, CaseIterable, Identifiable {
+    case low, medium, high, xhigh
+
+    var id: Self { self }
+    var title: String { self == .xhigh ? "Extra" : rawValue.capitalized }
+}
+
 struct InventoryResponse: Decodable {
     let ok: Bool
     let control: String?
@@ -165,6 +229,7 @@ struct InventoryLecture: Decodable, Identifiable, Hashable {
     let selectable: Bool?
     let localRestart: Bool?
     let localExisting: Bool?
+    let hasLocalTranscript: Bool?
     let resourceError: String?
     let localControls: [LocalControl]?
 }
@@ -193,7 +258,7 @@ struct CourseLecture: Decodable, Hashable, Identifiable {
 
 // MARK: notes
 
-struct NotesList: Decodable {
+struct NotesList: Decodable, Equatable {
     let ok: Bool
     let revision: String?
     let syncedAt: Double?
@@ -216,6 +281,7 @@ struct NoteIndex: Decodable, Hashable, Identifiable {
     let termLabel: String?
     let source: String?
     let order: Int?
+    let summaryVersion: String?
 }
 
 struct LocalNoteIndex: Decodable, Hashable, Identifiable {
@@ -279,8 +345,8 @@ struct RemoteInfo: Decodable {
 
 /// Unified row for the notes browser.
 struct NoteRow: Hashable, Identifiable, Sendable {
-    enum Source: Hashable, Sendable { case data, archive, local(control: String) }
-    var id: String { (isArchive ? "a" : isLocal ? "l" : "d") + subId }
+    enum Source: Hashable, Sendable { case data, archive, external, local(control: String) }
+    var id: String { (isExternal ? "g" : isArchive ? "a" : isLocal ? "l" : "d") + subId }
     let subId: String
     let courseId: String
     let courseTitle: String
@@ -294,9 +360,11 @@ struct NoteRow: Hashable, Identifiable, Sendable {
     var term = ""
     var termLabel = "其他"
     var archiveOrder: Int?
+    var summaryVersion: String?
 
     var isLocal: Bool { if case .local = source { return true } else { return false } }
     var isArchive: Bool { source == .archive }
+    var isExternal: Bool { source == .external }
     var control: String? { if case .local(let c) = source { return c } else { return nil } }
 }
 
@@ -305,6 +373,7 @@ struct ActionResponse: Decodable {
     let message: String?
     let errorType: String?
     let needsConfirmation: Bool?
+    let afterCurrent: Bool?
     let stage: String?
     let started: Bool?
     let pid: Int?
@@ -344,10 +413,11 @@ enum Labels {
         case "running": return "识别中"
         case "paused": return "已暂停"
         case "failed": return "失败"
-        case "no_content": return "无可整理内容"
         case "superseded": return "已重新识别"
         case "publication_failed": return "发布失败"
         case "awaiting_content_review", "awaiting_review": return "待审核"
+        case "transcript_ready": return "转录已完成"
+        case "agy_summary": return "Gemini 成稿"
         case "awaiting_publication": return "待发布"
         case "publishing": return "发布中"
         case "published", "delivered": return "已发布"
@@ -374,6 +444,7 @@ enum Labels {
         case "gpu_wait": return "等待 GPU"
         case "asr": return "本机识别"
         case "asr_fallback": return "缺口补救"
+        case "transcript_ready": return "转录已完成"
         case "summary": return "摘要与复核"
         case "candidate_validation": return "候选校验"
         case "content_validation": return "导出审核材料"
@@ -413,7 +484,7 @@ struct BatchPushItem: Encodable {
     let overwriteRemoteSha256: String?
 }
 
-struct PushBatchItem: Decodable, Identifiable {
+struct PushBatchItem: Decodable, Identifiable, Equatable {
     var id: String { control }
     let control: String
     let courseTitle: String
@@ -423,12 +494,12 @@ struct PushBatchItem: Decodable, Identifiable {
     let message: String?
 }
 
-struct PushBatchState: Decodable {
+struct PushBatchState: Decodable, Equatable {
     let status: String
     let items: [PushBatchItem]
 }
 
-struct PublicationState: Decodable {
+struct PublicationState: Decodable, Equatable {
     let ok: Bool
     let batch: PushBatchState?
     let local: [LocalNoteIndex]

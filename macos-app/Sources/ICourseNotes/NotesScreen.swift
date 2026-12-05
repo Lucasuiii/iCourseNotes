@@ -11,7 +11,7 @@ extension FocusedValues {
     }
 }
 
-struct NoteMeta {
+struct NoteMeta: Sendable {
     var summarySha: String?
     var publishable = false
     var blockReason: String?
@@ -40,6 +40,7 @@ struct NotesScreen: View {
     @AppStorage("readerScale") private var scale = 1.0
     @AppStorage("notesSidebarVisible") private var sidebarVisible = true
     @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
+    @State private var liveSidebarWidth: Double?
     @State private var dragStartWidth: Double?
     @State private var hoveringDivider = false
     @State private var tocToggleSignal = 0
@@ -52,6 +53,7 @@ struct NotesScreen: View {
     @State private var readerRequest: ReaderRequest?
     @State private var searchReturn: ReaderRequest?
     @State private var payload: Data?
+    @State private var payloadVersion = 0
     @State private var loadedNoteID: NoteRow.ID?
     @State private var meta = NoteMeta()
     @State private var loading = false
@@ -61,6 +63,8 @@ struct NotesScreen: View {
     @AppStorage("noteTerm") private var chosenTerm = ""
     /// Courses the reader opened or closed by hand ("term|course" → open?), remembered across launches.
     @AppStorage("courseExpansion") private var expansionRaw = "{}"
+    @State private var expandedMap: [String: Bool] = [:]
+    @State private var expansionLoaded = false
 
     private struct SearchKey: Equatable {
         let query: String
@@ -136,11 +140,17 @@ struct NotesScreen: View {
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
-                                if dragStartWidth == nil { dragStartWidth = sidebarWidth }
+                                if dragStartWidth == nil { dragStartWidth = liveSidebarWidth ?? sidebarWidth }
                                 let base = dragStartWidth ?? sidebarWidth
-                                sidebarWidth = min(280, max(200, base + value.translation.width))
+                                liveSidebarWidth = min(280, max(200, base + value.translation.width))
                             }
-                            .onEnded { _ in dragStartWidth = nil }
+                            .onEnded { _ in
+                                if let w = liveSidebarWidth {
+                                    sidebarWidth = w
+                                    liveSidebarWidth = nil
+                                }
+                                dragStartWidth = nil
+                            }
                     )
             }
     }
@@ -159,7 +169,7 @@ struct NotesScreen: View {
                     sidebarHeader
                     list.clipped()
                 }
-                .frame(width: min(280, max(200, sidebarWidth)))
+                .frame(width: min(280, max(200, liveSidebarWidth ?? sidebarWidth)))
                 .background(AppTheme.sidebarBackground)
                 sidebarDivider
             }
@@ -175,14 +185,17 @@ struct NotesScreen: View {
                 searchFocused = true
             }
         } : nil)
-        .onAppear { syncToolbarBridge() }
+        .onAppear {
+            loadExpansionIfNeeded()
+            syncToolbarBridge()
+        }
         .onChange(of: isActive) { _, active in
             if !active && hoveringDivider { NSCursor.pop(); hoveringDivider = false }
             if active { syncToolbarBridge() }
         }
         .onChange(of: canExportCurrent) { _, _ in syncToolbarBridge() }
         .onChange(of: loadedNoteID) { _, _ in syncToolbarBridge() }
-        .onChange(of: payload) { _, _ in syncToolbarBridge() }
+        .onChange(of: payloadVersion) { _, _ in syncToolbarBridge() }
         .onChange(of: searchReturn?.id) { _, _ in syncToolbarBridge() }
         .onDisappear {
             if hoveringDivider { NSCursor.pop(); hoveringDivider = false }
@@ -212,6 +225,7 @@ struct NotesScreen: View {
                 Task { await load(row) }
             } else {
                 payload = nil
+                payloadVersion &+= 1
                 loadedNoteID = nil
                 loading = false
                 loadError = nil
@@ -469,15 +483,21 @@ struct NotesScreen: View {
         }
     }
 
+    private func loadExpansionIfNeeded() {
+        guard !expansionLoaded else { return }
+        expansionLoaded = true
+        expandedMap = (try? JSONDecoder().decode([String: Bool].self, from: Data(expansionRaw.utf8))) ?? [:]
+    }
+
     private func setCourseExpanded(_ expanded: Bool, key: String) {
-        var state = expansionState
-        guard state[key] != expanded else { return }
-        state[key] = expanded
-        expansionRaw = (try? String(data: JSONEncoder().encode(state), encoding: .utf8)) ?? "{}"
+        loadExpansionIfNeeded()
+        guard expandedMap[key] != expanded else { return }
+        expandedMap[key] = expanded
+        expansionRaw = (try? String(data: JSONEncoder().encode(expandedMap), encoding: .utf8)) ?? "{}"
     }
 
     private var expansionState: [String: Bool] {
-        (try? JSONDecoder().decode([String: Bool].self, from: Data(expansionRaw.utf8))) ?? [:]
+        expansionLoaded ? expandedMap : ((try? JSONDecoder().decode([String: Bool].self, from: Data(expansionRaw.utf8))) ?? [:])
     }
 
     // MARK: reader
@@ -489,7 +509,8 @@ struct NotesScreen: View {
             if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
-                NoteWebView(payload: visiblePayload, noteID: visiblePayload == nil ? nil : loadedNoteID,
+                NoteWebView(payload: visiblePayload, payloadVersion: visiblePayload == nil ? 0 : payloadVersion,
+                            noteID: visiblePayload == nil ? nil : loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             accent: model.accent.rawValue,
                             isActive: isActive,
@@ -562,14 +583,18 @@ struct NotesScreen: View {
         defer { if model.selectedNote == row { loading = false } }
         do {
             let data = try await model.fetchNote(row, bypassCache: bypassCache)
+            let parsedMeta = await Task.detached(priority: .userInitiated) { NoteMeta(data) }.value
             guard model.selectedNote == row else { return }
             payload = data
+            payloadVersion &+= 1
             loadedNoteID = row.id
-            meta = NoteMeta(data)
+            meta = parsedMeta
         } catch {
             guard model.selectedNote == row else { return }
             loadError = error.localizedDescription
-            payload = nil; meta = NoteMeta()
+            payload = nil
+            payloadVersion &+= 1
+            meta = NoteMeta()
         }
     }
 }
@@ -738,6 +763,12 @@ struct NoteListRow: View {
                 Text(row.approved ? "待推送" : "待审核").font(.caption2.weight(.medium))
             }
             .foregroundStyle(.orange)
+        } else if row.isExternal {
+            Image(systemName: "sparkles")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AppTheme.accent(for: accent).opacity(selected ? 0.95 : 0.72))
+                .help("Gemini 外部成稿")
+                .accessibilityLabel("外部成稿")
         }
     }
 }

@@ -97,19 +97,44 @@ struct Sparkline: View {
     let values: [Double]
     var max: Double?
     let tint: Color
+
     var body: some View {
-        Chart {
-            ForEach(Array(values.enumerated()), id: \.offset) { i, v in
-                AreaMark(x: .value("t", i), y: .value("v", v))
-                    .foregroundStyle(LinearGradient(colors: [tint.opacity(0.35), tint.opacity(0.02)], startPoint: .top, endPoint: .bottom))
-                    .interpolationMethod(.monotone)
-                LineMark(x: .value("t", i), y: .value("v", v))
-                    .foregroundStyle(tint).lineStyle(StrokeStyle(lineWidth: 1.4)).interpolationMethod(.monotone)
+        Canvas { context, size in
+            guard values.count >= 2, size.width > 0, size.height > 0 else { return }
+            let upper = Swift.max(max ?? ((values.max() ?? 1) * 1.1), 1e-6)
+            let stepX = size.width / CGFloat(values.count - 1)
+            let insetY: CGFloat = 1
+            let usableH = Swift.max(1, size.height - insetY * 2)
+
+            var line = Path()
+            for (i, v) in values.enumerated() {
+                let x = CGFloat(i) * stepX
+                let ratio = CGFloat(Swift.min(1, Swift.max(0, v / upper)))
+                let y = size.height - insetY - ratio * usableH
+                let pt = CGPoint(x: x, y: y)
+                if i == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
             }
+
+            var area = line
+            area.addLine(to: CGPoint(x: size.width, y: size.height))
+            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.closeSubpath()
+
+            context.fill(area, with: .linearGradient(
+                Gradient(colors: [tint.opacity(0.35), tint.opacity(0.02)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: size.height)
+            ))
+            context.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
         }
-        .chartXAxis(.hidden).chartYAxis(.hidden)
-        .chartYScale(domain: 0...(max ?? Swift.max(values.max() ?? 1, 1) * 1.1))
     }
+}
+
+private struct TrendPoint: Identifiable {
+    let id: Int
+    let time: Date
+    let primary: Double
+    let secondary: Double?
 }
 
 struct TrendChart: View {
@@ -124,30 +149,32 @@ struct TrendChart: View {
     var start: Date = .distantPast
 
     var body: some View {
+        let stats = summaryStats
+        let plotted = downsampledPoints
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                if let mean = mean { Text(String(format: "均值 %.1f %@", mean, unit)).font(.caption2).foregroundStyle(.tertiary) }
+                if let mean = stats.mean { Text(String(format: "均值 %.1f %@", mean, unit)).font(.caption2).foregroundStyle(.tertiary) }
                 if secondary != nil {
                     Spacer()
                     HStack(spacing: 4) { Capsule().fill(Color.pink).frame(width: 10, height: 3); Text(secondaryLabel).font(.caption2).foregroundStyle(.secondary) }
                 }
             }
             Chart {
-                ForEach(points) { p in
-                    AreaMark(x: .value("时间", p.time), y: .value(title, p[keyPath: value]), series: .value("s", "a"))
+                ForEach(plotted) { p in
+                    AreaMark(x: .value("时间", p.time), y: .value(title, p.primary), series: .value("s", "a"))
                         .foregroundStyle(LinearGradient(colors: [color.opacity(0.28), color.opacity(0.0)], startPoint: .top, endPoint: .bottom))
                         .interpolationMethod(.monotone)
-                    LineMark(x: .value("时间", p.time), y: .value(title, p[keyPath: value]), series: .value("s", "a"))
+                    LineMark(x: .value("时间", p.time), y: .value(title, p.primary), series: .value("s", "a"))
                         .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 1.6)).interpolationMethod(.monotone)
-                    if let secondary {
-                        LineMark(x: .value("时间", p.time), y: .value(secondaryLabel, p[keyPath: secondary]), series: .value("s", "b"))
+                    if let sec = p.secondary {
+                        LineMark(x: .value("时间", p.time), y: .value(secondaryLabel, sec), series: .value("s", "b"))
                             .foregroundStyle(Color.pink.opacity(0.85)).lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
                             .interpolationMethod(.monotone)
                     }
                 }
             }
-            .chartYScale(domain: domain ?? 0...Swift.max(1, (points.map { $0[keyPath: value] }.max() ?? 1) * 1.15))
+            .chartYScale(domain: domain ?? 0...Swift.max(1, stats.peak * 1.15))
             .chartXScale(domain: start...Date())
             .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) { _ in AxisGridLine().foregroundStyle(.quaternary); AxisValueLabel(format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute()) } }
             .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in AxisGridLine().foregroundStyle(.quaternary); AxisValueLabel() } }
@@ -155,14 +182,53 @@ struct TrendChart: View {
         }
     }
 
-    private var mean: Double? {
-        points.isEmpty ? nil : points.map { $0[keyPath: value] }.reduce(0, +) / Double(points.count)
+    private var summaryStats: (mean: Double?, peak: Double) {
+        guard !points.isEmpty else { return (nil, 1) }
+        var sum = 0.0
+        var peak = 1.0
+        for p in points {
+            let v = p[keyPath: value]
+            sum += v
+            if v > peak { peak = v }
+        }
+        return (sum / Double(points.count), peak)
+    }
+
+    /// Caps rendered spline points to ~140 buckets so 1-hour (3600s) charts stay smooth during ASR.
+    private var downsampledPoints: [TrendPoint] {
+        let maxBuckets = 140
+        let count = points.count
+        guard count > maxBuckets else {
+            return points.enumerated().map { idx, p in
+                TrendPoint(id: idx, time: p.time, primary: p[keyPath: value], secondary: secondary.map { p[keyPath: $0] })
+            }
+        }
+        var out: [TrendPoint] = []
+        out.reserveCapacity(maxBuckets)
+        let bucketSize = Double(count) / Double(maxBuckets)
+        for b in 0..<maxBuckets {
+            let lo = Int(Double(b) * bucketSize)
+            let hi = Swift.min(count, Swift.max(lo + 1, Int(Double(b + 1) * bucketSize)))
+            var sumPrimary = 0.0
+            var sumSecondary = 0.0
+            let n = Double(hi - lo)
+            for i in lo..<hi {
+                let sample = points[i]
+                sumPrimary += sample[keyPath: value]
+                if let secondary { sumSecondary += sample[keyPath: secondary] }
+            }
+            let midTime = points[(lo + hi - 1) / 2].time
+            out.append(TrendPoint(id: b, time: midTime, primary: sumPrimary / n,
+                                  secondary: secondary != nil ? sumSecondary / n : nil))
+        }
+        return out
     }
 }
 
 // MARK: - lecture card
 
 struct LectureRunCard: View {
+    @Environment(AppModel.self) private var model
     let lecture: LectureRun
     let isCurrent: Bool
     let history: [PerfPoint]
@@ -171,7 +237,51 @@ struct LectureRunCard: View {
 
     static let steps: [(String, String)] = [("acquisition", "获取"), ("vad", "切分"), ("ppt", "课件"), ("asr", "识别"),
                                             ("summary", "摘要"), ("candidate_validation", "校验"), ("independent_review", "审核")]
-    static let settled: Set<String> = ["completed", "completed_editorial", "complete", "delivered", "published", "superseded", "not_needed", "no_content"]
+    static let settled: Set<String> = ["completed", "completed_editorial", "complete", "delivered", "published",
+                                      "superseded", "not_needed", "transcript_ready"]
+    private static let transcriptSteps = [("acquisition", "获取"), ("vad", "切分"), ("asr", "识别"), ("transcript_ready", "导出")]
+    private static let geminiSteps = [("acquisition", "获取"), ("vad", "切分"), ("asr", "识别"), ("agy_summary", "成稿")]
+
+    private var transcriptURL: URL? {
+        guard lecture.status == "transcript_ready" || lecture.phase == "agy_summary",
+              let output = lecture.output else { return nil }
+        return URL(fileURLWithPath: output, isDirectory: true).appendingPathComponent("transcript.md")
+    }
+
+    private var canOpenExternalNote: Bool {
+        lecture.agyModel != nil && lecture.status == "completed"
+    }
+
+    private var geminiDisplayName: String? {
+        guard let raw = lecture.agyModel else { return nil }
+        let parts = raw.split(separator: "-")
+        if parts.count >= 3, parts[0] == "gemini" {
+            return "Gemini \(parts[1]) \(parts[2].capitalized)"
+        }
+        return raw
+    }
+
+    private var subtitleText: String {
+        var base = "\(lecture.date.map { shortDate($0) + " " + weekday($0) } ?? "") \(sessionLabel(lecture.title, date: lecture.date))"
+            .trimmingCharacters(in: .whitespaces)
+        if let geminiDisplayName {
+            base = base.isEmpty ? geminiDisplayName : "\(base) · \(geminiDisplayName)"
+        }
+        return base
+    }
+
+    private func compactIconButton(systemImage: String, help: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(tint ?? Color.secondary)
+                .frame(width: 26, height: 24)
+                .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
 
     @State private var expanded = false
 
@@ -183,6 +293,26 @@ struct LectureRunCard: View {
     }
 
     private var compact: some View {
+        HStack(spacing: 6) {
+            compactDetails
+            if let url = transcriptURL {
+                HStack(spacing: 6) {
+                    if canOpenExternalNote {
+                        compactIconButton(systemImage: "book.pages", help: "打开笔记", tint: AppTheme.accent(for: model.accent)) {
+                            Task { await model.openExternalSummary(subId: lecture.subId) }
+                        }
+                    }
+                    compactIconButton(systemImage: "folder", help: "在访达显示转录") {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                }
+                .padding(.trailing, 14)
+            }
+        }
+        .background { if !grouped { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.cardBackground) } }
+    }
+
+    private var compactDetails: some View {
         Button { withAnimation(.snappy) { expanded = true } } label: {
             HStack(spacing: 14) {
                 Text(lecture.courseTitle ?? lecture.courseId).font(.body.weight(.medium))
@@ -202,7 +332,6 @@ struct LectureRunCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background { if !grouped { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.background.secondary) } }
         .help("展开查看各阶段")
     }
 
@@ -212,7 +341,12 @@ struct LectureRunCard: View {
         } else {
             Card { details }
                 .overlay(alignment: .leading) {
-                    if isCurrent { RoundedRectangle(cornerRadius: 2).fill(Color.blue).frame(width: 3).padding(.vertical, 14) }
+                    if isCurrent {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(AppTheme.accent(for: model.accent))
+                            .frame(width: 3)
+                            .padding(.vertical, 14)
+                    }
                 }
         }
     }
@@ -223,20 +357,22 @@ struct LectureRunCard: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(lecture.courseTitle ?? lecture.courseId).font(.headline)
-                        Text("\(lecture.date.map { shortDate($0) + " " + weekday($0) } ?? "") \(sessionLabel(lecture.title, date: lecture.date))")
+                        Text(subtitleText)
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if let e = lecture.errorType ?? lecture.runtimeErrorType, ["failed", "publication_failed", "paused"].contains(lecture.status) {
                         Text(e).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.trailing, 4)
                     }
-                    StatusPill(status: lecture.status)
+                    StatusPill(status: lecture.status, label: lecture.phase == "agy_summary" && lecture.status == "running" ? "Gemini 成稿中" : nil)
                     if expanded {
                         Button { withAnimation(.snappy) { expanded = false } } label: { Image(systemName: "chevron.up") }
                             .buttonStyle(.borderless).help("收起")
                     }
                 }
-                StageStepper(current: currentStep, status: lecture.status)
+                StageStepper(steps: lecture.agyModel != nil ? Self.geminiSteps :
+                             lecture.transcriptOnly == true ? Self.transcriptSteps : Self.steps,
+                             current: currentStep, status: lecture.status)
                 if let progress = lecture.acquisitionProgress {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let active = lecture.workerAlive == true && ["running", "starting"].contains(lecture.status)
@@ -269,10 +405,10 @@ struct LectureRunCard: View {
                             Text(blocksText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                         ProgressView(value: lecture.fraction ?? 0)
-                            .tint(Color.status(lecture.status))
+                            .tint(Color.status(lecture.status, accent: AppTheme.accent(for: model.accent)))
                     }
                 }
-                HStack(spacing: 18) {
+                HStack(spacing: 14) {
                     if let a = lecture.audioSeconds { Fact(icon: "waveform", text: "音频 \(Labels.duration(a))") }
                     if let m = lecture.missingSeconds, m > 0 { Fact(icon: "exclamationmark.triangle", text: "缺口 \(Int(m)) 秒") }
                     if let eta { Fact(icon: "timer", text: eta) }
@@ -281,19 +417,58 @@ struct LectureRunCard: View {
                     }
                     if let c = lecture.dataCommit { Fact(icon: "arrow.up.doc", text: "data \(c.prefix(7))") }
                     if let p = lecture.publication?.status { Fact(icon: "paperplane", text: "发布 \(Labels.status(p))") }
-                    Spacer()
+                    Spacer(minLength: 8)
+                    if let url = transcriptURL {
+                        HStack(spacing: 8) {
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            } label: {
+                                Label("在访达显示转录", systemImage: "folder")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .foregroundStyle(.secondary)
+                                    .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                            if canOpenExternalNote {
+                                Button {
+                                    Task { await model.openExternalSummary(subId: lecture.subId) }
+                                } label: {
+                                    Label("打开笔记", systemImage: "book.pages")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .foregroundStyle(AppTheme.accent(for: model.accent))
+                                        .background(AppTheme.accentSoft(for: model.accent), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(AppTheme.accentBorder(for: model.accent), lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     private var currentStep: Int {
+        let stage = lecture.stage ?? lecture.phase ?? "acquisition"
+        if lecture.agyModel != nil {
+            if lecture.status == "completed" { return Self.geminiSteps.count }
+            if lecture.phase == "agy_summary" || lecture.status == "transcript_ready" { return 3 }
+            if stage == "asr_fallback" || stage == "gpu_wait" { return 2 }
+            return Self.geminiSteps.firstIndex { $0.0 == stage } ?? 0
+        }
+        if lecture.transcriptOnly == true {
+            if lecture.status == "transcript_ready" { return Self.transcriptSteps.count }
+            if stage == "asr_fallback" || stage == "gpu_wait" { return 2 }
+            return Self.transcriptSteps.firstIndex { $0.0 == stage } ?? 0
+        }
         switch lecture.status {
         case "awaiting_content_review", "awaiting_review", "awaiting_publication": return 6
         case "completed", "completed_editorial", "delivered", "published", "publishing": return 7
         default: break
         }
-        let stage = lecture.stage ?? lecture.phase ?? "acquisition"
         switch stage {
         case "starting", "authentication", "source_selection", "acquisition": return 0
         case "vad": return 1
@@ -333,27 +508,34 @@ struct Fact: View {
 }
 
 struct StageStepper: View {
+    @Environment(AppModel.self) private var model
+    let steps: [(String, String)]
     let current: Int
     let status: String
 
     var body: some View {
+        let accentColor = AppTheme.accent(for: model.accent)
         HStack(spacing: 0) {
-            ForEach(Array(LectureRunCard.steps.enumerated()), id: \.offset) { i, step in
-                let done = i < current || current >= LectureRunCard.steps.count
-                let active = i == current && current < LectureRunCard.steps.count
+            ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                let done = i < current
+                let active = i == current
                 VStack(spacing: 5) {
                     ZStack {
-                        Circle().fill(done ? Color.secondary.opacity(0.55) : active ? Color.status(status) : Color.secondary.opacity(0.15))
+                        Circle().fill(done ? Color.secondary.opacity(0.55) : active ? Color.status(status, accent: accentColor) : Color.secondary.opacity(0.15))
                             .frame(width: 18, height: 18)
                         if done { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white) }
                         else if active && status == "running" { Circle().fill(.white).frame(width: 6, height: 6) }
                         else if active && status == "paused" { Image(systemName: "pause.fill").font(.system(size: 7)).foregroundStyle(.white) }
                         else if active && status.contains("fail") { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white) }
                     }
-                    Text(step.1).font(.caption2.weight(active ? .semibold : .regular)).foregroundStyle(active ? .primary : .secondary)
+                    Text(step.1)
+                        .font(.caption2.weight(active ? .semibold : .regular))
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(width: 44)
-                if i < LectureRunCard.steps.count - 1 {
+                .frame(minWidth: 44)
+                if i < steps.count - 1 {
                     Rectangle().fill(i < current ? Color.secondary.opacity(0.4) : Color.secondary.opacity(0.15))
                         .frame(height: 2).offset(y: -9)
                 }

@@ -8,6 +8,11 @@ struct RecognizeScreen: View {
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
     @State private var showOverview = false
+    @AppStorage("recognitionProvider") private var recognitionMode = RecognitionMode.deepSeek
+    @AppStorage("recognitionGeminiModel") private var geminiModel = GeminiModel.hydrogen
+    @AppStorage("recognitionGeminiEffort") private var geminiEffort = GeminiEffort.medium
+
+    private var selectedCount: Int { model.recognitionSelection.count }
 
     var body: some View {
         ScrollView {
@@ -35,11 +40,18 @@ struct RecognizeScreen: View {
         }
         .background(AppTheme.paperBackground)
         .navigationTitle("")
-        .confirmationDialog("开始本机识别？", isPresented: $confirmStart) {
-            Button("开始识别 \(model.selection.count) 堂") { Task { await model.startRecognition() } }
+        .confirmationDialog("用 \(recognitionMode.rawValue) 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
+            Button("开始识别") {
+                let variant = recognitionMode == .gemini ? geminiModel.variant(geminiEffort) : nil
+                Task { await model.startRecognition(agyModel: variant) }
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
+            if recognitionMode == .gemini {
+                Text("本机转录后，将文字交给 Antigravity 的 Gemini 4 \(geminiModel.title) 成稿，再自动导入笔记。")
+            } else {
+                Text("按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
+            }
         }
         .confirmationDialog("现在暂停不太安全", isPresented: Binding(get: { pauseConfirm != nil }, set: { if !$0 { pauseConfirm = nil } }),
                             presenting: pauseConfirm) { c in
@@ -97,19 +109,7 @@ struct RecognizeScreen: View {
                     .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
                     if !selectable.isEmpty {
-                        HStack {
-                            Text("单个 bf16 模型 · 双块解码 · 完成后等你审核").font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Button { confirmStart = true } label: {
-                                HStack {
-                                    if model.starting { ProgressView().controlSize(.small) }
-                                    Text(model.starting ? "正在准备…" : "开始识别 \(model.selection.count) 堂")
-                                }
-                                .padding(.horizontal, 8)
-                            }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                            .disabled(model.selection.isEmpty || model.starting || model.status?.workerActive == true)
-                        }
+                        launchActionBar
                         if model.status?.workerActive == true {
                             Label("已有识别在运行，一次只加载一个模型；完成后再开始。", systemImage: "info.circle").font(.caption).foregroundStyle(.orange)
                         }
@@ -118,6 +118,93 @@ struct RecognizeScreen: View {
                 otherLectures
             }
         }
+    }
+
+    private var launchActionBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                providerControls
+                Spacer(minLength: 8)
+                Button { confirmStart = true } label: {
+                    HStack(spacing: 6) {
+                        if model.starting { ProgressView().controlSize(.small) }
+                        Text(model.starting ? "正在准备…" : "开始识别 \(selectedCount) 堂")
+                    }
+                    .padding(.horizontal, 6)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(selectedCount == 0 || model.starting || model.status?.workerActive == true ||
+                          model.currentQueue?.coordinatorAlive == true)
+            }
+            Divider()
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(AppTheme.accent(for: model.accent))
+                    .frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+                Text(recognitionMode == .gemini
+                     ? "本机转录后交由 Antigravity Gemini 4 \(geminiModel.title) 成稿，完成后自动导入「笔记」（已有转录直接复用）"
+                     : "单 bf16 模型双块识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
+    }
+
+    private var providerControls: some View {
+        HStack(spacing: 8) {
+            Picker("成稿方式", selection: $recognitionMode) {
+                ForEach(RecognitionMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            if recognitionMode == .gemini {
+                compactChoiceMenu(prefix: "模型", value: geminiModel.title) {
+                    Picker("Gemini 模型", selection: $geminiModel) {
+                        ForEach(GeminiModel.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                }
+                .help("选择 Antigravity Gemini 4 模型")
+                .onChange(of: geminiModel) { _, nextModel in
+                    if !nextModel.efforts.contains(geminiEffort) { geminiEffort = .medium }
+                }
+                compactChoiceMenu(prefix: "思考", value: geminiEffort.title) {
+                    Picker("推理档位", selection: $geminiEffort) {
+                        ForEach(geminiModel.efforts) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                }
+                .help("选择推理档位")
+            }
+        }
+        .disabled(model.starting)
+    }
+
+    private func compactChoiceMenu<MenuContent: View>(prefix: String, value: String,
+                                                      @ViewBuilder content: () -> MenuContent) -> some View {
+        Menu {
+            content()
+        } label: {
+            HStack(spacing: 5) {
+                Text(prefix).font(.caption2).foregroundStyle(.tertiary)
+                Text(value).font(.caption.weight(.medium)).foregroundStyle(.primary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 
     @ViewBuilder private var otherLectures: some View {

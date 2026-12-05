@@ -115,7 +115,7 @@ struct RootView: View {
             }
         }
         .toolbar {
-            // Left navigation group + centered principal + flexible spacer + far-right primaryAction group.
+            // Left navigation group + centered principal + flexible spacers + far-right primaryAction group.
             ToolbarItemGroup(placement: .navigation) {
                 if model.bridge != nil { AttentionButton() }
                 if model.bridge != nil, model.section == .notes {
@@ -216,16 +216,21 @@ struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if model.bridge != nil { model.refreshCloudIfStale() }
-        }
-        .overlay(alignment: .bottom) {
-            if let e = model.exporting {
-                ExportProgress(done: e.done, total: e.total, label: e.label)
-            } else if let t = model.toast {
-                ToastView(toast: t).transition(.move(edge: .bottom).combined(with: .opacity))
+            if model.bridge != nil {
+                model.refreshCloudIfStale()
+                model.refreshPollIfStale()
             }
         }
-        .animation(.spring(duration: 0.35), value: model.toast)
+        .overlay(alignment: .bottom) {
+            Group {
+                if let e = model.exporting {
+                    ExportProgress(done: e.done, total: e.total, label: e.label)
+                } else if let t = model.toast {
+                    ToastView(toast: t).transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(duration: 0.35), value: model.toast)
+        }
     }
 
     private func title(for s: AppSection) -> String {
@@ -245,7 +250,7 @@ struct RunningChip: View {
     var body: some View {
         Button { model.section = .recognize } label: {
             HStack(spacing: 6) {
-                Circle().fill(.blue).frame(width: 6, height: 6)
+                Circle().fill(AppTheme.accent(for: model.accent)).frame(width: 6, height: 6)
                 if let l = model.activeLecture {
                     Text("\(l.courseTitle ?? "") · \(l.acquisitionProgress?.title ?? Labels.stage(l.stage ?? l.phase))")
                     if l.acquisitionProgress == nil, let f = l.fraction { Text(String(format: "%.0f%%", f * 100)).monospacedDigit().foregroundStyle(.secondary) }

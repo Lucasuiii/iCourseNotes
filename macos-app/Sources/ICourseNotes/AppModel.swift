@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import SwiftUI
@@ -30,7 +31,10 @@ struct Toast: Identifiable, Equatable {
 @MainActor @Observable
 final class AppModel {
     var section: AppSection = .notes {
-        didSet { if section == .notes && oldValue != .notes && notes == nil { Task { await loadNotes() } } }
+        didSet {
+            if section == .notes && oldValue != .notes && notes == nil { Task { await loadNotes() } }
+            macmon.setPublishing(section == .recognize)
+        }
     }
     var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
         didSet { UserDefaults.standard.set(accent.rawValue, forKey: "appAccent") }
@@ -54,14 +58,21 @@ final class AppModel {
     // notes
     var notes: NotesList? {
         didSet {
+            rebuildNoteCaches()
             noteSearchTask = nil
             noteSearchRevision += 1
         }
     }
+    private(set) var noteRows: [NoteRow] = []
+    private(set) var courses: [String] = []
     private(set) var noteSearchRevision = 0
+    @ObservationIgnored private var lastPollAt: Double = 0
     @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
     @ObservationIgnored private var notePayloadCache: [NoteRow.ID: Data] = [:]
     @ObservationIgnored private var noteCacheOrder: [NoteRow.ID] = []
+    @ObservationIgnored private var externalImportAttempts: [String: Double] = [:]
+    @ObservationIgnored private var observedGeminiSummaries: [String: String] = [:]
+    private var importingExternalSummary = false
     var syncing = false
     var selectedNote: NoteRow?
     var remote: RemoteInfo?
@@ -121,6 +132,8 @@ final class AppModel {
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.init)
         clearNoteCache()
+        externalImportAttempts = [:]
+        observedGeminiSummaries = [:]
         notes = nil
         selectedNote = nil
         if bridge == nil { show("所选目录不是 iCourse 项目根目录", error: true) } else { startup() }
@@ -180,8 +193,23 @@ final class AppModel {
             while !Task.isCancelled {
                 await self?.refreshStatus()
                 await self?.refreshPublication()
+                self?.lastPollAt = Date().timeIntervalSince1970
                 let running = self?.currentQueue?.coordinatorAlive ?? false
-                try? await Task.sleep(for: .seconds(running || self?.publicationBusy == true ? 4 : 12))
+                let busy = running || (self?.publicationBusy == true)
+                let active = NSApp.isActive
+                let delay: Double = busy ? (active ? 4 : 10) : (active ? 15 : 45)
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    func refreshPollIfStale(after seconds: Double = 5) {
+        let age = Date().timeIntervalSince1970 - lastPollAt
+        if age > seconds {
+            lastPollAt = Date().timeIntervalSince1970
+            Task {
+                await refreshStatus()
+                await refreshPublication()
             }
         }
     }
@@ -192,15 +220,46 @@ final class AppModel {
         if let sel = selectedQueue { args += ["--queue", sel] }
         if let sub = activeLecture?.subId ?? currentQueue?.currentSubId { args += ["--history-sub", sub] }
         do {
-            status = try await bridge.run(args, as: StatusResponse.self, timeout: 40)
-            statusError = nil
-            if currentQueue?.coordinatorAlive == true { macmon.start() } else { macmon.stop() }
+            let fresh = try await bridge.run(args, as: StatusResponse.self, timeout: 40)
+            if fresh.hasMeaningfulChange(from: status) {
+                status = fresh
+            }
+            if statusError != nil { statusError = nil }
+            let alive = fresh.queues?.first(where: { $0.control == (selectedQueue ?? fresh.latestControl) })?.coordinatorAlive
+                ?? fresh.queues?.first?.coordinatorAlive ?? false
+            if alive {
+                macmon.setPublishing(section == .recognize)
+                macmon.start()
+            } else {
+                macmon.stop()
+            }
             // A lecture that just finished recognition must appear in 笔记 for review.
-            let ready = Set((status?.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" }.map(\.subId))
+            let ready = Set((fresh.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" }.map(\.subId))
             let listed = Set((notes?.local ?? []).map(\.subId))
             if !ready.isSubset(of: listed) { await loadNotes() }
+            let gemini = (fresh.queues ?? []).flatMap(\.lectures).filter {
+                $0.agyModel != nil && $0.status == "completed" && $0.summaryVersion != nil &&
+                observedGeminiSummaries[$0.control] != $0.summaryVersion
+            }
+            if !gemini.isEmpty {
+                for lecture in gemini {
+                    observedGeminiSummaries[lecture.control] = lecture.summaryVersion
+                    clearNoteCache("g" + lecture.subId)
+                }
+                await loadNotes(syncIfEmpty: false)
+                if let selectedNote, selectedNote.isExternal,
+                   let updated = noteRows.first(where: { $0.id == selectedNote.id }) {
+                    self.selectedNote = updated
+                }
+            }
+            for item in fresh.externalSummariesReady ?? [] where externalImportAttempts[item.control] != item.readyAt {
+                guard !importingExternalSummary, self.bridge?.projectRoot == bridge.projectRoot else { continue }
+                externalImportAttempts[item.control] = item.readyAt
+                await importReadySummary(control: item.control)
+            }
         } catch {
-            statusError = error.localizedDescription
+            let message = error.localizedDescription
+            if statusError != message { statusError = message }
         }
     }
 
@@ -213,7 +272,7 @@ final class AppModel {
         if afterCurrent { args.append("--after-current") }
         do {
             let r = try await bridge.run(args, as: ActionResponse.self)
-            if r.ok { show(afterCurrent ? "将在本堂完成后暂停队列" : "已请求暂停，检查点保存后停止") }
+            if r.ok { show(afterCurrent || r.afterCurrent == true ? "将在本堂完成后暂停队列" : "已请求暂停，检查点保存后停止") }
             else if r.needsConfirmation != true { show(r.message ?? r.errorType ?? "暂停失败", error: true) }
             await refreshStatus()
             return r
@@ -261,16 +320,23 @@ final class AppModel {
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func startRecognition() async {
-        guard let bridge, let control = inventory?.control, !selection.isEmpty else { return }
+    var recognitionSelection: [String] {
+        (inventory?.ready ?? []).filter { selection.contains($0.subId) && $0.selectable == true }
+            .map(\.subId).sorted()
+    }
+
+    func startRecognition(agyModel: String?) async {
+        let selected = recognitionSelection
+        guard let bridge, let control = inventory?.control, !selected.isEmpty, !starting else { return }
         starting = true
         defer { starting = false }
         do {
-            let timeout = max(900.0, TimeInterval(selection.count) * 480.0)
-            let r = try await bridge.run(["start", "--control", control, "--sub-ids", selection.sorted().joined(separator: ",")],
-                                         as: ActionResponse.self, timeout: timeout)
+            let timeout = max(900.0, TimeInterval(selected.count) * 480.0)
+            var args = ["start", "--control", control, "--sub-ids", selected.joined(separator: ",")]
+            if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
+            let r = try await bridge.run(args, as: ActionResponse.self, timeout: timeout)
             if r.ok {
-                show("识别已启动")
+                show(agyModel == nil ? "已启动 DeepSeek 流程" : "已启动 Gemini 流程")
                 selectedQueue = nil
                 await loadInventory()
                 await refreshStatus()
@@ -283,29 +349,62 @@ final class AppModel {
 
     // MARK: notes
 
-    var noteRows: [NoteRow] {
+    func openExternalSummary(subId: String) async {
+        await loadNotes(syncIfEmpty: false)
+        guard let row = noteRows.first(where: { $0.isExternal && $0.subId == subId }) else { return }
+        selectedNote = row
+        section = .notes
+    }
+
+    private func importReadySummary(control: String) async {
+        guard let bridge, !importingExternalSummary else { return }
+        importingExternalSummary = true
+        defer { importingExternalSummary = false }
+        do {
+            let result = try await bridge.run(["import-external-summary", "--control", control, "--ready"],
+                                              as: ExternalSummaryImport.self, timeout: 90)
+            guard self.bridge?.projectRoot == bridge.projectRoot else { return }
+            guard result.ok, let sid = result.subId else {
+                show(result.message ?? "导入成稿失败：\(result.errorType ?? "未知")", error: true)
+                return
+            }
+            guard result.changed == true else { return }
+            clearNoteCache("g" + sid)
+            await loadNotes(syncIfEmpty: false)
+            let row = noteRows.first { $0.isExternal && $0.subId == sid }
+            if selectedNote?.id == row?.id, let row { selectedNote = row }
+            show("已导入外部成稿")
+        } catch {
+            show(error.localizedDescription, error: true)
+        }
+    }
+
+    private func rebuildNoteCaches() {
         var rows: [NoteRow] = []
+        let localCount = notes?.local?.count ?? 0
+        let lectureCount = notes?.lectures?.count ?? 0
+        rows.reserveCapacity(localCount + lectureCount)
         for l in notes?.local ?? [] {
             rows.append(NoteRow(subId: l.subId, courseId: l.courseId, courseTitle: l.courseTitle, date: l.date ?? "",
                                 title: l.title ?? "", source: .local(control: l.control), status: l.status, figures: nil, emailed: false,
                                 approved: l.approved ?? false, term: l.term ?? "", termLabel: l.termLabel ?? "其他"))
         }
         for n in notes?.lectures ?? [] {
+            let source: NoteRow.Source = n.source == "external" ? .external : n.source == "archive" ? .archive : .data
             rows.append(NoteRow(subId: n.subId, courseId: n.courseId, courseTitle: n.courseTitle, date: n.date ?? "",
-                                title: n.title ?? "", source: n.source == "archive" ? .archive : .data,
-                                status: n.source == "archive" ? "imported" : "published", figures: n.figures, emailed: n.emailed ?? false,
-                                term: n.term ?? "", termLabel: n.termLabel ?? "其他", archiveOrder: n.order))
+                                title: n.title ?? "", source: source,
+                                status: source == .data ? "published" : "imported", figures: n.figures, emailed: n.emailed ?? false,
+                                term: n.term ?? "", termLabel: n.termLabel ?? "其他", archiveOrder: n.order, summaryVersion: n.summaryVersion))
         }
-        return rows.sorted {
+        rows.sort {
             if $0.courseId == $1.courseId, let a = $0.archiveOrder, let b = $1.archiveOrder { return a < b }
             return $0.date == $1.date ? $0.isLocal && !$1.isLocal : $0.date > $1.date
         }
-    }
-
-    var courses: [String] {
+        noteRows = rows
         var seen: [String] = []
-        for r in noteRows where !seen.contains(r.courseTitle) { seen.append(r.courseTitle) }
-        return seen
+        var seenSet: Set<String> = []
+        for r in rows where seenSet.insert(r.courseTitle).inserted { seen.append(r.courseTitle) }
+        courses = seen
     }
 
     func clearNoteCache(_ id: NoteRow.ID? = nil) {
@@ -318,13 +417,16 @@ final class AppModel {
         }
     }
 
-    func loadNotes() async {
+    func loadNotes(syncIfEmpty: Bool = true) async {
         guard let bridge else { return }
         do {
             let previousSync = notes?.syncedAt
-            notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
-            if previousSync != notes?.syncedAt { clearNoteCache() }
-            if notes?.syncedAt == nil { await syncNotes() }
+            let fresh = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
+            if notes != fresh {
+                notes = fresh
+            }
+            if previousSync != fresh.syncedAt { clearNoteCache() }
+            if syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
         } catch { show(error.localizedDescription, error: true) }
     }
 
@@ -349,15 +451,19 @@ final class AppModel {
             return cached
         }
         guard let bridge else { throw BridgeError(message: "未找到项目目录") }
-        let args = row.control.map { ["note", "--control", $0] } ?? ["note", "--sub-id", row.subId]
+        var args = row.control.map { ["note", "--control", $0] } ?? ["note", "--sub-id", row.subId]
+        if row.isExternal { args.append("--external") }
         let data = try await bridge.raw(args, timeout: 60)
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw BridgeError(message: "笔记数据无效")
-        }
-        if obj["ok"] as? Bool != true {
-            throw BridgeError(message: obj["message"] as? String ?? "读取失败：\(obj["error_type"] as? String ?? "未知")")
-        }
-        let payload = try JSONSerialization.data(withJSONObject: obj["note"] ?? [:])
+        // Parse and re-encode the MB-sized note JSON off the main actor to avoid UI hitches.
+        let payload = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw BridgeError(message: "笔记数据无效")
+            }
+            if obj["ok"] as? Bool != true {
+                throw BridgeError(message: obj["message"] as? String ?? "读取失败：\(obj["error_type"] as? String ?? "未知")")
+            }
+            return try JSONSerialization.data(withJSONObject: obj["note"] ?? [:])
+        }.value
         notePayloadCache[row.id] = payload
         noteCacheOrder.removeAll { $0 == row.id }
         noteCacheOrder.append(row.id)
@@ -458,8 +564,10 @@ final class AppModel {
         do {
             let previous = publication
             let fresh = try await bridge.run(["push-batch-status"], as: PublicationState.self)
-            publication = fresh
-            publicationError = nil
+            if publication != fresh {
+                publication = fresh
+            }
+            if publicationError != nil { publicationError = nil }
             let batchFinished = previous?.batch?.status == "running" && fresh.batch?.status != "running"
             let newlyCompleted = fresh.local.contains { row in
                 row.publicationStatus == "completed" && previous?.local.first { $0.control == row.control }?.publicationStatus != "completed"

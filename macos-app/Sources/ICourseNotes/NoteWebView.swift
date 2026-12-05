@@ -17,9 +17,23 @@ struct ReaderPosition: Codable, Equatable {
     let offset: Double
     let fraction: Double
 
+    private final class KeyCache: @unchecked Sendable {
+        static let shared = KeyCache()
+        private let lock = NSLock()
+        private var cache: [String: String] = [:]
+        func key(for path: String) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = cache[path] { return existing }
+            let digest = SHA256.hash(data: Data(path.utf8))
+            let result = "readerPositions." + digest.map { String(format: "%02x", $0) }.joined()
+            cache[path] = result
+            return result
+        }
+    }
+
     static func storageKey(_ project: URL?) -> String {
-        let digest = SHA256.hash(data: Data((project?.path ?? "").utf8))
-        return "readerPositions." + digest.map { String(format: "%02x", $0) }.joined()
+        KeyCache.shared.key(for: project?.path ?? "")
     }
 
     static func load(_ id: String, key: String) -> ReaderPosition? {
@@ -46,6 +60,7 @@ struct ReaderRequest: Encodable {
 /// from vendored, offline copies. Nothing is loaded from the network.
 struct NoteWebView: NSViewRepresentable {
     let payload: Data?
+    let payloadVersion: Int
     let noteID: String?
     let positionKey: String
     let request: ReaderRequest?
@@ -89,7 +104,7 @@ struct NoteWebView: NSViewRepresentable {
         var parent: NoteWebView
         weak var web: WKWebView?
         var ready = false
-        var shownPayload: Data?
+        var shownPayloadVersion: Int?
         var shownNoteID: String?
         var previousNoteID: String?
         var shownRequest: UUID?
@@ -143,12 +158,12 @@ struct NoteWebView: NSViewRepresentable {
                 lastTocToggleSignal = parent.tocToggleSignal
                 web.evaluateJavaScript("ICSApp.toggleToc()")
             }
-            let noteChanged = parent.noteID != shownNoteID || parent.payload != shownPayload
+            let noteChanged = parent.noteID != shownNoteID || parent.payloadVersion != shownPayloadVersion
             let request = parent.request.flatMap { $0.noteID == parent.noteID && $0.id != shownRequest ? $0 : nil }
             if noteChanged {
                 previousNoteID = shownNoteID
                 shownNoteID = parent.noteID
-                shownPayload = parent.payload
+                shownPayloadVersion = parent.payloadVersion
                 if let id = parent.noteID, let data = parent.payload,
                    let json = String(data: data, encoding: .utf8) {
                     let location = ReaderPosition.load(id, key: parent.positionKey)
@@ -178,7 +193,7 @@ struct NoteWebView: NSViewRepresentable {
             guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
             switch body["type"] as? String {
             case "ready":
-                ready = true; shownPayload = nil; shownNoteID = nil; shownRequest = nil
+                ready = true; shownPayloadVersion = nil; shownNoteID = nil; shownRequest = nil
                 shownScale = nil; shownAccent = nil; shownNeighbors = nil
                 lastTocToggleSignal = parent.tocToggleSignal; apply()
             case "tocDrawer":

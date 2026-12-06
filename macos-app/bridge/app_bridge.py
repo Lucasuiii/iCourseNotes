@@ -1372,6 +1372,7 @@ def local_note(control):
     term = term_for(cid, sel['date'], known_terms())
     payload = {'sub_id': sid, 'course_id': cid, 'course_title': sel['course_title'], 'date': sel['date'],
                'title': sel.get('title'), 'source': 'local', 'control': str(control), 'term': term, 'term_label': term_label(term)}
+    pipeline_coverage = None
     if candidate.exists():
         with contextlib.closing(sqlite3.connect(candidate.as_uri()+'?mode=ro', uri=True)) as c:
             row = c.execute('select summary,transcript,summary_model from lectures where sub_id=?', (sid,)).fetchone()
@@ -1382,6 +1383,8 @@ def local_note(control):
         try:
             q = json.loads(meta.get('qwen_pipeline:'+sid) or '{}')
             cov = q.get('recognition_coverage') or {}
+            if isinstance(cov, dict) and cov:
+                pipeline_coverage = cov
             payload['coverage'] = {'missing_seconds': number(cov.get('missing_seconds')), 'complete': cov.get('complete')}
         except ValueError:
             pass
@@ -1447,7 +1450,14 @@ def local_note(control):
             if not runtime_store.exists(tag):
                 raise ValueError('缺少识别检查点')
             checkpoint = runtime_store.read(tag)
-            require_disclosed_coverage(checkpoint.get('spec', {}).get('plan'), checkpoint.get('recognition_coverage'),
+            coverage = checkpoint.get('recognition_coverage')
+            if coverage is None and isinstance(pipeline_coverage, dict):
+                from src.pipeline.recognition_coverage import recognition_coverage
+                rows = checkpoint.get('final_rows') or checkpoint.get('rows') or []
+                recomputed = recognition_coverage(rows, policy=pipeline_coverage.get('policy'))
+                if recomputed == pipeline_coverage:
+                    coverage = recomputed
+            require_disclosed_coverage(checkpoint.get('spec', {}).get('plan'), coverage,
                                        payload['summary'])
         except ValueError as error:
             payload.update(publishable=False, approved=False, publish_block_reason=str(error))

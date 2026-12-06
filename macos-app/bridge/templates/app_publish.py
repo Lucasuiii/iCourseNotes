@@ -78,8 +78,16 @@ def load_candidate(request):
   meta={x['key']:x['value'] for x in fresh['meta']}
   audit=dict(audit, status='independently_corrected', original_model_status=audit['status'],
              final_text_reviewed_by_model=False)
+ coverage=state.get('recognition_coverage')
+ if coverage is None:
+  qp_cov=json.loads(meta.get('qwen_pipeline:'+SID,'{}')).get('recognition_coverage')
+  if isinstance(qp_cov,dict):
+   from src.pipeline.recognition_coverage import recognition_coverage
+   recomputed=recognition_coverage(rows,policy=qp_cov.get('policy'))
+   assert qp_cov==recomputed,'Pipeline coverage differs from checkpoint rows'
+   coverage=recomputed
  from publication_support import require_disclosed_coverage
- require_disclosed_coverage(plan,state.get('recognition_coverage'),summary)
+ require_disclosed_coverage(plan,coverage,summary)
  # Exactly the text the user read in the app; anything else is refused.
  assert f.sha(summary.encode())==request['summary_sha256'],'Reviewed summary differs from candidate'
  assert not f.RECOVERY.exists('final-reviewed-editorial-artifact.enc'),'Manual editorial artifact exists; use its delivery flow'

@@ -346,6 +346,9 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if 'final_rows' in state:
             material = finalization_material(spec, results_from_rows(plan, state['final_rows']), audio_path=str(audio))
             require_resolved_recognition(material, review)
+            if state.get('recognition_coverage') != material['recognition_coverage']:
+                state['recognition_coverage'] = material['recognition_coverage']
+                save()
         else:
             rows = state['rows']
             if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):

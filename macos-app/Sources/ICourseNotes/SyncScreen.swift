@@ -197,24 +197,20 @@ struct SyncScreen: View {
         let id: String
         let icon: String
         let summary: String
-        let highlight: Bool
     }
 
     private static let mcpTools: [MCPToolMeta] = [
-        .init(id: "list_notes", icon: "list.bullet.rectangle", summary: "课程与讲次目录", highlight: false),
-        .init(id: "search_notes", icon: "magnifyingglass", summary: "关键字全文检索", highlight: false),
-        .init(id: "read_note", icon: "doc.plaintext", summary: "Markdown 正文与图注", highlight: false),
-        .init(id: "get_note_figure", icon: "photo.on.rectangle.angled", summary: "按需读取单张板书图", highlight: true),
+        .init(id: "list_notes", icon: "list.bullet.rectangle", summary: "课程、学期与讲次目录"),
+        .init(id: "search_notes", icon: "magnifyingglass", summary: "关键字与课程范围检索"),
+        .init(id: "read_note", icon: "doc.plaintext", summary: "Markdown 正文与图注索引"),
+        .init(id: "get_note_figure", icon: "photo.on.rectangle.angled", summary: "按需读取单张板书图片"),
     ]
 
     private var mcpBlock: some View {
         let m = model.mcpStatus
         let accentColor = AppTheme.accent(for: model.accent)
-        let accentSoft = AppTheme.accentSoft(for: model.accent)
-        let accentBorder = AppTheme.accentBorder(for: model.accent)
         let detectedAgents = m?.agents.filter { $0.detected || $0.configured } ?? []
         let displayAgents = detectedAgents.isEmpty ? Array((m?.agents ?? []).prefix(1)) : detectedAgents
-        let hiddenNames = (m?.agents ?? []).filter { !$0.detected && !$0.configured }.map(\.name)
         let allConnected = (m?.detectedCount ?? 0) > 0 && m?.upToDate == true
         let runtimeReady = m?.serverAvailable == true && m?.pythonAvailable == true
 
@@ -224,50 +220,24 @@ struct SyncScreen: View {
                     .font(.system(size: 19, weight: .semibold, design: .serif))
                 Spacer()
                 if let m {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(m.connectedCount > 0 ? accentColor : Color.secondary.opacity(0.45))
-                            .frame(width: 6, height: 6)
-                        Text("\(m.notesCount) 堂可访问 · 只读加密索引")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(AppTheme.cardBackground, in: Capsule())
-                    .overlay(Capsule().strokeBorder(AppTheme.cardBorder, lineWidth: 0.7))
+                    Text("\(m.notesCount) 堂笔记 · 只读按需读图")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 14) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(allConnected ? accentSoft : AppTheme.paperBackground)
-                                .frame(width: 38, height: 38)
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(allConnected ? accentBorder : AppTheme.cardBorder, lineWidth: 0.8)
-                                .frame(width: 38, height: 38)
-                            Image(systemName: allConnected ? "checkmark.shield.fill" : "puzzlepiece.extension")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(allConnected ? accentColor : Color.secondary)
-                        }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: allConnected ? "checkmark.shield.fill" : "puzzlepiece.extension")
+                            .font(.system(size: 16))
+                            .foregroundStyle(allConnected ? accentColor : Color.secondary)
 
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 8) {
-                                Text(mcpHeadline(for: m))
-                                    .font(.callout.weight(.semibold))
-                                if let m, m.connectedCount > 0 {
-                                    Text(allConnected ? "已就绪" : "部分接入")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .foregroundStyle(allConnected ? accentColor : Color.orange)
-                                        .background(allConnected ? accentSoft : Color.orange.opacity(0.12), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(allConnected ? accentBorder : Color.orange.opacity(0.35), lineWidth: 0.7))
-                                }
-                            }
-                            Text("为本机 AI Agent 提供课程检索与单图按需加载，不导出明文、不含审核与推送权限。")
+                            Text(mcpHeadline(for: m))
+                                .font(.callout.weight(.medium))
+                            Text("提供课程目录、全文检索与单张板书图按需加载，不写明文、不含审核与推送权限。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -296,7 +266,7 @@ struct SyncScreen: View {
                                 .disabled(model.mcpBusy || !runtimeReady)
                             } else if let m {
                                 Menu {
-                                    Button("复制 JSON 配置（Antigravity / Claude / Cursor）") {
+                                    Button("复制 JSON 配置（Claude / Antigravity）") {
                                         copyMCPSnippet(m.snippetJson, label: "已复制通用 MCP JSON 配置")
                                     }
                                     Button("复制 TOML 配置（Codex）") {
@@ -316,80 +286,60 @@ struct SyncScreen: View {
                         }
                     }
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 8)], spacing: 8) {
-                        ForEach(Self.mcpTools) { tool in
-                            HStack(spacing: 8) {
-                                Image(systemName: tool.icon)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(tool.highlight ? accentColor : .secondary)
-                                    .frame(width: 16)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(tool.id)
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(tool.summary)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                            .background(
-                                tool.highlight ? accentSoft.opacity(0.65) : AppTheme.paperBackground.opacity(0.85),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(tool.highlight ? accentBorder.opacity(0.8) : AppTheme.cardBorder, lineWidth: 0.7)
-                            )
-                        }
-                    }
-
                     if let m, !m.serverAvailable || !m.pythonAvailable {
                         Label("MCP 运行文件缺失（\(m.serverAvailable ? "缺少 Python 环境" : "缺少 notes_mcp.py")）", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
 
                 if !displayAgents.isEmpty {
                     Divider().opacity(0.6)
 
-                    HStack {
-                        Text("已检测到的本机 Agent")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if !hiddenNames.isEmpty {
-                            Text("亦支持 \(hiddenNames.joined(separator: " / "))")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 6)
-
                     VStack(spacing: 0) {
                         ForEach(Array(displayAgents.enumerated()), id: \.element.id) { index, agent in
                             if index > 0 {
-                                Divider().opacity(0.45).padding(.leading, 56)
+                                Divider().opacity(0.45).padding(.leading, 34)
                             }
-                            mcpAgentRow(agent, runtimeReady: runtimeReady, accentColor: accentColor, accentSoft: accentSoft, accentBorder: accentBorder)
+                            mcpAgentRow(agent, runtimeReady: runtimeReady, accentColor: accentColor)
                         }
                     }
-                    .padding(.bottom, 4)
                 }
 
                 if let m {
                     Divider().opacity(0.6)
-                    DisclosureGroup("配置代码与手工安装说明", isExpanded: $showMCPDetails) {
+                    DisclosureGroup("工具列表与手动配置片段", isExpanded: $showMCPDetails) {
                         VStack(alignment: .leading, spacing: 10) {
+                            LazyVGrid(
+                                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                                spacing: 8
+                            ) {
+                                ForEach(Self.mcpTools) { tool in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: tool.icon)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 16)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(tool.id)
+                                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(.primary)
+                                            Text(tool.summary)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 10).padding(.vertical, 8)
+                                    .background(AppTheme.paperBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.7))
+                                }
+                            }
+
                             HStack {
                                 Picker("配置格式", selection: $mcpSnippetMode) {
-                                    Text("JSON（Claude / Antigravity / Cursor）").tag(0)
+                                    Text("JSON（Claude / Antigravity）").tag(0)
                                     Text("TOML（Codex）").tag(1)
                                 }
                                 .pickerStyle(.segmented)
@@ -426,47 +376,41 @@ struct SyncScreen: View {
                     .padding(.horizontal, 16).padding(.vertical, 10)
                 }
             }
-            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
         }
     }
 
     private func mcpAgentRow(
         _ agent: MCPAgentStatus,
         runtimeReady: Bool,
-        accentColor: Color,
-        accentSoft: Color,
-        accentBorder: Color
+        accentColor: Color
     ) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(agent.upToDate ? accentSoft : AppTheme.paperBackground)
-                    .frame(width: 28, height: 28)
-                Circle()
-                    .strokeBorder(agent.upToDate ? accentBorder : AppTheme.cardBorder, lineWidth: 0.7)
-                    .frame(width: 28, height: 28)
-                Image(systemName: mcpAgentIcon(for: agent.id))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(agent.upToDate ? accentColor : .secondary)
-            }
+        let dotColor: Color = agent.configError != nil || (agent.configured && !agent.upToDate)
+            ? .orange
+            : (agent.upToDate ? accentColor : Color.secondary.opacity(0.4))
+        let statusText: String = if let err = agent.configError {
+            "异常: \(err)"
+        } else if agent.upToDate {
+            "已连接"
+        } else if agent.configured {
+            "需更新"
+        } else {
+            "未接入"
+        }
+        let statusColor: Color = agent.configError != nil || (agent.configured && !agent.upToDate)
+            ? .orange
+            : (agent.upToDate ? accentColor : .secondary)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(agent.name)
-                        .font(.callout.weight(.medium))
-                    Text(agent.format.uppercased())
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1.5)
-                        .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.6))
-                    if let err = agent.configError {
-                        Text("异常: \(err)")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
-                }
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(agent.name)
+                    .font(.callout.weight(.medium))
+                    .layoutPriority(1)
                 Text(agent.shortPath)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.tertiary)
@@ -477,7 +421,9 @@ struct SyncScreen: View {
 
             Spacer(minLength: 8)
 
-            mcpStatusPill(for: agent, accentColor: accentColor, accentSoft: accentSoft, accentBorder: accentBorder)
+            Text(statusText)
+                .font(.caption)
+                .foregroundStyle(statusColor)
 
             if agent.upToDate {
                 Button("移除") {
@@ -498,63 +444,7 @@ struct SyncScreen: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private func mcpStatusPill(
-        for agent: MCPAgentStatus,
-        accentColor: Color,
-        accentSoft: Color,
-        accentBorder: Color
-    ) -> some View {
-        let title: String
-        let dotColor: Color
-        let fg: Color
-        let bg: Color
-        let border: Color
-        if agent.configError != nil {
-            title = "需检查"
-            dotColor = .orange
-            fg = .orange
-            bg = Color.orange.opacity(0.10)
-            border = Color.orange.opacity(0.35)
-        } else if agent.upToDate {
-            title = "已连接"
-            dotColor = accentColor
-            fg = accentColor
-            bg = accentSoft
-            border = accentBorder
-        } else if agent.configured {
-            title = "路径需更新"
-            dotColor = .orange
-            fg = .orange
-            bg = Color.orange.opacity(0.10)
-            border = Color.orange.opacity(0.35)
-        } else {
-            title = "未接入"
-            dotColor = Color.secondary.opacity(0.55)
-            fg = .secondary
-            bg = AppTheme.paperBackground
-            border = AppTheme.cardBorder
-        }
-        return HStack(spacing: 5) {
-            Circle().fill(dotColor).frame(width: 6, height: 6)
-            Text(title).font(.caption2.weight(.medium)).foregroundStyle(fg)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(bg, in: Capsule())
-        .overlay(Capsule().strokeBorder(border, lineWidth: 0.7))
-    }
-
-    private func mcpAgentIcon(for id: String) -> String {
-        switch id {
-        case "antigravity": "sparkles"
-        case "claude_code": "terminal"
-        case "claude_desktop": "desktopcomputer"
-        case "codex": "chevron.left.forwardslash.chevron.right"
-        case "cursor": "cursorarrow.rays"
-        default: "puzzlepiece.extension"
-        }
+        .padding(.vertical, 9)
     }
 
     private func mcpHeadline(for m: MCPStatusInfo?) -> String {

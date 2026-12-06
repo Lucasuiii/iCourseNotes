@@ -531,3 +531,35 @@ struct CloudStatus: Decodable {
     let latest: CloudRun?
     let runs: [CloudRun]
 }
+
+// MARK: MCP agent access
+
+struct MCPAgentStatus: Decodable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let format: String
+    let detected: Bool
+    let configured: Bool
+    let upToDate: Bool
+    let configError: String?
+    let configPath: String
+    let shortPath: String
+}
+
+struct MCPStatusInfo: Decodable, Equatable {
+    let ok: Bool
+    let serverAvailable: Bool
+    let pythonAvailable: Bool
+    let configured: Bool
+    let upToDate: Bool
+    let configError: String?
+    let configPath: String
+    let serverPath: String
+    let notesCount: Int
+    let connectedCount: Int
+    let upToDateCount: Int
+    let detectedCount: Int
+    let snippetJson: String
+    let snippetToml: String
+    let agents: [MCPAgentStatus]
+}

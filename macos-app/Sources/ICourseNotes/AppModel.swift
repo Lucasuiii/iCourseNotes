@@ -99,6 +99,10 @@ final class AppModel {
     var cloudError: String?
     var cloudChecking = false
 
+    // read-only MCP access for agents
+    var mcpStatus: MCPStatusInfo?
+    var mcpBusy = false
+
     var toast: Toast?
     var exporting: (done: Int, total: Int, label: String)?
     var showBatchExport = false
@@ -143,6 +147,7 @@ final class AppModel {
         observedGeminiSummaries = [:]
         notes = nil
         selectedNote = nil
+        mcpStatus = nil
         if bridge == nil { show("所选目录不是 iCourse 项目根目录", error: true) } else { startup() }
     }
 
@@ -676,6 +681,47 @@ final class AppModel {
             await refreshPublication()
             return true
         } catch { show(error.localizedDescription, error: true); return false }
+    }
+
+    func refreshMCPStatus() async {
+        guard let bridge else { return }
+        if let info = try? await bridge.run(["mcp-status"], as: MCPStatusInfo.self, timeout: 30) {
+            mcpStatus = info
+        }
+    }
+
+    func installMCP(agent: String? = nil, label: String? = nil) async {
+        guard let bridge, !mcpBusy else { return }
+        mcpBusy = true
+        defer { mcpBusy = false }
+        do {
+            var cmd = ["mcp-install"]
+            if let agent { cmd += ["--agent", agent] }
+            let info = try await bridge.run(cmd, as: MCPStatusInfo.self, timeout: 30)
+            mcpStatus = info
+            if let label {
+                show("已为 \(label) 接入只读笔记 MCP")
+            } else {
+                show("已接入 \(info.connectedCount) 个本机 Agent（只读笔记 MCP）")
+            }
+        } catch { show(error.localizedDescription, error: true) }
+    }
+
+    func uninstallMCP(agent: String? = nil, label: String? = nil) async {
+        guard let bridge, !mcpBusy else { return }
+        mcpBusy = true
+        defer { mcpBusy = false }
+        do {
+            var cmd = ["mcp-uninstall"]
+            if let agent { cmd += ["--agent", agent] }
+            let info = try await bridge.run(cmd, as: MCPStatusInfo.self, timeout: 30)
+            mcpStatus = info
+            if let label {
+                show("已从 \(label) 移除 iCourseNotes MCP")
+            } else {
+                show("已从本机 Agent 移除 iCourseNotes MCP")
+            }
+        } catch { show(error.localizedDescription, error: true) }
     }
 
     func push(control: String, email: Bool, overwrite: String? = nil) async {

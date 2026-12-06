@@ -358,3 +358,74 @@ class NotesMCPTests(unittest.TestCase):
         with self.assertRaises(self.bridge.Refused):
             run_cmd(self.bridge.cmd_mcp_install, agent='codex')
         self.assertEqual(codex_toml.read_text(), '[unclosed')
+
+    def test_imported_archive_notes_and_figures_accessible(self):
+        archive = self.bridge.library_store()
+        bundle_name = 'collection-demo.enc'
+        sid = 'archive-nla-2025-fall-F01'
+        archive.save('index.enc', {
+            'schema': 1,
+            'collections': {
+                'nla-2025-fall': {
+                    'collection_id': 'nla-2025-fall',
+                    'bundle': bundle_name,
+                    'lectures': [{
+                        'sub_id': sid,
+                        'course_id': 'archive-nla-2025-fall',
+                        'course_title': '数值线性代数',
+                        'date': '2025-09-15',
+                        'title': '2025-09-15第1-3节',
+                        'term': '2025-20261',
+                        'term_label': '2025–2026 秋季学期',
+                        'order': 1,
+                        'figures': 1,
+                        'summary_chars': 24,
+                        'transcript_chars': 16,
+                    }],
+                },
+            },
+        })
+        archive.save(bundle_name, {
+            'notes': {
+                sid: {
+                    'sub_id': sid,
+                    'course_id': 'archive-nla-2025-fall',
+                    'course_title': '数值线性代数',
+                    'date': '2025-09-15',
+                    'title': '2025-09-15第1-3节',
+                    'term': '2025-20261',
+                    'term_label': '2025–2026 秋季学期',
+                    'source': 'archive',
+                    'order': 1,
+                    'summary': f'### Householder 变换\n\n![QR板书](#icourse-figure-{self.fig1_id})',
+                    'transcript': '正交矩阵保持欧氏范数不变。',
+                    'figures': {
+                        'status': 'complete',
+                        'figures': [
+                            {'id': self.fig1_id, 'caption': 'QR板书', 'seconds': 310.0, 'mime': 'image/jpeg', 'data': self.fig1_b64},
+                        ],
+                    },
+                },
+            },
+        })
+
+        with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
+            listed = self.repo.list_notes(course='数值线性代数')
+            self.assertEqual(listed['total'], 1)
+            self.assertEqual(listed['notes'][0]['note_id'], f'archive:{sid}')
+            self.assertEqual(listed['notes'][0]['term_label'], '2025–2026 秋季学期')
+
+            hit = self.repo.search_notes(query='Householder')
+            self.assertEqual([r['note_id'] for r in hit['results']], [f'archive:{sid}'])
+
+            doc = self.repo.read_note(note_id=f'archive:{sid}')
+            self.assertIn('Householder 变换', doc['summary'])
+            self.assertEqual(doc['figures'][0]['figure_id'], self.fig1_id)
+
+            fig = self.server.handle_message({
+                'jsonrpc': '2.0', 'id': 31, 'method': 'tools/call',
+                'params': {'name': 'get_note_figure', 'arguments': {'note_id': f'archive:{sid}', 'figure_id': '1'}},
+            })
+            self.assertEqual(fig['result']['content'][1]['data'], self.fig1_b64)
+
+            self.assertEqual(self.bridge.mcp_status_payload()['notes_count'], 4)

@@ -202,7 +202,7 @@ class NotesRepository:
 
         # Imported archive bundles
         archive = self.bridge.library_store()
-        if (self.bridge.STATE / 'library' / 'index.enc').is_file():
+        if archive.exists('index.enc'):
             for col in read_index(archive).get('collections', {}).values():
                 for row in col.get('lectures', []):
                     items.append({
@@ -395,7 +395,7 @@ class NotesRepository:
             from local_library import note as read_archive_note, read_index
 
             archive = self.bridge.library_store()
-            col_stamp = self._file_stamp(self.bridge.STATE / 'library' / 'index.enc')
+            col_stamp = self._file_stamp(self.bridge.STATE / 'imported-notes' / 'index.enc')
             if nid in self._note_cache and self._note_cache[nid][0] == col_stamp:
                 self._note_cache.move_to_end(nid)
                 return self._note_cache[nid][1]
@@ -438,7 +438,7 @@ class NotesRepository:
             st = self._file_stamp(self.bridge.STATE / 'notes-cache' / f"lecture-{item['sub_id']}.enc")
             stamp = (st[0], st[1], ('T:' if include_transcript else 'S:') + self._editions_stamp())
         elif source == 'archive':
-            st = self._file_stamp(self.bridge.STATE / 'library' / 'index.enc')
+            st = self._file_stamp(self.bridge.STATE / 'imported-notes' / 'index.enc')
             stamp = (st[0], st[1], 'T' if include_transcript else 'S')
         elif source == 'external':
             st = self._file_stamp(self.bridge.STATE / 'external-summaries' / 'index.enc')

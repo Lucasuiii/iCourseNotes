@@ -2074,8 +2074,9 @@ def _mcp_notes_count():
         pass
     try:
         from local_library import lectures as archive_lectures
-        if (STATE/'library'/'index.enc').is_file():
-            count += len(archive_lectures(library_store()))
+        archive = library_store()
+        if archive.exists('index.enc'):
+            count += len(archive_lectures(archive))
     except Exception:
         pass
     try:

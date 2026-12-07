@@ -776,11 +776,77 @@ class WebVPNSession:
         print("    Could not verify iCourse auth via API, proceeding...")
         return True
 
+    def _vpn_host(self) -> str:
+        return urlsplit(config.WEBVPN_BASE).hostname or 'webvpn.fudan.edu.cn'
+
+    def _has_route_cookie(self) -> bool:
+        cookies = getattr(self.session, 'cookies', None)
+        if cookies is None:
+            return False
+        host = self._vpn_host()
+        try:
+            return any(
+                getattr(cookie, 'name', None) == 'route'
+                and (not getattr(cookie, 'domain', '') or cookie.domain.lstrip('.').lower() == host)
+                for cookie in cookies
+            )
+        except TypeError:
+            return False
+
+    def _drop_route_cookie(self) -> None:
+        cookies = getattr(self.session, 'cookies', None)
+        if cookies is None:
+            return
+        host = self._vpn_host()
+        clear = getattr(cookies, 'clear', None)
+        if callable(clear):
+            for cookie in list(cookies):
+                if getattr(cookie, 'name', None) == 'route' and (
+                    not getattr(cookie, 'domain', '') or cookie.domain.lstrip('.').lower() == host
+                ):
+                    try:
+                        cookies.clear(cookie.domain, cookie.path, cookie.name)
+                    except Exception:
+                        pass
+
+    def select_healthy_route(self, *, attempts: int = 8, probe_timeout: float = 3.5) -> bool:
+        """Probe WebVPN login until the load balancer assigns a responsive backend node."""
+        if not self.requires_webvpn_login:
+            return True
+        probe_url = f"{config.WEBVPN_BASE}/login?cas_login=true"
+        for _ in range(attempts):
+            self._drop_route_cookie()
+            try:
+                resp = self.session.get(
+                    probe_url,
+                    allow_redirects=False,
+                    timeout=(probe_timeout, probe_timeout),
+                    stream=True,
+                )
+            except requests.exceptions.Timeout:
+                continue
+            try:
+                if resp.status_code < 400:
+                    return True
+            finally:
+                close = getattr(resp, 'close', None)
+                if callable(close):
+                    close()
+        return False
+
+    def _get_with_route_recovery(self, url: str, **kwargs) -> requests.Response:
+        try:
+            return self.session.get(url, **kwargs)
+        except requests.exceptions.Timeout:
+            if not self.requires_webvpn_login or not self.select_healthy_route(attempts=4):
+                raise
+            return self.session.get(url, **kwargs)
+
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET request through WebVPN. Converts URL automatically."""
         vpn_url = self.route_url(url)
         kwargs.setdefault("timeout", 60)
-        return self.session.get(vpn_url, **kwargs)
+        return self._get_with_route_recovery(vpn_url, **kwargs)
 
     def post(self, url: str, **kwargs) -> requests.Response:
         """POST request through WebVPN. Converts URL automatically."""
@@ -791,7 +857,7 @@ class WebVPNSession:
     def get_raw(self, url: str, **kwargs) -> requests.Response:
         """GET request without URL conversion (for already-converted URLs)."""
         kwargs.setdefault("timeout", 30)
-        return self.session.get(url, **kwargs)
+        return self._get_with_route_recovery(url, **kwargs)
 
     def post_raw(self, url: str, **kwargs) -> requests.Response:
         """POST request without URL conversion."""
@@ -1041,6 +1107,12 @@ class WebVPNSession:
 
     def _establish_session(self, ticket_url: str):
         """Follow a one-use CAS ticket once; recovery requires a fresh ticket."""
+        if (self.requires_webvpn_login
+                and isinstance(self.session, requests.Session)
+                and not self._has_route_cookie()):
+            self.auth_phase = 'login_service_probe'
+            if not self.select_healthy_route():
+                raise AuthenticationError('service_unavailable')
         self.auth_phase = 'webvpn_ticket_follow'
         try:
             resp = self.session.get(ticket_url, allow_redirects=True, timeout=60)

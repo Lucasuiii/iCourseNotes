@@ -134,5 +134,76 @@ class AuthDiagnosticTests(unittest.TestCase):
         for name in ('export','inspect-audio','inspect-source-metadata'):
             self.assertIn('!inputs.inspect_authentication',workflow['jobs'][name]['if'])
 
+    def test_select_healthy_route_skips_timeouts_and_keeps_route_cookie(self):
+        import requests
+        from requests.cookies import RequestsCookieJar
+
+        vpn = WebVPNSession()
+        jar = RequestsCookieJar()
+        jar.set('route', 'stale-node', domain='webvpn.fudan.edu.cn', path='/')
+        calls = []
+
+        def fake_get(url, **kwargs):
+            calls.append((url, jar.get('route', domain='webvpn.fudan.edu.cn')))
+            if len(calls) == 1:
+                raise requests.exceptions.ReadTimeout('dead node')
+            jar.set('route', 'healthy-node', domain='webvpn.fudan.edu.cn', path='/')
+            return SimpleNamespace(status_code=302, close=MagicMock())
+
+        vpn.session.cookies = jar
+        vpn.session.get = fake_get
+        try:
+            self.assertTrue(vpn.select_healthy_route(attempts=4, probe_timeout=1.0))
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][1], None)
+            self.assertEqual(calls[1][1], None)
+            self.assertEqual(jar.get('route', domain='webvpn.fudan.edu.cn'), 'healthy-node')
+        finally:
+            vpn.session.close()
+
+    def test_establish_session_pins_healthy_route_before_redeeming_ticket(self):
+        from requests.cookies import RequestsCookieJar
+
+        vpn = WebVPNSession()
+        vpn.session.cookies = RequestsCookieJar()
+        vpn.session.get = MagicMock(return_value=response())
+        vpn.select_healthy_route = MagicMock(return_value=True)
+        try:
+            vpn._establish_session('https://webvpn.fudan.edu.cn/login?ticket=private')
+            vpn.select_healthy_route.assert_called_once_with()
+            self.assertEqual(vpn.session.get.call_count, 2)
+        finally:
+            vpn.session.close()
+
+    def test_establish_session_stops_before_spending_ticket_when_all_route_probes_fail(self):
+        from requests.cookies import RequestsCookieJar
+
+        vpn = WebVPNSession()
+        vpn.session.cookies = RequestsCookieJar()
+        vpn.session.get = MagicMock()
+        vpn.select_healthy_route = MagicMock(return_value=False)
+        try:
+            with self.assertRaises(AuthenticationError) as caught:
+                vpn._establish_session('https://webvpn.fudan.edu.cn/login?ticket=private')
+            self.assertEqual(caught.exception.reason, 'service_unavailable')
+            vpn.session.get.assert_not_called()
+        finally:
+            vpn.session.close()
+
+    def test_get_refreshes_route_once_after_timeout(self):
+        import requests
+
+        vpn = WebVPNSession()
+        vpn.session = MagicMock()
+        ok = response()
+        vpn.session.get.side_effect = [requests.exceptions.ReadTimeout('dead node'), ok]
+        vpn.select_healthy_route = MagicMock(return_value=True)
+        try:
+            self.assertIs(vpn.get('https://icourse.fudan.edu.cn/test'), ok)
+            vpn.select_healthy_route.assert_called_once_with(attempts=4)
+            self.assertEqual(vpn.session.get.call_count, 2)
+        finally:
+            vpn.session.close()
+
 
 if __name__=='__main__':unittest.main()

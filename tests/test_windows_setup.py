@@ -20,6 +20,10 @@ class SetupTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.settings = Settings(self.root/'workspace')
 
+    def _save_and_diagnose(self, changes):
+        self.settings.save(changes)
+        return diagnostic(self.settings.load()['values'], check_gpu=False)
+
     def test_import_old_project_keeps_working_settings_and_normalizes_uis(self):
         project = self.root/'课程源码'
         private = project/'.local-history-refresh'
@@ -105,7 +109,7 @@ worker.main()
         app = QApplication.instance() or QApplication([])
         self.assertIsNotNone(app)
         controller = unittest.mock.Mock(workspace=self.settings.root)
-        controller.save_settings.side_effect = self.settings.save
+        controller.save_settings.side_effect = self._save_and_diagnose
 
         def call(action, callback, **_):
             callback(action())
@@ -150,7 +154,7 @@ worker.main()
         app = QApplication.instance() or QApplication([])
         self.assertIsNotNone(app)
         controller = unittest.mock.Mock(workspace=self.settings.root)
-        controller.save_settings.side_effect = self.settings.save
+        controller.save_settings.side_effect = self._save_and_diagnose
 
         def call(action, callback, **_):
             callback(action())

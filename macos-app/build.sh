@@ -32,9 +32,7 @@ cp "$LICENSE_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM.md"
 cp -R "$HERE/web" "$APP/Contents/Resources/web"
 mkdir -p "$APP/Contents/Resources/bridge/templates"
-cp "$HERE/bridge/app_bridge.py" "$APP/Contents/Resources/bridge/"
-cp "$HERE/bridge/notes_mcp.py" "$APP/Contents/Resources/bridge/"
-cp "$HERE/bridge/local_library.py" "$APP/Contents/Resources/bridge/"
+cp "$HERE/bridge/"*.py "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/templates/"*.py "$APP/Contents/Resources/bridge/templates/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -47,8 +45,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>ICourseNotes</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.9</string>
-  <key>CFBundleVersion</key><string>13</string>
+  <key>CFBundleShortVersionString</key><string>1.3.0</string>
+  <key>CFBundleVersion</key><string>15</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
   <key>NSHighResolutionCapable</key><true/>

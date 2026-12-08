@@ -162,6 +162,11 @@ def _target(job):
             'date': job['date'], 'before_hash': None, 'preview_only': True}
 
 
+def _write_resume_state(root, resuming):
+    from scripts.local_history.storage import atomic
+    atomic(Path(root) / 'resume-state.json', json.dumps({'resuming': bool(resuming)}).encode())
+
+
 def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.runtime import process
     from scripts.local_history.storage import tree_hash
@@ -181,6 +186,12 @@ def _campus(store, settings, job, model, identity, paused):
               'automatic_terms': True, 'session_rules': rules}
     source_hash = tree_hash(ROOT, ['src/**/*.py', 'scripts/local_history/*.py', 'windows_app/torch_backend.py',
                                    'windows_app/worker.py', 'prompts/**/*'])
+    tag = job['course_id'] + '-' + job['sub_id']
+    prior = store.read(tag + '.enc') if store.exists(tag + '.enc') else {}
+    resuming = bool(isinstance(prior, dict) and (
+        prior.get('spec') or prior.get('rows') or prior.get('ppt_complete') or prior.get('final_rows')
+    ))
+    _write_resume_state(store.root, resuming)
     if store.exists('manifest.enc'):
         manifest = store.read('manifest.enc')
         if (any(manifest.get(name) != value for name, value in frozen.items())
@@ -204,7 +215,6 @@ def _campus(store, settings, job, model, identity, paused):
                       transcriber_factory=partial(TorchCudaTranscriber, identity=identity), pause_requested=paused)
     if outcome == 'no_content':
         return {'status': 'no_content'}
-    tag = job['course_id']+'-'+job['sub_id']
     candidate = store.root / tag / 'candidate.db'
     note = note_payload(candidate, job['course_id'], job['sub_id'])
     store.save_bytes('candidate.db.enc', candidate.read_bytes())
@@ -232,6 +242,8 @@ def _local_file(store, settings, job, model, identity, paused):
         'frozen': frozen, 'rows': [], 'review': {}}
     if state['frozen'] != frozen:
         raise ClientError('录音、模型或 CUDA 环境已变化，恢复已停止。')
+    resuming = store.exists('file-state.enc') and ('plan' in state or bool(state.get('rows')))
+    _write_resume_state(store.root, resuming)
 
     progress = StageProgress(store.root)
 

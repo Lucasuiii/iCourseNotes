@@ -133,6 +133,10 @@ class MainWindow(QMainWindow):
         self._reader_ready = False
         self._search_generation = 0
         self._search_matches = None
+        self._notes_generation = 0
+        self._notes_in_flight = False
+        self._notes_refresh_queued = False
+        self._last_filled_term = None
         self._reader_positions = QSettings('iCourseNotes', 'WindowsReader')
         self._position_prefix = str(controller.workspace)
         self._prefs_path = Path(controller.workspace) / 'ui-preferences.json'
@@ -432,12 +436,15 @@ class MainWindow(QMainWindow):
         if item.get('url'):
             QDesktopServices.openUrl(QUrl(item['url']))
         elif note_id:
-            self._switch(1)
             if any(n.get('id') == note_id for n in self._notes):
+                self._pending_open_note = None
+                self._switch(1)
                 self._open_note_id(note_id)
             else:
                 self._pending_open_note = note_id
-                self.refresh_notes()
+                self._switch(1)
+                if not self._notes_in_flight:
+                    self.refresh_notes()
         elif item.get('kind') in ('publication', 'sync', 'publish'):
             self._switch(2)
         else:
@@ -690,9 +697,38 @@ class MainWindow(QMainWindow):
                 )
 
     def refresh_notes(self):
-        self._call(self.controller.list_notes, self._notes_loaded)
+        self._notes_generation += 1
+        if self._notes_in_flight:
+            self._notes_refresh_queued = True
+            return
+        self._start_notes_refresh()
 
-    def _notes_loaded(self, notes):
+    def _start_notes_refresh(self):
+        self._notes_in_flight = True
+        self._notes_refresh_queued = False
+        generation = self._notes_generation
+
+        def done(notes):
+            self._notes_in_flight = False
+            stale = generation != self._notes_generation
+            queued = self._notes_refresh_queued
+            if not stale:
+                self._notes_loaded(notes, generation=generation)
+            if queued or stale:
+                self._start_notes_refresh()
+
+        def failed():
+            self._notes_in_flight = False
+            stale = generation != self._notes_generation
+            queued = self._notes_refresh_queued
+            if queued or stale:
+                self._start_notes_refresh()
+
+        self._call(self.controller.list_notes, done, on_error=failed)
+
+    def _notes_loaded(self, notes, *, generation=None):
+        if generation is not None and generation != self._notes_generation:
+            return
         self._notes = notes or []
         previous = self.terms.currentText()
         terms = list(dict.fromkeys(note.get('term_label') for note in self._notes
@@ -711,14 +747,28 @@ class MainWindow(QMainWindow):
             target_id = self._pending_open_note
             self._pending_open_note = None
             self._open_note_id(target_id)
-        elif self._selected_note is None:
-            last = self._reader_positions.value(self._position_prefix + '/last_note', '')
-            if last and any(n.get('id') == last for n in self._notes):
-                self._open_note_id(last)
+        else:
+            if self._pending_open_note and not self._notes_refresh_queued:
+                self._pending_open_note = None
+            if self._selected_note is None:
+                last = self._reader_positions.value(self._position_prefix + '/last_note', '')
+                if last and any(n.get('id') == last for n in self._notes):
+                    self._open_note_id(last)
 
     def _fill_notes(self):
         query = self.search.text().strip().casefold()
+        current_term = self.terms.currentText()
+        same_term = current_term == self._last_filled_term
+        self._last_filled_term = current_term
         selected = self._selected_note
+        scroll_bar = self.note_tree.verticalScrollBar()
+        scroll_pos = scroll_bar.value() if scroll_bar is not None and same_term and not query else 0
+        collapsed_groups = set()
+        for idx in range(self.note_tree.topLevelItemCount()):
+            top = self.note_tree.topLevelItem(idx)
+            key = top.data(0, Qt.ItemDataRole.UserRole + 1)
+            if key and not top.isExpanded():
+                collapsed_groups.add(key)
         self.note_tree.blockSignals(True)
         self.note_tree.clear()
         groups = {}
@@ -734,7 +784,8 @@ class MainWindow(QMainWindow):
             group = f'本机新结果 · {course}' if local else course
             if group not in groups:
                 header_item = QTreeWidgetItem(self.note_tree, [group])
-                header_item.setExpanded(True)
+                header_item.setData(0, Qt.ItemDataRole.UserRole + 1, group)
+                header_item.setExpanded(group not in collapsed_groups)
                 font = header_item.font(0)
                 font.setBold(True)
                 header_item.setFont(0, font)
@@ -755,6 +806,8 @@ class MainWindow(QMainWindow):
         for group, header_item in groups.items():
             header_item.setText(0, f'{group}  ({group_counts[group]})')
         self.note_tree.blockSignals(False)
+        if scroll_bar is not None and same_term and not query:
+            scroll_bar.setValue(min(scroll_pos, scroll_bar.maximum()))
 
     def _queue_search(self):
         self._search_generation += 1
@@ -814,11 +867,14 @@ class MainWindow(QMainWindow):
         self.reader.page().runJavaScript('JSON.stringify(window._icsMessages ? window._icsMessages.splice(0) : [])', received)
 
     def _open_note_id(self, note_id):
+        self._pending_open_note = None
         for adjust_filters in (True, False):
             iterator = QTreeWidgetItemIterator(self.note_tree)
             while iterator.value():
                 item = iterator.value()
                 if item.data(0, Qt.ItemDataRole.UserRole) == note_id:
+                    if item.parent() is not None:
+                        item.parent().setExpanded(True)
                     self.note_tree.setCurrentItem(item)
                     return
                 iterator += 1
@@ -842,6 +898,7 @@ class MainWindow(QMainWindow):
         note_id = items[0].data(0, Qt.ItemDataRole.UserRole) if items else None
         if not note_id:
             return
+        self._pending_open_note = None
         self._selected_note = note_id
         self._reader_positions.setValue(self._position_prefix + '/last_note', note_id)
         self._note_payload = None

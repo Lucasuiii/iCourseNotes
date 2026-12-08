@@ -219,12 +219,14 @@ class WindowsClientTests(unittest.TestCase):
         with patch('windows_app.torch_backend.TorchCudaTranscriber', Fixture), patch.object(config, 'DOUBAO_ASR_API_KEY', ''):
             with self.assertRaises(Paused):
                 _local_file(store, {}, job, self.root, {'kind':'fixture'}, lambda: len(completed) == 1)
+            self.assertEqual(json.loads((store.root/'resume-state.json').read_text(encoding='utf-8')), {'resuming': False})
             self.assertEqual(completed, [0])
             self.assertEqual(len(store.read('file-state.enc')['rows']), 1)
             snapshot = json.loads((store.root/'stage.json').read_text(encoding='utf-8'))
             self.assertEqual((snapshot['stage'], snapshot['saved_blocks'], snapshot['planned_blocks']), ('asr', 1, 3))
             self.assertNotIn('eta_seconds', snapshot)
             result = _local_file(store, {}, job, self.root, {'kind':'fixture'}, lambda: False)
+            self.assertEqual(json.loads((store.root/'resume-state.json').read_text(encoding='utf-8')), {'resuming': True})
         self.assertEqual(completed, [0,1,2])
         self.assertEqual(result['status'], 'complete')
         self.assertTrue(store.read('note.enc')['coverage']['complete'])
@@ -247,3 +249,20 @@ class WindowsClientTests(unittest.TestCase):
         reporter.stage('summary')
         self.assertNotIn('progress', read())
         self.assertNotIn('eta_seconds', read())
+
+    def test_progress_relies_on_worker_resume_state_not_manifest_presence(self):
+        from windows_app.controller import Controller
+
+        controller = Controller(self.root)
+        try:
+            job_root = self.root / 'jobs' / '42'
+            job_root.mkdir(parents=True, exist_ok=True)
+            (job_root / 'manifest.enc').write_bytes(b'new-job-manifest')
+            (job_root / 'stage.json').write_text(json.dumps({'stage': 'acquisition'}), encoding='utf-8')
+            self.assertFalse(controller._progress('42').get('resuming'))
+            (job_root / 'resume-state.json').write_text(json.dumps({'resuming': False}), encoding='utf-8')
+            self.assertFalse(controller._progress('42').get('resuming'))
+            (job_root / 'resume-state.json').write_text(json.dumps({'resuming': True}), encoding='utf-8')
+            self.assertTrue(controller._progress('42').get('resuming'))
+        finally:
+            controller.close()

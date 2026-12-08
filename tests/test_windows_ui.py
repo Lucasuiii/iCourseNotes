@@ -113,3 +113,79 @@ class WindowsUiTests(unittest.TestCase):
             window._reader_positions.remove(window._position_prefix)
             window.close()
             app.processEvents()
+
+    def test_theme_accent_and_reader_controls(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
+        from PySide6.QtWidgets import QApplication
+        from windows_app.theme import ACCENTS, SURFACES, build_stylesheet, reader_theme_script
+        from windows_app.ui import MainWindow
+
+        for dark in (False, True):
+            for surface_key, _, _, _ in SURFACES:
+                for key, _, _, _ in ACCENTS:
+                    css = build_stylesheet(dark=dark, accent=key, surface=surface_key)
+                    self.assertIn('QPushButton#primary', css)
+                    js = reader_theme_script(dark=dark, accent=key, surface=surface_key)
+                    self.assertIn('ICSApp.setAccent', js)
+
+        root = Path(__file__).resolve().parents[1]
+        workspace_dir = TemporaryDirectory(prefix='qt theme ')
+        self.addCleanup(workspace_dir.cleanup)
+
+        class Fixture:
+            web_root = root / 'macos-app/web'
+            workspace = workspace_dir.name
+            def settings(self): return {'configured': ['DB_ENCRYPTION_KEY']}
+            def status(self): return {'running': False, 'jobs': [], 'busy': False}
+            def list_notes(self): return []
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(Fixture())
+        try:
+            self.assertTrue(window._sidebar_visible)
+            window._toggle_sidebar()
+            self.assertFalse(window._sidebar_visible)
+            self.assertEqual(window.sidebar_button.text(), '展开列表')
+            window._toggle_sidebar()
+            self.assertTrue(window._sidebar_visible)
+
+            window._reset_scale()
+            self.assertEqual(window._reader_scale, 1.0)
+            window._adjust_scale(0.08)
+            self.assertAlmostEqual(window._reader_scale, 1.08)
+            self.assertEqual(window.scale_reset_button.text(), '108%')
+
+            window._set_surface('sage')
+            self.assertEqual(window._surface, 'sage')
+            window._set_appearance_mode('light')
+            self.assertFalse(window._is_dark)
+            window._set_appearance_mode('dark')
+            self.assertTrue(window._is_dark)
+            window._set_accent('linear')
+            self.assertEqual(window._accent, 'linear')
+
+            reopened = MainWindow(window.controller)
+            try:
+                self.assertEqual(reopened._surface, 'sage')
+                self.assertEqual(reopened._appearance, 'dark')
+                self.assertEqual(reopened._accent, 'linear')
+                self.assertAlmostEqual(reopened._reader_scale, 1.08)
+                reopened.progress_card.present(
+                    {'id': '99', 'course_title': '测试课', 'title': '第1节', 'date': '2026-12-08',
+                     'status': 'running', 'stage': 'acquisition', 'resuming': True},
+                    '获取课程音频',
+                )
+                self.assertEqual(reopened.progress_card.badge.text(), '断点恢复中')
+                self.assertIn('断点', reopened.progress_card.stage_label.text())
+            finally:
+                reopened.timer.stop()
+                reopened.pool.waitForDone(3000)
+                reopened.close()
+                app.processEvents()
+        finally:
+            window.timer.stop()
+            window.pool.waitForDone(3000)
+            window._reader_positions.remove(window._position_prefix)
+            window.close()
+            app.processEvents()

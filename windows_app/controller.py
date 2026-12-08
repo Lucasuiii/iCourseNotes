@@ -170,6 +170,11 @@ class Controller:
         stage = read('stage.json')
         state = {key: stage[key] for key in ('stage', 'time', 'stage_started_at', 'checkpoint_at', 'progress',
                  'saved_blocks', 'planned_blocks', 'eta_seconds', 'decoded_bytes') if key in stage}
+        has_checkpoint = (root / 'manifest.enc').is_file() or (root / 'file-state.enc').is_file()
+        if has_checkpoint:
+            state['has_checkpoint'] = True
+            if state.get('stage') in (None, 'starting', 'authentication', 'source_selection', 'acquisition', 'vad', 'ppt'):
+                state['resuming'] = True
         if state.get('stage') == 'acquisition':
             acquisition = read('acquisition-progress.json')
             updated = acquisition.get('updated')

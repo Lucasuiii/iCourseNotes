@@ -70,11 +70,17 @@ def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadli
         raise TimeoutError('MLX pair deadline')
     results=[]
     for i, values in enumerate(generated):
-        gen=_finalize_generation_result(values,config)
-        _,text=parse_asr_output(tokenizer.decode(gen.tokens),user_language='Chinese')
-        results.append({'text':text,'finish_reason':'repetition' if repeated[i] else gen.finish_reason,
-                        'truncated':gen.truncated,'repeated':repeated[i],
-                        'generated_tokens':gen.generated_tokens,'token_limit':max_tokens})
+        if repeated[i]:
+            _,text=parse_asr_output(tokenizer.decode(values),user_language='Chinese')
+            results.append({'text':text,'finish_reason':'repetition',
+                            'truncated':False,'repeated':True,
+                            'generated_tokens':len(values),'token_limit':max_tokens})
+        else:
+            gen=_finalize_generation_result(values,config)
+            _,text=parse_asr_output(tokenizer.decode(gen.tokens),user_language='Chinese')
+            results.append({'text':text,'finish_reason':gen.finish_reason,
+                            'truncated':gen.truncated,'repeated':False,
+                            'generated_tokens':gen.generated_tokens,'token_limit':max_tokens})
     del cache,hidden,logits,enc,features,embeds,ids,mask,pos3
     mx.clear_cache();gc.collect()
     return results

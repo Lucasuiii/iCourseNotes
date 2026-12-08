@@ -170,6 +170,12 @@ class Controller:
         stage = read('stage.json')
         state = {key: stage[key] for key in ('stage', 'time', 'stage_started_at', 'checkpoint_at', 'progress',
                  'saved_blocks', 'planned_blocks', 'eta_seconds', 'decoded_bytes') if key in stage}
+        if isinstance(stage.get('resuming'), bool):
+            state['resuming'] = stage['resuming']
+        else:
+            resume = read('resume-state.json')
+            if isinstance(resume.get('resuming'), bool):
+                state['resuming'] = resume['resuming']
         if state.get('stage') == 'acquisition':
             acquisition = read('acquisition-progress.json')
             updated = acquisition.get('updated')
@@ -270,7 +276,7 @@ class Controller:
     def _launch_job(self, job):
         job_id = job['id']
         job_root = self._job_store(job_id).root
-        for name in ('pause', 'hardware-device.json', 'stage.json', 'acquisition-progress.json'):
+        for name in ('pause', 'hardware-device.json', 'stage.json', 'acquisition-progress.json', 'resume-state.json'):
             (job_root/name).unlink(missing_ok=True)
         job.update(status='running', attempt_started_at=time.time())
         job.pop('attempt_finished_at', None)

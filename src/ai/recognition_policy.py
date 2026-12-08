@@ -5,6 +5,38 @@ from src.ai.qwen_quality import context_echo, low_information
 
 MAX_NEW_TOKENS = 2048
 MAX_TERMS = 30
+MIN_DYNAMIC_TOKEN_CAP = 256
+TOKENS_PER_AUDIO_SECOND = 20
+DYNAMIC_TOKEN_HEADROOM = 128
+
+
+def clip_token_budget(clip_seconds, *, max_tokens=MAX_NEW_TOKENS):
+    """Unified per-clip dynamic token cap across CPU, CUDA, and MLX backends."""
+    if clip_seconds is None or clip_seconds <= 0:
+        return max_tokens
+    return min(
+        max_tokens,
+        max(MIN_DYNAMIC_TOKEN_CAP, int(clip_seconds * TOKENS_PER_AUDIO_SECOND) + DYNAMIC_TOKEN_HEADROOM),
+    )
+
+
+def should_skip_unhinted_full_retry(issue, *, audio_seconds, has_terms=True):
+    """Skip unhinted full-block retry only when redundant or pure empty-loop noise.
+
+    Never skip for dynamic_token_cap (reaching the duration cap is not a repetition
+    loop; dropping context hints may recover cleanly at natural clip boundaries).
+    Never skip for <=30s blocks. For repetition_loop with active terms and real text,
+    keep unhinted_full_retry so prompt-induced loops can recover without fixed 30s cuts.
+    """
+    if audio_seconds <= 30.0 or issue.get('error_code') != 'qwen_token_budget':
+        return False
+    guard = issue.get('budget_guard')
+    if guard == 'dynamic_token_cap':
+        return False
+    observed = issue.get('observed_text_tokens', 999)
+    if guard == 'repetition_loop':
+        return (not has_terms) or observed <= 4
+    return observed <= 4
 
 
 def normalize_terms(terms):

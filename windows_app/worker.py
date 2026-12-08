@@ -1,6 +1,6 @@
 """One private worker process per client operation, with a settings snapshot."""
 from contextlib import closing, redirect_stderr, redirect_stdout
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import partial
 import json
 import os
@@ -14,8 +14,16 @@ from zoneinfo import ZoneInfo
 
 from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, worker_executable
 
+CHECKPOINT_COMPAT_VERSION = 1
+
 
 def configure(settings, *, model_download=False):
+    try:
+        local_bin = str(Path.home() / '.local' / 'bin')
+        if Path(local_bin).is_dir() and local_bin.casefold() not in os.environ.get('PATH', '').casefold():
+            os.environ['PATH'] = local_bin + os.pathsep + os.environ.get('PATH', '')
+    except RuntimeError:
+        pass
     values = settings['values']
     os.environ.update({name: value for name, value in values.items() if name not in ('model', 'vad_model')})
     for old, active in (('STUID', 'StuId'), ('UISPSW', 'UISPsw')):
@@ -167,6 +175,44 @@ def _write_resume_state(root, resuming):
     atomic(Path(root) / 'resume-state.json', json.dumps({'resuming': bool(resuming)}).encode())
 
 
+def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_output=False,
+                              compat_version=CHECKPOINT_COMPAT_VERSION):
+    """Validate frozen job invariants and migrate compatible in-progress checkpoints.
+
+    Frozen settings (model, GPU/VAD identity, course target, schema, session rules)
+    must match strictly. When only client code changed within a compatible checkpoint
+    version and the job has not entered review/finalization, record an explicit audit
+    migration instead of silently bypassing source_sha256 checks.
+    """
+    if any(manifest.get(name) != value for name, value in frozen.items()):
+        raise ClientError('模型、课程或设置与原任务不一致。请恢复原设置再继续。')
+    manifest_compat = manifest.get('checkpoint_compat_version', 1)
+    if type(manifest_compat) is not int or manifest_compat < 1:
+        raise ClientError('检查点版本元数据无效，无法继续恢复。')
+    if manifest_compat > compat_version:
+        raise ClientError('检查点版本高于当前客户端，请升级后再继续。')
+    old_hash = manifest.get('source_sha256', source_hash)
+    if old_hash == source_hash and manifest.get('checkpoint_compat_version') == compat_version:
+        return manifest, False
+    if old_hash != source_hash and has_finalized_output:
+        raise ClientError('任务已完成识别或已进入审阅，且客户端代码已更新，无法自动迁移检查点。')
+    migrated = dict(manifest)
+    if old_hash != source_hash:
+        migrated.setdefault('initial_source_sha256', old_hash)
+        history = list(migrated.get('source_migrations') or [])
+        history.append({
+            'from_source_sha256': old_hash,
+            'to_source_sha256': source_hash,
+            'from_compat_version': manifest_compat,
+            'to_compat_version': compat_version,
+            'migrated_at': datetime.now(timezone.utc).isoformat(),
+        })
+        migrated['source_migrations'] = history
+        migrated['source_sha256'] = source_hash
+    migrated['checkpoint_compat_version'] = compat_version
+    return migrated, True
+
+
 def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.runtime import process
     from scripts.local_history.storage import tree_hash
@@ -194,9 +240,14 @@ def _campus(store, settings, job, model, identity, paused):
     _write_resume_state(store.root, resuming)
     if store.exists('manifest.enc'):
         manifest = store.read('manifest.enc')
-        if (any(manifest.get(name) != value for name, value in frozen.items())
-                or manifest.get('source_sha256', source_hash) != source_hash):
-            raise ClientError('模型、课程或设置与原任务不一致。请恢复原设置再继续。')
+        manifest, migrated = reconcile_campus_manifest(
+            manifest,
+            frozen=frozen,
+            source_hash=source_hash,
+            has_finalized_output=store.exists('review.enc') or store.exists('note.enc'),
+        )
+        if migrated:
+            store.save('manifest.enc', manifest)
     else:
         with TemporaryDirectory(dir=store.root) as temp:
             baseline = Path(temp) / 'baseline.db'
@@ -207,7 +258,13 @@ def _campus(store, settings, job, model, identity, paused):
             if row and (str(row[0]) != job['course_id'] or row[1] or row[2]):
                 raise ClientError('云端已处理或忽略这堂课，请重新检查新回放。')
             store.save_bytes('baseline.db.enc', baseline.read_bytes())
-        manifest = dict(frozen, baseline_revision=revision, source_sha256=source_hash)
+        manifest = dict(
+            frozen,
+            baseline_revision=revision,
+            source_sha256=source_hash,
+            initial_source_sha256=source_hash,
+            checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+        )
         store.save('manifest.enc', manifest)
     if not paused():
         _start_claim(store.root.parents[1], settings, job)

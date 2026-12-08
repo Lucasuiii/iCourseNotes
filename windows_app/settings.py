@@ -174,7 +174,18 @@ class Settings:
         return values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY)
 
 
+def _ensure_local_bin_on_path():
+    try:
+        local_bin = str(Path.home() / '.local' / 'bin')
+    except RuntimeError:
+        return
+    current = os.environ.get('PATH', '')
+    if Path(local_bin).is_dir() and local_bin.casefold() not in current.casefold():
+        os.environ['PATH'] = local_bin + os.pathsep + current
+
+
 def diagnostic(values, *, check_gpu=True):
+    _ensure_local_bin_on_path()
     from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
     missing = []
     gpu = None

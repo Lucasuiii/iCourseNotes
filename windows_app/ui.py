@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
         self._is_dark = self._resolve_dark()
         self._batch = None
         self._status_pending = False
+        self._status_epoch = 0
         self._was_running = False
         self._ready_note_jobs = None
         self._pending_open_note = None
@@ -961,34 +962,41 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(n > 0)
         self.start_button.setText(f'开始识别 {n} 堂' if n > 0 else '开始识别')
 
+    def _call_status_change(self, action, callback=None, **kwargs):
+        self._status_epoch += 1
+        self._call(action, callback or self._status_loaded, **kwargs)
+
     def start(self):
         ids = [self.lecture_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lecture_list.count())
                if self.lecture_list.item(i).checkState() == Qt.CheckState.Checked]
         if ids and QMessageBox.question(self, '开始识别', f'开始识别选中的 {len(ids)} 堂课？完成后需审核。') == QMessageBox.StandardButton.Yes:
-            self._call(lambda: self.controller.enqueue(ids), self._status_loaded)
+            self._call_status_change(lambda: self.controller.enqueue(ids))
 
     def import_audio(self):
         path, _ = QFileDialog.getOpenFileName(self, '选择音频或视频', '', '音视频文件 (*.wav *.mp3 *.m4a *.aac *.flac *.mp4 *.mkv);;所有文件 (*)')
         if path:
-            self._call(lambda: self.controller.enqueue_file(path, title=Path(path).stem), self._status_loaded)
+            self._call_status_change(lambda: self.controller.enqueue_file(path, title=Path(path).stem))
 
     def pause(self):
         self.pause_button.setEnabled(False)
         self.pause_button.setText('正在暂停…')
         self.queue_title.setText('正在保存检查点并暂停…')
         self.statusBar().showMessage('已请求暂停，正在等待当前语音块完成并保存检查点…')
-        self._call(self.controller.pause, self._status_loaded)
+        self._call_status_change(self.controller.pause)
 
     def resume(self):
-        self._call(self.controller.resume, self._status_loaded)
+        self._call_status_change(self.controller.resume)
 
     def refresh_status(self):
         if self._status_pending:
             return
         self._status_pending = True
+        epoch = self._status_epoch
 
         def done(status):
             self._status_pending = False
+            if epoch != self._status_epoch:
+                return
             self._status_loaded(status)
 
         def call():
@@ -1016,6 +1024,7 @@ class MainWindow(QMainWindow):
     def _status_loaded(self, status):
         if not status:
             return
+        self._status_epoch += 1
         jobs = status.get('jobs', [])
         running = bool(status.get('running'))
         pausing = running and bool(status.get('paused'))
@@ -1310,7 +1319,7 @@ class MainWindow(QMainWindow):
             def failed():
                 self._closing_when_paused = False
 
-            self._call(self.controller.pause, paused, on_error=failed)
+            self._call_status_change(self.controller.pause, paused, on_error=failed)
             return
         if self._tasks or self._batch:
             self.statusBar().showMessage('等待当前操作完成后退出。', 5000)

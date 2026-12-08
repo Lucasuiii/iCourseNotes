@@ -1085,236 +1085,55 @@ def cmd_note(args):
 # ------------------------------------------------- approval, push, remote
 
 def lecture_control(path):
-    control = Path(path).resolve(); control.relative_to(WORK.resolve())
-    if not (control/'selection.json').exists():
-        raise Refused('不是本地课次目录')
-    return control
+    return _sibling('bridge_publish').lecture_control(_SELF, path)
 
 
 def cmd_approve(args):
-    """Local review decision only; nothing leaves this Mac until `push`."""
-    control = lecture_control(args.control)
-    if not (control/'app_publish.py').exists():
-        raise Refused('该课次不是由本地应用启动，请沿用原有交付流程')
-    note = local_note(control)
-    if not note['publishable']:
-        raise Refused(note.get('publish_block_reason') or '当前不可审核通过')
-    if args.summary_sha256 != note.get('summary_sha256'):
-        raise Refused('内容已变化，请重新阅读后再审核')
-    checks = [c for c in json.loads(args.checks or '[]') if isinstance(c, str) and c.strip()]
-    if not getattr(args, 'confirm', False) and len(checks) < 4:
-        raise Refused('请确认已阅读并通过审核')
-    if getattr(args, 'confirm', False):
-        checks = ['用户已阅读并确认这份笔记可发布']
-    write_json(control/'app-approval.json', {'summary_sha256': args.summary_sha256, 'checks': checks,
-                                             'notes': (args.notes or '')[:2000], 'approval_mode': 'single_confirmation' if getattr(args, 'confirm', False) else 'checklist', 'approved_at': time.time()})
-    out({'ok': True, 'approved': True})
+    _sibling('bridge_publish').cmd_approve(_SELF, args)
 
 
 def cmd_unapprove(args):
-    control = lecture_control(args.control)
-    if (control/'app-publication-started.json').exists() or (control/'app-publication-request.json').exists():
-        raise Refused('已经开始推送，不能撤回审核')
-    (control/'app-approval.json').unlink(missing_ok=True)
-    out({'ok': True, 'approved': False})
+    _sibling('bridge_publish').cmd_unapprove(_SELF, args)
 
 
 def reset_failed_attempt(control):
-    """A failed push that never reached GitHub (no notes journal) may be retried once the user
-    has chosen again; earlier attempt files are archived, never deleted."""
-    status = publication_status(control)
-    if (status.get('status') != 'failed' or (control/'notes-publication.json').exists()
-            or status.get('mail_reserved') or pid_alive(status.get('pid'), 'app_publish.py')):
-        raise Refused('已经开始或完成推送，不会重复推送')
-    n = 1
-    while (control/f'app-attempt-{n}').exists():
-        n += 1
-    archive = control/f'app-attempt-{n}'; archive.mkdir(mode=0o700)
-    for name in ('app-publication-started.json', 'app-publication-request.json', 'app-publication-status.json', 'app-publication-launch.json', 'editorial-approval.json'):
-        if (control/name).exists():
-            (control/name).rename(archive/name)
-    st = read_json(control/'execution-status.json') or {}
-    st.update(status='awaiting_content_review', phase='independent_review', error_type=None, updated=time.time())
-    write_json(control/'execution-status.json', st)
+    _sibling('bridge_publish').reset_failed_attempt(_SELF, control)
 
 
 def cmd_push(args):
-    control = lecture_control(args.control)
-    with (control/'app-push.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refused('这堂课正在准备推送，请稍候') from None
-        return push_lecture(args, control)
+    return _sibling('bridge_publish').cmd_push(_SELF, args)
 
 
 def install_publisher(control):
-    # Only publication code is upgraded. Frozen ASR/source/checkpoints stay bound to their original run.
-    previous = control/'publisher-history'
-    files = read_json(control/'control-files.json') or {}
-    for name in ('app_publish.py', 'publication_support.py'):
-        text = render_template((TEMPLATES/name).read_text(), read_json(control/'selection.json'), control.name, '')
-        compile(text, str(control/name), 'exec')
-        target = control/name
-        if target.exists() and target.read_text() != text:
-            previous.mkdir(exist_ok=True, mode=0o700)
-            digest = hashlib.sha256(target.read_bytes()).hexdigest()
-            shutil.copyfile(target, previous/(name+'.'+digest))
-        target.write_text(text)
-        files[name] = hashlib.sha256(text.encode()).hexdigest()
-    write_json(control/'control-files.json', files)
+    _sibling('bridge_publish').install_publisher(_SELF, control)
 
 
 def push_lecture(args, control):
-    if not (control/'app_publish.py').exists():
-        raise Refused('该课次不是由本地应用启动，缺少应用发布脚本')
-    if (not args.dry_run and ((control/'app-publication-started.json').exists()
-                              or (control/'app-publication-request.json').exists())):
-        reset_failed_attempt(control)
-    if not args.dry_run:
-        sel = read_json(control/'selection.json')
-        _, remote = remote_lecture(sel['course_id'], sel['sub_id'])
-        if remote and remote['has_summary'] and remote['summary_sha256'] != args.overwrite_remote:
-            out({'ok': False, 'conflict': True, 'message': '云端已经有这堂课的笔记，请先选择保留云端或用本机覆盖'}); return
-    approval = read_json(control/'app-approval.json')
-    note = local_note(control)
-    if getattr(args, 'expected_summary', None) and note.get('summary_sha256') != args.expected_summary:
-        raise Refused('批量确认后内容已变化，请重新审核')
-    if not note['publishable']:
-        raise Refused(note.get('publish_block_reason') or '当前不可推送')
-    if args.dry_run and not approval:
-        # The read-only check may run before review; it never pushes or mails.
-        approval = {'summary_sha256': note.get('summary_sha256'), 'checks': [], 'notes': ''}
-    if not approval:
-        raise Refused('请先在笔记中审核通过')
-    if approval['summary_sha256'] != note.get('summary_sha256'):
-        raise Refused('审核后内容已变化，请重新审核')
-    request = dict(approval, email=bool(args.email), dry_run=bool(args.dry_run), requested=time.time())
-    if args.overwrite_remote:
-        if not re.fullmatch(r'[0-9a-f]{64}', args.overwrite_remote):
-            raise Refused('覆盖确认无效')
-        # Bound to the exact cloud summary the user compared; a newer cloud edit refuses the push.
-        request['overwrite_remote_sha256'] = args.overwrite_remote
-    name = 'app-dry-run-request.json' if args.dry_run else 'app-publication-request.json'
-    if not args.dry_run and (control/name).exists():
-        raise Refused('已经提交过推送请求，不会重复推送')
-    install_publisher(control)
-    write_json(control/name, request)
-    cmd = [str(PY), str(control/'app_publish.py'), '--request', name]
-    publisher_env = dict(ENV, ICOURSE_APP_BRIDGE=str(HERE/'app_bridge.py'))
-    if args.dry_run:
-        p = subprocess.run(cmd, cwd=BASE, env=publisher_env, capture_output=True, timeout=900)
-        result = read_json(control/'app-dry-run-result.json') or {'status': 'failed', 'error_type': 'DryRunNoResult'}
-        out({'ok': p.returncode == 0, 'dry_run': True, 'result': result}); return
-    write_json(control/'app-publication-status.json', {'status': 'queued', 'updated': time.time()})
-    with (control/'app-publication-private.log').open('ab') as log:
-        try:
-            child = subprocess.Popen(cmd, cwd=BASE, env=publisher_env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        except OSError:
-            write_json(control/'app-publication-status.json', {'status': 'failed', 'error_type': 'PublisherLaunchFailed', 'updated': time.time()})
-            raise
-    write_json(control/'app-publication-launch.json', {'pid': child.pid, 'started': time.time()})
-    out({'ok': True, 'started': True, 'pid': child.pid})
+    return _sibling('bridge_publish').push_lecture(_SELF, args, control)
 
 
 def batch_state():
-    state = read_json(STATE/'push-batch.json')
-    if state and state.get('status') == 'running' and not pid_alive(state.get('pid'), 'app_push_queue.py'):
-        state = dict(state, status='interrupted', error_type='BatchWorkerExited')
-    return state
+    return _sibling('bridge_publish').batch_state(_SELF)
 
 
 def cmd_push_batch_status(args):
-    out({'ok': True, 'batch': batch_state(), 'local': local_lectures()})
+    _sibling('bridge_publish').cmd_push_batch_status(_SELF, args)
 
 
 def cmd_push_many(args):
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (STATE/'push-batch.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if (batch_state() or {}).get('status') == 'running':
-            raise Refused('上一批仍在推送，请等待完成')
-        items = json.loads(args.items)
-        if not isinstance(items, list) or not items:
-            raise Refused('请选择要推送的课次')
-        prepared = []; seen = set()
-        for item in items:
-            control = lecture_control(item['control'])
-            note = local_note(control)
-            approval = read_json(control/'app-approval.json') or {}
-            publication = publication_status(control)
-            retryable = (publication.get('status') == 'failed' and not (control/'notes-publication.json').exists()
-                         and not publication.get('mail_reserved') and not pid_alive(publication.get('pid'), 'app_publish.py'))
-            if not note.get('publishable') and not retryable:
-                raise Refused('所选课次已开始推送或需要核查，请刷新列表')
-            if not note.get('approved') or approval.get('summary_sha256') != item.get('summary_sha256'):
-                raise Refused('审核内容已变化，请重新审核后选择')
-            if note['sub_id'] in seen:
-                raise Refused('同一课次不能在一批里重复推送')
-            seen.add(note['sub_id'])
-            overwrite = item.get('overwrite_remote_sha256')
-            if overwrite and not re.fullmatch(r'[0-9a-f]{64}', overwrite):
-                raise Refused('云端覆盖确认无效')
-            prepared.append({'control': str(control), 'sub_id': note['sub_id'], 'course_title': note['course_title'],
-                             'date': note['date'], 'summary_sha256': item['summary_sha256'],
-                             'overwrite_remote_sha256': overwrite, 'status': 'pending'})
-        write_json(STATE/'push-batch.json', {'status': 'starting', 'items': prepared, 'email': bool(args.email),
-                                           'started': time.time(), 'bridge': str(HERE/'app_bridge.py')})
-        with (STATE/'push-batch-private.log').open('ab') as log:
-            child = subprocess.Popen([str(PY), str(TEMPLATES/'app_push_queue.py'), '--state', str(STATE/'push-batch.json')],
-                                     cwd=BASE, env=dict(ENV, ICOURSE_PROJECT_ROOT=str(BASE)),
-                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        state = read_json(STATE/'push-batch.json')
-        state.update(pid=child.pid, status='running')
-        write_json(STATE/'push-batch.json', state)
-    out({'ok': True, 'started': True, 'pid': child.pid})
+    _sibling('bridge_publish').cmd_push_many(_SELF, args)
 
 
 def cmd_compare(args):
-    """Is this lecture already in data? Shows both versions so the user can choose."""
-    control = lecture_control(args.control)
-    note = local_note(control)
-    revision, remote = remote_lecture(note['course_id'], note['sub_id'])
-    figs = (note.get('figures') or {}).get('figures') or []
-    out({'ok': True, 'revision': safe_code(revision), 'conflict': bool(remote and remote['has_summary']), 'remote': remote,
-         'local': {'summary_sha256': note.get('summary_sha256'), 'summary_chars': len(note.get('summary') or ''),
-                   'transcript_chars': len(note.get('transcript') or ''), 'figures': len(figs),
-                   'review': (note.get('review') or {}).get('status'), 'figures_status': (note.get('figures') or {}).get('status')}})
+    _sibling('bridge_publish').cmd_compare(_SELF, args)
 
 
 def cmd_keep_remote(args):
-    """Keep the cloud note: the local result is set aside, never written to data."""
-    control = lecture_control(args.control)
-    if (control/'app-publication-started.json').exists():
-        reset_failed_attempt(control)
-    sel = read_json(control/'selection.json')
-    revision, remote = remote_lecture(sel['course_id'], sel['sub_id'])
-    if not (remote and remote['has_summary']):
-        raise Refused('云端目前没有这堂课的笔记，无需保留云端版本')
-    write_json(control/'app-superseded.json', {'kept_remote': True, 'remote_revision': revision,
-                                               'remote_summary_sha256': remote['summary_sha256'], 'decided_at': time.time()})
-    st = read_json(control/'execution-status.json') or {}
-    st.update(status='superseded_by_remote', phase='complete', updated=time.time())
-    write_json(control/'execution-status.json', st)
-    out({'ok': True, 'kept_remote': True})
+    _sibling('bridge_publish').cmd_keep_remote(_SELF, args)
 
 
 def cmd_remote(args):
-    """Cheap remote check: the data branch head versus the local notes cache."""
-    provider_env()
-    from scripts.production_db import auth_env
-    url = 'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'.git'
-    refs = subprocess.run(['git', 'ls-remote', '--heads', url, 'refs/heads/data'], env=auth_env(),
-                          capture_output=True, text=True, timeout=60)
-    if refs.returncode:
-        raise Refused('无法连接 GitHub（git ls-remote 失败）')
-    head = refs.stdout.split()[0] if refs.stdout.strip() else None
-    s = notes_store()
-    index = s.read('index.enc') if s.exists('index.enc') else {}
-    out({'ok': True, 'repository': os.environ['GITHUB_REPOSITORY'], 'remote_head': safe_code(head),
-         'cached_revision': safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
-         'up_to_date': bool(head) and head == index.get('revision'), 'checked_at': time.time(),
-         'local': local_lectures()})
+    _sibling('bridge_publish').cmd_remote(_SELF, args)
 
 
 # ------------------------------------------------------------------- cloud

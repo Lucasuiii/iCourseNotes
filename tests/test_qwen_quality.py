@@ -36,6 +36,32 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(model.max_new_tokens, 2048)
         self.assertNotIn('generate', backend.__dict__)
 
+    def test_repetition_loop_early_stop_and_step_cap(self):
+        import numpy as np
+        from src.ai.qwen_quality import has_repetition_loop
+
+        self.assertFalse(has_repetition_loop(list(range(80))))
+        self.assertTrue(has_repetition_loop([1, 2, 3] + [99] * 24 + [99] * 24))
+        self.assertFalse(has_repetition_loop([1, 2, 3] + [0] * 48, ignore_ids={0}))
+        self.assertTrue(has_repetition_loop([7, 8, 9] * 18))
+
+        class Backend:
+            def generate(self, **kwargs):
+                return kwargs
+
+        backend = Backend()
+        model = SimpleNamespace(model=backend, max_new_tokens=2048)
+        with bounded_retry(model, list, seconds=60, tokens=2048, max_step_tokens=256, detect_repetition=True) as state:
+            prompt = np.zeros((1, 10), dtype=np.int64)
+            criteria = backend.generate(input_ids=prompt)['stopping_criteria']
+            stop = criteria[-1]
+            normal_seq = np.concatenate([prompt, np.arange(1, 57, dtype=np.int64).reshape(1, -1)], axis=1)
+            self.assertFalse(stop(normal_seq, None))
+            loop_seq = np.concatenate([prompt, np.array([[5, 6] * 28], dtype=np.int64)], axis=1)
+            self.assertTrue(stop(loop_seq, None))
+            self.assertTrue(state['repeated'])
+            self.assertFalse(state['timed_out'])
+
     def test_echo_is_not_single_term(self):
         context='数值算法。术语：良态问题、病态问题、扰动、Hilbert矩阵、逆矩阵、条件数、delta、范数。'
         self.assertTrue(context_echo(context,context))

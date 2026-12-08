@@ -13,6 +13,8 @@ class StageProgress:
         self.current = None
         self.started = None
         self.points = deque(maxlen=32)
+        self._prior_elapsed = 0.0
+        self._prior_samples = 0
 
     def stage(self, name, **details):
         now = time.time()
@@ -24,6 +26,15 @@ class StageProgress:
 
     def begin_asr(self, plan, rows):
         self.points.clear()
+        self._prior_elapsed = 0.0
+        self._prior_samples = 0
+        blocks = plan.get('blocks') or []
+        for row in rows:
+            cid = row.get('chunk_id')
+            dec = row.get('decode_seconds')
+            if isinstance(cid, int) and 0 <= cid < len(blocks) and isinstance(dec, (int, float)) and dec > 0:
+                self._prior_elapsed += float(dec)
+                self._prior_samples += int(blocks[cid].get('samples', 0))
         self.blocks(plan, rows, checkpoint=False)
 
     def blocks(self, plan, rows, *, checkpoint=True):
@@ -45,11 +56,25 @@ class StageProgress:
         self.points.append((stamp, saved_samples))
         while self.points[0][0] < stamp - 900:
             self.points.popleft()
-        if len(self.points) < 3:
-            return
-        first_stamp, first_samples = self.points[0]
         remaining = sum(block['samples'] for block in blocks) - saved_samples
-        elapsed = stamp - first_stamp
-        samples_done = saved_samples - first_samples
-        if remaining > 0 and samples_done >= RATE and elapsed >= 1:
-            details['eta_seconds'] = elapsed * remaining / samples_done
+        if remaining <= 0:
+            return
+        has_window = len(self.points) >= 3
+        window_elapsed = stamp - self.points[0][0] if has_window else 0.0
+        window_samples = saved_samples - self.points[0][1] if has_window else 0
+        if self._prior_elapsed >= 1.0 and self._prior_samples >= RATE:
+            prior_rate = self._prior_elapsed / self._prior_samples
+            if has_window and window_samples >= RATE and window_elapsed >= 1.0:
+                window_rate = window_elapsed / window_samples
+                # Blend recent window smoothly into the historical checkpoint baseline so a short
+                # burst of silent/break chunks right after resume never collapses the ETA.
+                weight = min(1.0, window_elapsed / 300.0)
+                blended_rate = weight * window_rate + (1.0 - weight) * prior_rate
+                details['eta_seconds'] = remaining * blended_rate
+            else:
+                details['eta_seconds'] = remaining * prior_rate
+            return
+        if not has_window:
+            return
+        if window_samples >= RATE and window_elapsed >= 1:
+            details['eta_seconds'] = window_elapsed * remaining / window_samples

@@ -66,7 +66,11 @@ def generation_audit(model, *, clock=None):
                 eos=getattr(getattr(model.model,'generation_config',None),'eos_token_id',None)
             eos=[eos] if type(eos) is int else eos
             if count and isinstance(eos,(list,tuple)) and all(type(i) is int for i in eos):
-                if int(sequences[0,-1].item()) in eos:
+                pad = kwargs.get('pad_token_id')
+                if pad is None:
+                    pad = getattr(getattr(model.model,'generation_config',None),'pad_token_id',None)
+                done_ids = set(eos) | ({pad} if type(pad) is int else set())
+                if all(int(sequences[row,-1].item()) in done_ids for row in range(int(sequences.shape[0]))):
                     record['eos_observed']=True
                     if count<limit: record['stop_reason']='eos'
         calls.append(record)
@@ -79,25 +83,90 @@ def generation_audit(model, *, clock=None):
         else: del model.model.generate
 
 
+def has_repetition_loop(token_ids, *, ignore_ids=()):
+    """Detect degenerate tail token loops (e.g. silence/noise hallucination) early."""
+    n = len(token_ids)
+    if n < 48:
+        return False
+    tail = token_ids[-24:]
+    if len(set(tail)) == 1:
+        return tail[0] not in ignore_ids
+    window = token_ids[-96:] if n > 96 else token_ids
+    wn = len(window)
+    for period in range(2, 17):
+        reps = max(6, (48 + period - 1) // period)
+        span = period * reps
+        if wn < span:
+            continue
+        unit = window[-period:]
+        if window[-span:] == unit * reps:
+            if ignore_ids and all(tok in ignore_ids for tok in unit):
+                continue
+            return True
+    return False
+
+
 @contextmanager
-def bounded_retry(model, criteria_list, *, seconds=60, tokens=256, clock=time.perf_counter):
-    """Cooperative decoding deadline, checked after each generation step.
+def bounded_retry(model, criteria_list, *, seconds=60, tokens=256, max_step_tokens=None,
+                  detect_repetition=False, clock=time.perf_counter):
+    """Cooperative decoding deadline & repetition guard, checked after each generation step.
 
     Not a process-kill timeout: a single native forward pass may overrun it.
     Preserve the original generation method and token budget even on errors.
     """
     deadline = clock() + seconds
-    state = {'timed_out': False}
+    state = {'timed_out': False, 'repeated': False, 'generated_tokens': 0}
     original = model.model.generate
     original_tokens = model.max_new_tokens
     had_override = ('generate' in model.model.__dict__ or
                     not any('generate' in cls.__dict__ for cls in type(model.model).__mro__))
+    prompt_len = [0]
+    ignore_ids = [frozenset()]
 
     def stop(input_ids, scores, **kwargs):
-        state['timed_out'] = state['timed_out'] or clock() >= deadline
-        return state['timed_out']
+        if clock() >= deadline:
+            state['timed_out'] = True
+            return True
+        if input_ids is not None and (detect_repetition or max_step_tokens is not None):
+            try:
+                shape = getattr(input_ids, 'shape', None)
+                if shape is not None and len(shape) == 2:
+                    seq_len = int(shape[1])
+                    gen = max(0, seq_len - prompt_len[0])
+                    state['generated_tokens'] = max(state['generated_tokens'], gen)
+                    if max_step_tokens is not None and gen >= max_step_tokens:
+                        state['repeated'] = True
+                        return True
+                    if detect_repetition and gen >= 48 and gen % 8 == 0:
+                        tail_start = max(prompt_len[0], seq_len - 96)
+                        rows = int(shape[0])
+                        for row_idx in range(rows):
+                            tail = input_ids[row_idx, tail_start:].tolist()
+                            if has_repetition_loop(tail, ignore_ids=ignore_ids[0]):
+                                state['repeated'] = True
+                                return True
+            except Exception:
+                pass
+        return False
 
     def generate(*args, **kwargs):
+        inputs = kwargs.get('input_ids')
+        prompt_len[0] = 0
+        if inputs is not None:
+            shape = getattr(inputs, 'shape', None)
+            if shape is not None and len(shape) == 2:
+                prompt_len[0] = int(shape[1])
+        special = set()
+        gen_cfg = getattr(model.model, 'generation_config', None)
+        for key in ('pad_token_id', 'eos_token_id'):
+            val = kwargs.get(key)
+            if val is None and gen_cfg is not None:
+                val = getattr(gen_cfg, key, None)
+            if type(val) is int:
+                special.add(val)
+            elif isinstance(val, (list, tuple)):
+                special.update(i for i in val if type(i) is int)
+        ignore_ids[0] = frozenset(special)
         existing = list(kwargs.pop('stopping_criteria', None) or [])
         kwargs['stopping_criteria'] = criteria_list(existing + [stop])
         return original(*args, **kwargs)

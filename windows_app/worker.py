@@ -16,6 +16,12 @@ from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, R
 
 
 def configure(settings, *, model_download=False):
+    try:
+        local_bin = str(Path.home() / '.local' / 'bin')
+        if Path(local_bin).is_dir() and local_bin.casefold() not in os.environ.get('PATH', '').casefold():
+            os.environ['PATH'] = local_bin + os.pathsep + os.environ.get('PATH', '')
+    except RuntimeError:
+        pass
     values = settings['values']
     os.environ.update({name: value for name, value in values.items() if name not in ('model', 'vad_model')})
     for old, active in (('STUID', 'StuId'), ('UISPSW', 'UISPsw')):

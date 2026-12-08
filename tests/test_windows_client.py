@@ -56,9 +56,54 @@ class WindowsClientTests(unittest.TestCase):
             self.assertEqual(calls[0][1]['device_map'], 'cuda:0')
             self.assertIs(calls[0][1]['dtype'], torch.bfloat16)
             self.assertEqual(calls[0][1]['attn_implementation'], 'sdpa')
+            self.assertEqual(calls[0][1]['max_inference_batch_size'], 2)
             torch.cuda.is_available = lambda: False
             with self.assertRaises(CudaUnavailable):
                 cuda_identity()
+
+    def test_cuda_b2_batches_pairs_and_falls_back_cleanly_on_oom(self):
+        import numpy as np
+
+        (self.root / 'config.json').write_text('{}')
+        (self.root / 'model.safetensors').touch()
+        backend = TorchCudaTranscriber(self.root)
+        torch_mod = ModuleType('torch')
+        torch_mod.inference_mode = nullcontext
+        emptied = []
+        torch_mod.cuda = SimpleNamespace(empty_cache=lambda: emptied.append(True))
+        backend._torch = torch_mod
+        transcribe_calls = []
+
+        class FakeModel:
+            def __init__(self):
+                self.max_new_tokens = 2048
+                self.model = SimpleNamespace(generate=lambda **kw: None)
+                self.processor = SimpleNamespace(tokenizer=SimpleNamespace(encode=lambda text, add_special_tokens=False: list(range(max(1, len(text))))))
+
+            def transcribe(self, *, audio, context, language):
+                if isinstance(audio, list):
+                    transcribe_calls.append(('batch', len(audio)))
+                    if len(transcribe_calls) == 2:
+                        raise RuntimeError('CUDA out of memory.')
+                    return [SimpleNamespace(text=f'段{idx}') for idx in range(len(audio))]
+                transcribe_calls.append(('single', 1))
+                return [SimpleNamespace(text='单路')]
+
+        backend._model = FakeModel()
+        transformers_mod = ModuleType('transformers')
+        transformers_mod.StoppingCriteriaList = list
+        # 100s audio splits into >=4 sub-clips -> first pair succeeds via B2, second pair OOMs -> falls back to B1.
+        samples = np.zeros(100 * 16000, dtype=np.float32)
+        with patch.dict(sys.modules, {'torch': torch_mod, 'transformers': transformers_mod}):
+            out = backend._decode(samples, context='', phase='normal', deadline=time.monotonic() + 120)
+        self.assertEqual(out['quality_state'], 'recognized')
+        self.assertEqual(transcribe_calls[0], ('batch', 2))
+        self.assertEqual(transcribe_calls[1], ('batch', 2))
+        self.assertTrue(any(kind == 'single' for kind, _ in transcribe_calls[2:]))
+        self.assertEqual(backend._active_cuda_batch, 1)
+        self.assertTrue(emptied)
+        self.assertIn('段0段1', out['text'])
+        self.assertIn('单路', out['text'])
 
     def test_window_settings_keep_local_key_and_do_not_replace_remote_key(self):
         settings = Settings(self.root)
@@ -247,3 +292,20 @@ class WindowsClientTests(unittest.TestCase):
         reporter.stage('summary')
         self.assertNotIn('progress', read())
         self.assertNotIn('eta_seconds', read())
+
+    def test_estimate_blends_historical_checkpoint_baseline_after_resume(self):
+        from scripts.local_history.progress import StageProgress
+
+        reporter = StageProgress(self.root)
+        plan = {'blocks': [{'samples': 160000} for _ in range(10)]}
+        prior_rows = [{'chunk_id': j, 'decode_seconds': 30.0} for j in range(4)]
+        reporter.begin_asr(plan, prior_rows)
+        # Simulate 3 fast silent/break blocks (1s each) right after resume.
+        resumed_rows = prior_rows + [{'chunk_id': j, 'decode_seconds': 1.0} for j in range(4, 7)]
+        with patch('scripts.local_history.progress.time.monotonic', side_effect=[100.0, 101.0, 102.0]):
+            for saved in (5, 6, 7):
+                reporter.blocks(plan, resumed_rows[:saved])
+        eta = json.loads((self.root / 'stage.json').read_text(encoding='utf-8'))['eta_seconds']
+        # Remaining 3 blocks should stay anchored near historical 90s instead of collapsing to ~3s.
+        self.assertGreater(eta, 70.0)
+        self.assertLess(eta, 100.0)

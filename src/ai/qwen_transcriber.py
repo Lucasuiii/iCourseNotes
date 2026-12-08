@@ -94,12 +94,15 @@ class QwenTranscriber:
                                    context=context, phase=phase, deadline=deadline)
 
     def _decode_chunk(self, samples, *, context, phase, deadline):
-        """One CPU decode with actual generated-token and deadline auditing."""
+        """One decode with actual generated-token, repetition-loop and deadline auditing."""
         import torch
         from transformers import StoppingCriteriaList
+        clip_seconds = len(samples) / RATE
+        step_cap = min(NORMAL_TOKENS, max(256, int(clip_seconds * 20) + 128)) if clip_seconds >= 1.0 else None
         limit = (bounded_retry(self._model, StoppingCriteriaList,
                     seconds=max(0, deadline-time.monotonic()), tokens=NORMAL_TOKENS,
-                    clock=time.monotonic) if deadline is not None else nullcontext({'timed_out':False}))
+                    max_step_tokens=step_cap, detect_repetition=True,
+                    clock=time.monotonic) if deadline is not None else nullcontext({'timed_out':False, 'repeated':False}))
         with limit as state, generation_audit(self._model, clock=time.monotonic) as generations, torch.inference_mode():
             result = self._model.transcribe(audio=(samples, RATE), context=context, language='Chinese')[0]
         expired = state['timed_out'] or deadline is not None and time.monotonic() >= deadline
@@ -109,6 +112,12 @@ class QwenTranscriber:
                 item['stop_reason'] = 'deadline'
             return {'text':'', 'quality_state':'retry_timeout', 'generation_diagnostics':evidence}
         tokens = len(self._model.processor.tokenizer.encode(result.text, add_special_tokens=False))
+        if state.get('repeated'):
+            gen_tokens = (generations[-1]['generated_tokens'] if generations else state.get('generated_tokens') or step_cap)
+            error = QwenTokenBudgetError(phase, step_cap or NORMAL_TOKENS, tokens, gen_tokens)
+            error.diagnostic['budget_guard'] = 'repetition_loop'
+            error.diagnostic['generation_diagnostics'] = evidence
+            raise error
         capped = next((g for g in generations if g['generated_tokens'] >= g['token_limit']), None)
         if capped or tokens >= NORMAL_TOKENS-8:
             error = QwenTokenBudgetError(phase, capped['token_limit'] if capped else NORMAL_TOKENS, tokens,
@@ -184,7 +193,12 @@ class QwenTranscriber:
         row,issue=attempt(0,len(samples))
         if row is not None:
             return dict(row,recognition_attempts=attempts)
-        if not stopped(issue):
+        skip_full_retry = (
+            issue.get('error_code') == 'qwen_token_budget'
+            and len(samples) > 30 * RATE
+            and (issue.get('observed_text_tokens', 999) <= 4 or issue.get('budget_guard') == 'repetition_loop')
+        )
+        if not stopped(issue) and not skip_full_retry:
             row,issue=attempt(0,len(samples),rescue=True,kind='unhinted_full_retry')
             if row is not None:
                 return dict(row,quality_state='bounded_retry',recognition_attempts=attempts)

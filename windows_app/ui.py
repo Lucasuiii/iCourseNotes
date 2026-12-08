@@ -178,7 +178,6 @@ class MainWindow(QMainWindow):
         self._apply_appearance(QApplication.styleHints().colorScheme())
 
         self._call(self.controller.settings, self._show_settings)
-        self.refresh_notes()
         self.refresh_status()
         self.message_timer = QTimer(self)
         self.message_timer.timeout.connect(self._poll_reader)

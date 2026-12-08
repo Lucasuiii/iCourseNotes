@@ -17,6 +17,8 @@ def _wait_until(app, predicate, *, timeout=15.0, interval=0.03):
 
 
 def _cleanup_window(app, window, *, clear_positions=True):
+    window._was_running = False
+    window._closing_when_paused = False
     for timer_name in ('timer', 'hardware_timer', 'message_timer', 'search_timer'):
         timer = getattr(window, timer_name, None)
         if timer is not None:
@@ -190,6 +192,7 @@ class WindowsUiTests(unittest.TestCase):
         try:
             self.assertTrue(_wait_until(app, lambda: calls >= 1 and not window._status_pending, timeout=10))
             window.timer.stop()
+            window._switch(0)
             window.refresh_status()
             self.assertTrue(poll_started.wait(3))
             current = {'id':'2', 'kind':'campus', 'status':'running', 'stage':'asr', 'saved_blocks':1,
@@ -269,16 +272,9 @@ class WindowsUiTests(unittest.TestCase):
                 self.assertEqual(reopened.progress_card.badge.text(), '断点恢复中')
                 self.assertIn('断点', reopened.progress_card.stage_label.text())
             finally:
-                reopened.timer.stop()
-                reopened.pool.waitForDone(3000)
-                reopened.close()
-                app.processEvents()
+                _cleanup_window(app, reopened, clear_positions=False)
         finally:
-            window.timer.stop()
-            window.pool.waitForDone(3000)
-            window._reader_positions.remove(window._position_prefix)
-            window.close()
-            app.processEvents()
+            _cleanup_window(app, window)
 
     def test_notes_refresh_coalescing_pending_jump_and_tree_state(self):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -350,8 +346,4 @@ class WindowsUiTests(unittest.TestCase):
             self.assertEqual(window._selected_note, 'data:2')
         finally:
             release_first.set()
-            window.timer.stop()
-            window.pool.waitForDone(3000)
-            window._reader_positions.remove(window._position_prefix)
-            window.close()
-            app.processEvents()
+            _cleanup_window(app, window)

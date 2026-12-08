@@ -33,6 +33,8 @@ _SELF = _ModuleGlobals()
 
 
 def _sibling(name):
+    if name in sys.modules:
+        return sys.modules[name]
     bridge_dir = str(HERE)
     if bridge_dir not in sys.path:
         sys.path.insert(0, bridge_dir)
@@ -127,102 +129,25 @@ def number(value):
 
 
 def apply_summary_formatting(summary, artifact, course_id, sub_id, date):
-    """Apply a separately recorded, reviewed typesetting edit without forging model review."""
-    sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
-    if (artifact.get('kind') != 'summary_formatting' or artifact.get('schema') != 1
-            or (artifact.get('course_id'), artifact.get('sub_id'), artifact.get('date')) != (course_id, sub_id, date)
-            or artifact.get('model_calls') != 0 or artifact.get('figures_unchanged') is not True):
-        raise Refused('公式排版修订的课次或记录不匹配')
-    base, final = artifact.get('base_summary'), artifact.get('summary')
-    if (not isinstance(base, str) or not isinstance(final, str)
-            or sha(base) != artifact.get('base_summary_sha256') or sha(final) != artifact.get('summary_sha256')):
-        raise Refused('公式排版修订校验失败')
-    before, after = base.split('\n\n'), final.split('\n\n')
-    # Display delimiters must stay inside their original paragraph. Figure and heading lines stay exact.
-    protected = lambda text: [line for line in text.splitlines() if line.startswith(('#', '![', '*课堂原图'))]
-    if protected(base) != protected(final) or len(before) != len(after):
-        raise Refused('公式排版修订改变了章节或配图')
-    edits = [{'before': a, 'after': b} for a, b in zip(before, after) if a != b]
-    if edits != artifact.get('edits') or summary not in (base, final):
-        raise Refused('笔记内容已变化，请重新核对公式排版修订')
-    return final
+    return _sibling('bridge_notes').apply_summary_formatting(_SELF, summary, artifact, course_id, sub_id, date)
 
 
 def apply_editorial_revision(summary, figures, artifact, course_id, sub_id, date):
-    """Bind an independently checked local correction to exact source text/assets.
-
-    This does not approve publication or relabel the original model review.
-    """
-    sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
-    display = lambda state: figure_payload(json.dumps(state, ensure_ascii=False))['figures']
-    fingerprint = lambda value: sha(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
-    if (artifact.get('schema') != 1 or artifact.get('kind') != 'independent_editorial_revision'
-            or (artifact.get('course_id'), artifact.get('sub_id'), artifact.get('date')) != (course_id, sub_id, date)
-            or artifact.get('review_status') != 'reviewed_locally' or artifact.get('model_calls') != 0
-            or artifact.get('blocking_issues') != [] or len(artifact.get('checks', [])) < 4):
-        raise Refused('本机修订记录的课次或审核状态不匹配')
-    base, final = artifact.get('base_summary'), artifact.get('summary')
-    if (not isinstance(base, str) or not isinstance(final, str) or summary != base
-            or sha(base) != artifact.get('base_summary_sha256') or sha(final) != artifact.get('summary_sha256')
-            or fingerprint(display(figures)) != artifact.get('base_figures_sha256')):
-        raise Refused('原稿或配图已变化，请重新核对本机修订')
-    heading = lambda text: re.findall(r'^#{1,6} .+$', text, re.M)
-    if heading(base) != heading(final):
-        raise Refused('本机修订改变了课程章节范围')
-    state = artifact.get('figure_state')
-    source = str(active_source())
-    if source not in sys.path:
-        sys.path.insert(0, source)
-    from src.pipeline.summary_figures import validate_assets
-    try:
-        validate_assets(state, sub_id)
-    except Exception:
-        raise Refused('本机修订图片完整性检查失败') from None
-    if state.get('course_id') != course_id or state.get('editorial_summary_sha256') != sha(final):
-        raise Refused('本机修订配图没有绑定最终文稿')
-    original = {f['id']: f for f in display(figures)}
-    revised = {f['id']: f for f in display(state)}
-    if not original.keys() <= revised.keys():
-        raise Refused('本机修订缺少原配图')
-    for ident, previous in original.items():
-        if any(previous.get(k) != revised[ident].get(k) for k in ('id', 'data', 'mime', 'seconds')):
-            raise Refused('本机修订改变了原图像素或时间')
-    refs = [m[2] for m in FIGURE_REF.finditer(final)]
-    if len(refs) != len(revised) or set(refs) != set(revised):
-        raise Refused('修订稿图片引用与资产不一致')
-    additions = set(revised)-set(original)
-    witnesses = {x.get('image_id') for x in artifact.get('image_evidence', []) if x.get('visually_checked') is True}
-    if not additions <= witnesses:
-        raise Refused('新增图片缺少目视核对记录')
-    return final, state
+    return _sibling('bridge_notes').apply_editorial_revision(_SELF, summary, figures, artifact, course_id, sub_id, date)
 
 
 # ------------------------------------------------------------------ terms
 
 def term_for(course_id, date, known):
-    """Official term code from data (e.g. 2026-20271), else inferred from the lecture date."""
-    if known.get(course_id):
-        return known[course_id]
-    try:
-        y, m = int(date[:4]), int(date[5:7])
-    except (TypeError, ValueError):
-        return 'unknown'
-    if m >= 8: return f'{y}-{y+1}1'
-    if m == 1: return f'{y-1}-{y}1'
-    return f'{y-1}-{y}2'
+    return _sibling('bridge_notes').term_for(course_id, date, known)
 
 
 def term_label(code):
-    m = re.fullmatch(r'(\d{4})-(\d{4})(1|2|暑期)', code or '')
-    if not m:
-        return '其他'
-    part = {'1': '秋季学期', '2': '春季学期', '暑期': '暑期'}[m[3]]
-    return f'{m[1]}–{m[2]} {part}'
+    return _sibling('bridge_notes').term_label(code)
 
 
 def known_terms():
-    s = notes_store()
-    return (s.read('index.enc').get('course_terms') or {}) if s.exists('index.enc') else {}
+    return _sibling('bridge_notes').known_terms(_SELF)
 
 
 # ---------------------------------------------------------------- queue status
@@ -866,13 +791,11 @@ def cmd_resume(args):
 # ------------------------------------------------------------- notes
 
 def notes_store():
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    return store(STATE/'notes-cache')
+    return _sibling('bridge_notes').notes_store(_SELF)
 
 
 def library_store():
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    return store(STATE/'imported-notes')
+    return _sibling('bridge_notes').library_store(_SELF)
 
 
 def external_summary_store():
@@ -1100,386 +1023,63 @@ def cmd_generate_agy_summary(args):
 
 
 def cmd_notes_import(args):
-    from local_library import import_manifest
-    result = import_manifest(library_store(), args.manifest, term_label)
-    out({'ok': True, **result})
+    _sibling('bridge_notes').cmd_notes_import(_SELF, args)
 
 
 def figure_payload(raw_meta):
-    try:
-        state = json.loads(raw_meta) if raw_meta else {}
-    except ValueError:
-        return {'status': 'invalid', 'figures': []}
-    figs = []
-    for f in state.get('figures', []) or []:
-        if isinstance(f, dict) and re.fullmatch(r'[0-9a-f]{64}', str(f.get('id'))) and f.get('mime') == 'image/jpeg':
-            figs.append({'id': f['id'], 'mime': 'image/jpeg', 'data': f.get('data', ''), 'caption': f.get('caption'),
-                         'seconds': number(f.get('seconds'))})
-    return {'status': safe_code(state.get('status')), 'error_type': safe_code(state.get('error_type')), 'figures': figs}
+    return _sibling('bridge_notes').figure_payload(_SELF, raw_meta)
 
 
 def review_payload(raw):
-    try:
-        audit = json.loads(raw) if raw else None
-    except ValueError:
-        return None
-    if not isinstance(audit, dict):
-        return None
-    return {'status': safe_code(audit.get('status')), 'issues': len(audit.get('issues', []) or [])}
+    return _sibling('bridge_notes').review_payload(_SELF, raw)
 
 
 def provider_env():
-    """Load the configured private env files for GitHub/data access; nothing is printed."""
-    source = str(active_source())
-    if source not in sys.path:
-        sys.path.insert(0, source)
-    os.chdir(source)
-    from scripts.local_history_refresh import load_env
-    cfg = json.loads((active_source()/'.local-history-refresh/settings.json').read_text())
-    with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-        for path in cfg['env_files']:
-            load_env(path)
-    os.environ.update(GITHUB_REPOSITORY='Lucasuiii/iCourseNotes', DB_ENCRYPTION_KEY=key())
+    _sibling('bridge_notes').provider_env(_SELF)
 
 
 def remote_lecture(cid, sid):
-    """Read one lecture from the current data branch; plaintext is removed before returning."""
-    provider_env()
-    from scripts.production_db import load_remote
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix='compare-', dir=STATE))
-    try:
-        db = tmp/'remote.db'
-        with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            revision = load_remote(db)
-        with contextlib.closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True)) as c:
-            c.row_factory = sqlite3.Row
-            r = c.execute('select * from lectures where sub_id=?', (sid,)).fetchone()
-            figs = c.execute('select value from meta where key=?', ('summary_figures:'+sid,)).fetchone()
-        if not r:
-            return revision, None
-        if str(r['course_id']) != cid:
-            raise Refused('云端同编号课次属于其他课程，不能处理')
-        summary = r['summary'] or ''
-        return revision, {'has_summary': bool(summary), 'deleted': bool(r['deleted_at']), 'emailed': bool(r['emailed_at']),
-                          'summary_sha256': hashlib.sha256(summary.encode()).hexdigest() if summary else None,
-                          'summary_chars': len(summary), 'transcript_chars': len(r['transcript'] or ''),
-                          'summary_model': safe_code((r['summary_model'] or '').split(' ')[0]) if r['summary_model'] else None,
-                          'processed_at': safe_code(r['processed_at']),
-                          'figures': len(figure_payload(figs[0] if figs else None)['figures'])}
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    return _sibling('bridge_notes').remote_lecture(_SELF, cid, sid)
 
 
 def cmd_notes_sync(args):
-    provider_env()
-    from scripts.production_db import load_remote
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    tmp = STATE/'notes-sync-tmp'; shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(mode=0o700)
-    try:
-        db = tmp/'remote.db'
-        with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            revision = load_remote(db)
-        s = notes_store(); index = []
-        with contextlib.closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True)) as c:
-            c.row_factory = sqlite3.Row
-            titles = {r['course_id']: r['title'] for r in c.execute('select course_id,title from courses')}
-            # The latest catalog term seen for each subscribed course.
-            terms = {}
-            for r in c.execute('select a.course_id, a.term from all_courses a join courses c using(course_id) order by a.last_seen_at'):
-                if re.fullmatch(r'\d{4}-\d{4}(1|2|暑期)', r['term'] or ''):
-                    terms[str(r['course_id'])] = r['term']
-            meta = {r['key']: r['value'] for r in c.execute("select key,value from meta where key like 'summary_figures:%' or key like 'summary_review:%'")}
-            for r in c.execute('select * from lectures where summary is not null and summary != "" and deleted_at is null order by date desc'):
-                sid = str(r['sub_id']); cid = str(r['course_id'])
-                figures = figure_payload(meta.get('summary_figures:'+sid))
-                term = term_for(cid, r['date'], terms)
-                payload = {'sub_id': sid, 'course_id': cid, 'course_title': titles.get(cid) or cid, 'date': r['date'],
-                           'term': term, 'term_label': term_label(term),
-                           'title': r['sub_title'], 'summary': r['summary'], 'transcript': r['transcript'] or '',
-                           'summary_model': r['summary_model'], 'emailed': bool(r['emailed_at']), 'figures': figures,
-                           'review': review_payload(meta.get('summary_review:'+sid)), 'source': 'data', 'revision': revision}
-                s.save('lecture-'+sid+'.enc', payload)
-                index.append({k: payload[k] for k in ('sub_id', 'course_id', 'course_title', 'date', 'title', 'emailed', 'term', 'term_label')} |
-                             {'figures': len(figures['figures']), 'transcript_chars': len(payload['transcript']),
-                              'summary_chars': len(payload['summary'])})
-        s.save('index.enc', {'revision': revision, 'synced_at': time.time(), 'lectures': index, 'course_terms': terms})
-        keep = {'lecture-'+x['sub_id']+'.enc' for x in index} | {'index.enc'}
-        for p in (STATE/'notes-cache').glob('lecture-*.enc'):
-            if p.name not in keep:
-                p.unlink()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    out({'ok': True, 'revision': revision, 'lectures': len(index)})
+    _sibling('bridge_notes').cmd_notes_sync(_SELF, args)
 
 
 def publication_status(control):
-    status = read_json(control/'app-publication-status.json') or {}
-    launch = read_json(control/'app-publication-launch.json') or {}
-    pid = status.get('pid') or launch.get('pid')
-    if (status.get('status') in ('queued', 'validating', 'publishing', 'mailing', 'cleaning', 'published')
-            and pid and not pid_alive(pid, 'app_publish.py')):
-        status = dict(status, status='failed', error_type='PublisherExited',
-                      message='发布进程已退出，检查点与发布记录已保留')
-    return status
+    return _sibling('bridge_notes').publication_status(_SELF, control)
 
 
 def local_lectures():
-    rows = []; terms = known_terms()
-    for p in sorted(WORK.glob('local-latest-[0-9]*-[0-9]*-*')):
-        sel = read_json(p/'selection.json'); st = read_json(p/'execution-status.json')
-        if not sel or not st:
-            continue
-        status = st.get('status')
-        if (p/'review-ready.json').exists() and status not in ('completed', 'delivered', 'publishing', 'publication_failed'):
-            status = 'awaiting_content_review'
-        if status not in ('awaiting_content_review', 'awaiting_publication', 'completed', 'delivered', 'publishing', 'publication_failed'):
-            continue
-        output = OUTPUTS/p.name
-        has_candidate = (p/('lecture-'+sel['sub_id'])/(sel['course_id']+'-'+sel['sub_id'])/'candidate.db').exists()
-        if not has_candidate and not (output/'summary.md').exists():
-            continue
-        publication = publication_status(p)
-        approval = read_json(p/'app-approval.json')
-        term = term_for(sel['course_id'], sel['date'], terms)
-        rows.append({'sub_id': sel['sub_id'], 'course_id': sel['course_id'], 'course_title': sel['course_title'],
-                     'date': sel['date'], 'title': sel.get('title'), 'control': str(p), 'status': safe_code(status),
-                     'term': term, 'term_label': term_label(term),
-                     'data_commit': safe_code(st.get('data_commit')), 'source': 'local',
-                     'approved': bool(approval), 'approved_at': approval.get('approved_at') if approval else None,
-                     'app_managed': (p/'app_publish.py').exists(),
-                     'publication_status': safe_code(publication.get('status')),
-                     'publication_error': safe_code(publication.get('error_type')),
-                     'publication_message': publication.get('message'),
-                     'publication_phase': safe_code(publication.get('publication_phase')),
-                     'publication_retryable': publication.get('status') == 'failed' and not (p/'notes-publication.json').exists() and not publication.get('mail_reserved'),
-                     'publication_conflict': 'already processed' in str(publication.get('detail') or '') or 'changed since comparison' in str(publication.get('detail') or ''),
-                     'notes_commit': safe_code(publication.get('notes_commit')),
-                     'email_status': safe_code(publication.get('email_status') or st.get('email_status')),
-                     'updated': publication.get('updated') or st.get('updated')})
-    return rows
+    return _sibling('bridge_notes').local_lectures(_SELF)
 
 
 def local_note_editions():
-    directory = STATE/'note-editions'
-    if not (directory/'revisions.enc').is_file():
-        return {}
-    data = store(directory).read('revisions.enc')
-    if data.get('schema') != 1:
-        raise Refused('本地笔记版本格式无效')
-    return data['notes']
+    return _sibling('bridge_notes').local_note_editions(_SELF)
 
 
 def note_with_local_edition(note, editions):
-    edition = editions.get(note['sub_id'])
-    if (not edition or edition['course_id'] != note['course_id'] or edition['date'] != note['date']
-            or edition['base_sha256'] != hashlib.sha256(note['summary'].encode()).hexdigest()
-            or edition['figure_ids'] != sorted(f['id'] for f in note['figures']['figures'])):
-        return note
-    return dict(note, summary=edition['summary'], summary_model=edition['summary_model'],
-                review={'status': edition['review_status']}, source='local')
+    return _sibling('bridge_notes').note_with_local_edition(note, editions)
 
 
 def list_with_local_editions(storage, rows):
-    editions = local_note_editions()
-    if not editions:
-        return rows
-    updated = []
-    for row in rows:
-        if row['sub_id'] in editions:
-            filename = 'lecture-'+row['sub_id']+'.enc'
-            if storage.exists(filename):
-                note = note_with_local_edition(storage.read(filename), editions)
-                row = dict(row, summary_chars=len(note['summary']))
-        updated.append(row)
-    return updated
+    return _sibling('bridge_notes').list_with_local_editions(_SELF, storage, rows)
 
 
 def cmd_notes_list(args):
-    from local_library import lectures
-    s = notes_store()
-    index = s.read('index.enc') if s.exists('index.enc') else {'lectures': [], 'revision': None, 'synced_at': None}
-    published = {x['sub_id'] for x in index['lectures']}
-    local = [x for x in local_lectures() if x['sub_id'] not in published or x['status'] not in ('completed', 'delivered')]
-    external = list(external_summary_index(external_summary_store()).values())
-    out({'ok': True, 'revision': safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
-         'lectures': list_with_local_editions(s, index['lectures']) + lectures(library_store()) + external, 'local': local})
+    _sibling('bridge_notes').cmd_notes_list(_SELF, args)
 
 
 def cmd_notes_search_corpus(args):
-    """Read the effective summaries once, with no images or transcripts in the search payload."""
-    from local_library import read_index
-    storage = notes_store()
-    index = storage.read('index.enc') if storage.exists('index.enc') else {'lectures': []}
-    editions = local_note_editions()
-    entries = []
-    omitted = 0
-
-    def append(row_id, note):
-        summary = note.get('summary')
-        if isinstance(summary, str) and summary.strip():
-            entries.append({'id': row_id, 'summary': summary})
-
-    published = {row['sub_id'] for row in index['lectures']}
-    for row in index['lectures']:
-        sid = row['sub_id']
-        try:
-            append('d'+sid, note_with_local_edition(storage.read('lecture-'+sid+'.enc'), editions))
-        except Exception:
-            omitted += 1
-    external = external_summary_store()
-    for sid, row in external_summary_index(external).items():
-        try:
-            append('g'+sid, external.read(row['artifact']))
-        except Exception:
-            omitted += 1
-    archive = library_store()
-    with archive.lock():
-        for collection in read_index(archive)['collections'].values():
-            try:
-                notes = archive.read(collection['bundle'])['notes']
-                for row in collection['lectures']:
-                    append('a'+row['sub_id'], notes[row['sub_id']])
-            except Exception:
-                omitted += 1
-    for row in local_lectures():
-        sid = row['sub_id']
-        if sid in published and row['status'] in ('completed', 'delivered'):
-            continue
-        try:
-            append('l'+sid, local_note(row['control']))
-        except Exception:
-            omitted += 1
-    out({'ok': True, 'entries': entries, 'omitted': omitted})
+    _sibling('bridge_notes').cmd_notes_search_corpus(_SELF, args)
 
 
 def local_note(control):
-    control = Path(control).resolve(); control.relative_to(WORK.resolve())
-    sel = read_json(control/'selection.json'); cid, sid = sel['course_id'], sel['sub_id']
-    output = OUTPUTS/control.name
-    candidate = control/('lecture-'+sid)/(cid+'-'+sid)/'candidate.db'
-    term = term_for(cid, sel['date'], known_terms())
-    payload = {'sub_id': sid, 'course_id': cid, 'course_title': sel['course_title'], 'date': sel['date'],
-               'title': sel.get('title'), 'source': 'local', 'control': str(control), 'term': term, 'term_label': term_label(term)}
-    pipeline_coverage = None
-    if candidate.exists():
-        with contextlib.closing(sqlite3.connect(candidate.as_uri()+'?mode=ro', uri=True)) as c:
-            row = c.execute('select summary,transcript,summary_model from lectures where sub_id=?', (sid,)).fetchone()
-            meta = dict(c.execute('select key,value from meta where key in (?,?,?)',
-                                  ('summary_figures:'+sid, 'summary_review:'+sid, 'qwen_pipeline:'+sid)).fetchall())
-        payload.update(summary=row[0] or '', transcript=row[1] or '', summary_model=row[2],
-                       figures=figure_payload(meta.get('summary_figures:'+sid)), review=review_payload(meta.get('summary_review:'+sid)))
-        try:
-            q = json.loads(meta.get('qwen_pipeline:'+sid) or '{}')
-            cov = q.get('recognition_coverage') or {}
-            if isinstance(cov, dict) and cov:
-                pipeline_coverage = cov
-            payload['coverage'] = {'missing_seconds': number(cov.get('missing_seconds')), 'complete': cov.get('complete')}
-        except ValueError:
-            pass
-        recovery = control/'recovery'/'app-figure-recovery.enc'
-        if recovery.exists():
-            # Figures recovered after a rejected selection: same reviewed prose, figures inserted.
-            artifact = store(control/'recovery').read('app-figure-recovery.enc')
-            if artifact.get('base_summary') == payload['summary']:
-                fs = artifact['figure_state']
-                payload.update(summary=artifact['summary'], figures=figure_payload(json.dumps(fs)),
-                               figure_recovery={'figures': len(fs['figures']),
-                                                'dropped': len(fs.get('recovery', {}).get('dropped', []))})
-        payload['summary_sha256'] = hashlib.sha256(payload['summary'].encode()).hexdigest()
-    else:
-        # Already cleaned: rebuild the portable export into the same figure-ref shape.
-        text = (output/'summary.md').read_text(); figs = []
-        def swap(m):
-            path = Path(m[2])
-            if path.is_file() and path.resolve().is_relative_to(output.resolve()):
-                raw = path.read_bytes()
-                if hashlib.sha256(raw).hexdigest() == m[3]:
-                    import base64
-                    figs.append({'id': m[3], 'mime': 'image/jpeg', 'data': base64.b64encode(raw).decode(), 'caption': m[1]})
-            return '![%s](#icourse-figure-%s)' % (m[1], m[3])
-        text = EXPORTED_REF.sub(swap, text)
-        payload.update(summary=text, transcript=(output/'transcript.md').read_text().removeprefix('# 课堂整理转录\n\n') if (output/'transcript.md').exists() else '',
-                       figures={'status': 'complete', 'figures': figs}, review=None, exported_copy=True)
-    formatting_store = store(control/'recovery')
-    if formatting_store.exists('app-summary-formatting.enc'):
-        artifact = formatting_store.read('app-summary-formatting.enc')
-        payload['summary'] = apply_summary_formatting(payload['summary'], artifact, cid, sid, sel['date'])
-        payload['summary_sha256'] = hashlib.sha256(payload['summary'].encode()).hexdigest()
-        payload['formatting_revision'] = {'kind': artifact['kind'], 'model_review_of_formatted_text': False}
-        # The exact formatted bytes were not reviewed by the model; retain the real audit in the candidate.
-        payload['review'] = None
-    if formatting_store.exists('app-editorial-revision.enc'):
-        artifact = formatting_store.read('app-editorial-revision.enc')
-        summary, revised_figures = apply_editorial_revision(
-            payload['summary'], payload['figures'], artifact, cid, sid, sel['date'])
-        payload.update(summary=summary, figures=figure_payload(json.dumps(revised_figures, ensure_ascii=False)),
-                       summary_sha256=hashlib.sha256(summary.encode()).hexdigest(), review=None,
-                       editorial_revision={'review_status': 'reviewed_locally', 'model_review_of_final_text': False})
-    asr = output/'asr-transcript.md'
-    payload['asr_transcript'] = asr.read_text() if asr.exists() else ''
-    status = read_json(control/'execution-status.json') or {}
-    payload['status'] = safe_code(status.get('status'))
-    if (control/'review-ready.json').exists() and payload['status'] not in ('completed', 'delivered'):
-        payload['status'] = 'awaiting_content_review'
-    payload['blocks'] = {'saved': number(status.get('saved_blocks')), 'planned': number(status.get('planned_blocks'))}
-    payload['publication'] = read_json(control/'app-publication-status.json')
-    approval = read_json(control/'app-approval.json')
-    payload['approved'] = bool(approval) and approval.get('summary_sha256') == payload.get('summary_sha256')
-    payload['publishable'] = (candidate.exists() and payload['status'] == 'awaiting_content_review'
-                              and not (control/'finalization-started.json').exists()
-                              and not (control/'notes-publication.json').exists()
-                              and not (control/'app-publication-started.json').exists()
-                              and not (control/'app-publication-request.json').exists())
-    if payload['publishable']:
-        from templates.publication_support import require_disclosed_coverage
-        runtime_store = store(control/('lecture-'+sid))
-        tag = cid+'-'+sid+'.enc'
-        try:
-            if not runtime_store.exists(tag):
-                raise ValueError('缺少识别检查点')
-            checkpoint = runtime_store.read(tag)
-            coverage = checkpoint.get('recognition_coverage')
-            if coverage is None and isinstance(pipeline_coverage, dict):
-                from src.pipeline.recognition_coverage import recognition_coverage
-                rows = checkpoint.get('final_rows') or checkpoint.get('rows') or []
-                recomputed = recognition_coverage(rows, policy=pipeline_coverage.get('policy'))
-                if recomputed == pipeline_coverage:
-                    coverage = recomputed
-            require_disclosed_coverage(checkpoint.get('spec', {}).get('plan'), coverage,
-                                       payload['summary'])
-        except ValueError as error:
-            payload.update(publishable=False, approved=False, publish_block_reason=str(error))
-    if not payload['publishable'] and 'publish_block_reason' not in payload:
-        payload['publish_block_reason'] = ('已发布或已开始发布' if (control/'notes-publication.json').exists() or (control/'app-publication-started.json').exists()
-                                           else '已保留云端版本' if (control/'app-superseded.json').exists()
-                                           else '已由旧流程开始交付' if (control/'finalization-started.json').exists()
-                                           else '候选数据已清理' if not candidate.exists() else '当前状态不可发布')
-    return payload
+    return _sibling('bridge_notes').local_note(_SELF, control)
 
 
 def cmd_note(args):
-    if args.control:
-        out({'ok': True, 'note': local_note(args.control)}); return
-    if (args.sub_id or '').startswith('archive-'):
-        from local_library import note
-        out({'ok': True, 'note': note(library_store(), args.sub_id)}); return
-    if not ID.match(args.sub_id or ''):
-        raise Refused('课次编号无效')
-    if getattr(args, 'external', False):
-        storage = external_summary_store()
-        row = external_summary_index(storage).get(args.sub_id)
-        if row is None:
-            raise Refused('本机还没有导入这堂课的外部成稿')
-        out({'ok': True, 'note': storage.read(row['artifact'])}); return
-    s = notes_store(); name = 'lecture-'+args.sub_id+'.enc'
-    if not s.exists(name):
-        raise Refused('本地缓存中没有这堂笔记，请先同步')
-    note = note_with_local_edition(s.read(name), local_note_editions())
-    # Local ASR transcripts exist only on this Mac for locally recognised lectures.
-    asr = sorted(OUTPUTS.glob('local-latest-'+note['course_id']+'-'+args.sub_id+'-*/asr-transcript.md'))
-    note['asr_transcript'] = asr[-1].read_text() if asr else ''
-    out({'ok': True, 'note': note})
+    _sibling('bridge_notes').cmd_note(_SELF, args)
 
 
 # ------------------------------------------------- approval, push, remote

@@ -9,7 +9,7 @@ import shlex
 
 TEXT_PROVIDER_KEYS = ('DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'DASHSCOPE_API_KEY')
 ENV_FIELDS = ('STUID', 'UISPSW', 'UIS_OTP_SECRET', 'COURSE_IDS', 'GH_TOKEN', *TEXT_PROVIDER_KEYS,
-              'TAVILY_API_KEY', 'DOUBAO_ASR_API_KEY', 'SMTP_EMAIL', 'SMTP_PASSWORD', 'RECEIVER_EMAILS')
+              'AGY_MODEL', 'TAVILY_API_KEY', 'DOUBAO_ASR_API_KEY', 'SMTP_EMAIL', 'SMTP_PASSWORD', 'RECEIVER_EMAILS')
 DATABASE_KEY = 'DB_ENCRYPTION_KEY'
 MODEL_PATHS = ('model', 'vad_model')
 LOCAL_RECOGNITION_PACKAGES = ('requests', 'Crypto', 'numpy', 'openai', 'PIL', 'markdown', 'psutil',
@@ -63,18 +63,22 @@ def configured_fields(env, database_key):
 
 
 def validate_input(payload):
-    if not isinstance(payload, dict) or payload.keys() - {*ENV_FIELDS, *MODEL_PATHS, DATABASE_KEY, 'DOUBAO_ASR_ENABLED'}:
+    if not isinstance(payload, dict) or payload.keys() - {*ENV_FIELDS, *MODEL_PATHS, DATABASE_KEY, 'DOUBAO_ASR_ENABLED', 'AGY_ENABLED'}:
         raise ValueError('invalid_fields')
     values = {}
     for name, value in payload.items():
-        if name == 'DOUBAO_ASR_ENABLED' and type(value) is bool:
+        if name in ('DOUBAO_ASR_ENABLED', 'AGY_ENABLED') and type(value) is bool:
             values[name] = 'true' if value else 'false'
             continue
-        if (name == 'DOUBAO_ASR_ENABLED' or not isinstance(value, str)
+        if (name in ('DOUBAO_ASR_ENABLED', 'AGY_ENABLED') or not isinstance(value, str)
                 or len(value) > 4096 or any(c in value for c in ('\0', '\n', '\r'))):
             raise ValueError('invalid_fields')
         if value.strip():
             values[name] = value if name == 'UISPSW' else value.strip()
+    if 'AGY_MODEL' in values:
+        from src.ai.agy_provider import AGY_MODEL_PATTERN
+        if not AGY_MODEL_PATTERN.fullmatch(values['AGY_MODEL']):
+            raise ValueError('invalid_agy_model')
     if DATABASE_KEY in values and len(values[DATABASE_KEY]) < 32:
         raise ValueError('database_key_too_short')
     if 'COURSE_IDS' in values:

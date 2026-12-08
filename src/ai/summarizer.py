@@ -1,5 +1,6 @@
 """LLM-based course lecture summarization with a versioned prompt file."""
 
+import os
 import time
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 from openai import OpenAI
 
 from src.runtime import config
+from src.ai.agy_provider import AgyVisionClient, is_agy_enabled, normalize_agy_model, summarize_with_agy
 from src.ai.tavily_enrichment import enrich_summary
 from src.ai.asr_review import review_windows
 from src.ai.course_glossary import course_terms, terminology_reference
@@ -41,11 +43,13 @@ class Summarizer:
 
     def __init__(self):
         self.system_prompt = load_system_prompt()
+        self.use_agy = is_agy_enabled()
         self.providers = config.resolve_model_providers()
-        if not self.providers:
+        if not self.providers and not self.use_agy:
             raise ValueError(
                 "No model provider available. "
-                "Set at least one provider's API key (e.g. DASHSCOPE_API_KEY)."
+                "Set at least one provider's API key (e.g. DASHSCOPE_API_KEY) "
+                "or enable local Antigravity (AGY_ENABLED=true)."
             )
         self._clients = {
             p["name"]: OpenAI(api_key=p["api_key"], base_url=p["base_url"])
@@ -110,6 +114,21 @@ class Summarizer:
             return ("（内容为空）", "")
 
         errors = []
+        if getattr(self, "use_agy", False):
+            prompt = (
+                f"{self.system_prompt}\n\n"
+                f"以下是课程《{title}》的原始材料。请沿能够确认的授课脉络，"
+                "将其整理为详细、连贯、适合复习的中文课程笔记。直接输出完整 Markdown 正文，"
+                "不要包裹在最外层代码块中。\n\n"
+                f"<course_material>\n{content}\n</course_material>"
+                + terminology_reference(title)
+            )
+            try:
+                return summarize_with_agy(prompt)
+            except Exception as e:
+                print(f"[Summarizer] antigravity failed: {type(e).__name__}: {e}")
+                errors.append(f"antigravity: {e}")
+
         for provider in self.providers:
             client = self._clients[provider["name"]]
             for model in provider["models"]:
@@ -136,6 +155,8 @@ class Summarizer:
                              excluded: set[tuple[int, int]],
                              *, course_title: str = "", terms: list[str] | None = None) -> list[dict]:
         """One optional review call, using the existing first provider/model."""
+        if not self.providers:
+            return []
         provider = self.providers[0]
         try:
             return review_windows(
@@ -161,9 +182,12 @@ class Summarizer:
                                          frames, ledger, checkpoint, lock)
 
     def summary_figure_client(self):
-        if not any(p['name'] == 'deepseek' for p in self.providers):
-            return None
-        return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
+        if any(p['name'] == 'deepseek' for p in self.providers):
+            return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
+        if getattr(self, 'use_agy', False):
+            chosen = normalize_agy_model(os.environ.get('AGY_MODEL'))
+            return AgyVisionClient(model=chosen), f'antigravity/{chosen}'
+        return None
 
     def summary_review_client(self):
         """Separate native multimodal review; no text-only provider fallback."""
@@ -172,9 +196,52 @@ class Summarizer:
         return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
 
     def summarize_with_keywords(self, title, content, sources, terms):
-        """One summary request also returns separately validated keyword metadata."""
+        """One summary request also returns separately validated keyword metadata.
+
+        When AGY is enabled, requests structured summary+keywords JSON first and
+        applies the same ``validated_keywords`` evidence filter; if AGY fails,
+        falls back to configured cloud providers in order.
+        """
+        from src.ai.agy_provider import AgyProviderError
         from src.ai.automatic_glossary import INSTRUCTION, validated_keywords
-        errors=[]
+        from src.pipeline.summary_review import loads_model_json
+
+        payload = json.dumps({
+            'course': title,
+            'material': content,
+            'evidence_sources': {
+                'asr': 'material中的ASR/转写原文',
+                'ppt': 'material中的PPT/OCR原文',
+                'cloud': sources.get('cloud', []),
+            },
+            'historical_terms': terms[:30],
+        }, ensure_ascii=False)
+        errors = []
+        if getattr(self, 'use_agy', False):
+            agy_prompt = (
+                f"{self.system_prompt}\n\n{INSTRUCTION}\n\n"
+                '最终回复请严格只输出一个合法 JSON 对象（不要加解释性前后缀）。\n\n'
+                f"{payload}"
+            )
+            try:
+                raw_json, model_id = summarize_with_agy(agy_prompt, extract_json=True)
+                data = loads_model_json(raw_json)
+                summary = data.get('summary')
+                if not isinstance(summary, str) or not summary.strip():
+                    raise ValueError('Empty structured summary')
+                keywords = validated_keywords(data.get('keywords', []), sources, summary)
+                return summary.strip(), model_id, keywords
+            except Exception as error:
+                print(f"[Summarizer] antigravity structured summary failed: {type(error).__name__}: {error}")
+                errors.append(type(error).__name__)
+                if not self.providers and not isinstance(error, AgyProviderError):
+                    # In AGY-only mode, if agy returned prose instead of JSON,
+                    # fall back once to plain summarization without inventing keywords.
+                    try:
+                        summary, model_id = self.summarize(title, content)
+                        return summary, model_id, []
+                    except Exception as plain_error:
+                        errors.append(type(plain_error).__name__)
         for provider in self.providers:
             client=self._clients[provider['name']]
             for model in provider['models']:
@@ -184,14 +251,10 @@ class Summarizer:
                                if provider['name']=='deepseek' else {})
                     response=client.chat.completions.create(model=model,
                         messages=[{'role':'system','content':self.system_prompt+'\n\n'+INSTRUCTION},
-                                  {'role':'user','content':json.dumps({'course':title,'material':content,
-                                    'evidence_sources':{'asr':'material中的ASR/转写原文',
-                                      'ppt':'material中的PPT/OCR原文','cloud':sources.get('cloud',[])},
-                                    'historical_terms':terms[:30]},ensure_ascii=False)}],
+                                  {'role':'user','content':payload}],
                         response_format={'type':'json_object'},timeout=600,**options)
                     if not response.choices or response.choices[0].finish_reason!='stop':
                         raise ValueError('Incomplete structured summary')
-                    from src.pipeline.summary_review import loads_model_json
                     data=loads_model_json(response.choices[0].message.content)
                     summary=data.get('summary')
                     if not isinstance(summary,str) or not summary.strip():

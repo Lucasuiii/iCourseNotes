@@ -62,6 +62,8 @@ def _read_project(root):
     imported = {name: values[name] for name in (*ENV_FIELDS, DATABASE_KEY, 'GITHUB_REPOSITORY') if values.get(name)}
     if values.get('DOUBAO_ASR_ENABLED', '').strip().lower() in ('1', 'true', 'yes'):
         imported['DOUBAO_ASR_ENABLED'] = True
+    if values.get('AGY_ENABLED', '').strip().lower() in ('1', 'true', 'yes'):
+        imported['AGY_ENABLED'] = True
     return imported
 
 
@@ -206,10 +208,15 @@ def diagnostic(values, *, check_gpu=True):
     if not {'STUID', 'UISPSW'} <= configured:
         campus_missing.append('campus_credentials')
     recognition_missing = list(dict.fromkeys(campus_missing+missing))
-    if not configured.intersection(TEXT_PROVIDER_KEYS):
+    from src.ai.agy_provider import DEFAULT_AGY_MODEL, find_agy_executable
+    agy_available = bool(find_agy_executable())
+    agy_enabled = values.get('AGY_ENABLED') == 'true'
+    if not configured.intersection(TEXT_PROVIDER_KEYS) and not (agy_enabled and agy_available):
         recognition_missing.append('summary_provider')
     return {'configured': sorted(configured), 'reader_missing': reader_missing,
             'campus_missing': campus_missing, 'recognition_missing': recognition_missing,
             'gpu': gpu, 'missing': missing, 'model_path': model, 'vad_path': str(vad),
             'doubao_enabled': values.get('DOUBAO_ASR_ENABLED') == 'true',
+            'agy_enabled': agy_enabled, 'agy_available': agy_available,
+            'agy_model': values.get('AGY_MODEL') or DEFAULT_AGY_MODEL,
             'repository': Settings.repository(values), 'suggested_project': suggested_project()}

@@ -112,6 +112,7 @@ class EnumerationSafetyTests(unittest.TestCase):
                               ({'10':'failed','20':'failed'}, False), ({'10':'ok','20':'failed'}, True)]:
             with self.subTest(outcomes=outcomes), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ, {'RUNNER_TEMP':tmp,'GITHUB_RUN_ID':'99',
+                    'GITHUB_RUN_ATTEMPT':'1',
                     'COURSE_SLOT':'0','QWEN_PRODUCTION_TASK':'true','DB_ENCRYPTION_KEY':'k'*32,
                     'VALIDATION_COURSE_ID':'','VALIDATION_LECTURE_RANK':'1','VALIDATION_BEFORE_DATE':'',
                     'VALIDATION_SOURCE_RUN_ID':'','GITHUB_ACTIONS':'false','PUBLISH_RESULTS':'false',

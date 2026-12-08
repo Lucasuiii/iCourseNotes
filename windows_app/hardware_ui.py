@@ -3,7 +3,7 @@ from collections import deque
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
@@ -29,7 +29,11 @@ class Series(QWidget):
         self.axes = axes
         self.points = []
         self.start, self.end = 0, 1
-        self.setFixedHeight(125 if axes else 23)
+        self.setFixedHeight(132 if axes else 26)
+
+    def set_color(self, color):
+        self.color = QColor(color)
+        self.update()
 
     def set_points(self, points, *, start=None, end=None):
         self.points = points
@@ -40,79 +44,116 @@ class Series(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        plot = QRectF(32 if self.axes else 1, 8 if self.axes else 1,
-                      self.width() - (37 if self.axes else 2), self.height() - (28 if self.axes else 2))
-        if plot.width() <= 0:
+        plot = QRectF(34 if self.axes else 1, 8 if self.axes else 2,
+                      self.width() - (40 if self.axes else 2), self.height() - (30 if self.axes else 4))
+        if plot.width() <= 0 or plot.height() <= 0:
             return
         peak = max((value for _, value in self.points if value is not None), default=0)
         scale = self.maximum or max(10, math.ceil(peak * 1.1 / 10) * 10)
         if self.axes:
             subtle = self.palette().text().color()
-            subtle.setAlpha(110)
-            painter.setPen(subtle)
+            subtle.setAlpha(115)
+            font = painter.font()
+            font.setPointSizeF(max(8.0, font.pointSizeF() - 1.0))
+            painter.setFont(font)
             for fraction in (0, .5, 1):
                 y = plot.bottom() - plot.height() * fraction
-                painter.drawText(QRectF(0, y - 6, 27, 12), Qt.AlignmentFlag.AlignRight, f'{scale * fraction:.0f}')
-                grid = QColor(subtle)
-                grid.setAlpha(42)
-                painter.setPen(grid)
-                painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
                 painter.setPen(subtle)
-            painter.drawText(QRectF(plot.left(), plot.bottom() + 3, plot.width(), 15),
+                painter.drawText(QRectF(0, y - 6, 28, 12), Qt.AlignmentFlag.AlignRight, f'{scale * fraction:.0f}')
+                grid = QColor(subtle)
+                grid.setAlpha(36)
+                painter.setPen(QPen(grid, 1, Qt.PenStyle.DotLine if fraction == 0.5 else Qt.PenStyle.SolidLine))
+                painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            painter.setPen(subtle)
+            painter.drawText(QRectF(plot.left(), plot.bottom() + 4, plot.width(), 16),
                              Qt.AlignmentFlag.AlignLeft, f'{round((self.end - self.start) / 60):d} 分钟前')
-            painter.drawText(QRectF(plot.left(), plot.bottom() + 3, plot.width(), 15),
+            painter.drawText(QRectF(plot.left(), plot.bottom() + 4, plot.width(), 16),
                              Qt.AlignmentFlag.AlignRight, '现在')
         if not self.points:
             return
-        path = QPainterPath()
-        previous = False
-        last = None
+        segments = []
+        current = []
         for stamp, value in self.points:
             if value is None:
-                previous = False
+                if current:
+                    segments.append(current)
+                    current = []
                 continue
             x = plot.left() + plot.width() * (stamp - self.start) / max(.001, self.end - self.start)
             y = plot.bottom() - plot.height() * min(1, value / scale)
-            last = QPointF(x, y)
-            if previous:
-                path.lineTo(last)
-            else:
-                path.moveTo(last)
-            previous = True
+            current.append(QPointF(x, y))
+        if current:
+            segments.append(current)
+        if not segments:
+            return
         painter.save()
-        painter.setClipRect(plot.adjusted(-1, -1, 1, 1))
-        painter.setPen(QPen(self.color, 1.5))
-        painter.drawPath(path)
+        painter.setClipRect(plot.adjusted(-2, -2, 2, 2))
+        gradient = QLinearGradient(plot.left(), plot.top(), plot.left(), plot.bottom())
+        top_fill = QColor(self.color)
+        top_fill.setAlpha(52 if self.axes else 42)
+        bottom_fill = QColor(self.color)
+        bottom_fill.setAlpha(0)
+        gradient.setColorAt(0.0, top_fill)
+        gradient.setColorAt(1.0, bottom_fill)
+        last = None
+        for seg in segments:
+            line = QPainterPath()
+            line.moveTo(seg[0])
+            for pt in seg[1:]:
+                line.lineTo(pt)
+            if len(seg) >= 2:
+                area = QPainterPath(line)
+                area.lineTo(QPointF(seg[-1].x(), plot.bottom()))
+                area.lineTo(QPointF(seg[0].x(), plot.bottom()))
+                area.closeSubpath()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(gradient)
+                painter.drawPath(area)
+            painter.setPen(QPen(self.color, 1.8 if self.axes else 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(line)
+            last = seg[-1]
         if last is not None:
+            halo = QColor(self.color)
+            halo.setAlpha(60)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(halo)
+            painter.drawEllipse(last, 4.2 if self.axes else 3.0, 4.2 if self.axes else 3.0)
             painter.setBrush(self.color)
-            painter.drawEllipse(last, 1.7, 1.7)
+            painter.drawEllipse(last, 2.2 if self.axes else 1.8, 2.2 if self.axes else 1.8)
         painter.restore()
 
 
 class MetricTile(QFrame):
     def __init__(self, name, key, unit, color, *, maximum=None, total_key=None, precision=0):
         super().__init__()
-        self.setObjectName('card')
+        self.setObjectName('metricTile')
         self.key, self.unit, self.precision, self.total_key = key, unit, precision, total_key
         self.setAccessibleName(name)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(13, 10, 13, 10)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(6)
         layout.addWidget(_caption(name))
         self.value = QLabel()
-        self.value.setStyleSheet('font-size: 22px; font-weight: 600;')
+        self.value.setObjectName('metricValue')
         layout.addWidget(self.value)
         if total_key:
             self.chart = QProgressBar()
             self.chart.setFixedHeight(7)
             self.chart.setTextVisible(False)
             self.chart.setObjectName('memoryGauge')
-            self.chart.setStyleSheet(f'QProgressBar#memoryGauge::chunk {{ background: {color}; }}')
+            self.chart.setStyleSheet(f'QProgressBar#memoryGauge::chunk {{ background: {color}; border-radius: 3px; }}')
         else:
             self.chart = Series(color, maximum=maximum)
         layout.addWidget(self.chart)
         self.detail = _caption('\u00a0')
         layout.addWidget(self.detail)
+
+    def set_color(self, color):
+        if isinstance(self.chart, Series):
+            self.chart.set_color(color)
+        else:
+            self.chart.setStyleSheet(f'QProgressBar#memoryGauge::chunk {{ background: {color}; border-radius: 3px; }}')
 
     def present(self, sample, history):
         value = sample.get(self.key)
@@ -132,7 +173,7 @@ class MetricTile(QFrame):
 
 
 class HardwarePanel(QWidget):
-    def __init__(self):
+    def __init__(self, accent='#b5532a'):
         super().__init__()
         self.samples = deque(maxlen=1801)
         self.minutes = 15
@@ -140,26 +181,33 @@ class HardwarePanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         strip = QHBoxLayout()
-        strip.setSpacing(9)
+        strip.setSpacing(10)
         self.tiles = [
-            MetricTile('GPU 活跃', 'gpu_percent', '%', '#4285de', maximum=100),
-            MetricTile('GPU 功耗', 'gpu_watts', 'W', '#e47a3a', precision=1),
-            MetricTile('显存', 'vram_used', 'GB', '#8975ca', total_key='vram_total', precision=1),
-            MetricTile('内存', 'ram_used', 'GB', '#8975ca', total_key='ram_total', precision=1),
-            MetricTile('GPU 温度', 'gpu_temp', '°C', '#389c96'),
+            MetricTile('GPU 活跃', 'gpu_percent', '%', accent, maximum=100),
+            MetricTile('GPU 功耗', 'gpu_watts', 'W', '#d47434', precision=1),
+            MetricTile('显存', 'vram_used', 'GB', '#7d6bc0', total_key='vram_total', precision=1),
+            MetricTile('内存', 'ram_used', 'GB', '#7d6bc0', total_key='ram_total', precision=1),
+            MetricTile('GPU 温度', 'gpu_temp', '°C', '#2c8f88'),
         ]
         for tile in self.tiles:
             strip.addWidget(tile, 1)
         layout.addLayout(strip)
         trends = _card()
         box = QVBoxLayout(trends)
-        box.setContentsMargins(15, 12, 15, 12)
+        box.setContentsMargins(18, 15, 18, 15)
+        box.setSpacing(10)
         header = QHBoxLayout()
+        header.setSpacing(10)
         heading = QLabel('趋势')
         heading.setObjectName('section')
         header.addWidget(heading)
         header.addWidget(_caption('设备总量，含其他应用'))
         header.addStretch()
+        rail = QFrame()
+        rail.setObjectName('mainSegments')
+        seg_row = QHBoxLayout(rail)
+        seg_row.setContentsMargins(3, 3, 3, 3)
+        seg_row.setSpacing(2)
         buttons = QButtonGroup(self)
         for minutes, title in ((5, '5 分钟'), (15, '15 分钟'), (60, '1 小时')):
             button = QPushButton(title)
@@ -167,14 +215,17 @@ class HardwarePanel(QWidget):
             button.setCheckable(True)
             buttons.addButton(button, minutes)
             button.setChecked(minutes == self.minutes)
-            header.addWidget(button)
+            seg_row.addWidget(button)
+        header.addWidget(rail)
         buttons.idClicked.connect(self._select_range)
         box.addLayout(header)
         body = QHBoxLayout()
-        self.charts = {'gpu_percent': Series('#4285de', maximum=100, axes=True),
-                       'gpu_watts': Series('#e47a3a', axes=True)}
+        body.setSpacing(16)
+        self.charts = {'gpu_percent': Series(accent, maximum=100, axes=True),
+                       'gpu_watts': Series('#d47434', axes=True)}
         for key, title in (('gpu_percent', 'GPU 活跃 · %'), ('gpu_watts', 'GPU 功耗 · W')):
             column = QVBoxLayout()
+            column.setSpacing(4)
             column.addWidget(_caption(title))
             column.addWidget(self.charts[key])
             body.addLayout(column, 1)
@@ -183,6 +234,10 @@ class HardwarePanel(QWidget):
         box.addWidget(self.device)
         layout.addWidget(trends)
         self.reset()
+
+    def set_accent(self, color):
+        self.tiles[0].set_color(color)
+        self.charts['gpu_percent'].set_color(color)
 
     def reset(self):
         self.samples.clear()

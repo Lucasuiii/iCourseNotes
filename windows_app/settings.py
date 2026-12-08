@@ -222,5 +222,6 @@ def diagnostic(values, *, check_gpu=True):
     return {'configured': sorted(configured), 'reader_missing': reader_missing,
             'campus_missing': campus_missing, 'recognition_missing': recognition_missing,
             'gpu': gpu, 'missing': missing, 'model_path': model, 'vad_path': str(vad),
+            'course_ids': values.get('COURSE_IDS', ''),
             'doubao_enabled': values.get('DOUBAO_ASR_ENABLED') == 'true',
             'repository': Settings.repository(values), 'suggested_project': suggested_project()}

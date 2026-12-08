@@ -75,6 +75,10 @@ def validate_input(payload):
             raise ValueError('invalid_fields')
         if value.strip():
             values[name] = value if name == 'UISPSW' else value.strip()
+    if 'AGY_MODEL' in values:
+        from src.ai.agy_provider import AGY_MODEL_PATTERN
+        if not AGY_MODEL_PATTERN.fullmatch(values['AGY_MODEL']):
+            raise ValueError('invalid_agy_model')
     if DATABASE_KEY in values and len(values[DATABASE_KEY]) < 32:
         raise ValueError('database_key_too_short')
     if 'COURSE_IDS' in values:

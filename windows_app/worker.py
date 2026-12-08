@@ -32,6 +32,8 @@ def configure(settings, *, model_download=False):
     os.environ.update(GITHUB_REPOSITORY=values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY),
                       DB_ENCRYPTION_KEY=values.get('DB_ENCRYPTION_KEY', ''),
                       SILERO_VAD_PATH=values.get('vad_model') or str(DEFAULT_VAD),
+                      AGY_ENABLED=values.get('AGY_ENABLED', 'false'),
+                      AGY_MODEL=values.get('AGY_MODEL', ''),
                       SEND_EMAIL='false', PUBLISH_RESULTS='false', SUMMARY_FIGURES='true',
                       HF_HUB_OFFLINE='0' if model_download else '1',
                       HF_HUB_DISABLE_TELEMETRY='1', GIT_TERMINAL_PROMPT='0')
@@ -175,14 +177,28 @@ def _write_resume_state(root, resuming):
     atomic(Path(root) / 'resume-state.json', json.dumps({'resuming': bool(resuming)}).encode())
 
 
+def _summary_provider_snapshot(settings, config):
+    from src.ai.agy_provider import is_agy_enabled, normalize_agy_model
+    values = (settings or {}).get('values') or {}
+    agy_enabled = is_agy_enabled(values) or is_agy_enabled()
+    agy_model = normalize_agy_model(values.get('AGY_MODEL') or os.environ.get('AGY_MODEL')) if agy_enabled else None
+    cloud_providers = [p['name'] for p in config.resolve_model_providers()]
+    return {
+        'agy_enabled': agy_enabled,
+        'agy_model': agy_model,
+        'cloud_providers': cloud_providers,
+    }
+
+
 def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_output=False,
-                              compat_version=CHECKPOINT_COMPAT_VERSION):
+                              summary_provider=None, compat_version=CHECKPOINT_COMPAT_VERSION):
     """Validate frozen job invariants and migrate compatible in-progress checkpoints.
 
     Frozen settings (model, GPU/VAD identity, course target, schema, session rules)
-    must match strictly. When only client code changed within a compatible checkpoint
-    version and the job has not entered review/finalization, record an explicit audit
-    migration instead of silently bypassing source_sha256 checks.
+    must match strictly. When only client code or pre-finalization summary provider
+    config changed within a compatible checkpoint version and the job has not entered
+    review/finalization, record an explicit audit migration instead of silently
+    bypassing source_sha256 checks.
     """
     if any(manifest.get(name) != value for name, value in frozen.items()):
         raise ClientError('模型、课程或设置与原任务不一致。请恢复原设置再继续。')
@@ -192,11 +208,20 @@ def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_ou
     if manifest_compat > compat_version:
         raise ClientError('检查点版本高于当前客户端，请升级后再继续。')
     old_hash = manifest.get('source_sha256', source_hash)
-    if old_hash == source_hash and manifest.get('checkpoint_compat_version') == compat_version:
+    old_provider = manifest.get('summary_provider')
+    provider_changed = summary_provider is not None and old_provider is not None and old_provider != summary_provider
+    provider_backfill = summary_provider is not None and old_provider is None and not has_finalized_output
+    if (
+        old_hash == source_hash
+        and manifest.get('checkpoint_compat_version') == compat_version
+        and not provider_changed
+        and not provider_backfill
+    ):
         return manifest, False
-    if old_hash != source_hash and has_finalized_output:
-        raise ClientError('任务已完成识别或已进入审阅，且客户端代码已更新，无法自动迁移检查点。')
+    if has_finalized_output and (old_hash != source_hash or provider_changed):
+        raise ClientError('任务已完成识别或已进入审阅，客户端代码或摘要提供方已更新，无法自动迁移检查点。')
     migrated = dict(manifest)
+    now_iso = datetime.now(timezone.utc).isoformat()
     if old_hash != source_hash:
         migrated.setdefault('initial_source_sha256', old_hash)
         history = list(migrated.get('source_migrations') or [])
@@ -205,10 +230,23 @@ def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_ou
             'to_source_sha256': source_hash,
             'from_compat_version': manifest_compat,
             'to_compat_version': compat_version,
-            'migrated_at': datetime.now(timezone.utc).isoformat(),
+            'migrated_at': now_iso,
         })
         migrated['source_migrations'] = history
         migrated['source_sha256'] = source_hash
+    if provider_changed:
+        migrated.setdefault('initial_summary_provider', old_provider)
+        prov_history = list(migrated.get('summary_provider_migrations') or [])
+        prov_history.append({
+            'from_summary_provider': old_provider,
+            'to_summary_provider': summary_provider,
+            'migrated_at': now_iso,
+        })
+        migrated['summary_provider_migrations'] = prov_history
+        migrated['summary_provider'] = summary_provider
+    elif provider_backfill:
+        migrated.setdefault('initial_summary_provider', summary_provider)
+        migrated['summary_provider'] = summary_provider
     migrated['checkpoint_compat_version'] = compat_version
     return migrated, True
 
@@ -238,6 +276,7 @@ def _campus(store, settings, job, model, identity, paused):
         prior.get('spec') or prior.get('rows') or prior.get('ppt_complete') or prior.get('final_rows')
     ))
     _write_resume_state(store.root, resuming)
+    summary_provider = _summary_provider_snapshot(settings, config)
     if store.exists('manifest.enc'):
         manifest = store.read('manifest.enc')
         manifest, migrated = reconcile_campus_manifest(
@@ -245,6 +284,7 @@ def _campus(store, settings, job, model, identity, paused):
             frozen=frozen,
             source_hash=source_hash,
             has_finalized_output=store.exists('review.enc') or store.exists('note.enc'),
+            summary_provider=summary_provider,
         )
         if migrated:
             store.save('manifest.enc', manifest)
@@ -263,6 +303,8 @@ def _campus(store, settings, job, model, identity, paused):
             baseline_revision=revision,
             source_sha256=source_hash,
             initial_source_sha256=source_hash,
+            summary_provider=summary_provider,
+            initial_summary_provider=summary_provider,
             checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
         )
         store.save('manifest.enc', manifest)

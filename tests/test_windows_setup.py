@@ -120,3 +120,51 @@ worker.main()
         self.assertIn('Base32', dialog.feedback.text())
         self.assertEqual(otp.text(), '123456')
         self.assertFalse(dialog.busy)
+
+    def test_agy_settings_validation_and_summary_provider_diagnostic(self):
+        with self.assertRaises(ClientError):
+            self.settings.save({'AGY_MODEL': 'evil; rm -rf'})
+        self.settings.save({'AGY_ENABLED': True, 'AGY_MODEL': 'gemini-4-hydrogen-high'})
+        saved = self.settings.load()['values']
+        self.assertEqual(saved['AGY_ENABLED'], 'true')
+        self.assertEqual(saved['AGY_MODEL'], 'gemini-4-hydrogen-high')
+
+        with patch('src.ai.agy_provider.find_agy_executable', return_value='/usr/local/bin/agy'):
+            ok = diagnostic(saved, check_gpu=False)
+        self.assertTrue(ok['agy_enabled'])
+        self.assertTrue(ok['agy_available'])
+        self.assertEqual(ok['agy_model'], 'gemini-4-hydrogen-high')
+        self.assertNotIn('summary_provider', ok['recognition_missing'])
+
+        with patch('src.ai.agy_provider.find_agy_executable', return_value=None):
+            missing = diagnostic(saved, check_gpu=False)
+        self.assertFalse(missing['agy_available'])
+        self.assertIn('summary_provider', missing['recognition_missing'])
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
+    def test_setup_dialog_exposes_agy_toggle_and_model_selection(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from windows_app.setup_ui import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        controller = unittest.mock.Mock(workspace=self.settings.root)
+        controller.save_settings.side_effect = self.settings.save
+
+        def call(action, callback, **_):
+            callback(action())
+
+        status = {'agy_enabled': False, 'agy_available': True, 'agy_model': 'gemini-4-neon-medium'}
+        dialog = SetupDialog(controller, call, status, first_launch=False)
+        self.assertFalse(dialog.agy.isChecked())
+        self.assertFalse(dialog.agy_model.isEnabled())
+        dialog.agy.setChecked(True)
+        self.assertTrue(dialog.agy_model.isEnabled())
+        idx = dialog.agy_model.findData('gemini-4-hydrogen-high')
+        self.assertGreaterEqual(idx, 0)
+        dialog.agy_model.setCurrentIndex(idx)
+        dialog._save()
+        saved = self.settings.load()['values']
+        self.assertEqual(saved['AGY_ENABLED'], 'true')
+        self.assertEqual(saved['AGY_MODEL'], 'gemini-4-hydrogen-high')

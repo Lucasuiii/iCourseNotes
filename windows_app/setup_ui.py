@@ -4,6 +4,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
+from src.ai.agy_provider import AGY_MODEL_PATTERN, AGY_MODELS, DEFAULT_AGY_MODEL, normalize_agy_model
 from windows_app.settings import ClientError
 from windows_app.theme import apply_window_chrome
 
@@ -14,7 +15,7 @@ SECTIONS = (
     ('本机环境', '检查运行依赖，下载或选择本机模型。'),
 )
 REQUIREMENTS = {'git': 'Git', 'gh': 'GitHub CLI（gh）', 'database_key': '原笔记库的数据库密钥',
-                'campus_credentials': '复旦 UIS 学号和密码', 'summary_provider': '至少一个摘要服务 API 密钥',
+                'campus_credentials': '复旦 UIS 学号和密码', 'summary_provider': '至少一个摘要服务 API 密钥或本机 Antigravity',
                 'cuda': '可用的 NVIDIA 显卡及 CUDA 驱动', 'qwen_asr': 'Qwen 识别依赖',
                 'qwen_weights': 'Qwen3-ASR-1.7B 权重', 'vad_model': 'Silero VAD 模型', 'ffmpeg': 'FFmpeg'}
 WINDOWS_GUIDE = 'https://github.com/Lucasuiii/iCourseNotes/blob/main/windows_app/README.md'
@@ -247,8 +248,22 @@ class SetupDialog(QDialog):
         course.addRow(label('云端笔记库暂无订阅记录时使用。多门课程用英文逗号分隔。', 'muted'))
 
     def _services(self, box):
+        agy_card = self._form(box, '本机 Antigravity（免 API 密钥）')
+        self.agy = QCheckBox('使用本机 Antigravity（agy）成稿与看图配图')
+        agy_card.addRow(self.agy)
+        self.agy_model = QComboBox()
+        for model_id, title in AGY_MODELS:
+            self.agy_model.addItem(title, model_id)
+        model_label = label('Antigravity 模型')
+        model_label.setFixedWidth(144)
+        model_label.setBuddy(self.agy_model)
+        agy_card.addRow(model_label, self.agy_model)
+        self.agy_hint = label('', 'muted')
+        agy_card.addRow(self.agy_hint)
+        self.agy.toggled.connect(self.agy_model.setEnabled)
+
         form = self._form(box, '摘要和配图')
-        form.addRow(label('至少填写一个模型 API 密钥；理论审核与作业读图使用 DeepSeek。', 'muted'))
+        form.addRow(label('未启用本机 Antigravity 时至少填写一个模型 API 密钥；独立理论审核与作业读图使用 DeepSeek。', 'muted'))
         for key, title in (('DEEPSEEK_API_KEY', 'DeepSeek API 密钥'), ('GEMINI_API_KEY', 'Gemini API 密钥'),
                            ('DASHSCOPE_API_KEY', 'DashScope API 密钥')):
             self._field(form, key, title, secret=True)
@@ -302,7 +317,20 @@ class SetupDialog(QDialog):
                 edit.setText(path if key in names else '')
             edit.setPlaceholderText(path if key not in names else '')
         if initial:
+            self.agy.setChecked(bool(status.get('agy_enabled')))
+            chosen_agy = normalize_agy_model(status.get('agy_model'))
+            if self.agy_model.findData(chosen_agy) == -1 and AGY_MODEL_PATTERN.fullmatch(chosen_agy):
+                self.agy_model.addItem(chosen_agy, chosen_agy)
+            index = self.agy_model.findData(chosen_agy)
+            if index >= 0:
+                self.agy_model.setCurrentIndex(index)
             self.doubao.setChecked(bool(status.get('doubao_enabled')))
+        self.agy_model.setEnabled(self.agy.isChecked())
+        self.agy_hint.setText(
+            '已检测到本机 agy CLI，可用于免密钥成稿与看图配图（未配 DeepSeek 时将跳过作业读图与独立理论审核）。'
+            if status.get('agy_available')
+            else '尚未检测到本机 agy CLI；请先安装并登录 Antigravity 后点“重新检查”。'
+        )
         self.doubao_field.setEnabled(self.doubao.isChecked())
         self.import_hint.setText(status.get('suggested_project') or '可从旧项目导入，已保存的配置会保留。')
         self.suggested.setVisible(bool(status.get('suggested_project')))
@@ -359,6 +387,13 @@ class SetupDialog(QDialog):
         names = set(self.status.get('configured', []))
         if 'model' in names and not self.edits['model'].text().strip():
             data['model'] = ''
+        if bool(self.status.get('agy_enabled')) != self.agy.isChecked():
+            data['AGY_ENABLED'] = self.agy.isChecked()
+        selected_agy_model = self.agy_model.currentData() or DEFAULT_AGY_MODEL
+        if selected_agy_model != normalize_agy_model(self.status.get('agy_model')) or (
+            self.agy.isChecked() and 'AGY_MODEL' not in names
+        ):
+            data['AGY_MODEL'] = selected_agy_model
         if bool(self.status.get('doubao_enabled')) != self.doubao.isChecked():
             data['DOUBAO_ASR_ENABLED'] = self.doubao.isChecked()
         self._perform(lambda: self.controller.save_settings(data), '正在保存设置…', '设置已保存。', close=True)

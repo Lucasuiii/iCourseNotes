@@ -122,6 +122,10 @@ class Controller:
         changes.pop('gpu', None)  # GPU info is reported by torch, never written.
         if 'doubao_enabled' in changes:
             changes['DOUBAO_ASR_ENABLED'] = changes.pop('doubao_enabled')
+        if 'agy_enabled' in changes:
+            changes['AGY_ENABLED'] = changes.pop('agy_enabled')
+        if 'agy_model' in changes:
+            changes['AGY_MODEL'] = changes.pop('agy_model')
         for old, name in (('model_path', 'model'), ('vad_path', 'vad_model')):
             if old in changes:
                 previous = self.work.load()['values'].get(name)

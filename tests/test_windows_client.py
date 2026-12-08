@@ -379,3 +379,21 @@ class WindowsClientTests(unittest.TestCase):
             reconcile_campus_manifest(
                 legacy, frozen=frozen, source_hash='new-hash', has_finalized_output=True
             )
+
+        # In-progress summary provider change migrates with audit trail; finalized change is refused.
+        p1 = {'agy_enabled': False, 'agy_model': None, 'cloud_providers': ['deepseek']}
+        p2 = {'agy_enabled': True, 'agy_model': 'gemini-4-neon-high', 'cloud_providers': []}
+        with_provider = dict(migrated, summary_provider=p1, initial_summary_provider=p1)
+        updated, changed_p = reconcile_campus_manifest(
+            with_provider, frozen=frozen, source_hash='new-hash',
+            has_finalized_output=False, summary_provider=p2,
+        )
+        self.assertTrue(changed_p)
+        self.assertEqual(updated['summary_provider'], p2)
+        self.assertEqual(updated['initial_summary_provider'], p1)
+        self.assertEqual(len(updated['summary_provider_migrations']), 1)
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                with_provider, frozen=frozen, source_hash='new-hash',
+                has_finalized_output=True, summary_provider=p2,
+            )

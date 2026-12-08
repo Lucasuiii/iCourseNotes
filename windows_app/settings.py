@@ -62,7 +62,7 @@ def _read_project(root):
     imported = {name: values[name] for name in (*ENV_FIELDS, DATABASE_KEY, 'GITHUB_REPOSITORY') if values.get(name)}
     if values.get('DOUBAO_ASR_ENABLED', '').strip().lower() in ('1', 'true', 'yes'):
         imported['DOUBAO_ASR_ENABLED'] = True
-    if values.get('AGY_ENABLED', '').strip().lower() in ('1', 'true', 'yes'):
+    if values.get('AGY_ENABLED', '').strip().lower() in ('1', 'true', 'yes', 'on'):
         imported['AGY_ENABLED'] = True
     return imported
 
@@ -131,7 +131,8 @@ class Settings:
             changed = validate_input(fields)
         except ValueError as error:
             messages = {'invalid_otp_seed': '请输入验证器的 Base32 密钥。', 'database_key_too_short': '数据库密钥至少需要 32 个字符。',
-                        'invalid_courses': '课程 ID 应为数字，使用英文逗号分隔。'}
+                        'invalid_courses': '课程 ID 应为数字，使用英文逗号分隔。',
+                        'invalid_agy_model': '请选择支持的 Antigravity 模型档位。'}
             raise ClientError(messages.get(str(error), '请核对设置中的输入。')) from None
         current = self.load()
         previous = current['values']
@@ -219,9 +220,9 @@ def diagnostic(values, *, check_gpu=True):
     if not {'STUID', 'UISPSW'} <= configured:
         campus_missing.append('campus_credentials')
     recognition_missing = list(dict.fromkeys(campus_missing+missing))
-    from src.ai.agy_provider import DEFAULT_AGY_MODEL, find_agy_executable
+    from src.ai.agy_provider import find_agy_executable, is_agy_enabled, normalize_agy_model
     agy_available = bool(find_agy_executable())
-    agy_enabled = values.get('AGY_ENABLED') == 'true'
+    agy_enabled = is_agy_enabled(values)
     if not configured.intersection(TEXT_PROVIDER_KEYS) and not (agy_enabled and agy_available):
         recognition_missing.append('summary_provider')
     return {'configured': sorted(configured), 'reader_missing': reader_missing,
@@ -230,5 +231,5 @@ def diagnostic(values, *, check_gpu=True):
             'course_ids': values.get('COURSE_IDS', ''),
             'doubao_enabled': values.get('DOUBAO_ASR_ENABLED') == 'true',
             'agy_enabled': agy_enabled, 'agy_available': agy_available,
-            'agy_model': values.get('AGY_MODEL') or DEFAULT_AGY_MODEL,
+            'agy_model': normalize_agy_model(values.get('AGY_MODEL')),
             'repository': Settings.repository(values), 'suggested_project': suggested_project()}

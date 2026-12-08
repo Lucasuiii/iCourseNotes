@@ -11,7 +11,14 @@ import time
 from src.runtime import config
 from src.ai.qwen_segmentation import plan_long_chunks, deduplicated_chunk_rows
 from src.ai.qwen_quality import bounded_retry, generation_audit
-from src.ai.recognition_policy import MAX_NEW_TOKENS, normalize_terms, recognize_with_context, decode_audio_chunks
+from src.ai.recognition_policy import (
+    MAX_NEW_TOKENS,
+    clip_token_budget,
+    decode_audio_chunks,
+    normalize_terms,
+    recognize_with_context,
+    should_skip_unhinted_full_retry,
+)
 
 from src.ai.qwen_model import MODEL, REVISION, RATE
 NORMAL_TOKENS=MAX_NEW_TOKENS
@@ -22,11 +29,13 @@ MAX_BLOCK_ATTEMPTS=32
 
 class QwenTokenBudgetError(RuntimeError):
     """No generated text is retained when the conservative budget guard trips."""
-    def __init__(self, phase, limit, tokens, generated_tokens=None):
+    def __init__(self, phase, limit, tokens, generated_tokens=None, *, budget_guard=None, stop_reason=None):
         super().__init__('Qwen chunk reached its token budget')
+        guard = budget_guard or ('generated_limit' if generated_tokens is not None else 'text_margin')
+        reason = stop_reason or (guard if guard in ('repetition_loop', 'dynamic_token_cap') else 'token_limit')
         self.diagnostic = {'error_code': 'qwen_token_budget', 'generation_phase': phase,
                            'token_limit': limit, 'observed_text_tokens': tokens,
-                           'budget_guard': 'generated_limit' if generated_tokens is not None else 'text_margin'}
+                           'budget_guard': guard, 'stop_reason': reason}
         if generated_tokens is not None:
             self.diagnostic['generated_tokens'] = generated_tokens
 
@@ -94,12 +103,15 @@ class QwenTranscriber:
                                    context=context, phase=phase, deadline=deadline)
 
     def _decode_chunk(self, samples, *, context, phase, deadline):
-        """One CPU decode with actual generated-token and deadline auditing."""
+        """One decode with actual generated-token, repetition-loop and deadline auditing."""
         import torch
         from transformers import StoppingCriteriaList
+        clip_seconds = len(samples) / RATE
+        step_cap = clip_token_budget(clip_seconds, max_tokens=NORMAL_TOKENS)
         limit = (bounded_retry(self._model, StoppingCriteriaList,
                     seconds=max(0, deadline-time.monotonic()), tokens=NORMAL_TOKENS,
-                    clock=time.monotonic) if deadline is not None else nullcontext({'timed_out':False}))
+                    max_step_tokens=step_cap, detect_repetition=True,
+                    clock=time.monotonic) if deadline is not None else nullcontext({'timed_out':False, 'repeated':False, 'step_capped':False}))
         with limit as state, generation_audit(self._model, clock=time.monotonic) as generations, torch.inference_mode():
             result = self._model.transcribe(audio=(samples, RATE), context=context, language='Chinese')[0]
         expired = state['timed_out'] or deadline is not None and time.monotonic() >= deadline
@@ -109,6 +121,22 @@ class QwenTranscriber:
                 item['stop_reason'] = 'deadline'
             return {'text':'', 'quality_state':'retry_timeout', 'generation_diagnostics':evidence}
         tokens = len(self._model.processor.tokenizer.encode(result.text, add_special_tokens=False))
+        if state.get('repeated'):
+            gen_tokens = (generations[-1]['generated_tokens'] if generations else state.get('generated_tokens') or step_cap)
+            if evidence:
+                evidence[-1]['stop_reason'] = 'repetition_loop'
+            error = QwenTokenBudgetError(phase, step_cap, tokens, gen_tokens,
+                                         budget_guard='repetition_loop', stop_reason='repetition_loop')
+            error.diagnostic['generation_diagnostics'] = evidence
+            raise error
+        if state.get('step_capped'):
+            gen_tokens = (generations[-1]['generated_tokens'] if generations else state.get('generated_tokens') or step_cap)
+            if evidence:
+                evidence[-1]['stop_reason'] = 'dynamic_token_cap'
+            error = QwenTokenBudgetError(phase, step_cap, tokens, gen_tokens,
+                                         budget_guard='dynamic_token_cap', stop_reason='dynamic_token_cap')
+            error.diagnostic['generation_diagnostics'] = evidence
+            raise error
         capped = next((g for g in generations if g['generated_tokens'] >= g['token_limit']), None)
         if capped or tokens >= NORMAL_TOKENS-8:
             error = QwenTokenBudgetError(phase, capped['token_limit'] if capped else NORMAL_TOKENS, tokens,
@@ -170,7 +198,7 @@ class QwenTranscriber:
                 else: issue=None
                 generations=row.get('generation_diagnostics',[])
             except QwenTokenBudgetError as error:
-                issue=dict(error.diagnostic,stop_reason='token_limit')
+                issue=dict(error.diagnostic,stop_reason=error.diagnostic.get('stop_reason','token_limit'))
                 generations=issue.pop('generation_diagnostics',[])
             stats['elapsed_seconds']=max(0,time.monotonic()-now)
             stats['outcome']=issue['error_code'] if issue else 'success'
@@ -184,7 +212,10 @@ class QwenTranscriber:
         row,issue=attempt(0,len(samples))
         if row is not None:
             return dict(row,recognition_attempts=attempts)
-        if not stopped(issue):
+        skip_full_retry = should_skip_unhinted_full_retry(
+            issue, audio_seconds=len(samples) / RATE, has_terms=bool(self._terms)
+        )
+        if not stopped(issue) and not skip_full_retry:
             row,issue=attempt(0,len(samples),rescue=True,kind='unhinted_full_retry')
             if row is not None:
                 return dict(row,quality_state='bounded_retry',recognition_attempts=attempts)

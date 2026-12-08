@@ -56,9 +56,54 @@ class WindowsClientTests(unittest.TestCase):
             self.assertEqual(calls[0][1]['device_map'], 'cuda:0')
             self.assertIs(calls[0][1]['dtype'], torch.bfloat16)
             self.assertEqual(calls[0][1]['attn_implementation'], 'sdpa')
+            self.assertEqual(calls[0][1]['max_inference_batch_size'], 2)
             torch.cuda.is_available = lambda: False
             with self.assertRaises(CudaUnavailable):
                 cuda_identity()
+
+    def test_cuda_b2_batches_pairs_and_falls_back_cleanly_on_oom(self):
+        import numpy as np
+
+        (self.root / 'config.json').write_text('{}')
+        (self.root / 'model.safetensors').touch()
+        backend = TorchCudaTranscriber(self.root)
+        torch_mod = ModuleType('torch')
+        torch_mod.inference_mode = nullcontext
+        emptied = []
+        torch_mod.cuda = SimpleNamespace(empty_cache=lambda: emptied.append(True))
+        backend._torch = torch_mod
+        transcribe_calls = []
+
+        class FakeModel:
+            def __init__(self):
+                self.max_new_tokens = 2048
+                self.model = SimpleNamespace(generate=lambda **kw: None)
+                self.processor = SimpleNamespace(tokenizer=SimpleNamespace(encode=lambda text, add_special_tokens=False: list(range(max(1, len(text))))))
+
+            def transcribe(self, *, audio, context, language):
+                if isinstance(audio, list):
+                    transcribe_calls.append(('batch', len(audio)))
+                    if len(transcribe_calls) == 2:
+                        raise RuntimeError('CUDA out of memory.')
+                    return [SimpleNamespace(text=f'段{idx}') for idx in range(len(audio))]
+                transcribe_calls.append(('single', 1))
+                return [SimpleNamespace(text='单路')]
+
+        backend._model = FakeModel()
+        transformers_mod = ModuleType('transformers')
+        transformers_mod.StoppingCriteriaList = list
+        # 100s audio splits into >=4 sub-clips -> first pair succeeds via B2, second pair OOMs -> falls back to B1.
+        samples = np.zeros(100 * 16000, dtype=np.float32)
+        with patch.dict(sys.modules, {'torch': torch_mod, 'transformers': transformers_mod}):
+            out = backend._decode(samples, context='', phase='normal', deadline=time.monotonic() + 120)
+        self.assertEqual(out['quality_state'], 'recognized')
+        self.assertEqual(transcribe_calls[0], ('batch', 2))
+        self.assertEqual(transcribe_calls[1], ('batch', 2))
+        self.assertTrue(any(kind == 'single' for kind, _ in transcribe_calls[2:]))
+        self.assertEqual(backend._active_cuda_batch, 1)
+        self.assertTrue(emptied)
+        self.assertIn('段0段1', out['text'])
+        self.assertIn('单路', out['text'])
 
     def test_window_settings_keep_local_key_and_do_not_replace_remote_key(self):
         settings = Settings(self.root)
@@ -219,12 +264,14 @@ class WindowsClientTests(unittest.TestCase):
         with patch('windows_app.torch_backend.TorchCudaTranscriber', Fixture), patch.object(config, 'DOUBAO_ASR_API_KEY', ''):
             with self.assertRaises(Paused):
                 _local_file(store, {}, job, self.root, {'kind':'fixture'}, lambda: len(completed) == 1)
+            self.assertEqual(json.loads((store.root/'resume-state.json').read_text(encoding='utf-8')), {'resuming': False})
             self.assertEqual(completed, [0])
             self.assertEqual(len(store.read('file-state.enc')['rows']), 1)
             snapshot = json.loads((store.root/'stage.json').read_text(encoding='utf-8'))
             self.assertEqual((snapshot['stage'], snapshot['saved_blocks'], snapshot['planned_blocks']), ('asr', 1, 3))
             self.assertNotIn('eta_seconds', snapshot)
             result = _local_file(store, {}, job, self.root, {'kind':'fixture'}, lambda: False)
+            self.assertEqual(json.loads((store.root/'resume-state.json').read_text(encoding='utf-8')), {'resuming': True})
         self.assertEqual(completed, [0,1,2])
         self.assertEqual(result['status'], 'complete')
         self.assertTrue(store.read('note.enc')['coverage']['complete'])
@@ -247,3 +294,88 @@ class WindowsClientTests(unittest.TestCase):
         reporter.stage('summary')
         self.assertNotIn('progress', read())
         self.assertNotIn('eta_seconds', read())
+
+    def test_progress_relies_on_worker_resume_state_not_manifest_presence(self):
+        from windows_app.controller import Controller
+
+        controller = Controller(self.root)
+        try:
+            job_root = self.root / 'jobs' / '42'
+            job_root.mkdir(parents=True, exist_ok=True)
+            (job_root / 'manifest.enc').write_bytes(b'new-job-manifest')
+            (job_root / 'stage.json').write_text(json.dumps({'stage': 'acquisition'}), encoding='utf-8')
+            self.assertFalse(controller._progress('42').get('resuming'))
+            (job_root / 'resume-state.json').write_text(json.dumps({'resuming': False}), encoding='utf-8')
+            self.assertFalse(controller._progress('42').get('resuming'))
+            (job_root / 'resume-state.json').write_text(json.dumps({'resuming': True}), encoding='utf-8')
+            self.assertTrue(controller._progress('42').get('resuming'))
+        finally:
+            controller.close()
+
+    def test_estimate_blends_historical_checkpoint_baseline_after_resume(self):
+        from scripts.local_history.progress import StageProgress
+
+        reporter = StageProgress(self.root)
+        plan = {'blocks': [{'samples': 160000} for _ in range(10)]}
+        prior_rows = [{'chunk_id': j, 'decode_seconds': 30.0} for j in range(4)]
+        reporter.begin_asr(plan, prior_rows)
+        # Simulate 3 fast silent/break blocks (1s each) right after resume.
+        resumed_rows = prior_rows + [{'chunk_id': j, 'decode_seconds': 1.0} for j in range(4, 7)]
+        with patch('scripts.local_history.progress.time.monotonic', side_effect=[100.0, 101.0, 102.0]):
+            for saved in (5, 6, 7):
+                reporter.blocks(plan, resumed_rows[:saved])
+        eta = json.loads((self.root / 'stage.json').read_text(encoding='utf-8'))['eta_seconds']
+        # Remaining 3 blocks should stay anchored near historical 90s instead of collapsing to ~3s.
+        self.assertGreater(eta, 70.0)
+        self.assertLess(eta, 100.0)
+
+    def test_reconcile_campus_manifest_migrates_compatible_in_progress_code_updates_safely(self):
+        from windows_app.worker import CHECKPOINT_COMPAT_VERSION, reconcile_campus_manifest
+
+        frozen = {
+            'run_id': 'job-1',
+            'model_path': '/models/qwen',
+            'backend': {'kind': 'torch_cuda', 'weights_hash': 'w1', 'vad_sha256': 'v1'},
+            'schema': 1,
+            'targets': [{'course_id': '1', 'sub_id': '2'}],
+        }
+        legacy = dict(frozen, baseline_revision='rev1', source_sha256='old-hash')
+        migrated, changed = reconcile_campus_manifest(
+            legacy, frozen=frozen, source_hash='new-hash', has_finalized_output=False
+        )
+        self.assertTrue(changed)
+        self.assertEqual(migrated['source_sha256'], 'new-hash')
+        self.assertEqual(migrated['initial_source_sha256'], 'old-hash')
+        self.assertEqual(migrated['checkpoint_compat_version'], CHECKPOINT_COMPAT_VERSION)
+        self.assertEqual(len(migrated['source_migrations']), 1)
+        self.assertEqual(migrated['source_migrations'][0]['from_source_sha256'], 'old-hash')
+        self.assertEqual(migrated['source_migrations'][0]['to_source_sha256'], 'new-hash')
+
+        # Re-checking after migration is a clean no-op.
+        same, changed_again = reconcile_campus_manifest(
+            migrated, frozen=frozen, source_hash='new-hash', has_finalized_output=False
+        )
+        self.assertFalse(changed_again)
+        self.assertEqual(same['source_sha256'], 'new-hash')
+
+        # Frozen setting changes (e.g., model_path) must still fail closed.
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                legacy,
+                frozen=dict(frozen, model_path='/models/other'),
+                source_hash='new-hash',
+                has_finalized_output=False,
+            )
+
+        # Higher checkpoint version must refuse unsafe downgrade.
+        future = dict(legacy, checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION + 1)
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                future, frozen=frozen, source_hash='new-hash', has_finalized_output=False
+            )
+
+        # Finalized/reviewed jobs must not silently mutate manifest.enc on code change.
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                legacy, frozen=frozen, source_hash='new-hash', has_finalized_output=True
+            )

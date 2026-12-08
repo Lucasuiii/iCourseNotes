@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from src.pipeline.history_refresh import encoded, digest
 
@@ -27,7 +28,14 @@ def atomic(path, data):
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data); stream.flush(); os.fsync(stream.fileno())
-        os.replace(tmp, path)
+        for attempt in range(12):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if os.name != 'nt' or attempt == 11:
+                    raise
+                time.sleep(min(0.02 * (attempt + 1), 0.2))
     finally:
         Path(tmp).unlink(missing_ok=True)
 

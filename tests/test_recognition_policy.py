@@ -5,8 +5,13 @@ import unittest
 from unittest.mock import MagicMock
 
 import numpy as np
-from src.ai.qwen_transcriber import QwenTranscriber, NORMAL_TOKENS, UNHINTED_TOKENS
-from src.ai.recognition_policy import MAX_NEW_TOKENS, normalize_terms
+from src.ai.qwen_transcriber import QwenTranscriber, QwenTokenBudgetError, NORMAL_TOKENS, UNHINTED_TOKENS
+from src.ai.recognition_policy import (
+    MAX_NEW_TOKENS,
+    clip_token_budget,
+    normalize_terms,
+    should_skip_unhinted_full_retry,
+)
 from src.ai.qwen_segmentation import split_inference_audio
 from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
 
@@ -93,3 +98,32 @@ class RecognitionPolicyTests(unittest.TestCase):
         for backend in self.backends():
             backend.set_terms(values)
             self.assertEqual(backend._terms,expected)
+
+    def test_unified_dynamic_token_cap_and_conservative_retry_skip_policy(self):
+        self.assertEqual(clip_token_budget(0.0), MAX_NEW_TOKENS)
+        self.assertEqual(clip_token_budget(0.5), 256)
+        self.assertEqual(clip_token_budget(1.0), 256)
+        self.assertEqual(clip_token_budget(15.0), 428)
+        self.assertEqual(clip_token_budget(30.0), 728)
+        self.assertEqual(clip_token_budget(120.0), MAX_NEW_TOKENS)
+
+        # dynamic_token_cap is never treated as a repetition loop and never skips unhinted_full_retry.
+        cap_issue = QwenTokenBudgetError(
+            'normal', 728, 300, 728, budget_guard='dynamic_token_cap', stop_reason='dynamic_token_cap'
+        ).diagnostic
+        self.assertFalse(should_skip_unhinted_full_retry(cap_issue, audio_seconds=90.0, has_terms=True))
+        self.assertFalse(should_skip_unhinted_full_retry(cap_issue, audio_seconds=90.0, has_terms=False))
+
+        # repetition_loop with active terms and real text keeps unhinted_full_retry.
+        hinted_loop = QwenTokenBudgetError(
+            'normal', 728, 32, 96, budget_guard='repetition_loop', stop_reason='repetition_loop'
+        ).diagnostic
+        self.assertFalse(should_skip_unhinted_full_retry(hinted_loop, audio_seconds=90.0, has_terms=True))
+        self.assertTrue(should_skip_unhinted_full_retry(hinted_loop, audio_seconds=90.0, has_terms=False))
+
+        # Pure empty/noise repetition loop on >30s skips redundant full retry, but <=30s does not.
+        noise_loop = QwenTokenBudgetError(
+            'normal', 728, 2, 96, budget_guard='repetition_loop', stop_reason='repetition_loop'
+        ).diagnostic
+        self.assertTrue(should_skip_unhinted_full_retry(noise_loop, audio_seconds=90.0, has_terms=True))
+        self.assertFalse(should_skip_unhinted_full_retry(noise_loop, audio_seconds=30.0, has_terms=True))

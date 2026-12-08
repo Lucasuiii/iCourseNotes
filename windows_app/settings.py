@@ -176,7 +176,18 @@ class Settings:
         return values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY)
 
 
+def _ensure_local_bin_on_path():
+    try:
+        local_bin = str(Path.home() / '.local' / 'bin')
+    except RuntimeError:
+        return
+    current = os.environ.get('PATH', '')
+    if Path(local_bin).is_dir() and local_bin.casefold() not in current.casefold():
+        os.environ['PATH'] = local_bin + os.pathsep + current
+
+
 def diagnostic(values, *, check_gpu=True):
+    _ensure_local_bin_on_path()
     from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
     missing = []
     gpu = None
@@ -216,6 +227,7 @@ def diagnostic(values, *, check_gpu=True):
     return {'configured': sorted(configured), 'reader_missing': reader_missing,
             'campus_missing': campus_missing, 'recognition_missing': recognition_missing,
             'gpu': gpu, 'missing': missing, 'model_path': model, 'vad_path': str(vad),
+            'course_ids': values.get('COURSE_IDS', ''),
             'doubao_enabled': values.get('DOUBAO_ASR_ENABLED') == 'true',
             'agy_enabled': agy_enabled, 'agy_available': agy_available,
             'agy_model': values.get('AGY_MODEL') or DEFAULT_AGY_MODEL,

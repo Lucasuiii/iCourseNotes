@@ -1,10 +1,11 @@
 """Windows port of the Mac desktop setup layout."""
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from windows_app.settings import ClientError
+from windows_app.theme import apply_window_chrome
 
 SECTIONS = (
     ('工作区', '连接已有项目、读取笔记和配置同步。'),
@@ -39,6 +40,12 @@ def open_url(url):
     QDesktopServices.openUrl(QUrl(url))
 
 
+def _set_pill_tone(widget, tone):
+    widget.setProperty('tone', tone)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
 class SetupDialog(QDialog):
     def __init__(self, controller, call, status, *, first_launch=False, parent=None):
         super().__init__(parent)
@@ -49,8 +56,12 @@ class SetupDialog(QDialog):
         self.edits = {}
         self.setObjectName('setup')
         self.setWindowTitle('iCourseNotes 设置' if first_launch else '识别设置')
-        self.resize(830, 655)
-        self.setMinimumSize(720, 525)
+        self.resize(860, 670)
+        self.setMinimumSize(740, 540)
+        if parent is not None:
+            apply_window_chrome(self, dark=bool(getattr(parent, '_is_dark', False)),
+                                accent=getattr(parent, '_accent', 'things'),
+                                surface=getattr(parent, '_surface', 'clean'))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -61,11 +72,12 @@ class SetupDialog(QDialog):
 
         sidebar = QWidget()
         sidebar.setObjectName('sidebar')
-        sidebar.setFixedWidth(184)
+        sidebar.setFixedWidth(196)
         navigation = QVBoxLayout(sidebar)
-        navigation.setContentsMargins(13, 27, 13, 20)
-        navigation.setSpacing(5)
-        navigation.addWidget(label('iCourseNotes 设置' if first_launch else '识别设置', 'section'))
+        navigation.setContentsMargins(14, 24, 14, 18)
+        navigation.setSpacing(6)
+        navigation.addWidget(label('iCourseNotes' if first_launch else '识别设置', 'section'))
+        navigation.addWidget(label('首次引导配置' if first_launch else '本机与校园偏好', 'faint'))
         navigation.addSpacing(12)
         self.nav = QButtonGroup(self)
         self.pages = QStackedWidget()
@@ -84,30 +96,35 @@ class SetupDialog(QDialog):
             page = QWidget()
             page.setObjectName('body')
             wrap = QHBoxLayout(page)
-            wrap.setContentsMargins(25, 25, 25, 25)
+            wrap.setContentsMargins(28, 24, 28, 24)
             box = QWidget()
-            box.setMaximumWidth(570)
+            box.setMaximumWidth(580)
             wrap.addStretch()
             wrap.addWidget(box, 1)
             wrap.addStretch()
             body = QVBoxLayout(box)
-            body.setSpacing(12)
-            body.addWidget(label(title, 'heading'))
-            body.addWidget(label(description, 'muted'))
-            body.addWidget(self._line())
+            body.setContentsMargins(0, 0, 0, 0)
+            body.setSpacing(14)
+            head = QVBoxLayout()
+            head.setSpacing(4)
+            head.addWidget(label(title, 'heading'))
+            head.addWidget(label(description, 'muted'))
+            body.addLayout(head)
             builders[index](body)
             body.addStretch()
             scroll.setWidget(page)
             self.pages.addWidget(scroll)
         self.nav.idClicked.connect(self._show_page)
         navigation.addStretch()
-        navigation.addWidget(button('环境安装说明', lambda: open_url(WINDOWS_GUIDE)))
-        outer.addWidget(self._line())
+        guide = button('环境安装说明', lambda: open_url(WINDOWS_GUIDE))
+        guide.setObjectName('ghostButton')
+        navigation.addWidget(guide)
 
         footer_panel = QWidget()
-        footer_panel.setObjectName('body')
+        footer_panel.setObjectName('footerPanel')
         footer = QHBoxLayout(footer_panel)
-        footer.setContentsMargins(22, 13, 22, 13)
+        footer.setContentsMargins(24, 13, 24, 13)
+        footer.setSpacing(10)
         self.feedback = label('留空保留已保存的账号和密钥。', 'muted')
         footer.addWidget(self.feedback, 1)
         self.close_button = button('稍后设置' if first_launch else '关闭', self.reject)
@@ -134,20 +151,26 @@ class SetupDialog(QDialog):
 
     @staticmethod
     def _form(box, title):
-        box.addSpacing(5)
-        box.addWidget(label(title, 'section'))
+        card = QFrame()
+        card.setObjectName('card')
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setSpacing(10)
+        card_layout.addWidget(label(title, 'cardTitle'))
         form = QFormLayout()
+        form.setContentsMargins(0, 2, 0, 0)
         form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(9)
+        form.setVerticalSpacing(10)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        box.addLayout(form)
+        card_layout.addLayout(form)
+        box.addWidget(card)
         return form
 
     def _field(self, form, name, title, *, secret=False, folder=None):
         edit = QLineEdit()
         edit.setAccessibleName(title)
         caption = label(title)
-        caption.setFixedWidth(132)
+        caption.setFixedWidth(144)
         caption.setBuddy(edit)
         if secret:
             edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -155,9 +178,11 @@ class SetupDialog(QDialog):
         if folder is None:
             form.addRow(caption, edit)
         else:
+            edit.setObjectName('monoField')
             row = QWidget()
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
             layout.addWidget(edit, 1)
             layout.addWidget(button('浏览…', lambda: self._browse_path(edit, folder)))
             form.addRow(caption, row)
@@ -171,6 +196,7 @@ class SetupDialog(QDialog):
         row = QWidget()
         actions = QHBoxLayout(row)
         actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
         self.suggested = button('导入检测到的项目', self._import_suggested)
         actions.addWidget(self.suggested)
         actions.addWidget(button('关联已有项目…', self._choose_project))
@@ -183,21 +209,31 @@ class SetupDialog(QDialog):
         self._field(note, 'GITHUB_REPOSITORY', 'GitHub 仓库')
         self._field(note, 'GH_TOKEN', 'GitHub 访问令牌', secret=True)
         note.addRow(label('可选。也可沿用 GitHub CLI 登录。', 'muted'))
-        self.reader = label('', 'muted')
+        self.reader = label('', 'statusPill')
+        self.reader.setWordWrap(False)
+        self.reader.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         note.addRow(self.reader)
 
+        email_card = QFrame()
+        email_card.setObjectName('card')
+        email_layout = QVBoxLayout(email_card)
+        email_layout.setContentsMargins(18, 14, 18, 14)
+        email_layout.setSpacing(10)
         self.email_toggle = QCheckBox('发布邮件（可选）')
-        box.addWidget(self.email_toggle)
+        email_layout.addWidget(self.email_toggle)
         self.email_panel = QWidget()
         fields = QFormLayout(self.email_panel)
-        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setContentsMargins(0, 4, 0, 0)
+        fields.setHorizontalSpacing(14)
+        fields.setVerticalSpacing(10)
         self._field(fields, 'SMTP_EMAIL', 'QQ 发件邮箱')
         self._field(fields, 'SMTP_PASSWORD', 'SMTP 授权码', secret=True)
         self._field(fields, 'RECEIVER_EMAILS', '收件邮箱')
         fields.addRow(label('发布时勾选发送才会使用。多个收件邮箱用逗号分隔。', 'muted'))
         self.email_panel.hide()
         self.email_toggle.toggled.connect(self.email_panel.setVisible)
-        box.addWidget(self.email_panel)
+        email_layout.addWidget(self.email_panel)
+        box.addWidget(email_card)
 
     def _campus(self, box):
         form = self._form(box, '复旦 UIS')
@@ -212,7 +248,7 @@ class SetupDialog(QDialog):
 
     def _services(self, box):
         form = self._form(box, '摘要和配图')
-        form.addRow(label('摘要至少需要一个服务密钥。理论摘要复核和作业配图使用 DeepSeek。', 'muted'))
+        form.addRow(label('至少填写一个模型 API 密钥；理论审核与作业读图使用 DeepSeek。', 'muted'))
         for key, title in (('DEEPSEEK_API_KEY', 'DeepSeek API 密钥'), ('GEMINI_API_KEY', 'Gemini API 密钥'),
                            ('DASHSCOPE_API_KEY', 'DashScope API 密钥')):
             self._field(form, key, title, secret=True)
@@ -225,10 +261,13 @@ class SetupDialog(QDialog):
 
     def _environment(self, box):
         checks = self._form(box, '依赖检查')
-        self.gpu = label('', 'muted')
-        self.environment = label('', 'muted')
+        self.gpu = label('', 'statusPill')
+        self.gpu.setWordWrap(False)
+        self.gpu.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.environment = label('', 'statusPill')
+        self.environment.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         checks.addRow('显卡', self.gpu)
-        checks.addRow(self.environment)
+        checks.addRow('状态', self.environment)
         paths = self._form(box, '模型文件')
         self._field(paths, 'model', 'Qwen3-ASR 权重', folder=True)
         self._field(paths, 'vad_model', 'Silero VAD', folder=False)
@@ -246,8 +285,13 @@ class SetupDialog(QDialog):
         self.status = status
         names = set(status.get('configured', []))
         for key, edit in self.edits.items():
-            if key not in ('model', 'vad_model'):
+            if key not in ('model', 'vad_model', 'COURSE_IDS'):
                 edit.setPlaceholderText('已配置' if key in names else '')
+        course_edit = self.edits['COURSE_IDS']
+        saved_courses = status.get('course_ids') or ''
+        if initial or not course_edit.isModified():
+            course_edit.setText(saved_courses)
+        course_edit.setPlaceholderText('例如 39081,37260,40103（多门用英文逗号分隔）')
         self.edits['DB_ENCRYPTION_KEY'].setReadOnly('DB_ENCRYPTION_KEY' in names)
         self.edits['GITHUB_REPOSITORY'].setReadOnly('DB_ENCRYPTION_KEY' in names)
         self.edits['GITHUB_REPOSITORY'].setPlaceholderText(status.get('repository', ''))
@@ -262,9 +306,19 @@ class SetupDialog(QDialog):
         self.doubao_field.setEnabled(self.doubao.isChecked())
         self.import_hint.setText(status.get('suggested_project') or '可从旧项目导入，已保存的配置会保留。')
         self.suggested.setVisible(bool(status.get('suggested_project')))
-        self.reader.setText(self._requirements(status.get('reader_missing'), '笔记读取配置齐备'))
-        self.environment.setText(self._requirements(status.get('recognition_missing'), '课堂识别配置齐备'))
-        self.gpu.setText(status.get('gpu') or '尚未检测到 CUDA 显卡')
+
+        reader_missing = status.get('reader_missing')
+        self.reader.setText(self._requirements(reader_missing, '笔记读取配置齐备'))
+        _set_pill_tone(self.reader, 'warning' if reader_missing else 'success')
+
+        rec_missing = status.get('recognition_missing')
+        self.environment.setText(self._requirements(rec_missing, '课堂识别配置齐备'))
+        _set_pill_tone(self.environment, 'warning' if rec_missing else 'success')
+
+        gpu_name = status.get('gpu')
+        self.gpu.setText(gpu_name or '尚未检测到 CUDA 显卡')
+        _set_pill_tone(self.gpu, 'success' if gpu_name else 'warning')
+
         self.download.setEnabled('model' not in names and 'qwen_weights' in status.get('missing', []))
 
     def _browse_path(self, field, folder):
@@ -300,7 +354,8 @@ class SetupDialog(QDialog):
 
     def _save(self):
         data = {key: edit.text() for key, edit in self.edits.items()
-                if edit.text().strip() and not edit.isReadOnly()}
+                if edit.text().strip() and not edit.isReadOnly()
+                and (key != 'COURSE_IDS' or edit.text().strip() != (self.status.get('course_ids') or '').strip())}
         names = set(self.status.get('configured', []))
         if 'model' in names and not self.edits['model'].text().strip():
             data['model'] = ''

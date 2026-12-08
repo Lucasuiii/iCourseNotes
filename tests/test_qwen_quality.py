@@ -41,9 +41,13 @@ class QualityTests(unittest.TestCase):
         from src.ai.qwen_quality import has_repetition_loop
 
         self.assertFalse(has_repetition_loop(list(range(80))))
-        self.assertTrue(has_repetition_loop([1, 2, 3] + [99] * 24 + [99] * 24))
-        self.assertFalse(has_repetition_loop([1, 2, 3] + [0] * 48, ignore_ids={0}))
-        self.assertTrue(has_repetition_loop([7, 8, 9] * 18))
+        # Natural/moderate repeated speech should not be falsely flagged.
+        self.assertFalse(has_repetition_loop(list(range(40)) + [99] * 20))
+        self.assertFalse(has_repetition_loop(list(range(40)) + [7, 8, 9, 10] * 6))
+        # Degenerate tail loops should still be caught quickly.
+        self.assertTrue(has_repetition_loop(list(range(32)) + [99] * 32))
+        self.assertFalse(has_repetition_loop(list(range(32)) + [0] * 32, ignore_ids={0}))
+        self.assertTrue(has_repetition_loop([7, 8, 9] * 24))
 
         class Backend:
             def generate(self, **kwargs):
@@ -55,11 +59,25 @@ class QualityTests(unittest.TestCase):
             prompt = np.zeros((1, 10), dtype=np.int64)
             criteria = backend.generate(input_ids=prompt)['stopping_criteria']
             stop = criteria[-1]
-            normal_seq = np.concatenate([prompt, np.arange(1, 57, dtype=np.int64).reshape(1, -1)], axis=1)
+            normal_seq = np.concatenate([prompt, np.arange(1, 73, dtype=np.int64).reshape(1, -1)], axis=1)
             self.assertFalse(stop(normal_seq, None))
-            loop_seq = np.concatenate([prompt, np.array([[5, 6] * 28], dtype=np.int64)], axis=1)
+            loop_seq = np.concatenate([prompt, np.array([[5, 6] * 36], dtype=np.int64)], axis=1)
             self.assertTrue(stop(loop_seq, None))
             self.assertTrue(state['repeated'])
+            self.assertFalse(state['step_capped'])
+            self.assertEqual(state['stop_reason'], 'repetition_loop')
+            self.assertFalse(state['timed_out'])
+
+        # Reaching max_step_tokens without a repetition loop must record dynamic_token_cap, not repeated.
+        with bounded_retry(model, list, seconds=60, tokens=2048, max_step_tokens=256, detect_repetition=True) as state:
+            prompt = np.zeros((1, 10), dtype=np.int64)
+            criteria = backend.generate(input_ids=prompt)['stopping_criteria']
+            stop = criteria[-1]
+            diverse_capped = np.concatenate([prompt, np.arange(1, 257, dtype=np.int64).reshape(1, -1)], axis=1)
+            self.assertTrue(stop(diverse_capped, None))
+            self.assertTrue(state['step_capped'])
+            self.assertFalse(state['repeated'])
+            self.assertEqual(state['stop_reason'], 'dynamic_token_cap')
             self.assertFalse(state['timed_out'])
 
     def test_echo_is_not_single_term(self):

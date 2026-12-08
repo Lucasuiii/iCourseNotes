@@ -7,6 +7,7 @@ from src.ai.qwen_model import RATE
 from src.ai.qwen_quality import bounded_retry, context_echo, generation_audit
 from src.ai.qwen_segmentation import split_inference_audio
 from src.ai.qwen_transcriber import NORMAL_TOKENS, QwenTranscriber
+from src.ai.recognition_policy import clip_token_budget
 from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
 
 
@@ -54,11 +55,11 @@ class TorchCudaTranscriber(QwenTranscriber):
         from transformers import StoppingCriteriaList
 
         max_sec = max(len(clip) for clip, _ in pair) / RATE
-        step_cap = min(NORMAL_TOKENS, max(256, int(max_sec * 20) + 128)) if max_sec >= 1.0 else None
+        step_cap = clip_token_budget(max_sec, max_tokens=NORMAL_TOKENS)
         limit = (bounded_retry(self._model, StoppingCriteriaList,
                     seconds=max(0, deadline - time.monotonic()), tokens=NORMAL_TOKENS,
                     max_step_tokens=step_cap, detect_repetition=True,
-                    clock=time.monotonic) if deadline is not None else nullcontext({'timed_out': False, 'repeated': False}))
+                    clock=time.monotonic) if deadline is not None else nullcontext({'timed_out': False, 'repeated': False, 'step_capped': False}))
         try:
             with limit as state, generation_audit(self._model, clock=time.monotonic) as generations, torch.inference_mode():
                 results = self._model.transcribe(
@@ -81,13 +82,14 @@ class TorchCudaTranscriber(QwenTranscriber):
                 item['stop_reason'] = 'deadline'
             return {'text': '', 'quality_state': 'retry_timeout', 'generation_diagnostics': evidence}
 
-        if state.get('repeated') or len(results) != len(pair):
+        if state.get('repeated') or state.get('step_capped') or len(results) != len(pair):
             return None
         if any(g['generated_tokens'] >= g['token_limit'] for g in generations):
             return None
-        for res in results:
+        for (clip, _), res in zip(pair, results):
             tokens = len(self._model.processor.tokenizer.encode(res.text, add_special_tokens=False))
-            if tokens >= NORMAL_TOKENS - 8:
+            clip_cap = clip_token_budget(len(clip) / RATE, max_tokens=NORMAL_TOKENS)
+            if tokens >= NORMAL_TOKENS - 8 or tokens >= clip_cap:
                 return None
         return {
             'texts': [res.text for res in results],
@@ -103,6 +105,34 @@ class TorchCudaTranscriber(QwenTranscriber):
 
         reference = '术语：' + '、'.join(self._terms) if self._terms else ''
         parts, children, diagnostics = [], [], []
+
+        def record_child(clip, start, text):
+            children.append({
+                'start_sample': start,
+                'end_sample': start + len(clip),
+                'sample_sha256': hashlib.sha256(np.asarray(clip, dtype='<f4').tobytes()).hexdigest(),
+                'context_echo': bool(reference and context_echo(text, reference)),
+                'truncated': False,
+            })
+            parts.append(text.strip())
+
+        def decode_single(clip, start):
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            try:
+                row = self._decode_chunk(clip, context=context, phase=phase, deadline=deadline)
+            except RuntimeError as error:
+                if hasattr(error, 'diagnostic'):
+                    error.diagnostic['generation_diagnostics'] = (
+                        diagnostics + error.diagnostic.get('generation_diagnostics', [])
+                    )
+                raise
+            diagnostics.extend(row.get('generation_diagnostics', []))
+            if row.get('quality_state') == 'retry_timeout':
+                return False
+            record_child(clip, start, row['text'])
+            return True
+
         idx = 0
         while idx < len(clips):
             if deadline is not None and time.monotonic() >= deadline:
@@ -115,62 +145,19 @@ class TorchCudaTranscriber(QwenTranscriber):
                     if batch_out.get('quality_state') == 'retry_timeout':
                         return {'text': '', 'quality_state': 'retry_timeout', 'generation_diagnostics': diagnostics}
                     for (clip, start), text in zip(pair, batch_out['texts']):
-                        children.append({
-                            'start_sample': start,
-                            'end_sample': start + len(clip),
-                            'sample_sha256': hashlib.sha256(np.asarray(clip, dtype='<f4').tobytes()).hexdigest(),
-                            'context_echo': bool(reference and context_echo(text, reference)),
-                            'truncated': False,
-                        })
-                        parts.append(text.strip())
+                        record_child(clip, start, text)
                     idx += 2
                     continue
-                # Pair hit OOM or repetition/limit: isolate each clip with single-lane B1.
+                # Pair hit OOM, repetition, or token cap: isolate each clip with single-lane B1.
                 for clip, start in pair:
-                    if deadline is not None and time.monotonic() >= deadline:
+                    if not decode_single(clip, start):
                         return {'text': '', 'quality_state': 'retry_timeout', 'generation_diagnostics': diagnostics}
-                    try:
-                        row = self._decode_chunk(clip, context=context, phase=phase, deadline=deadline)
-                    except RuntimeError as error:
-                        if hasattr(error, 'diagnostic'):
-                            error.diagnostic['generation_diagnostics'] = (
-                                diagnostics + error.diagnostic.get('generation_diagnostics', [])
-                            )
-                        raise
-                    diagnostics.extend(row.get('generation_diagnostics', []))
-                    if row.get('quality_state') == 'retry_timeout':
-                        return {'text': '', 'quality_state': 'retry_timeout', 'generation_diagnostics': diagnostics}
-                    children.append({
-                        'start_sample': start,
-                        'end_sample': start + len(clip),
-                        'sample_sha256': hashlib.sha256(np.asarray(clip, dtype='<f4').tobytes()).hexdigest(),
-                        'context_echo': bool(reference and context_echo(row['text'], reference)),
-                        'truncated': False,
-                    })
-                    parts.append(row['text'].strip())
                 idx += 2
                 continue
 
             clip, start = clips[idx]
-            try:
-                row = self._decode_chunk(clip, context=context, phase=phase, deadline=deadline)
-            except RuntimeError as error:
-                if hasattr(error, 'diagnostic'):
-                    error.diagnostic['generation_diagnostics'] = (
-                        diagnostics + error.diagnostic.get('generation_diagnostics', [])
-                    )
-                raise
-            diagnostics.extend(row.get('generation_diagnostics', []))
-            if row.get('quality_state') == 'retry_timeout':
+            if not decode_single(clip, start):
                 return {'text': '', 'quality_state': 'retry_timeout', 'generation_diagnostics': diagnostics}
-            children.append({
-                'start_sample': start,
-                'end_sample': start + len(clip),
-                'sample_sha256': hashlib.sha256(np.asarray(clip, dtype='<f4').tobytes()).hexdigest(),
-                'context_echo': bool(reference and context_echo(row['text'], reference)),
-                'truncated': False,
-            })
-            parts.append(row['text'].strip())
             idx += 1
 
         return {

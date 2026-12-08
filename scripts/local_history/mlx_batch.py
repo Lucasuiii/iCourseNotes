@@ -9,8 +9,9 @@ import time
 def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadline):
     import mlx.core as mx
     from mlx_qwen3_asr.audio import compute_features
-    from mlx_qwen3_asr.generate import GenerationConfig, _detect_repetition, _finalize_generation_result, _periodic_eval
+    from mlx_qwen3_asr.generate import GenerationConfig, _finalize_generation_result, _periodic_eval
     from mlx_qwen3_asr.tokenizer import parse_asr_output
+    from src.ai.qwen_quality import has_repetition_loop
     if time.monotonic() >= deadline:
         raise TimeoutError('MLX pair deadline')
     assert 1<=len(audios)<=2 and all(0<len(a)<=30*16000 for a in audios)
@@ -43,10 +44,15 @@ def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadli
     hidden=model.model(inputs_embeds=embeds,position_ids=pos3,attention_mask=mask,cache=cache)
     logits=model.lm_head(hidden[:,-1:,:])
     token=mx.argmax(logits[:,0,:],axis=-1).tolist()
-    generated=[[int(t)] for t in token];finished=[False]*len(audios)
+    generated=[[int(t)] for t in token];finished=[False]*len(audios);repeated=[False]*len(audios)
     for step in range(1,max_tokens):
         for i,values in enumerate(generated):
-            finished[i]=finished[i] or values[-1] in config.eos_token_ids or _detect_repetition(values)
+            if not finished[i]:
+                if values[-1] in config.eos_token_ids:
+                    finished[i]=True
+                elif len(values)>=64 and len(values)%8==0 and has_repetition_loop(values, ignore_ids=config.eos_token_ids):
+                    finished[i]=True
+                    repeated[i]=True
         if all(finished):break
         if time.monotonic() >= deadline: raise TimeoutError('MLX pair decode deadline')
         next_ids=mx.array([[int(t)] for t in token])
@@ -63,11 +69,12 @@ def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadli
     if time.monotonic() >= deadline:
         raise TimeoutError('MLX pair deadline')
     results=[]
-    for values in generated:
+    for i, values in enumerate(generated):
         gen=_finalize_generation_result(values,config)
         _,text=parse_asr_output(tokenizer.decode(gen.tokens),user_language='Chinese')
-        results.append({'text':text,'finish_reason':gen.finish_reason,'truncated':gen.truncated,
-                        'generated_tokens':gen.generated_tokens})
+        results.append({'text':text,'finish_reason':'repetition' if repeated[i] else gen.finish_reason,
+                        'truncated':gen.truncated,'repeated':repeated[i],
+                        'generated_tokens':gen.generated_tokens,'token_limit':max_tokens})
     del cache,hidden,logits,enc,features,embeds,ids,mask,pos3
     mx.clear_cache();gc.collect()
     return results

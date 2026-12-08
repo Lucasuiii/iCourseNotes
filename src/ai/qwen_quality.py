@@ -84,17 +84,22 @@ def generation_audit(model, *, clock=None):
 
 
 def has_repetition_loop(token_ids, *, ignore_ids=()):
-    """Detect degenerate tail token loops (e.g. silence/noise hallucination) early."""
+    """Detect degenerate tail token loops (e.g. silence/noise hallucination) early.
+
+    Conservative thresholds (>=64 tokens total, >=32 consecutive identical tokens,
+    or >=8 repeats covering >=64 tokens for periods 2..16) avoid false positives on
+    real classroom repetition while still halting runaway loops within seconds.
+    """
     n = len(token_ids)
-    if n < 48:
+    if n < 64:
         return False
-    tail = token_ids[-24:]
+    tail = token_ids[-32:]
     if len(set(tail)) == 1:
         return tail[0] not in ignore_ids
-    window = token_ids[-96:] if n > 96 else token_ids
+    window = token_ids[-128:] if n > 128 else token_ids
     wn = len(window)
     for period in range(2, 17):
-        reps = max(6, (48 + period - 1) // period)
+        reps = max(8, (64 + period - 1) // period)
         span = period * reps
         if wn < span:
             continue
@@ -109,13 +114,19 @@ def has_repetition_loop(token_ids, *, ignore_ids=()):
 @contextmanager
 def bounded_retry(model, criteria_list, *, seconds=60, tokens=256, max_step_tokens=None,
                   detect_repetition=False, clock=time.perf_counter):
-    """Cooperative decoding deadline & repetition guard, checked after each generation step.
+    """Cooperative decoding deadline, step-cap & repetition guard, checked per step.
 
     Not a process-kill timeout: a single native forward pass may overrun it.
     Preserve the original generation method and token budget even on errors.
     """
     deadline = clock() + seconds
-    state = {'timed_out': False, 'repeated': False, 'generated_tokens': 0}
+    state = {
+        'timed_out': False,
+        'repeated': False,
+        'step_capped': False,
+        'stop_reason': None,
+        'generated_tokens': 0,
+    }
     original = model.model.generate
     original_tokens = model.max_new_tokens
     had_override = ('generate' in model.model.__dict__ or
@@ -126,6 +137,7 @@ def bounded_retry(model, criteria_list, *, seconds=60, tokens=256, max_step_toke
     def stop(input_ids, scores, **kwargs):
         if clock() >= deadline:
             state['timed_out'] = True
+            state['stop_reason'] = 'deadline'
             return True
         if input_ids is not None and (detect_repetition or max_step_tokens is not None):
             try:
@@ -134,17 +146,19 @@ def bounded_retry(model, criteria_list, *, seconds=60, tokens=256, max_step_toke
                     seq_len = int(shape[1])
                     gen = max(0, seq_len - prompt_len[0])
                     state['generated_tokens'] = max(state['generated_tokens'], gen)
-                    if max_step_tokens is not None and gen >= max_step_tokens:
-                        state['repeated'] = True
-                        return True
-                    if detect_repetition and gen >= 48 and gen % 8 == 0:
-                        tail_start = max(prompt_len[0], seq_len - 96)
+                    if detect_repetition and gen >= 64 and gen % 8 == 0:
+                        tail_start = max(prompt_len[0], seq_len - 128)
                         rows = int(shape[0])
                         for row_idx in range(rows):
                             tail = input_ids[row_idx, tail_start:].tolist()
                             if has_repetition_loop(tail, ignore_ids=ignore_ids[0]):
                                 state['repeated'] = True
+                                state['stop_reason'] = 'repetition_loop'
                                 return True
+                    if max_step_tokens is not None and gen >= max_step_tokens:
+                        state['step_capped'] = True
+                        state['stop_reason'] = 'dynamic_token_cap'
+                        return True
             except Exception:
                 pass
         return False

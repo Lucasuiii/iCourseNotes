@@ -328,3 +328,54 @@ class WindowsClientTests(unittest.TestCase):
         # Remaining 3 blocks should stay anchored near historical 90s instead of collapsing to ~3s.
         self.assertGreater(eta, 70.0)
         self.assertLess(eta, 100.0)
+
+    def test_reconcile_campus_manifest_migrates_compatible_in_progress_code_updates_safely(self):
+        from windows_app.worker import CHECKPOINT_COMPAT_VERSION, reconcile_campus_manifest
+
+        frozen = {
+            'run_id': 'job-1',
+            'model_path': '/models/qwen',
+            'backend': {'kind': 'torch_cuda', 'weights_hash': 'w1', 'vad_sha256': 'v1'},
+            'schema': 1,
+            'targets': [{'course_id': '1', 'sub_id': '2'}],
+        }
+        legacy = dict(frozen, baseline_revision='rev1', source_sha256='old-hash')
+        migrated, changed = reconcile_campus_manifest(
+            legacy, frozen=frozen, source_hash='new-hash', has_finalized_output=False
+        )
+        self.assertTrue(changed)
+        self.assertEqual(migrated['source_sha256'], 'new-hash')
+        self.assertEqual(migrated['initial_source_sha256'], 'old-hash')
+        self.assertEqual(migrated['checkpoint_compat_version'], CHECKPOINT_COMPAT_VERSION)
+        self.assertEqual(len(migrated['source_migrations']), 1)
+        self.assertEqual(migrated['source_migrations'][0]['from_source_sha256'], 'old-hash')
+        self.assertEqual(migrated['source_migrations'][0]['to_source_sha256'], 'new-hash')
+
+        # Re-checking after migration is a clean no-op.
+        same, changed_again = reconcile_campus_manifest(
+            migrated, frozen=frozen, source_hash='new-hash', has_finalized_output=False
+        )
+        self.assertFalse(changed_again)
+        self.assertEqual(same['source_sha256'], 'new-hash')
+
+        # Frozen setting changes (e.g., model_path) must still fail closed.
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                legacy,
+                frozen=dict(frozen, model_path='/models/other'),
+                source_hash='new-hash',
+                has_finalized_output=False,
+            )
+
+        # Higher checkpoint version must refuse unsafe downgrade.
+        future = dict(legacy, checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION + 1)
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                future, frozen=frozen, source_hash='new-hash', has_finalized_output=False
+            )
+
+        # Finalized/reviewed jobs must not silently mutate manifest.enc on code change.
+        with self.assertRaises(ClientError):
+            reconcile_campus_manifest(
+                legacy, frozen=frozen, source_hash='new-hash', has_finalized_output=True
+            )

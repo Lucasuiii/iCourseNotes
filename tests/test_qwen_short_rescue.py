@@ -111,3 +111,49 @@ class ShortRescueTests(unittest.TestCase):
             self.assertEqual(diag['generation_phase'],'unhinted' if unhinted else 'normal')
             self.assertEqual(diag['generation_diagnostics'][0]['generation_phase'],diag['generation_phase'])
             self.assertNotIn('private',json.dumps(diag))
+
+    def test_dynamic_token_cap_and_repetition_loop_use_distinct_recovery_and_semantics(self):
+        # 1. dynamic_token_cap on a >30s block still attempts unhinted_full_retry.
+        t = recognizer()
+        t.set_terms(['矩阵', '特征值'])
+        samples = np.zeros(60 * RATE, dtype=np.float32)
+        block = {'chunk_id': 0, 'start': 0.0, 'end': 60.0}
+        calls = []
+
+        def decode_cap(part, *, unhinted=False, deadline=None):
+            calls.append(('unhinted' if unhinted else 'hinted', len(part)))
+            if not unhinted:
+                raise QwenTokenBudgetError(
+                    'normal', 728, 300, 728,
+                    budget_guard='dynamic_token_cap', stop_reason='dynamic_token_cap',
+                )
+            return {'text': '去提示后正常恢复', 'quality_state': 'recognized'}
+
+        t._recognize = decode_cap
+        with patch.dict(sys.modules, MODULES):
+            row = t._recognize_resilient(samples, block, 1e30)
+        self.assertEqual(row['quality_state'], 'bounded_retry')
+        self.assertEqual(row['text'], '去提示后正常恢复')
+        self.assertEqual([a['attempt_kind'] for a in row['recognition_attempts']], ['original', 'unhinted_full_retry'])
+        self.assertEqual(row['recognition_attempts'][0]['budget_guard'], 'dynamic_token_cap')
+        self.assertEqual(row['recognition_attempts'][0]['stop_reason'], 'dynamic_token_cap')
+
+        # 2. Empty-text repetition_loop on a >30s block skips redundant full retry and splits into 30s.
+        t2 = recognizer()
+        t2.set_terms(['矩阵', '特征值'])
+
+        def decode_noise_loop(part, *, unhinted=False, deadline=None):
+            if len(part) > 30 * RATE:
+                raise QwenTokenBudgetError(
+                    'normal', 728, 1, 96,
+                    budget_guard='repetition_loop', stop_reason='repetition_loop',
+                )
+            return {'text': '分段救回', 'quality_state': 'recognized'}
+
+        t2._recognize = decode_noise_loop
+        with patch.dict(sys.modules, MODULES):
+            row2 = t2._recognize_resilient(samples, block, 1e30)
+        self.assertEqual(row2['quality_state'], 'split_retry')
+        self.assertEqual([a['attempt_kind'] for a in row2['recognition_attempts']], ['original', 'split_30s', 'split_30s'])
+        self.assertEqual(row2['recognition_attempts'][0]['budget_guard'], 'repetition_loop')
+        self.assertEqual(row2['recognition_attempts'][0]['stop_reason'], 'repetition_loop')

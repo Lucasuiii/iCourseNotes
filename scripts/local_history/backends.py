@@ -3,9 +3,10 @@ import gc
 import hashlib
 import time
 from pathlib import Path
+from src.ai.qwen_model import RATE
 from src.ai.qwen_transcriber import QwenTranscriber, QwenTokenBudgetError, NORMAL_TOKENS
 from src.ai.qwen_quality import context_echo
-from src.ai.recognition_policy import decode_audio_chunks
+from src.ai.recognition_policy import clip_token_budget, decode_audio_chunks
 
 
 class MLXTranscriber(QwenTranscriber):
@@ -24,22 +25,31 @@ class MLXTranscriber(QwenTranscriber):
                                    context=context, phase=phase, deadline=deadline)
 
     def _decode_chunk(self, samples, *, context, phase, deadline):
-        """One MLX decode; shared policy owns echo detection and recovery."""
+        """One MLX decode; shared policy owns dynamic token cap, echo detection and recovery."""
         import mlx.core as mx
         from mlx_qwen3_asr import transcribe
+        step_cap = clip_token_budget(len(samples) / RATE, max_tokens=NORMAL_TOKENS)
         def progress(*args, **kwargs):
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError('MLX generation deadline')
         try:
             result = transcribe(samples, model=self._model, dtype=mx.bfloat16,
-                context=context, language='Chinese', max_new_tokens=NORMAL_TOKENS,
+                context=context, language='Chinese', max_new_tokens=step_cap,
                 verbose=False, on_progress=progress)
         except TimeoutError:
             return {'text': '', 'quality_state': 'retry_timeout'}
         if deadline is not None and time.monotonic() >= deadline:
             return {'text': '', 'quality_state': 'retry_timeout'}
+        finish_reason = getattr(result, 'finish_reason', None)
+        gen_tokens = getattr(result, 'generated_tokens', None)
+        if finish_reason == 'repetition':
+            raise QwenTokenBudgetError(phase, step_cap, len(result.text), gen_tokens or step_cap,
+                                       budget_guard='repetition_loop', stop_reason='repetition_loop')
         if result.truncated:
-            raise QwenTokenBudgetError(phase, NORMAL_TOKENS, NORMAL_TOKENS)
+            guard = 'dynamic_token_cap' if step_cap < NORMAL_TOKENS else 'generated_limit'
+            reason = 'dynamic_token_cap' if step_cap < NORMAL_TOKENS else 'token_limit'
+            raise QwenTokenBudgetError(phase, step_cap, step_cap, gen_tokens or step_cap,
+                                       budget_guard=guard, stop_reason=reason)
         return {'text': result.text, 'quality_state': 'recognized'}
 
     def _rescue_recognize(self, samples, budget):
@@ -77,8 +87,15 @@ class MLXBatchTranscriber(MLXTranscriber):
         self._prefetched = None
         if prefetched.get('timed_out'):
             return {'text':'', 'quality_state':'retry_timeout'}
+        if prefetched.get('repeated'):
+            limit = prefetched.get('token_limit', NORMAL_TOKENS)
+            raise QwenTokenBudgetError(phase, limit, len(prefetched.get('text', '')), limit,
+                                       budget_guard='repetition_loop', stop_reason='repetition_loop')
         if prefetched['truncated']:
-            raise QwenTokenBudgetError(phase, NORMAL_TOKENS, NORMAL_TOKENS)
+            limit = prefetched.get('token_limit', NORMAL_TOKENS)
+            guard = 'dynamic_token_cap' if limit < NORMAL_TOKENS else 'generated_limit'
+            reason = 'dynamic_token_cap' if limit < NORMAL_TOKENS else 'token_limit'
+            raise QwenTokenBudgetError(phase, limit, limit, limit, budget_guard=guard, stop_reason=reason)
         return {'text':prefetched['text'], 'quality_state':'recognized',
                 'context_echo':bool(prefetched.get('context_echo'))}
 
@@ -99,14 +116,18 @@ class MLXBatchTranscriber(MLXTranscriber):
             owners = [i for i,c in enumerate(chunks) if index < len(c)]
             clips = [chunks[i][index][0] for i in owners]
             if len(clips)==2:
+                pair_cap = clip_token_budget(max(len(c) for c in clips) / RATE, max_tokens=NORMAL_TOKENS)
                 outputs = decode_pair(self._model,tokenizer,clips,context=context,
-                                      max_tokens=NORMAL_TOKENS,deadline=deadline)
+                                      max_tokens=pair_cap,deadline=deadline)
             else:
                 progress()
+                pair_cap = clip_token_budget(len(clips[0]) / RATE, max_tokens=NORMAL_TOKENS)
                 value = transcribe(clips[0],model=self._model,dtype=mx.bfloat16,
-                    language='Chinese',context=context,max_new_tokens=NORMAL_TOKENS,
+                    language='Chinese',context=context,max_new_tokens=pair_cap,
                     verbose=False,on_progress=progress)
-                outputs = [{'text':value.text,'truncated':value.truncated}]
+                outputs = [{'text':value.text,'truncated':value.truncated,
+                            'repeated':getattr(value,'finish_reason',None)=='repetition',
+                            'token_limit':pair_cap}]
             if len(outputs)!=len(owners):
                 raise RuntimeError('MLX pair returned inconsistent lane identities')
             for owner, row, clip in zip(owners, outputs, clips):
@@ -114,10 +135,13 @@ class MLXBatchTranscriber(MLXTranscriber):
                 child = {'start_sample': start, 'end_sample': start + len(clip),
                          'sample_sha256': hashlib.sha256(clip.tobytes()).hexdigest(),
                          'context_echo': bool(context and context_echo(row['text'], context)),
-                         'truncated': bool(row['truncated'])}
-                parts[owner].append(dict(row, child=child))
+                         'truncated': bool(row['truncated']),
+                         'repeated': bool(row.get('repeated'))}
+                parts[owner].append(dict(row, token_limit=row.get('token_limit', pair_cap), child=child))
         return [{'text':join_text_parts([r['text'] for r in rows],'Chinese'),
                  'truncated':any(r['truncated'] for r in rows),
+                 'repeated':any(r.get('repeated') for r in rows),
+                 'token_limit':min((r.get('token_limit', NORMAL_TOKENS) for r in rows), default=NORMAL_TOKENS),
                  'context_echo':any(r['child']['context_echo'] for r in rows),
                  'child_chunks':[r['child'] for r in rows]} for rows in parts]
 

@@ -180,5 +180,33 @@ class BatchBackendTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runtime.transcribe_pending(Wrong(),self.plan,audio,[],lambda r:self.fail('saved invalid row'),time.monotonic()+60)
 
+    def test_mlx_serial_uses_unified_clip_budget_and_separates_cap_from_repetition(self):
+        from src.ai.qwen_transcriber import QwenTokenBudgetError
+
+        obj = MLXTranscriber('/unused')
+        obj._model = object()
+        samples = np.zeros(15 * 16000, dtype='float32')
+        seen_caps = []
+
+        def fake_transcribe(wave, **kwargs):
+            seen_caps.append(kwargs['max_new_tokens'])
+            return SimpleNamespace(text='x', truncated=True, finish_reason='length', generated_tokens=kwargs['max_new_tokens'])
+
+        with patch.dict('sys.modules', {'mlx_qwen3_asr': SimpleNamespace(transcribe=fake_transcribe)}):
+            with self.assertRaises(QwenTokenBudgetError) as caught:
+                obj._decode_chunk(samples, context='', phase='normal', deadline=time.monotonic() + 60)
+        self.assertEqual(seen_caps, [428])
+        self.assertEqual(caught.exception.diagnostic['budget_guard'], 'dynamic_token_cap')
+        self.assertEqual(caught.exception.diagnostic['stop_reason'], 'dynamic_token_cap')
+
+        def fake_rep(wave, **kwargs):
+            return SimpleNamespace(text='重复', truncated=False, finish_reason='repetition', generated_tokens=96)
+
+        with patch.dict('sys.modules', {'mlx_qwen3_asr': SimpleNamespace(transcribe=fake_rep)}):
+            with self.assertRaises(QwenTokenBudgetError) as caught_rep:
+                obj._decode_chunk(samples, context='', phase='normal', deadline=time.monotonic() + 60)
+        self.assertEqual(caught_rep.exception.diagnostic['budget_guard'], 'repetition_loop')
+        self.assertEqual(caught_rep.exception.diagnostic['stop_reason'], 'repetition_loop')
+
 
 if __name__=='__main__':unittest.main()

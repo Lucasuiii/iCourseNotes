@@ -244,6 +244,33 @@ class SummaryReviewTests(unittest.TestCase):
         self.db.suppress_lectures('1', ['2'])
         self.assertIsNone(audit.read_state(self.db, '2'))
 
+    def test_summary_runner_reuses_guidance_from_draft_without_a_second_summary_call(self):
+        from recognition_fixtures import _load_runner_class
+        Runner = _load_runner_class()
+        window = {'start': 100, 'end': 130, 'target': '集合推导'}
+        reply = self.text + '\n<figure_windows>' + json.dumps([window]) + '</figure_windows>'
+        llm = MagicMock()
+        llm.summarize.return_value = (reply, 'plain-provider')
+        llm.summary_review_client.return_value = None
+        runner = Runner(None, self.db, MagicMock(), MagicMock(), llm, MagicMock())
+        runner._homework_course_id = '1'
+        runner._asr_expected_duration = 200
+        segments = [{'start_ms': 105_000, 'end_ms': 124_000, 'text': self.material}]
+
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'true'}), patch(
+                'src.pipeline.summary_figures.add_figures',
+                return_value=(self.text, {'status': 'complete', 'figures': [], 'image_count': 0})) as add:
+            self.assertEqual(runner._summarize('2', '概率论', self.material, segments), self.text)
+            self.assertEqual(runner._summarize('2', '概率论', self.material, segments), self.text)
+
+        llm.summarize.assert_called_once()
+        self.assertIn('[105s]', llm.summarize.call_args.args[1])
+        self.assertIn('figure_windows', llm.summarize.call_args.kwargs['figure_guidance'])
+        self.assertEqual([call.kwargs['windows'] for call in add.call_args_list], [[window], [window]])
+        state = audit.read_state(self.db, '2')
+        self.assertEqual(state['draft_summary'], self.text)
+        self.assertEqual(state['figure_windows'], [window])
+
     def test_runner_does_not_save_or_mark_complete_after_blocking_review(self):
         from recognition_fixtures import _load_runner_class
         Runner = _load_runner_class()

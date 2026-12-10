@@ -36,6 +36,40 @@ class SummaryFiguresTests(unittest.TestCase):
                          'caption': '事件集合示意图', 'visible_evidence': '圆形集合边界',
                          'kind': 'diagram', 'legible': True}]}
 
+    def test_window_metadata_is_removed_and_validated(self):
+        valid = {'start': 100, 'end': 130, 'target': '等式推导'}
+        rows = [valid, dict(valid, start=110), dict(valid, start=True),
+                dict(valid, start=990, end=1010)]
+        raw = self.summary + '\n<figure_windows>' + json.dumps(rows) + '</figure_windows>'
+        self.assertEqual(figures.extract_windows(raw, 1000), (self.summary, [valid]))
+        self.assertEqual(figures.extract_windows(self.summary, 1000), (self.summary, []))
+        self.assertEqual(figures.extract_windows(self.summary + '<figure_windows>x', 1000),
+                         (self.summary, []))
+
+    def test_guided_windows_reuse_frames_and_fill_different_intervals(self):
+        def board(value):
+            stream = io.BytesIO()
+            image = Image.new('RGB', (600, 400), 'white')
+            ImageDraw.Draw(image).rectangle((20, 20, 100 + int(value), 250), fill='black')
+            image.save(stream, 'PNG')
+            return stream.getvalue()
+
+        client = MagicMock()
+        windows = [{'start': 100, 'end': 160, 'target': '证明'},
+                   {'start': 300, 'end': 360, 'target': '例题'}]
+        frame = {'seconds': 149, 'image': board(149), 'source': 'cached'}
+        with patch('src.pipeline.homework_visual.video_frame',
+                   side_effect=lambda _, seconds, **kw: {'image': board(seconds), 'error_code': None}) as read:
+            candidates, errors = figures.collect(
+                client, '1', '2', [], [], 500, retained=[frame], windows=windows)
+        guided = [(row['seconds'], row['requested_visual']) for row in candidates
+                  if 'requested_visual' in row]
+        self.assertEqual(guided, [(130, '证明'), (149, '证明'), (330, '例题'), (348, '例题')])
+        self.assertEqual(errors, [])
+        self.assertNotIn(149, [call.args[1] for call in read.call_args_list])
+        self.assertLessEqual(read.call_count, 8)
+        client.get_video_url.assert_called_once()
+
     def test_actual_pixels_placed_in_whitelisted_section_and_exported(self):
         accepted = figures.validate_selection(self.selection, [self.image], figures.sections(self.summary))
         summary = figures.insert_figures(self.summary, accepted)

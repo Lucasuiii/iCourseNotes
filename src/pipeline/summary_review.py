@@ -162,10 +162,12 @@ def draft(db, course, sub, material, generate):
         if state.get('course_id') != str(course) or state.get('material_sha256') != stamp or state.get('date') != date:
             raise SummaryReviewBlocked('SummaryReviewMaterialChanged')
         return state['draft_summary'], state['summary_model'], state['keywords'], state
-    summary, model, keywords = generate()
+    summary, model, keywords, *metadata = generate()
     state = {'schema': 3, 'review_scope': 'theory', 'course_id': str(course), 'sub_id': str(sub),
              'material_sha256': stamp, 'date': date, 'draft_summary': summary,
              'summary_model': model, 'keywords': keywords, 'status': 'draft'}
+    if metadata and metadata[0]:
+        state['figure_windows'] = metadata[0]
     save_state(db, state)
     return summary, model, keywords, state
 

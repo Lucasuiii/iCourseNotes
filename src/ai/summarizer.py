@@ -183,7 +183,7 @@ class Summarizer:
     def summary_figure_client(self):
         if any(p['name'] == 'deepseek' for p in self.providers):
             return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
-        if self.use_agy:
+        if getattr(self, 'use_agy', False):
             model = normalize_agy_model(os.environ.get('AGY_MODEL'))
             return AgyVisionClient(model=model), f'antigravity/{model}'
         return None

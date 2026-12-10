@@ -4,6 +4,7 @@ import math
 import re
 
 MIN_CONFIDENCE = .85
+VISION_READERS = frozenset({'deepseek_vision', 'antigravity_vision'})
 NUMBER = r'(?:\d{1,3}|[一二三四五六七八九十百零〇两]{1,5})'
 ITEM = NUMBER + r'(?:\s*[（(]\s*' + NUMBER + r'\s*[）)]){0,6}'
 LIST = ITEM + r'(?:\s*[、,，及和至到\-—]\s*' + ITEM + r'){0,12}'
@@ -35,7 +36,7 @@ def assess_visual(visual, cloud=()):
     for frame in visual.get('frames', []):
         for ref in frame.get('references', []):
             confidence = ref.get('confidence')
-            vision = ref.get('source') == 'deepseek_vision' and ref.get('legible') is True
+            vision = ref.get('source') in VISION_READERS and ref.get('legible') is True
             if not vision and (not isinstance(confidence, (float, int)) or not math.isfinite(confidence)
                                or not MIN_CONFIDENCE <= confidence <= 1):
                 continue

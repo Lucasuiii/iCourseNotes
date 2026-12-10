@@ -364,13 +364,16 @@ def doctor(args):
                 'imagehash', 'cryptography', 'sherpa_onnx', 'mlx', 'mlx_qwen3_asr']
     missing = [p for p in packages if importlib.util.find_spec(p) is None]
     from src.runtime import config
+    from src.ai.agy_provider import find_agy_executable, is_agy_enabled
+    agy_available = is_agy_enabled() and bool(find_agy_executable())
+    providers = config.resolve_model_providers() if not transcript_only else []
     result = {'python': sys.executable, 'platform': sys.platform, 'missing_packages': missing,
               'ffmpeg': bool(shutil.which('ffmpeg')), 'git': bool(shutil.which('git')), 'gh': bool(shutil.which('gh')),
               'model_exists': args.model.is_dir(), 'vad_exists': args.vad_model.is_file(),
               'campus_credentials': bool(config.STUDENT_ID and config.PASSWORD),
               'database_key': len(os.environ.get('DB_ENCRYPTION_KEY', '')) >= 32,
               'subscribed_courses': len(config.COURSE_IDS),
-              'summary_provider': None if transcript_only else bool(config.resolve_model_providers()),
+              'summary_provider': None if transcript_only else bool(providers or agy_available),
               'cloud_review': bool(args.cloud_review and config.DOUBAO_ASR_API_KEY),
               'free_disk_gib': round(shutil.disk_usage(args.run_dir.parent).free/1024**3, 1),
               'review_scope': getattr(args, 'review_scope', 'full'),
@@ -382,7 +385,7 @@ def doctor(args):
     if not transcript_only and result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
         result['alignment_model_exists'] = args.aligner.is_dir() and (args.aligner/'model.safetensors').is_file()
-        result['homework_vision_provider'] = any(p['name']=='deepseek' for p in config.resolve_model_providers())
+        result['homework_vision_provider'] = agy_available or any(p['name']=='deepseek' for p in providers)
         good = good and all(result[k] for k in ('alignment_dependencies',
                                                'alignment_model_exists','homework_vision_provider'))
     result['mlx_batch_size']=getattr(args,'mlx_batch_size',1)

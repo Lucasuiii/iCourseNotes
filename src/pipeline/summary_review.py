@@ -258,7 +258,7 @@ def review(db, summarizer, course, sub, title, material, summary, *, state=None,
                                 {'type': 'image_url', 'image_url': {
                                     'url': 'data:image/jpeg;base64,'+f['data'], 'detail': 'original'}}])
         api, model = route
-        state.update(status='reserved', review_model='deepseek/'+model)
+        state.update(status='reserved', review_model=model if model.startswith('antigravity/') else 'deepseek/'+model)
         save_state(db, state)  # Persist before transport; SDK retries also disabled.
         response = api.with_options(max_retries=0).chat.completions.create(
             model=model, messages=[{'role': 'system', 'content': THEORY_PROMPT if state.get('review_scope') == 'theory' else PROMPT},
@@ -404,7 +404,7 @@ def revise(db, summarizer, course, sub, title, material, *, state=None):
             revision['error_code'] = 'input_too_large'
             raise ValueError('SummaryRevisionInputTooLarge')
         api, model = route
-        revision.update(status='reserved', revision_model='deepseek/'+model)
+        revision.update(status='reserved', revision_model=model if model.startswith('antigravity/') else 'deepseek/'+model)
         save_state(db, state)  # Record intent before transport; no SDK retries.
         response = api.with_options(max_retries=0).chat.completions.create(
             model=model, messages=[{'role': 'system', 'content': REVISION_PROMPT},

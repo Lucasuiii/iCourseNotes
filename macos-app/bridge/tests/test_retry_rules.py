@@ -107,10 +107,9 @@ class RetryRuleTests(unittest.TestCase):
         ready = self.b.summarize_inventory(scan)['ready'][0]
         self.assertTrue(ready['selectable'])
         self.assertTrue(ready['has_local_transcript'])
-        args = SimpleNamespace(control=str(scan), sub_ids='24', transcript_only=True)
-        with mock.patch.object(self.b, 'worker_active', return_value=False):
-            with self.assertRaisesRegex(self.b.Refused, '已有本地转录'):
-                self.b.cmd_start(args)
+        self.assertFalse(self.b.blocks_new_run({'status': 'transcript_ready'}))
+        self.assertFalse(self.b.blocks_new_run({'status': 'completed', 'phase': 'agy_summary'}))
+        self.assertTrue(self.b.blocks_new_run({'status': 'completed', 'phase': 'independent_review'}))
 
 
 if __name__ == '__main__':

@@ -21,6 +21,7 @@ p.add_argument('--transcript-only', action='store_true')
 p.add_argument('command'); p.add_argument('rest', nargs='*'); a, _ = p.parse_known_args()
 key = Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
+Path(a.env_file).read_text()
 if a.command != 'run': sys.exit(0)
 progress = s.read('progress.enc') if s.exists('progress.enc') else {'lectures': {}}
 state = s.read(tag+'.enc') if s.exists(tag+'.enc') else {'stage': 'asr', 'rows': [], 'spec': {'plan': {'blocks': list(range(12))}, 'audio_seconds': 600}}
@@ -36,25 +37,6 @@ try:
 except KeyboardInterrupt:
     progress['lectures'][tag] = {'status': 'paused'}; progress['status'] = 'paused'; s.save('progress.enc', progress)
 '''
-
-FAKE_AGY = r'''
-import json, sys
-from pathlib import Path
-args = sys.argv
-request = json.loads(sys.stdin.readline())
-assert request['event'] == 'user' and '虚构的条件概率课程' in request['message']['content']
-assert args[args.index('--model') + 1] == 'gemini-4-hydrogen-high'
-settings = json.loads(args[args.index('--settings') + 1])
-assert not settings['useG1Credits'] and 'command(*)' in settings['permissions']['deny']
-attempt_file = Path.home()/'agy-attempts'
-attempt = int(attempt_file.read_text()) + 1 if attempt_file.exists() else 1
-attempt_file.write_text(str(attempt))
-if attempt == 1:
-    print(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': '429 quota'}}))
-    sys.exit(1)
-print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '## 条件概率\n\n虚构成稿。'}}))
-'''
-
 
 def bridge(root, *args):
     out = subprocess.run([str(PY), str(root/'local-app/bridge/app_bridge.py'), *args], capture_output=True, text=True, cwd=root, env=dict(os.environ, ICOURSE_PROJECT_ROOT=str(root)))
@@ -132,14 +114,13 @@ def main():
         r = bridge(root, 'pause', '--control', str(q)); assert not r['ok'], r
         print('pause refused when queue idle:', r['message'])
 
-        # Use the normal bridge entry to start a new Gemini lecture. The fake CLI
-        # reports quota exhaustion once, then returns Markdown on explicit retry.
-        fake_home = root/'fake-home'
-        fake_agy = fake_home/'.local/bin/agy'
-        fake_agy.parent.mkdir(parents=True)
-        fake_agy.write_text(f'#!{PY}\n'+FAKE_AGY)
+        # New Gemini jobs must reach the same review gate as DeepSeek jobs.
+        fake_bin = root/'bin'
+        fake_bin.mkdir()
+        fake_agy = fake_bin/'agy'
+        fake_agy.write_text('#!/bin/sh\nexit 0\n')
         fake_agy.chmod(0o700)
-        os.environ['HOME'] = str(fake_home)
+        os.environ['PATH'] = str(fake_bin) + os.pathsep + os.environ['PATH']
         os.environ['ICOURSE_QUEUE_POLL'] = '0.2'
         subprocess.run(['git', 'init', '-q', str(src)], check=True)
         # The fake tree already has a .git directory but no commits.
@@ -147,7 +128,7 @@ def main():
                         '-c', 'user.name=Fixture', 'commit', '-q', '--allow-empty', '-m', 'fixture'], check=True)
         sha = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
         (rt/'templates').mkdir()
-        for name in ('read_progress.py', 'read_queue.py'):
+        for name in ('read_progress.py', 'read_queue.py', 'finalize.py', 'deliver_corrected.py', 'cleanup_completed.py'):
             (rt/'templates'/name).write_text('# unused fixture\n')
         wrapper = root/'local-app/bridge/templates/app_run_once.py'
         wrapper.write_text(wrapper.read_text().replace("env=dict(os.environ,", "env=dict(os.environ,FAKE_TAG=TAG,"))
@@ -160,23 +141,19 @@ def main():
                                                    'unrecognized_available': [lecture]}))
         r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33',
                    '--agy-model', 'gemini-4-hydrogen-high')
-        assert r['ok'] and r['claim'] is None, r
-        failed = wait(lambda: (lambda x: x if x['status'] == 'finished_with_failures' else None)(snap()))
-        row = failed['lectures'][0]
-        assert row['status'] == 'failed' and row['phase'] == 'agy_summary' and '额度' in row['summary_error'], row
-        transcript = Path(row['output'])/'transcript.md'
-        assert '虚构的条件概率课程' in transcript.read_text()
-        stamp = transcript.stat().st_mtime_ns
-        r = bridge(root, 'resume', '--control', str(q), '--retry-failed'); assert r['ok'], r
-        complete = wait(lambda: (lambda x: x if x['status'] == 'completed' else None)(snap()))
-        assert complete['lectures'][0]['summary_version']
-        assert transcript.stat().st_mtime_ns == stamp
-        assert not (Path(row['control'])/'app-resume-1-started.json').exists()
-        note = bridge(root, 'note', '--sub-id', '33', '--external')['note']
-        assert '虚构成稿' in note['summary'] and '虚构的条件概率课程' in note['transcript'], note
-        assert (fake_home/'agy-attempts').read_text() == '2'
-        print('Gemini 自动成稿、额度错误、复用转录重试与本地笔记回读通过')
-        print('OK')
+        assert r['ok'] and r['claim'] is not None, r
+        target = json.loads((q/'targets.json').read_text())[0]
+        control = Path(target['control'])
+        env = (control/'queue.env').read_text()
+        assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=gemini-4-hydrogen-high' in env
+        assert 'SUMMARY_FIGURES=true' in env and (control/'app_publish.py').exists()
+        selected = json.loads((control/'selection.json').read_text())
+        assert 'transcript_only' not in selected and 'agy_model' not in selected
+        ready = wait(lambda: (lambda x: x if x['status'] == 'awaiting_content_review' else None)(snap()))
+        row = ready['lectures'][0]
+        assert row['status'] == 'awaiting_content_review' and row['phase'] == 'independent_review', row
+        print('Gemini reached the complete pipeline review gate')
+
     finally:
         if os.environ.get("KEEP"): print("kept", root)
         else: shutil.rmtree(root, ignore_errors=True)

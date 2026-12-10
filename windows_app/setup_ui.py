@@ -263,7 +263,7 @@ class SetupDialog(QDialog):
         self.agy.toggled.connect(self.agy_model.setEnabled)
 
         form = self._form(box, '摘要和配图')
-        form.addRow(label('未启用本机 Antigravity 时至少填写一个模型 API 密钥；独立理论审核与作业读图使用 DeepSeek。', 'muted'))
+        form.addRow(label('未启用本机 Antigravity 时至少填写一个模型 API 密钥。已配置 DeepSeek 时优先用它读图和复核。', 'muted'))
         for key, title in (('DEEPSEEK_API_KEY', 'DeepSeek API 密钥'), ('GEMINI_API_KEY', 'Gemini API 密钥'),
                            ('DASHSCOPE_API_KEY', 'DashScope API 密钥')):
             self._field(form, key, title, secret=True)
@@ -327,7 +327,7 @@ class SetupDialog(QDialog):
             self.doubao.setChecked(bool(status.get('doubao_enabled')))
         self.agy_model.setEnabled(self.agy.isChecked())
         self.agy_hint.setText(
-            '已检测到本机 agy CLI，可用于免密钥成稿与看图配图（未配 DeepSeek 时将跳过作业读图与独立理论审核）。'
+            '已检测到本机 agy CLI。Gemini 写初稿，流程包含作业读图、配图和理论复核。'
             if status.get('agy_available')
             else '尚未检测到本机 agy CLI；请先安装并登录 Antigravity 后点“重新检查”。'
         )

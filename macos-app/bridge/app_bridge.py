@@ -519,7 +519,6 @@ def main():
     s = sub.add_parser('start'); s.add_argument('--control', required=True); s.add_argument('--sub-ids', required=True)
     provider = s.add_mutually_exclusive_group()
     provider.add_argument('--deepseek', action='store_true')
-    provider.add_argument('--transcript-only', action='store_true')
     provider.add_argument('--agy-model')
     s = sub.add_parser('pause'); s.add_argument('--control', required=True); s.add_argument('--force', action='store_true')
     s.add_argument('--after-current', action='store_true')

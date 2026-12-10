@@ -25,7 +25,7 @@ def lecture_state(control):
 # Pipelining: the next lecture may start once every running one is past acquisition, so its
 # login and audio fetch overlap the previous recognition, and its recognition overlaps the
 # previous summary. The GPU lock in the backend still keeps a single model loaded.
-MAX_WORKERS=1 if any(item.get('agy_model') for item in targets) else 2
+MAX_WORKERS=1 if any(item.get('agy_model') or item.get('agy_summary_model') for item in targets) else 2
 POLL=float(os.environ.get('ICOURSE_QUEUE_POLL','5'));PAST_ACQUISITION={'vad','ppt','gpu_wait','asr','asr_fallback','summary','candidate_validation','complete','transcript_ready'}
 def stage_of(item,since):
  try:

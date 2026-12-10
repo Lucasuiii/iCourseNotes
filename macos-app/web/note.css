@@ -384,3 +384,17 @@ html.print .prose .handout-supplement {
   letter-spacing: .055em;
   background: linear-gradient(transparent 48%, var(--handout-mark) 48%, var(--handout-mark) 96%, transparent 96%);
 }
+
+/* WebKit's vector PDF capture uses solid fills for inline highlights. */
+html.print .prose strong:not(.lead, :is(h1, h2, h3, h4, h5, h6) strong),
+html.print .prose mark {
+  background: #f9e3b5;
+  color: inherit;
+  border-radius: 0;
+  -webkit-box-decoration-break: slice;
+  box-decoration-break: slice;
+}
+html.print .prose .handout-supplement > p:first-child > strong {
+  background: var(--handout-mark);
+  color: var(--handout-ink);
+}

@@ -248,8 +248,12 @@ struct LectureRunCard: View {
         return URL(fileURLWithPath: output, isDirectory: true).appendingPathComponent("transcript.md")
     }
 
+    private var isLegacyGeminiRun: Bool {
+        lecture.phase == "agy_summary" || (lecture.transcriptOnly == true && lecture.agyModel != nil)
+    }
+
     private var canOpenExternalNote: Bool {
-        lecture.agyModel != nil && lecture.status == "completed"
+        isLegacyGeminiRun && lecture.status == "completed"
     }
 
     private var geminiDisplayName: String? {
@@ -370,7 +374,7 @@ struct LectureRunCard: View {
                             .buttonStyle(.borderless).help("收起")
                     }
                 }
-                StageStepper(steps: lecture.agyModel != nil ? Self.geminiSteps :
+                StageStepper(steps: isLegacyGeminiRun ? Self.geminiSteps :
                              lecture.transcriptOnly == true ? Self.transcriptSteps : Self.steps,
                              current: currentStep, status: lecture.status)
                 if let progress = lecture.acquisitionProgress {
@@ -461,7 +465,7 @@ struct LectureRunCard: View {
 
     private var currentStep: Int {
         let stage = lecture.stage ?? lecture.phase ?? "acquisition"
-        if lecture.agyModel != nil {
+        if isLegacyGeminiRun {
             if lecture.status == "completed" { return Self.geminiSteps.count }
             if lecture.phase == "agy_summary" || lecture.status == "transcript_ready" { return 3 }
             if stage == "asr_fallback" || stage == "gpu_wait" { return 2 }
@@ -481,7 +485,7 @@ struct LectureRunCard: View {
         case "starting", "authentication", "source_selection", "acquisition": return 0
         case "vad": return 1
         case "ppt": return 2
-        case "asr", "asr_fallback": return 3
+        case "gpu_wait", "asr", "asr_fallback": return 3
         case "summary": return 4
         case "candidate_validation", "complete", "content_validation": return 5
         case "independent_review": return 6

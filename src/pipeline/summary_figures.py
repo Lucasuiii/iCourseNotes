@@ -268,6 +268,7 @@ def collect(client, course, sub, pages, segments, duration, *, retained=()):
 
 
 MAX_EVIDENCE_CHARS = 300
+CAPTION_MARKUP = re.compile(r'[\r\n*`\\]|https?://|<!--|</?[A-Za-z][\w:-]*(?:\s[^<>]*)?\s*/?>', re.I)
 
 
 def validate_selection(value, candidates, section_rows, rejected=None):
@@ -300,7 +301,7 @@ def validate_selection(value, candidates, section_rows, rejected=None):
         elif row.get('legible') is not True:
             code = 'unreadable_image'
         elif (not isinstance(caption, str) or not 1 <= len(caption.strip()) <= 100
-                or re.search(r'[\n\r<>*`\\]|https?://', caption)):
+                or CAPTION_MARKUP.search(caption)):
             code = 'invalid_caption'
         elif not isinstance(evidence, str) or not evidence.strip():
             code = 'invalid_visible_evidence'

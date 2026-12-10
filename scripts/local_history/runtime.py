@@ -80,6 +80,43 @@ def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_
                                 batch_size=size, allow_gaps=allow_cloud_repair)
 
 
+ASR_REUSE_CHECKPOINT = 'prior-transcript.enc'
+
+
+def reusable_transcript(checkpoint, prior, manifest, target, audio_sha256):
+    """Reuse only a finished transcript for the same decoded recording and backend."""
+    from src.pipeline.prepared_lecture import finalization_material, results_from_rows
+
+    identity = ('course_id', 'sub_id', 'date')
+    settings = ('backend', 'audio_acquisition', 'mlx_batch_size', 'automatic_terms')
+    if (checkpoint.get('stage') != 'transcript_ready' or prior.get('transcript_only') is not True
+            or not any(all(t.get(k) == target[k] for k in identity) for t in prior['targets'])
+            or any(prior.get(k) != manifest.get(k) for k in settings)):
+        return None
+
+    spec = checkpoint['spec']
+    plan = spec['plan']
+    if (plan['audio_sha256'] != audio_sha256 or plan['local_backend'] != manifest['backend']
+            or plan['run_id'] != prior['run_id']
+            or plan['selection'] != {k: target[k] for k in identity[:2]}):
+        return None
+    rows = checkpoint['final_rows']
+    material = finalization_material(spec, results_from_rows(plan, rows))
+    if not material['complete'] or not material['transcript'].strip():
+        return None
+    reused = {'plan': plan, 'rows': rows, 'baseline_revision': prior['baseline_revision']}
+    if manifest.get('automatic_terms'):
+        frozen = spec['glossary_snapshot']
+        if (any(frozen.get(k) != target[k] for k in identity[:2])
+                or frozen.get('lecture_date') != target['date']
+                or frozen.get('history_revision') != prior['baseline_revision']
+                or frozen.get('terms') != plan['recognition_terms']
+                or frozen.get('terms_sha256') != fingerprint(plan['recognition_terms'])):
+            return None
+        reused['glossary_snapshot'] = frozen
+    return reused
+
+
 def candidate_files(store, target):
     tag = target['course_id']+'-'+target['sub_id']
     state = store.read(tag+'.enc')
@@ -134,7 +171,7 @@ def candidate_files(store, target):
         frozen = spec.get('glossary_snapshot', {})
         if (frozen.get('course_id') != target['course_id'] or frozen.get('sub_id') != target['sub_id']
                 or frozen.get('lecture_date') != target['date']
-                or frozen.get('history_revision') != manifest['baseline_revision']
+                or frozen.get('history_revision') != state.get('asr_baseline_revision', manifest['baseline_revision'])
                 or frozen.get('terms') != spec['plan']['recognition_terms']
                 or frozen.get('terms_sha256') != fingerprint(spec['plan']['recognition_terms'])):
             raise ValueError('Candidate glossary differs from its frozen historical evidence')
@@ -144,6 +181,7 @@ def candidate_files(store, target):
 def process(store, manifest, target, deadline, *, allow_active_actions=False,
             transcriber_factory=None, pause_requested=None):
     from functools import partial
+    from cryptography.exceptions import InvalidTag
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.ai.course_glossary import course_terms
@@ -184,6 +222,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             atomic(store.root/'acquisition-progress.json', json.dumps(acquisition).encode())
         except OSError:
             pass
+    audio_sha256 = None
     audio = root/'audio.raw'
     reporter = Reporter()
     scheduler = Scheduler(reporter)
@@ -284,19 +323,40 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
                     'preparation_timing': {'stream_eof': True}}
             shutil.copyfile(handle.path, audio); audio.chmod(0o600)
             scheduler.audio_downloader.release(sub)
-            stage('vad')
-            terms = state['glossary_snapshot']['terms'] if manifest.get('automatic_terms') else course_terms(detail['title'])[:30]
-            plan = plan_pcm(
-                transcriber, audio, selection={'course_id': course, 'sub_id': sub}, audio_seconds=diagnostics['audio_seconds'],
-                terms=terms, run_id=manifest['run_id'], reference={'kind': 'local'}, timeout_remaining=remaining,
-            )
-            # This is reference segmentation provenance, not a claim that converted
-            # MLX weights equal the production Hugging Face revision.
-            plan['local_backend'] = manifest['backend']
-            spec['plan'] = plan
-            if manifest.get('automatic_terms'):
-                spec['glossary_snapshot'] = state['glossary_snapshot']
-            state['spec'] = spec; save()
+            reused = None
+            if not transcript_only and store.exists(ASR_REUSE_CHECKPOINT):
+                try:
+                    seed = store.read(ASR_REUSE_CHECKPOINT)
+                    audio_sha256 = file_hash(audio)
+                    reused = reusable_transcript(seed['checkpoint'], seed['manifest'], manifest, target, audio_sha256)
+                except (InvalidTag, OSError, ValueError, KeyError, TypeError) as error:
+                    print(f'[ASR] Saved transcript validation failed: {type(error).__name__}', flush=True)
+                if reused is None:
+                    print('[ASR] Saved transcript is incompatible with this recording or plan.', flush=True)
+            if reused is not None:
+                spec['plan'] = reused['plan']
+                state.update(rows=reused['rows'], final_rows=reused['rows'],
+                             asr_baseline_revision=reused['baseline_revision'])
+                if manifest.get('automatic_terms'):
+                    state['glossary_snapshot'] = reused['glossary_snapshot']
+                    spec['glossary_snapshot'] = state['glossary_snapshot']
+                state['spec'] = spec; save()
+                print(f"[ASR] Reusing {len(reused['rows'])} validated transcript blocks.", flush=True)
+            else:
+                stage('vad')
+                terms = state['glossary_snapshot']['terms'] if manifest.get('automatic_terms') else course_terms(detail['title'])[:30]
+                plan = plan_pcm(
+                    transcriber, audio, selection={'course_id': course, 'sub_id': sub}, audio_seconds=diagnostics['audio_seconds'],
+                    terms=terms, run_id=manifest['run_id'], reference={'kind': 'local'}, timeout_remaining=remaining,
+                    audio_sha256=audio_sha256,
+                )
+                # This is reference segmentation provenance, not a claim that converted
+                # MLX weights equal the production Hugging Face revision.
+                plan['local_backend'] = manifest['backend']
+                spec['plan'] = plan
+                if manifest.get('automatic_terms'):
+                    spec['glossary_snapshot'] = state['glossary_snapshot']
+                state['spec'] = spec; save()
         spec = state['spec']; plan = spec['plan']
         if spec.get('mlx_batch_size',manifest.get('mlx_batch_size',1))!=manifest.get('mlx_batch_size',1):
             raise ValueError('Saved batch schedule changed')
@@ -305,7 +365,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         spec['review_scope'] = manifest.get('review_scope', 'full')
         if spec.get('requested_audio_acquisition') != manifest['audio_acquisition']:
             raise ValueError('Saved audio acquisition mode differs from the frozen plan')
-        if file_hash(audio) != plan['audio_sha256']:
+        if (audio_sha256 or file_hash(audio)) != plan['audio_sha256']:
             raise ValueError('Saved audio changed; resume refused')
         remaining()
         prepared_figures = []

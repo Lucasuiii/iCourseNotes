@@ -246,11 +246,37 @@ def local_controls(b, cid, sid):
     return rows
 
 
+def transcript_finished(row):
+    return row['status'] == 'transcript_ready' or (row['status'], row.get('phase')) == ('completed', 'agy_summary')
+
+
+def seed_transcript(b, controls, lecture, cid, sid):
+    from cryptography.exceptions import InvalidTag
+
+    for row in reversed(controls):
+        if not transcript_finished(row):
+            continue
+        previous = Path(row['control']) / ('lecture-' + sid)
+        tag = cid + '-' + sid + '.enc'
+        if not ((previous / tag).is_file() and (previous / 'manifest.enc').is_file()):
+            continue
+        try:
+            saved = b.store(previous)
+            checkpoint = saved.read(tag)
+            manifest = saved.read('manifest.enc')
+        except (OSError, ValueError, InvalidTag):
+            continue
+        if (checkpoint.get('stage') == 'transcript_ready' and manifest.get('transcript_only') is True
+                and checkpoint.get('recognition_coverage', {}).get('complete') is True):
+            from scripts.local_history.runtime import ASR_REUSE_CHECKPOINT
+            b.store(lecture).save(ASR_REUSE_CHECKPOINT, {'checkpoint': checkpoint, 'manifest': manifest})
+            return True
+    return False
+
+
 def blocks_new_run(b, row):
-    if (row['status'], row.get('phase')) == ('completed', 'agy_summary'):
-        # Legacy Gemini drafts reached "completed" without entering review.
-        return False
-    return row['status'] not in ('failed', 'superseded', 'transcript_ready') and not b.abandoned_preparation(row)
+    return (not transcript_finished(row) and row['status'] not in ('failed', 'superseded')
+            and not b.abandoned_preparation(row))
 
 
 def summarize_inventory(b, control):
@@ -272,7 +298,7 @@ def summarize_inventory(b, control):
         existing = [x for x in b.local_controls(r['course_id'], r['sub_id']) if x['status'] not in ('unknown',)]
         blocking = [x for x in existing if b.blocks_new_run(x)]
         ready.append(lecture(r, selectable=not blocking and not started, local_existing=bool(blocking),
-                             has_local_transcript=any(x['status'] == 'transcript_ready' for x in existing),
+                             has_local_transcript=any(transcript_finished(x) for x in existing),
                              local_restart=any(x['status'] == 'failed' or b.abandoned_preparation(x) for x in existing) and not blocking))
     deferred = [lecture(r, resource_error=b.safe_code(r.get('resource_error'))) for r in inv.get('deferred_unavailable', [])]
     courses = []
@@ -451,10 +477,12 @@ def cmd_start(b, args):
     if missing:
         raise b.Refused('所选课次不在本次可识别列表中')
     retired = {}
+    prior_controls = {}
     for sid in wanted:
         existing = b.local_controls(ready[sid]['course_id'], sid)
         if any(b.blocks_new_run(row) for row in existing):
             raise b.Refused('课次 ' + sid + ' 已有本地任务，请在识别进度中续跑，避免重复识别')
+        prior_controls[sid] = existing
         retired[sid] = [Path(row['control']) for row in existing if row['status'] == 'failed' or b.abandoned_preparation(row)]
     source, sha = b.source_identity()
     if sha != inv['source_sha'] or Path(os.readlink(control / 'repo')).resolve() != source:
@@ -498,6 +526,7 @@ def cmd_start(b, args):
                 step = name.split('-')[0]
                 b.mark_preparation_failed([Path(x['control']) for x in prepared] + [r], step)
                 raise b.Refused('课次 ' + sid + ' 准备失败（' + step + '），未启动识别。多为网络暂时不可用，可直接重新开始。')
+        seeded = seed_transcript(b, prior_controls[sid], r / ('lecture-' + sid), cid, sid)
         b.write_json(r / 'preparation-result.json', {'doctor_passed': bool(preparation), 'plan_created': bool(preparation), 'inference_calls': 0, 'data_writes': 0,
                                                       'mail_calls': 0, 'common_source': str(source), 'prepared_by': 'local-app'})
         files = {n: hashlib.sha256((r / n).read_bytes()).hexdigest()
@@ -508,6 +537,8 @@ def cmd_start(b, args):
         row.update(control=str(r), output=str(output))
         prepared.append(row)
         start_description = '完整识别包含转录、课件 OCR、作业读图、配图、摘要与理论复核，完成后进入待审核。'
+        if seeded:
+            start_description += '\n已找到完整转录，核对音频与识别配置后沿用。'
         if agy_model:
             start_description += '\nAntigravity Gemini 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')

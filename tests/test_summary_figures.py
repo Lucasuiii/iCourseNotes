@@ -111,7 +111,7 @@ class SummaryFiguresTests(unittest.TestCase):
 
     def test_mathematical_brackets_keep_whole_selection_and_export(self):
         selection = json.loads(json.dumps(self.selection))
-        selection['figures'][0]['caption'] = '多项式空间 K[x] 与连续函数空间 C[a,b]'
+        selection['figures'][0]['caption'] = '多项式空间 K[x]、函数空间 C[a,b] 与 deg r(x)<deg g(x)'
         second = dict(self.image, id='b'*64)
         selection['figures'].append(dict(selection['figures'][0], image_id=second['id'],
                                          section_id=1, caption='后续板书'))
@@ -121,6 +121,7 @@ class SummaryFiguresTests(unittest.TestCase):
         self.assertEqual(len(figures.FIGURE_REF.findall(summary)), 2)
         self.assertIn('K&#91;x&#93;', summary)
         self.assertIn('C&#91;a,b&#93;', summary)
+        self.assertIn('deg r(x)&lt;deg g(x)', summary)
         # Use a real content-addressed image for database and local export checks.
         accepted = accepted[:1]
         summary = figures.insert_figures(self.summary, accepted)

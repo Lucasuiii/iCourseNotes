@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 import unittest
 import numpy as np
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 from scripts import local_history_refresh as entry
 from scripts.local_history.storage import Store, atomic, file_hash
@@ -467,6 +467,9 @@ class LocalHistoryTests(unittest.TestCase):
     def test_end_to_end_local_candidate_uses_normal_runner_without_services(self):
         self._normal_runner()
 
+    def test_full_run_reuses_verified_transcript_and_still_runs_review(self):
+        self._normal_runner(automatic_terms=True, reuse_transcript=True)
+
     def test_transcript_only_cli_and_runtime_skip_summary_and_replay(self):
         target = dict(self.targets[0], before_hash=None, preview_only=True)
         manifest = dict(self.manifest, targets=[target], review_scope='theory', transcript_only=True)
@@ -556,7 +559,8 @@ class LocalHistoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):entry.select_targets(self.remote,'a'*40,['10'],lecture_ids=['404'])
             with self.assertRaises(ValueError):entry.select_targets(self.remote,'a'*40,['10'],limit=1,lecture_ids=['1','2'])
 
-    def _normal_runner(self, full_review=False,missing_asr=False,failed_fallback=False,gap_seconds=1,automatic_terms=False,resume=False):
+    def _normal_runner(self, full_review=False,missing_asr=False,failed_fallback=False,gap_seconds=1,automatic_terms=False,resume=False,
+                       reuse_transcript=False):
         target = self.targets[0]
         audio = self.root/'source.raw'; write_silent_pcm(audio, seconds=600)
         class FakeASR(QwenTranscriber):
@@ -632,7 +636,26 @@ class LocalHistoryTests(unittest.TestCase):
              patch('scripts.local_history.runtime.check_actions', return_value=[]), \
              patch.dict(os.environ, AUTO_COURSE_TERMS='true' if automatic_terms else 'false'):
             ppt.return_value.drain.return_value = SimpleNamespace(failed=0)
-            runtime.process(self.store, self.manifest, target, time.monotonic()+60)
+            if reuse_transcript:
+                prior = Store(self.root/'prior-transcript', 'k'*64)
+                prior_manifest = dict(self.manifest, transcript_only=True, run_id='98', baseline_revision='b'*40)
+                prior.save_bytes('baseline.db.enc', self.remote.read_bytes())
+                self.assertEqual(runtime.process(prior, prior_manifest, target, time.monotonic()+60),
+                                 'transcript_ready')
+                checkpoint = prior.read('10-1.enc')
+                self.store.save(runtime.ASR_REUSE_CHECKPOINT, {'checkpoint': checkpoint, 'manifest': prior_manifest})
+                self.assertIsNone(runtime.reusable_transcript(checkpoint, prior_manifest, self.manifest,
+                                                              target, '0'*64))
+                with patch.multiple(runtime, plan_pcm=DEFAULT, transcribe_pending=DEFAULT) as skipped:
+                    runtime.process(self.store, self.manifest, target, time.monotonic()+60)
+                    skipped['plan_pcm'].assert_not_called()
+                    skipped['transcribe_pending'].assert_not_called()
+                state = self.store.read('10-1.enc')
+                self.assertEqual(state['final_rows'], checkpoint['final_rows'])
+                self.assertEqual(state['spec']['glossary_snapshot']['history_revision'], 'b'*40)
+                ppt.assert_called_once()
+            else:
+                runtime.process(self.store, self.manifest, target, time.monotonic()+60)
             if resume:
                 runtime.process(self.store, self.manifest, target, time.monotonic()+60)
         path, fresh = runtime.candidate_files(self.store, target)

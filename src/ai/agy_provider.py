@@ -416,6 +416,9 @@ def vision_chat_with_agy(
     if staged_files and not read_paths:
         raise AgyProviderError('Antigravity 未实际读取任何候选图片，已拒绝未经看图的选图结果。')
 
+    if staged_files and not id_to_relpath and not set(staged_files).issubset(read_paths):
+        raise AgyProviderError('Antigravity 未实际读取所有作业图片，已拒绝不完整的读图结果。')
+
     content_text = _extract_json_object(raw_text) if response_json else raw_text
     if response_json and staged_files:
         _, parsed = _load_json_tolerant(content_text)
@@ -456,7 +459,7 @@ class _AgyCompletions:
 
 
 class AgyVisionClient:
-    """OpenAI-compatible facade routing multimodal figure selection through local agy CLI."""
+    """OpenAI-compatible facade for multimodal requests through the local agy CLI."""
 
     def __init__(self, model: str | None = None):
         self._model = model

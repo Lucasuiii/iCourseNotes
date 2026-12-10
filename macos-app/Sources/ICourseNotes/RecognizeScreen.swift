@@ -48,7 +48,7 @@ struct RecognizeScreen: View {
             Button("取消", role: .cancel) {}
         } message: {
             if summaryProvider == .gemini {
-                Text("本机转录后，将文字交给 Antigravity 的 Gemini 4 \(geminiModel.title) 成稿，再自动导入笔记。")
+                Text("由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
                 Text("按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
             }
@@ -143,7 +143,7 @@ struct RecognizeScreen: View {
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
                 Text(summaryProvider == .gemini
-                     ? "本机转录后交由 Antigravity Gemini 4 \(geminiModel.title) 成稿，完成后自动导入「笔记」（已有转录直接复用）"
+                     ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。Gemini 4 \(geminiModel.title) 写初稿，完成后进入待审核"
                      : "单 bf16 模型双块识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)
                     .foregroundStyle(.secondary)

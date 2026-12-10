@@ -93,7 +93,7 @@ def visible_exercises(raw, page):
     return normalized if all(normalized) else None
 
 
-def _validated_frames_exact(data, count):
+def _validated_frames_exact(data, count, reader):
     frames = data.get('frames') if isinstance(data, dict) else None
     if not isinstance(frames, list) or len(frames) != count:
         raise ValueError('Incomplete vision frames')
@@ -131,20 +131,20 @@ def _validated_frames_exact(data, count):
             # already corroborated items from the earlier board.
             labels.extend('第' + item + '题' for item in expected)
             for label in labels:
-                accepted.append({'text': label, 'raw': raw, 'source': 'deepseek_vision',
+                accepted.append({'text': label, 'raw': raw, 'source': reader,
                                  'legible': True, 'page': page})
         writing = frame.get('writing_state')
         output[index] = {'status': 'ok' if text.strip() else 'no_text', 'text': text,
-                         'references': accepted, 'reader': 'deepseek_vision',
+                         'references': accepted, 'reader': reader,
                          'writing_state': writing if writing in ('in_progress', 'stable', 'unknown') else 'unknown',
                          'views': []}
     return [output[i] for i in range(count)]
 
 
-def validated_frames(data, count):
+def validated_frames(data, count, *, reader='deepseek_vision'):
     frames = data.get('frames') if isinstance(data, dict) else None
     if not isinstance(frames, list) or len(frames) == count:
-        return _validated_frames_exact(data, count)
+        return _validated_frames_exact(data, count, reader)
     # Some responses return a separate entry for each full/crop view despite
     # the requested one-entry-per-instant format. Validate each before merging;
     # never turn those entries into separate temporal observations.
@@ -155,7 +155,7 @@ def validated_frames(data, count):
         index = frame.get('frame_index') if isinstance(frame, dict) else None
         if type(index) is not int or index not in groups or len(groups[index]) >= 3:
             raise ValueError('Invalid vision frame identity')
-        groups[index].append(_validated_frames_exact({'frames': [dict(frame, frame_index=0)]}, 1)[0])
+        groups[index].append(_validated_frames_exact({'frames': [dict(frame, frame_index=0)]}, 1, reader)[0])
     if any(not rows for rows in groups.values()):
         raise ValueError('Incomplete vision frames')
     output = []
@@ -220,7 +220,8 @@ def read_images(client, model, frames, ledger, checkpoint, lock=None):
             max_tokens=12000, timeout=180)
         if not response.choices or response.choices[0].finish_reason != 'stop':
             raise ValueError('Incomplete vision response')
-        results = validated_frames(json.loads(response.choices[0].message.content), len(frames))
+        reader = 'antigravity_vision' if model.startswith('antigravity/') else 'deepseek_vision'
+        results = validated_frames(json.loads(response.choices[0].message.content), len(frames), reader=reader)
         usage = getattr(response, 'usage', None)
         with guard:
             entry.update(status='complete', results=results)

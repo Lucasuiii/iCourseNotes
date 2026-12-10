@@ -289,7 +289,7 @@ class AgyProviderTests(unittest.TestCase):
 
     def test_summarizer_preserves_automatic_glossary_cloud_fallback_and_boundaries(self):
         # 1. AGY-only mode preserves automatic glossary when structured JSON succeeds,
-        #    and exposes clear capability boundaries for cloud-only hooks.
+        #    and supports figure selection, homework vision and theory review.
         FakeProcess.reply = _stream(json.dumps({
             'summary': '### 条件数\n\n矩阵的条件数定义如下。',
             'keywords': [{'term': '条件数', 'source': 'ppt', 'quote': '矩阵的条件数'}],
@@ -305,8 +305,16 @@ class AgyProviderTests(unittest.TestCase):
             self.assertEqual(model_id, 'antigravity/gemini-4-neon-low')
             self.assertEqual([k['term'] for k in keywords], ['条件数'])
             self.assertEqual(summarizer.find_unclear_windows([], [], set()), [])
-            self.assertIsNone(summarizer.homework_image_reader({}, lambda: None))
-            self.assertIsNone(summarizer.summary_review_client())
+            self.assertTrue(callable(summarizer.homework_image_reader([], lambda: None)))
+            review_client, review_model = summarizer.summary_review_client()
+            self.assertIsInstance(review_client, agy.AgyVisionClient)
+            self.assertEqual(review_model, model_id)
+            FakeProcess.reply = _stream('{"verdict":"pass","issues":[]}')
+            response = review_client.chat.completions.create(
+                model=review_model, messages=[{'role': 'user', 'content': '检查公式'}],
+                response_format={'type': 'json_object'},
+            )
+            self.assertEqual(json.loads(response.choices[0].message.content)['verdict'], 'pass')
             fig_client, fig_model = summarizer.summary_figure_client()
             self.assertIsInstance(fig_client, agy.AgyVisionClient)
             self.assertEqual(fig_model, 'antigravity/gemini-4-neon-low')

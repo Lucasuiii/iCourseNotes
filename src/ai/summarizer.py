@@ -171,29 +171,25 @@ class Summarizer:
             return []
 
     def homework_image_reader(self, ledger, checkpoint):
-        """Use the explicit DeepSeek vision route, never text-only fallback."""
-        if not any(p['name'] == 'deepseek' for p in self.providers):
+        route = self.summary_figure_client()
+        if route is None:
             return None
         import threading
         from src.ai.homework_vision import read_images
-        client = self._clients['deepseek']
+        client, model = route
         lock = threading.Lock()  # cues of one lecture may be read concurrently
-        return lambda frames: read_images(client, config.HOMEWORK_VISION_MODEL,
-                                         frames, ledger, checkpoint, lock)
+        return lambda frames: read_images(client, model, frames, ledger, checkpoint, lock)
 
     def summary_figure_client(self):
         if any(p['name'] == 'deepseek' for p in self.providers):
             return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
         if getattr(self, 'use_agy', False):
-            chosen = normalize_agy_model(os.environ.get('AGY_MODEL'))
-            return AgyVisionClient(model=chosen), f'antigravity/{chosen}'
+            model = normalize_agy_model(os.environ.get('AGY_MODEL'))
+            return AgyVisionClient(model=model), f'antigravity/{model}'
         return None
 
     def summary_review_client(self):
-        """Separate native multimodal review; no text-only provider fallback."""
-        if not any(p['name'] == 'deepseek' for p in self.providers):
-            return None
-        return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
+        return self.summary_figure_client()
 
     def summarize_with_keywords(self, title, content, sources, terms):
         """One summary request also returns separately validated keyword metadata.

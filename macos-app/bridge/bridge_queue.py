@@ -54,7 +54,7 @@ def lecture_status(b, item, crypto, queue_entry=None):
            'title': item.get('title'), 'control': str(control), 'output': item.get('output'),
            'status': b.safe_code(status.get('status')) or 'pending', 'phase': b.safe_code(status.get('phase')),
            'transcript_only': item.get('transcript_only') is True,
-           'agy_model': b.safe_code(item.get('agy_model')),
+           'agy_model': b.safe_code(item.get('agy_summary_model') or item.get('agy_model')),
            'summary_version': b.safe_code(status.get('summary_version')),
            'summary_error': status.get('summary_error') if status.get('phase') == 'agy_summary' else None,
            'error_type': b.safe_code(status.get('error_type')), 'data_commit': b.safe_code(status.get('data_commit')),
@@ -247,6 +247,9 @@ def local_controls(b, cid, sid):
 
 
 def blocks_new_run(b, row):
+    if (row['status'], row.get('phase')) == ('completed', 'agy_summary'):
+        # Legacy Gemini drafts reached "completed" without entering review.
+        return False
     return row['status'] not in ('failed', 'superseded', 'transcript_ready') and not b.abandoned_preparation(row)
 
 
@@ -431,7 +434,6 @@ def cmd_start(b, args):
         if not b.AGY_MODEL.fullmatch(agy_model):
             raise b.Refused('请选择支持的 Antigravity 模型和推理档位')
         b.agy_executable()
-    transcript_only = bool(agy_model) or getattr(args, 'transcript_only', False)
     control = Path(args.control).resolve()
     control.relative_to(b.WORK.resolve())
     inv = b.read_json(control / 'inventory.json')
@@ -448,25 +450,11 @@ def cmd_start(b, args):
     missing = [x for x in wanted if x not in ready]
     if missing:
         raise b.Refused('所选课次不在本次可识别列表中')
-    retired, previous_transcripts = {}, {}
+    retired = {}
     for sid in wanted:
         existing = b.local_controls(ready[sid]['course_id'], sid)
         if any(b.blocks_new_run(row) for row in existing):
             raise b.Refused('课次 ' + sid + ' 已有本地任务，请在识别进度中续跑，避免重复识别')
-        if transcript_only and not agy_model and any(row['status'] == 'transcript_ready' for row in existing):
-            raise b.Refused('课次 ' + sid + ' 已有本地转录，可在识别历史中打开')
-        if agy_model:
-            for old in reversed(existing):
-                if old['status'] != 'transcript_ready' and (old['status'], old['phase']) != ('failed', 'agy_summary'):
-                    continue
-                try:
-                    _, _, _, old_folder = b.external_summary_inputs(old['control'], for_generation=True)
-                    transcript = b.read_external_file(old_folder, 'transcript.md', 8 * 1024**2)
-                except (b.Refused, OSError, ValueError):
-                    continue
-                if transcript.strip():
-                    previous_transcripts[sid] = old_folder, transcript
-                    break
         retired[sid] = [Path(row['control']) for row in existing if row['status'] == 'failed' or b.abandoned_preparation(row)]
     source, sha = b.source_identity()
     if sha != inv['source_sha'] or Path(os.readlink(control / 'repo')).resolve() != source:
@@ -481,11 +469,8 @@ def cmd_start(b, args):
         r.mkdir(mode=0o700)
         output.mkdir(mode=0o700, exist_ok=True)
         (r / 'repo').symlink_to(source, target_is_directory=True)
-        runtime_scripts = ['read_progress.py']
-        app_scripts = ['app_run_once.py']
-        if not transcript_only:
-            runtime_scripts += ['finalize.py', 'deliver_corrected.py', 'cleanup_completed.py']
-            app_scripts += ['app_publish.py', 'publication_support.py']
+        runtime_scripts = ['read_progress.py', 'finalize.py', 'deliver_corrected.py', 'cleanup_completed.py']
+        app_scripts = ['app_run_once.py', 'app_publish.py', 'publication_support.py']
         for name in runtime_scripts:
             text = b.render_template((b.RUNTIME / 'templates' / name).read_text(), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
@@ -494,30 +479,18 @@ def cmd_start(b, args):
             text = b.render_template((b.TEMPLATES / name).read_text(), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
-        queue_env = ('SUMMARY_FIGURES=' + ('false' if transcript_only else 'true') +
-                     '\nGITHUB_REPOSITORY=Lucasuiii/iCourseNotes\nCOURSE_IDS=' + cid + '\n')
-        if deepseek:
+        queue_env = 'SUMMARY_FIGURES=true\nGITHUB_REPOSITORY=Lucasuiii/iCourseNotes\nCOURSE_IDS=' + cid + '\n'
+        queue_env += 'AGY_ENABLED=true\nAGY_MODEL=' + agy_model + '\n' if agy_model else 'AGY_ENABLED=false\n'
+        if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
         (r / 'queue.env').write_text(queue_env)
-        row['transcript_only'] = transcript_only
         if agy_model:
-            row['agy_model'] = agy_model
+            row['agy_summary_model'] = agy_model
         b.write_json(r / 'selection.json', row)
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
                '--campus-mode', inv['mode'], '--automatic-terms', '--mlx-batch-size', '2', '--review-scope', 'theory']
-        if transcript_only:
-            cmd.append('--transcript-only')
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
-        if saved_transcript := previous_transcripts.get(sid):
-            prior, transcript = saved_transcript
-            (output / 'transcript.md').write_bytes(transcript)
-            for figure in b.external_figure_files(prior):
-                (output / 'figures').mkdir(exist_ok=True)
-                shutil.copyfile(figure, output / 'figures' / figure.name)
-            b.write_json(r / 'execution-status.json', {'status': 'transcript_ready', 'phase': 'transcript_ready',
-                                                        'transcript_reused': True, 'updated': time.time()})
-            preparation = []
         for suffix, name in preparation:
             with (r / name).open('wb') as log:
                 code = subprocess.run(cmd + suffix, cwd=source, env=b.ENV, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -534,10 +507,9 @@ def cmd_start(b, args):
             b.supersede_failed(old, r)
         row.update(control=str(r), output=str(output))
         prepared.append(row)
-        start_description = ('仅转录：完成后导出带时间戳的 transcript.md。' if transcript_only else
-                             '详细识别：执行 ASR、课件 OCR、作业视觉、精选图、摘要与理论复核，完成后停在待审核。')
+        start_description = '完整识别包含转录、课件 OCR、作业读图、配图、摘要与理论复核，完成后进入待审核。'
         if agy_model:
-            start_description = 'Gemini：本机转录后由 Antigravity 成稿，笔记自动导入本机。'
+            start_description += '\nAntigravity Gemini 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
     b.write_json(control / 'targets.json', prepared)
     shutil.copyfile(b.TEMPLATES / 'app_queue.py', control / 'app_queue.py')
@@ -545,7 +517,7 @@ def cmd_start(b, args):
     pid = b.launch_queue(control, [])
     b.write_json(b.LAUNCH, {'control': str(control), 'started': time.time(), 'scope': 'local app: user-selected new lectures; newest-first',
                             'ready_lectures': len(prepared), 'deferred_lectures': len(inv.get('deferred_unavailable', []))})
-    claim = None if transcript_only else b.launch_claims_async(control)
+    claim = b.launch_claims_async(control)
     b.out({'ok': True, 'started': True, 'pid': pid, 'control': str(control), 'claim': claim,
            'lectures': [{'date': x['date'], 'course_title': x['course_title'], 'sub_id': x['sub_id']} for x in prepared]})
 

@@ -12,6 +12,8 @@ import json
 import math
 import re
 
+from src.ai.homework_visual_evidence import VISION_READERS
+
 MAX_CANDIDATES = 12
 MAX_IMAGE_BYTES = 768 * 1024
 MAX_RESPONSE_CHARS = 64000
@@ -80,7 +82,7 @@ def completed_homework_frames(frames):
         visible = refs(right)
         if (right['seconds'] <= left['seconds'] or not visible
                 or any(f.get('writing_state') != 'stable' or f.get('vision_status') != 'complete'
-                       or f.get('reader') != 'deepseek_vision' for f in (left, right))
+                       or f.get('reader') not in VISION_READERS for f in (left, right))
                 or refs(left) != visible
                 or not (set().union(*(refs(f) for f in ordered)) |
                         {tuple(r) for r in right.get('observed_reference_keys', [])}).issubset(visible)):

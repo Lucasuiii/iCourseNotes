@@ -28,11 +28,53 @@ PROMPT = '''为已有课程笔记挑选真正有助于理解的课堂原图。�
 不猜题号、页码、符号或老师未说过的结论。
 同一作业优先较晚、较清晰、遮挡更少的画面；局部清楚也可选，图注说明是局部画面，
 不把写到一半的数字猜全，不把局部图说成全部作业。stable不代表整份清单完整。
+requested_visual 是从转录推测的找图目标；只按画面实际可见内容判断。
 图片不能替代正文公式。张数不设固定上限，按实际教学价值选择，不凑数量。只用给定的image_id和
 section_id；插到该章节末尾。caption为不超过100字的一行纯文本，不要Markdown/HTML。
 返回JSON {"figures":[{"image_id":"给定ID", "section_id":0,
 "caption":"图中可见的内容", "visible_evidence":"图中支撑图注的可见元素",
 "kind":"diagram或curve或table或worked_example或homework", "legible":true}]}。'''
+
+
+MAX_WINDOWS = 4
+WINDOW_GUIDANCE = """
+配图检索：根据材料中 [数字s] 标记的转录时间，为不同章节挑最多4个值得查看原画的片段，
+如关键推导、证明、图表或例题。每段5至180秒，贴近相关讲解或板书写完的位置。
+只提出时间范围和应核实的画面，不声称已经看到图片，不虚构时间。
+在 Markdown 正文末尾单独追加以下标签；若返回 JSON，标签放在 summary 字符串末尾：
+<figure_windows>[{"start":120,"end":150,"target":"章节与希望看到的内容"}]</figure_windows>
+没有合适片段则用空数组。不要在正文复述这份配图计划。
+"""
+
+
+def extract_windows(summary, duration):
+    """Separate optional model hints from the public Markdown draft."""
+    body, marker, tail = summary.partition('<figure_windows>')
+    if not marker:
+        return summary, []
+    payload, end_marker, remainder = tail.partition('</figure_windows>')
+    if not end_marker:
+        return body.rstrip(), []
+    cleaned = (body + remainder).rstrip()
+    if len(payload) > 4000:
+        return cleaned, []
+    try:
+        rows = json.loads(payload)
+    except ValueError:
+        return cleaned, []
+    windows = []
+    for row in rows[:MAX_WINDOWS] if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        start, end, target = row.get('start'), row.get('end'), row.get('target')
+        if (type(start) is not int or type(end) is not int or start < 0
+                or not 5 <= end - start <= 180 or (duration and end > duration)
+                or not isinstance(target, str) or not 1 <= len(target.strip()) <= 120):
+            continue
+        if any(start < previous['end'] and previous['start'] < end for previous in windows):
+            continue
+        windows.append({'start': start, 'end': end, 'target': target.strip()})
+    return cleaned, windows
 
 
 class FigureSelectionError(ValueError):
@@ -200,11 +242,13 @@ def spread(rows, count):
     return [rows[round(i*(len(rows)-1)/(count-1))] for i in range(count)]
 
 
-def collect(client, course, sub, pages, segments, duration, *, retained=()):
+def collect(client, course, sub, pages, segments, duration, *, retained=(), windows=()):
     """Reuse OCR/homework frames first; at most 8 additional video seeks."""
     from src.api.icourse import fetch_ppt_image
     from src.pipeline.homework_visual import video_frame
     candidates, hashes, errors = [], set(), []
+    seeks = 0
+    video_unavailable = False
 
     def add(image, seconds, source, metadata=None):
         try:
@@ -228,6 +272,27 @@ def collect(client, course, sub, pages, segments, duration, *, retained=()):
         except Exception as error:
             errors.append(type(error).__name__)
 
+    def capture_at(seconds, metadata=None):
+        nonlocal seeks, video_unavailable
+        if video_unavailable or seeks >= 8 or len(candidates) >= MAX_CANDIDATES:
+            return
+        seeks += 1
+        try:
+            # Each FFmpeg process opens a new stream. A prior seek's signed URL
+            # can return HTTP 403 when reused by the next process.
+            url = client.get_video_url(course, sub)
+            if not url:
+                errors.append('no_video')
+                video_unavailable = True
+                return
+            capture = video_frame(client.get_stream_params(url), seconds, diagnostic=True)
+            if capture.get('error_code'):
+                errors.append(capture['error_code'])
+            else:
+                add(capture.get('image'), seconds, 'video_frame', metadata)
+        except Exception as error:
+            errors.append(type(error).__name__)
+
     homework = homework_figure_frames(retained)
     for frame in homework:
         add(frame['image'], frame['seconds'], frame['source'],
@@ -235,6 +300,39 @@ def collect(client, course, sub, pages, segments, duration, *, retained=()):
                                    'references', 'writing_state') if k in frame})
     # Keep homework separate so an entire PPT budget cannot crowd it out.
     ordinary = [f for f in retained if not f.get('candidate_id')]
+    for window in windows:
+        start, end = window['start'], window['end']
+        metadata = {'requested_visual': window['target']}
+        available = [
+            (frame['seconds'], frame['source'], frame['image'], None)
+            for frame in ordinary if start <= frame['seconds'] <= end
+        ]
+        available.extend(
+            (page['created_sec'], 'platform_screenshot', None, page)
+            for page in pages if start <= page.get('created_sec', -1) <= end
+        )
+        used_times = []
+        # Look during the explanation and close to the completed board.
+        for anchor in (end - min(12, (end - start) / 3), (start + end) / 2):
+            if len(candidates) >= MAX_CANDIDATES:
+                break
+            before = len(candidates)
+            nearby = [row for row in available if abs(row[0] - anchor) <= 15
+                      and all(abs(row[0] - t) >= 5 for t in used_times)]
+            nearby.sort(key=lambda row: (row[3] is not None, abs(row[0] - anchor)))
+            for seconds, source, image, page in nearby[:3]:
+                try:
+                    if page is not None:
+                        image = fetch_ppt_image(client, page, max_attempts=1, timeout=15)
+                    add(image, seconds, source, metadata)
+                except Exception as error:
+                    errors.append(type(error).__name__)
+                if len(candidates) > before:
+                    break
+            if len(candidates) == before and all(abs(anchor - t) >= 5 for t in used_times):
+                capture_at(anchor, metadata)
+            if len(candidates) > before:
+                used_times.append(candidates[-1]['seconds'])
     for frame in spread(ordinary, MAX_CANDIDATES-len(candidates)):
         add(frame['image'], frame['seconds'], frame['source'])
     if len(candidates) < MAX_CANDIDATES:
@@ -251,19 +349,9 @@ def collect(client, course, sub, pages, segments, duration, *, retained=()):
                 for r in (segments or []) if re.search('看.*图|画.*图|示意图|曲线|概率树|这张图', r.get('text', ''))]
         clocks = spread(cues, 8) if cues else [{'seconds': duration*(i+1)/9} for i in range(8)]
         for clock in clocks[:8]:
-            if len(candidates) >= MAX_CANDIDATES:
+            if seeks >= 8 or video_unavailable:
                 break
-            try:
-                url = client.get_video_url(course, sub)
-                if not url:
-                    errors.append('no_video'); break
-                capture = video_frame(client.get_stream_params(url), clock['seconds'], diagnostic=True)
-                if capture.get('error_code'):
-                    errors.append(capture['error_code'])
-                else:
-                    add(capture.get('image'), clock['seconds'], 'video_frame')
-            except Exception as error:
-                errors.append(type(error).__name__)
+            capture_at(clock['seconds'])
     return spread(candidates, MAX_CANDIDATES), errors
 
 
@@ -397,7 +485,7 @@ def insert_figures(summary, figures):
 
 
 def add_figures(db, client, summarizer, course, sub, summary, pages, segments, duration, *,
-                retained=(), media_client_factory=None):
+                retained=(), media_client_factory=None, windows=()):
     key = PREFIX+sub
     saved = db.read_meta(key)
     source = hashlib.sha256(summary.encode()).hexdigest()
@@ -429,8 +517,10 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
     try:
         with media_client_context(client, factory=media_client_factory) as media_client:
             candidates, errors = collect(media_client, course, sub, pages, segments, duration,
-                                         retained=list(restored)+list(retained))
+                                         retained=list(restored)+list(retained), windows=windows)
         state.update(image_count=len(candidates), capture_errors=errors[:24])
+        if windows:
+            state['guided_candidate_count'] = sum('requested_visual' in c for c in candidates)
         if not candidates:
             state.update(status='complete', reason='no_usable_images'); save()
             return summary, state

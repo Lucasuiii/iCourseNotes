@@ -1,4 +1,5 @@
 import base64
+from contextlib import closing
 import hashlib
 import io
 import json
@@ -6,7 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from PIL import Image, ImageDraw
 from src.data.database import Database
@@ -35,6 +36,44 @@ class SummaryFiguresTests(unittest.TestCase):
         self.selection = {'figures': [{'image_id': self.image['id'], 'section_id': 0,
                          'caption': '事件集合示意图', 'visible_evidence': '圆形集合边界',
                          'kind': 'diagram', 'legible': True}]}
+
+    def test_window_metadata_is_removed_and_validated(self):
+        valid = {'start': 100, 'end': 130, 'target': '等式推导'}
+        rows = [valid, dict(valid, start=110), dict(valid, start=True),
+                dict(valid, start=990, end=1010)]
+        raw = self.summary + '\n<figure_windows>' + json.dumps(rows) + '</figure_windows>'
+        self.assertEqual(figures.extract_windows(raw, 1000), (self.summary, [valid]))
+        self.assertEqual(figures.extract_windows(self.summary, 1000), (self.summary, []))
+        self.assertEqual(figures.extract_windows(self.summary + '<figure_windows>x', 1000),
+                         (self.summary, []))
+
+    def test_guided_windows_reuse_frames_and_fill_different_intervals(self):
+        def board(value):
+            stream = io.BytesIO()
+            image = Image.new('RGB', (600, 400), 'white')
+            ImageDraw.Draw(image).rectangle((20, 20, 100 + int(value), 250), fill='black')
+            image.save(stream, 'PNG')
+            return stream.getvalue()
+
+        client = MagicMock()
+        signatures = [f'signed-stream-{i}' for i in range(8)]
+        client.get_video_url.side_effect = signatures
+        client.get_stream_params.side_effect = lambda url: (url, '')
+        windows = [{'start': 100, 'end': 160, 'target': '证明'},
+                   {'start': 300, 'end': 360, 'target': '例题'}]
+        frame = {'seconds': 149, 'image': board(149), 'source': 'cached'}
+        with patch('src.pipeline.homework_visual.video_frame',
+                   side_effect=lambda _, seconds, **kw: {'image': board(seconds), 'error_code': None}) as read:
+            candidates, errors = figures.collect(
+                client, '1', '2', [], [], 500, retained=[frame], windows=windows)
+        guided = [(row['seconds'], row['requested_visual']) for row in candidates
+                  if 'requested_visual' in row]
+        self.assertEqual(guided, [(130, '证明'), (149, '证明'), (330, '例题'), (348, '例题')])
+        self.assertEqual(errors, [])
+        self.assertNotIn(149, [call.args[1] for call in read.call_args_list])
+        self.assertLessEqual(read.call_count, 8)
+        self.assertEqual(client.get_video_url.call_args_list, [call('1', '2')] * read.call_count)
+        self.assertEqual([seek.args[0][0] for seek in read.call_args_list], signatures[:read.call_count])
 
     def test_actual_pixels_placed_in_whitelisted_section_and_exported(self):
         accepted = figures.validate_selection(self.selection, [self.image], figures.sections(self.summary))
@@ -162,14 +201,16 @@ class SummaryFiguresTests(unittest.TestCase):
         import sqlite3
         meta = Path(self.tmp.name)/'meta.db'; course = Path(self.tmp.name)/'course.db'
         _build_meta_shard(str(self.path), str(meta)); _build_shard_db(str(self.path), ['1'], str(course))
-        with sqlite3.connect(meta) as conn: self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 0)
-        with sqlite3.connect(course) as conn: self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 1)
+        with closing(sqlite3.connect(meta)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 0)
+        with closing(sqlite3.connect(course)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 1)
         out = Path(self.tmp.name)/'encrypted'; restored = Path(self.tmp.name)/'restored.db'
         index = shard_database(str(self.path), str(out), 'test-encryption-password')
         self.assertFalse(any('事件集合'.encode() in p.read_bytes() for p in out.rglob('*.enc')))
         reassemble_database(index, str(out/'shards'), str(restored), 'test-encryption-password')
         validate_database(str(restored))
-        with sqlite3.connect(restored) as conn:
+        with closing(sqlite3.connect(restored)) as conn:
             self.assertEqual(json.loads(conn.execute("SELECT value FROM meta WHERE key='summary_figures:2'").fetchone()[0])['figures'], state['figures'])
 
     def test_foreign_course_assets_or_missing_markdown_reference_fail_validation(self):

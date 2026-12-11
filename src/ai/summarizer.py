@@ -57,12 +57,12 @@ class Summarizer:
         }
 
     def _call_llm(self, client: OpenAI, model: str,
-                  title: str, content: str) -> str:
+                  title: str, content: str, *, figure_guidance: str = "") -> str:
         t0 = time.time()
         response = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": self.system_prompt},
+                {"role": "system", "content": self.system_prompt + figure_guidance},
                 {
                     "role": "user",
                     "content": (
@@ -102,7 +102,7 @@ class Summarizer:
             )
         return result
 
-    def summarize(self, title: str, content: str) -> tuple[str, str]:
+    def summarize(self, title: str, content: str, *, figure_guidance: str = "") -> tuple[str, str]:
         """Summarize lecture, trying providers in MODEL_PROVIDERS order.
 
         Returns (summary, model_used) where model_used is "{provider}/{model}".
@@ -116,7 +116,7 @@ class Summarizer:
         errors = []
         if getattr(self, "use_agy", False):
             prompt = (
-                f"{self.system_prompt}\n\n"
+                f"{self.system_prompt}{figure_guidance}\n\n"
                 f"以下是课程《{title}》的原始材料。请沿能够确认的授课脉络，"
                 "将其整理为详细、连贯、适合复习的中文课程笔记。直接输出完整 Markdown 正文，"
                 "不要包裹在最外层代码块中。\n\n"
@@ -134,7 +134,7 @@ class Summarizer:
             for model in provider["models"]:
                 model_id = f"{provider['name']}/{model}"
                 try:
-                    result = self._call_llm(client, model, title, content)
+                    result = self._call_llm(client, model, title, content, figure_guidance=figure_guidance)
                     result = enrich_summary(
                         result,
                         api_key=config.TAVILY_API_KEY,
@@ -191,7 +191,7 @@ class Summarizer:
     def summary_review_client(self):
         return self.summary_figure_client()
 
-    def summarize_with_keywords(self, title, content, sources, terms):
+    def summarize_with_keywords(self, title, content, sources, terms, *, figure_guidance=""):
         """One summary request also returns separately validated keyword metadata.
 
         When AGY is enabled, requests structured summary+keywords JSON first and
@@ -215,7 +215,7 @@ class Summarizer:
         errors = []
         if getattr(self, 'use_agy', False):
             agy_prompt = (
-                f"{self.system_prompt}\n\n{INSTRUCTION}\n\n"
+                f"{self.system_prompt}\n\n{INSTRUCTION}{figure_guidance}\n\n"
                 '最终回复请严格只输出一个合法 JSON 对象（不要加解释性前后缀）。\n\n'
                 f"{payload}"
             )
@@ -234,7 +234,7 @@ class Summarizer:
                     # In AGY-only mode, if agy returned prose instead of JSON,
                     # fall back once to plain summarization without inventing keywords.
                     try:
-                        summary, model_id = self.summarize(title, content)
+                        summary, model_id = self.summarize(title, content, figure_guidance=figure_guidance)
                         return summary, model_id, []
                     except Exception as plain_error:
                         errors.append(type(plain_error).__name__)
@@ -246,7 +246,7 @@ class Summarizer:
                                 'reasoning_effort':'high'}
                                if provider['name']=='deepseek' else {})
                     response=client.chat.completions.create(model=model,
-                        messages=[{'role':'system','content':self.system_prompt+'\n\n'+INSTRUCTION},
+                        messages=[{'role':'system','content':self.system_prompt+'\n\n'+INSTRUCTION+figure_guidance},
                                   {'role':'user','content':payload}],
                         response_format={'type':'json_object'},timeout=600,**options)
                     if not response.choices or response.choices[0].finish_reason!='stop':

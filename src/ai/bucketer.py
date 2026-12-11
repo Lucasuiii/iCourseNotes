@@ -29,13 +29,19 @@ def _format_timestamp(seconds: int) -> str:
 
 
 def assemble_bucketed(
-    transcript_segments: list[dict], ppt_pages: list[dict],
+    transcript_segments: list[dict], ppt_pages: list[dict], *, timestamp_asr: bool = False,
 ) -> str:
     asr_by_bucket = defaultdict(list)
+    last_anchor = None
     for seg in transcript_segments or []:
-        bucket = int(seg.get("start_ms", 0)) // 1000 // BUCKET_SIZE_SEC
+        seconds = int(seg.get("start_ms", 0)) // 1000
+        bucket = seconds // BUCKET_SIZE_SEC
         text = (seg.get("text") or "").strip()
         if text:
+            anchor = seconds // 15
+            if timestamp_asr and anchor != last_anchor:
+                text = f"[{seconds}s] {text}"
+                last_anchor = anchor
             asr_by_bucket[bucket].append(text)
 
     ppt_by_bucket = defaultdict(list)
@@ -103,6 +109,7 @@ def assemble(
     transcript: str,
     transcript_segments: list[dict] | None,
     ppt_pages: list[dict] | None,
+    *, timestamp_asr: bool = False,
 ) -> tuple[str, str]:
     """Single entry point used by main.py.
 
@@ -118,6 +125,6 @@ def assemble(
     """
     pages = dedup_text_subset(ppt_pages or [])
     if transcript_segments:
-        return assemble_bucketed(transcript_segments, pages), "bucketed"
+        return assemble_bucketed(transcript_segments, pages, timestamp_asr=timestamp_asr), "bucketed"
     return assemble_flat(transcript or "", pages), "flat"
 

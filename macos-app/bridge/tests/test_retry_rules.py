@@ -88,6 +88,18 @@ class RetryRuleTests(unittest.TestCase):
         other = self.lecture('15', texts=['讲课内容'])
         self.assertEqual(self.resume([t, other]), [['--resume', '--retry-failed']])
 
+    def test_scan_cleanup_removes_private_scratch_without_a_sqlite_baseline(self):
+        scan = self.root/'work/local-latest-new-2026-11-06-010101'
+        scratch = scan/'inventory-scratch'
+        scratch.mkdir(parents=True)
+        log = scan/'inventory-private.log'
+        log.write_text('private')
+        self.b.write_json(scan/'inventory.json', {'status': 'complete'})
+        self.b.cleanup_inventory(scan)
+        self.assertFalse(log.exists())
+        self.assertFalse(scratch.exists())
+        self.assertEqual(self.b.read_json(scan/'inventory-cleanup.json')['status'], 'complete')
+
     def test_scan_lets_failed_lectures_be_selected_again(self):
         scan = self.root/'work/local-latest-new-2026-11-06-010101'; scan.mkdir()
         rows = [{'course_id': '1', 'sub_id': sid, 'course_title': '课程', 'date': '2026-11-04'} for sid in ('21', '22', '23')]

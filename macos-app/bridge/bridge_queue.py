@@ -313,34 +313,32 @@ def summarize_inventory(b, control):
 
 
 def cleanup_inventory(b, control):
-    """Verify the fetched database, then pin it in the shared snapshot store."""
-    source = str(b.active_source())
-    if source not in sys.path:
-        sys.path.insert(0, source)
-    from templates.inventory_snapshots import LEGACY, save_inventory
-    plain = control / 'baseline-inventory.db'
-    if not plain.exists():
-        return
-    with contextlib.closing(sqlite3.connect(plain.as_uri() + '?mode=ro', uri=True)) as c:
-        if c.execute('pragma integrity_check').fetchone()[0] != 'ok':
-            raise b.Refused('库存数据库完整性检查失败')
+    """Remove scan scratch data and archive a legacy SQLite baseline if fetched."""
     inventory = b.read_json(control / 'inventory.json')
     if not inventory or inventory.get('status') != 'complete':
         raise b.Refused('扫描结果不完整，已保留原始快照供检查')
-    raw = plain.read_bytes()
-    old = control / 'recovery' / LEGACY
-    if old.exists() and b.store(old.parent).read_bytes(LEGACY) != raw:
-        raise b.Refused('库存备份校验不一致，已保留明文供检查')
-    blocks = save_inventory(control, b.STATE, b.key(), raw, inventory['baseline_revision'])
-    plain.unlink()
+    cleanup = {'status': 'complete', 'plaintext_inventory_and_private_log_removed': True, 'by': 'local-app'}
+    plain = control / 'baseline-inventory.db'
+    if plain.exists():
+        source = str(b.active_source())
+        if source not in sys.path:
+            sys.path.insert(0, source)
+        from templates.inventory_snapshots import LEGACY, save_inventory
+        with contextlib.closing(sqlite3.connect(plain.as_uri() + '?mode=ro', uri=True)) as c:
+            if c.execute('pragma integrity_check').fetchone()[0] != 'ok':
+                raise b.Refused('库存数据库完整性检查失败')
+        raw = plain.read_bytes()
+        old = control / 'recovery' / LEGACY
+        if old.exists() and b.store(old.parent).read_bytes(LEGACY) != raw:
+            raise b.Refused('库存备份校验不一致，已保留明文供检查')
+        blocks = save_inventory(control, b.STATE, b.key(), raw, inventory['baseline_revision'])
+        plain.unlink()
+        cleanup.update(inventory_baseline_encrypted=True, sqlite_integrity_verified=True,
+                       snapshot_storage='shared', snapshot_new_blocks=blocks)
     for p in control.glob('*private.log'):
         p.unlink()
     shutil.rmtree(control / 'inventory-scratch', ignore_errors=True)
-    b.write_json(control / 'inventory-cleanup.json', {'status': 'complete', 'inventory_baseline_encrypted': True,
-                                                      'sqlite_integrity_verified': True,
-                                                      'snapshot_storage': 'shared', 'snapshot_new_blocks': blocks,
-                                                      'plaintext_inventory_and_private_log_removed': True,
-                                                      'by': 'local-app'})
+    b.write_json(control / 'inventory-cleanup.json', cleanup)
 
 
 def source_identity(b):
@@ -371,7 +369,11 @@ def cmd_scan(b, args):
         code = 'timeout'
     if code != 0:
         status = b.read_json(control / 'inventory-status.json') or {}
-        b.out({'ok': False, 'control': str(control), 'error_type': 'InventoryTimeout' if code == 'timeout' else (b.safe_code(status.get('error_type')) or 'InventoryFailed')})
+        error_type = 'InventoryTimeout' if code == 'timeout' else (b.safe_code(status.get('error_type')) or 'InventoryFailed')
+        reply = {'ok': False, 'control': str(control), 'error_type': error_type}
+        if error_type == 'ScanBaselineUnavailable':
+            reply['message'] = '无法确认或下载 GitHub 笔记库，请检查网络后重试。'
+        b.out(reply)
         return
     b.cleanup_inventory(control)
     b.write_json(b.STATE / 'last-scan.json', {'control': str(control), 'time': time.time()})

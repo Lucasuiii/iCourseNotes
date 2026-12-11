@@ -14,10 +14,10 @@ from scripts.validate_db import validate_database
 from src.data.database import Database
 
 
-def command(args, *, cwd=None, env=None, input=None):
+def command(args, *, cwd=None, env=None, input=None, timeout=180):
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     return subprocess.run(args, cwd=cwd, env=env, input=input, check=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, **options).stdout
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, **options).stdout
 
 
 def read_command(args, *, cwd=None, env=None, attempts=3, sleep=time.sleep):
@@ -72,20 +72,33 @@ def lecture_snapshot(db, path, course_id, sub_id):
     return Path(path).read_bytes()
 
 
+def data_revision(*, read=None):
+    """Resolve the current data branch, distinguishing an absent ref from a failed read."""
+    read = read or read_command
+    url = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '.git'
+    refs = read(['git', 'ls-remote', '--heads', url, 'refs/heads/data'], env=auth_env()).decode().strip()
+    return refs.split()[0] if refs else None
+
+
 def load_remote(destination):
     """Confirm absence or decode the exact existing data commit; never reset on errors."""
+    return load_data_revision(destination, data_revision())
+
+
+def load_data_revision(destination, revision, *, read=None):
+    """Decode a previously resolved revision without consulting the moving branch again."""
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    url = 'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'.git'
-    env = auth_env()
-    refs = read_command(['git', 'ls-remote', '--heads', url, 'refs/heads/data'], env=env).decode().strip()
-    if not refs:
-        db = Database(str(destination)); db.conn.close()
+    if revision is None:
+        db = Database(str(destination))
+        db.conn.close()
         return None
-    revision = refs.split()[0]
+    read = read or read_command
+    url = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '.git'
+    env = auth_env()
     with tempfile.TemporaryDirectory() as tmp:
         command(['git', 'init', '-q', tmp])
-        read_command(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
+        read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
         paths = command(['git', 'ls-tree', '-r', '--name-only', 'FETCH_HEAD', 'data/'], cwd=tmp).decode().splitlines()
         if 'data/icourse-index.enc' in paths:
             from src.data.sharder import load_index, reassemble_database

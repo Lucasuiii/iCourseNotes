@@ -47,12 +47,13 @@ def choose_access_mode(requested):
         probe.session.close()
 
 
-def check_actions(repository, *, allow_active=False):
+def check_actions(repository, *, allow_active=False, read=None):
     """Read active runs; an explicit per-run override permits concurrent login."""
-    from scripts.production_db import command
+    if read is None:
+        from scripts.production_db import command as read
     active = []
     for status in ('in_progress', 'queued', 'waiting', 'pending', 'requested'):
-        pages = json.loads(command(['gh', 'api', '--paginate', '--slurp',
+        pages = json.loads(read(['gh', 'api', '--paginate', '--slurp',
             f'repos/{repository}/actions/runs?status={status}&per_page=100']))
         for run in (run for payload in pages for run in payload['workflow_runs']):
             if run.get('path', '').split('@')[0] in {

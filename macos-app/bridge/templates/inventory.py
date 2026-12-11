@@ -1,5 +1,5 @@
 """Read current encrypted data and subscribed campus calendars; no inference or dispatch."""
-import os,sys,json,sqlite3,contextlib
+import os,sys,json,contextlib
 from pathlib import Path
 from functools import partial
 from datetime import datetime
@@ -17,13 +17,14 @@ try:
   os.environ.update(GITHUB_REPOSITORY='Lucasuiii/iCourseNotes',DB_ENCRYPTION_KEY=key,DATA_DIR=str(ROOT/'inventory-scratch'),PUBLISH_RESULTS='false',SEND_EMAIL='false')
   for old,new in [('STUID','StuId'),('UISPSW','UISPsw')]:
    if old in os.environ:os.environ[new]=os.environ[old]
-  from scripts.production_db import load_remote
+  from scripts.local_history.scan_baseline import load_scan_catalog
   from scripts.local_history.storage import Store
-  revision=load_remote(ROOT/'baseline-inventory.db')
-  conn=sqlite3.connect(ROOT/'baseline-inventory.db');conn.row_factory=sqlite3.Row
-  meta={r[0]:r[1] for r in conn.execute('select key,value from meta where key in (?,?)',('subscribed_course_ids','course_ids'))}
+  from src.data.replay_catalog import parse_course_ids
+  baseline=ROOT/'baseline-inventory.db'
+  revision,catalog=load_scan_catalog(baseline, ROOT.parent/'local-app'/'scan-baseline')
+  meta=catalog.subscriptions
   raw=meta.get('subscribed_course_ids',meta.get('course_ids',os.environ.get('COURSE_IDS','')))
-  ids=[str(x).strip() for x in (json.loads(raw) if raw.startswith('[') else raw.split(',')) if str(x).strip()]
+  ids=parse_course_ids(raw)
   assert ids and all(x.isdigit() for x in ids),'No subscribed course selection'
   os.environ['COURSE_IDS']=','.join(ids)
   from src.runtime import config
@@ -38,12 +39,13 @@ try:
   courses=[];new=[];today=datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()
   try:
    for cid in ids:
-    detail=client.get_course_detail(cid);historical={str(r['sub_id']):dict(r) for r in conn.execute('select * from lectures where course_id=?',(cid,))};rows=[]
+    detail=client.get_course_detail(cid);rows=[]
     for row in sorted(detail['lectures'],key=lambda r:(r['date'],str(r['sub_id'])),reverse=True):
-     sid=str(row['sub_id']);old=historical.get(sid)
+     sid=str(row['sub_id']);old=catalog.lectures.get(sid)
+     if old and old.course_id!=cid:old=None
      available=bool(row['has_playback'] and row['date']<=today)
      selected=lecture_is_selected(cid,row,config.COURSE_SESSION_RULES,config.COURSE_SESSION_OVERRIDE_DATES,exclusions=config.COURSE_SESSION_EXCLUSIONS)
-     r={'course_id':cid,'course_title':detail['title'],'sub_id':sid,'title':row['sub_title'],'date':row['date'],'available':available,'historical_exists':bool(old),'has_summary':bool(old and old.get('summary')),'deleted':bool(old and old.get('deleted_at')),'session_selected':selected}
+     r={'course_id':cid,'course_title':detail['title'],'sub_id':sid,'title':row['sub_title'],'date':row['date'],'available':available,'historical_exists':bool(old),'has_summary':bool(old and old.has_summary),'deleted':bool(old and old.deleted),'session_selected':selected}
      r['local_not_needed']=local_decisions.get(cid+'/'+sid,{}).get('status')=='not_needed'
      r['local_pending']=False
      for status_path in ROOT.parent.glob('local-latest-'+cid+'-'+sid+'-*/execution-status.json'):
@@ -64,11 +66,11 @@ try:
      else:deferred.append(dict(item,resource_error='NoPlayableURL',resource_diagnostics=diagnostic))
     except Exception as e:deferred.append(dict(item,resource_available=False,resource_error=type(e).__name__))
    new=ready
-   if os.environ.get('ICOURSE_SHARED_INVENTORY_SNAPSHOTS')!='1':
-    backup=Store(ROOT/'recovery',key);raw=(ROOT/'baseline-inventory.db').read_bytes();backup.save_bytes('inventory-baseline.db.enc',raw);assert backup.read_bytes('inventory-baseline.db.enc')==raw
+   if baseline.exists() and os.environ.get('ICOURSE_SHARED_INVENTORY_SNAPSHOTS')!='1':
+    backup=Store(ROOT/'recovery',key);raw=baseline.read_bytes();backup.save_bytes('inventory-baseline.db.enc',raw);assert backup.read_bytes('inventory-baseline.db.enc')==raw
    result={'status':'complete','today':today,'baseline_revision':revision,'mode':mode,'courses':courses,'unrecognized_available':new,'deferred_unavailable':deferred,'source_sha':json.loads((ROOT/'source.json').read_text())['sha'],'selection_rule':'available, within subscription/session rules, not deleted, no existing summary'}
    (ROOT/'inventory.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
-  finally:client.close_media_session();vpn.session.close();conn.close()
+  finally:client.close_media_session();vpn.session.close()
 except BaseException as e:
  import traceback
  frames=[{'file':Path(x.filename).name,'function':x.name,'line':x.lineno} for x in traceback.extract_tb(e.__traceback__)]

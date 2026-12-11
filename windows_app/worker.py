@@ -94,18 +94,10 @@ def require_remote(settings):
         raise ClientError('请先在设置里关联已有笔记库的数据库密钥。')
 
 
-def _courses(conn):
-    from src.runtime import config
-    meta = dict(conn.execute("select key,value from meta where key in ('subscribed_course_ids','course_ids')"))
-    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
-    if not raw:
-        return [str(c) for c in config.COURSE_IDS]
-    return [str(cid).strip() for cid in (json.loads(raw) if raw.startswith('[') else raw.split(',')) if str(cid).strip()]
-
-
 def scan(root, settings):
     from scripts.local_history.runtime import check_actions, choose_access_mode
-    from scripts.production_db import load_remote
+    from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
+    from src.data.replay_catalog import parse_course_ids
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.api.webvpn import WebVPNSession
@@ -116,16 +108,22 @@ def scan(root, settings):
     require_remote(settings)
     if not (config.STUDENT_ID and config.PASSWORD):
         raise ClientError('请先填写校园账号。')
-    check_actions(os.environ['GITHUB_REPOSITORY'])
+    actions_budget = ScanReadBudget(18)
+    try:
+        check_actions(os.environ['GITHUB_REPOSITORY'], read=actions_budget.read)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ClientError('无法检查 GitHub Actions 状态，请检查网络和 GitHub 登录后重试。') from None
     with TemporaryDirectory(dir=root) as temp:
         baseline = Path(temp) / 'baseline.db'
-        load_remote(baseline)
-        with closing(sqlite3.connect(baseline)) as conn:
-            courses = [numeric(c) for c in _courses(conn)]
-            if not courses:
-                raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
-            known = {str(sid): (str(cid), bool(summary), bool(deleted)) for sid, cid, summary, deleted in
-                     conn.execute('select sub_id,course_id,summary,deleted_at from lectures')}
+        try:
+            _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
+        except ScanBaselineUnavailable as error:
+            raise ClientError(str(error)) from None
+    meta = catalog.subscriptions
+    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
+    courses = [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, config.COURSE_IDS))]
+    if not courses:
+        raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
     mode = choose_access_mode('auto')
     vpn = initial_authenticated_session(max_attempts=1, factory=partial(WebVPNSession, access_mode=mode))
     client = None
@@ -137,8 +135,8 @@ def scan(root, settings):
             detail = client.get_course_detail(course)
             for row in detail['lectures']:
                 sid = numeric(str(row['sub_id']))
-                old = known.get(sid)
-                if ((old and (course != old[0] or old[1] or old[2])) or not row['has_playback'] or row['date'] > today
+                old = catalog.lectures.get(sid)
+                if ((old and (course != old.course_id or old.has_summary or old.deleted)) or not row['has_playback'] or row['date'] > today
                         or not lecture_is_selected(course, row, config.COURSE_SESSION_RULES,
                             config.COURSE_SESSION_OVERRIDE_DATES, exclusions=config.COURSE_SESSION_EXCLUSIONS)):
                     continue

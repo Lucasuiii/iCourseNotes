@@ -27,8 +27,8 @@ The strategy:
 
 LAYOUT under ``output_dir``
 ===========================
-    icourse-index.enc                — encrypted JSON index (small,
-                                       cached per revision)
+    icourse-index.enc                — encrypted JSON manifest and replay status
+                                       (cached per revision)
     shards/meta-0000.db.gz.enc       — meta + all_courses catalog
     shards/shard-hot-NNNN.db.gz.enc  — hot bin (≤10 courses each)
     shards/shard-cold-NNNN.db.gz.enc — cold bin (≤30 courses each)
@@ -54,6 +54,7 @@ import sqlite3
 import tempfile
 
 from src.data import crypto_box
+from src.data.replay_catalog import INDEX_KEY, read_catalog
 from src.data.schema import SCHEMA_SQL as _SCHEMA_SQL
 
 # ── Public layout constants ───────────────────────────────────────────────
@@ -361,7 +362,7 @@ class _ShardWriter:
             if path.is_file():
                 blob = path.read_bytes()
                 if blob.startswith(crypto_box.GCM_MAGIC):
-                    self.old_index = _decode_index(blob, password)
+                    self.old_index = decode_index(blob, password)
                     self.old_index_blob = blob
                     self.old_shards = {item["name"]: item for item in self.old_index["shards"]}
 
@@ -432,6 +433,7 @@ def shard_database(
         subscribed = _get_subscribed_set(src_conn)
         groups, new_assignment = _assign_psa(src_conn, subscribed)
         _save_psa_state(src_conn, new_assignment)
+        replay_catalog = read_catalog(src_conn)
     finally:
         src_conn.close()
 
@@ -474,6 +476,7 @@ def shard_database(
     index = {
         "version": INDEX_VERSION,
         "shards": shard_entries,
+        INDEX_KEY: replay_catalog,
     }
     writer.index(index)
     return index
@@ -481,10 +484,11 @@ def shard_database(
 
 def load_index(index_path: str, password: str) -> dict:
     """Decrypt and parse an icourse-index.enc file."""
-    return _decode_index(Path(index_path).read_bytes(), password)
+    return decode_index(Path(index_path).read_bytes(), password)
 
 
-def _decode_index(encrypted: bytes, password: str) -> dict:
+def decode_index(encrypted: bytes, password: str) -> dict:
+    """Decrypt an index and verify that its version matches the envelope."""
     plaintext = crypto_box.decrypt(encrypted, password)
     if not crypto_box.is_json_obj(plaintext):
         raise ValueError(

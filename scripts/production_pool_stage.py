@@ -11,6 +11,9 @@ import subprocess
 import sys
 import time
 from scripts import production_pool as pool
+from scripts.production import artifacts
+from scripts.production import diagnostics
+from scripts import sharded_qwen_pilot as shards
 
 
 def authorize(parent, nonce, actual_run, *, read, inspect, sleep=time.sleep):
@@ -73,25 +76,24 @@ def bootstrap():
 
 def execute():
     ticket, env = context()
-    from scripts import production_qwen as pipeline
     from scripts.sharded_qwen_pilot import environment
     mode = ticket['stage']; began = time.monotonic()
     with environment(env):
         if mode == 'prepare':
-            pipeline.artifact('qwen-production-queue', pipeline.root()/'inbox', required=True)
+            artifacts.artifact('qwen-production-queue', artifacts.root()/'inbox', required=True)
         elif mode in ('asr', 'gather'):
             name = 'worker-input' if mode == 'asr' else 'prepare'
-            pipeline.artifact(f'qwen-production-{name}-{ticket["slot"]}', pipeline.root()/'inbox', required=True)
+            artifacts.artifact(f'qwen-production-{name}-{ticket["slot"]}', artifacts.root()/'inbox', required=True)
         else:
-            pipeline.artifact(f'qwen-production-state-{ticket["slot"]}', pipeline.root()/'inbox', required=True)
+            artifacts.artifact(f'qwen-production-state-{ticket["slot"]}', artifacts.root()/'inbox', required=True)
         download_seconds = time.monotonic()-began
         # Only numeric sizes are public; artifact names and paths stay private.
-        input_files = [p for p in (pipeline.root()/'inbox').rglob('*') if p.is_file() and not p.is_symlink()]
+        input_files = [p for p in (artifacts.root()/'inbox').rglob('*') if p.is_file() and not p.is_symlink()]
         input_bytes = sum(p.stat().st_size for p in input_files)
         began = time.monotonic()
         command = {'prepare': 'prepare', 'asr': 'worker', 'gather': 'gather', 'publish': 'publish'}[mode]
         result = subprocess.run([sys.executable, '-m', 'scripts.production_qwen', command], env=env)
-        pipeline.out('stage-audit.json').write_text(json.dumps({'stage': mode, 'task_slot': ticket['slot'],
+        artifacts.out('stage-audit.json').write_text(json.dumps({'stage': mode, 'task_slot': ticket['slot'],
             'worker_id': ticket['worker'], 'parent_attempt': ticket['attempt'], 'input_download_seconds': download_seconds,
             'input_bundle_bytes': input_bytes, 'input_file_count': len(input_files), 'pipeline_seconds': time.monotonic()-began,
             'return_code': result.returncode}))
@@ -104,12 +106,11 @@ def main(command):
     except Exception as error:
         # Authorization/API/artifact failures occur before production_qwen's
         # own exception boundary. Keep their fixed diagnostics as well.
-        from scripts import production_qwen as pipeline
         from scripts.coordination_transport import diagnostic
         audit = {'entry': command if command in ('bootstrap', 'execute') else 'unknown',
-                 'error_code': pipeline.failure_code(error)}
+                 'error_code': diagnostics.failure_code(error)}
         if diagnostic(error): audit['coordination'] = diagnostic(error)
-        try: pipeline.out('stage-failure.json').write_bytes(pipeline.shards.encoded(audit))
+        try: artifacts.out('stage-failure.json').write_bytes(shards.encoded(audit))
         except Exception: pass  # Diagnostic writes must preserve the primary error.
         raise
 

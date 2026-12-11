@@ -1,4 +1,3 @@
-# Apple Silicon Mac only; separate from GitHub CPU inference dependencies.
+-c requirements/constraints.txt
 -r requirements.txt
-mlx==0.32.3
-mlx-qwen3-asr==0.4.4
+-r requirements/local-mlx.in

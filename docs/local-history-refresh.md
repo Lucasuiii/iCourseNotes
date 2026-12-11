@@ -4,12 +4,12 @@
 
 ## 安装
 
-需要 Git、GitHub CLI、FFmpeg、Apple Silicon Mac 和 Python。本地实际验证环境为 Python 3.13；双块后端固定 `mlx-qwen3-asr==0.4.4`，避免内部解码接口随升级改变。共享模块还使用 Cairo/Pango 原生库；已有 Homebrew 时可先执行 `brew install ffmpeg gh cairo pango`。若遇到找不到已安装 Cairo 的错误，在当前终端设置 `export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"` 后再启动，不修改系统配置。依赖与项目的普通 CPU/GitHub 运行环境分开安装：
+需要 Git、GitHub CLI、FFmpeg、Apple Silicon Mac 和 Python 3.12。新的本地安装建议使用 3.12，以满足锁定的 RapidOCR 版本声明；双块后端固定 `mlx-qwen3-asr==0.4.4`，避免内部解码接口随升级改变。共享模块还使用 Cairo/Pango 原生库；已有 Homebrew 时可先执行 `brew install ffmpeg gh cairo pango`。若遇到找不到已安装 Cairo 的错误，在当前终端设置 `export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"` 后再启动，不修改系统配置。依赖与项目的普通 CPU/GitHub 运行环境分开安装：
 
 ```bash
 git clone https://github.com/Lucasuiii/iCourseNotes.git
 cd iCourseNotes
-python3 -m venv .venv-local
+python3.12 -m venv .venv-local
 .venv-local/bin/python -m pip install -r requirements-local-mlx.txt
 gh auth login
 gh auth setup-git

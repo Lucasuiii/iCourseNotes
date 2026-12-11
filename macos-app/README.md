@@ -69,7 +69,7 @@ bridge/templates/       应用启动时渲染到各课次目录的队列、单�
 bridge/tests/           test_queue_flow.py：模拟后端的队列 → 暂停 → 续跑（需要本机运行目录）；
                         test_overwrite.py：云端冲突时保留 / 覆盖规则（独立运行）
 web/                    阅读页；KaTeX 0.16.21、marked 15.0.12、DOMPurify 3.4.16 离线副本，
-                        与线上前端 SRI 一致；render.js 取自生产前端
+                        与线上前端 SRI 一致；macOS 构建与 Windows 阅读器共享 frontend/js/render.js
 tools/make_icon.swift   生成应用图标
 ```
 

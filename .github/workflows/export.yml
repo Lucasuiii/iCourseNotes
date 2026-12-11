@@ -22,7 +22,7 @@ on:
         default: 'HTML'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   export:
@@ -53,7 +53,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.pythonLocation }}/lib/python*/site-packages
-          key: pip-${{ hashFiles('requirements.txt') }}
+          key: pip-${{ hashFiles('requirements*.txt', 'requirements/**') }}
 
       - name: Install Python dependencies
         if: steps.cache-pip.outputs.cache-hit != 'true'
@@ -64,7 +64,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y fonts-noto-cjk libpango-1.0-0 libcairo2
-          pip install weasyprint pygments
           sudo mkdir -p /usr/local/share/fonts/custom
           sudo cp assets/MSYH.TTC /usr/local/share/fonts/custom/
           sudo cp assets/MSYHBD.TTC /usr/local/share/fonts/custom/
@@ -149,19 +148,22 @@ jobs:
           EXPORT_COURSE_ID: ${{ secrets.EXPORT_COURSE_IDS || secrets.COURSE_IDS }}
           EXPORT_SUB_IDS: ${{ secrets.EXPORT_SUB_IDS }}
           PRIVATE_ACTION_CIPHERTEXT: ${{ inputs.request_ciphertext }}
+          PRIVATE_REQUEST_TOKEN: ${{ github.token }}
+          PRIVATE_REQUEST_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPORT_TYPE: ${{ inputs.export_type }}
           DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           REQUEST_ID: ${{ inputs.request_id }}
         run: |
           if [ -n "$REQUEST_ID" ] || [ -n "$PRIVATE_ACTION_CIPHERTEXT" ]; then
-            request_env=$(python scripts/private_action_request.py export "$REQUEST_ID") || exit 2
+            request_env=$(PRIVATE_REQUEST_OPTION="$EXPORT_TYPE" python scripts/private_action_request.py export "$REQUEST_ID") || exit 2
             eval "$request_env"
           fi
-          unset PRIVATE_ACTION_CIPHERTEXT DB_ENCRYPTION_KEY REQUEST_ID
+          unset PRIVATE_ACTION_CIPHERTEXT PRIVATE_REQUEST_TOKEN PRIVATE_REQUEST_BRANCH DB_ENCRYPTION_KEY REQUEST_ID
           if [ -z "$EXPORT_COURSE_ID" ]; then
             echo "::error::No export course selection is configured."
             exit 2
           fi
-          case "${{ inputs.export_type }}" in
+          case "$EXPORT_TYPE" in
             "HTML")
               EXPORT_FLAG=""
               ;;
@@ -170,6 +172,10 @@ jobs:
               ;;
             "Markdown")
               EXPORT_FLAG="--md"
+              ;;
+            *)
+              echo "::error::Invalid export format."
+              exit 2
               ;;
           esac
           if [ -n "$EXPORT_SUB_IDS" ]; then

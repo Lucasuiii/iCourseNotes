@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from src.runtime.audio_preparation import downmix_outputs, resolve_channel_phase, side_path
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import preparation as prod_preparation
 
 RATE = 16000
 
@@ -104,15 +106,15 @@ class CloudPrepareTests(unittest.TestCase):
             transcriber = MagicMock(); transcriber.prepare_pcm_stream.return_value = [(0, 4)]
             transcriber.last_audio_duration = 4; transcriber.last_media_duration = 4
             transcriber.last_vad_windows = [(0, 4)]; transcriber.last_prepare_stats = {'stream_eof': True}
-            with patch.object(pipeline, 'artifact', return_value=False), \
-                 patch.object(pipeline, 'task_files', return_value=(db, '10', '近代史', {'sub_id': '1', 'date': '2026-11-04'})), \
-                 patch.object(pipeline, 'recover_preparation', return_value=None), \
+            with patch.object(prod_artifacts, 'artifact', return_value=False), \
+                 patch.object(prod_preparation, 'task_files', return_value=(db, '10', '近代史', {'sub_id': '1', 'date': '2026-11-04'})), \
+                 patch.object(prod_preparation, 'recover_preparation', return_value=None), \
                  patch.dict('sys.modules', {'main': SimpleNamespace(login_with_retry=lambda: None),
                      'src.pipeline.ppt_pipeline': SimpleNamespace(PPTPipeline=MagicMock()),
                      'src.api.icourse': SimpleNamespace(ICourseClient=MagicMock())}), \
                  patch('src.runtime.scheduler.Scheduler', return_value=scheduler), \
                  patch('src.ai.qwen_transcriber.QwenTranscriber', return_value=transcriber), \
-                 patch('scripts.shared_asr_worker.initialize'), patch.object(pipeline, 'write_outputs'):
+                 patch('scripts.shared_asr_worker.initialize'), patch.object(prod_artifacts, 'write_outputs'):
                 pipeline.prepare()
             spec = json.loads(pipeline.decode(root/'out'/'prepared.enc', 'prepared')['specification.json'])
             return spec, transcriber, scheduler, level(raw), Path(side_path(raw)).exists()

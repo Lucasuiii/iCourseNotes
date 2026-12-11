@@ -260,7 +260,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install cryptography pycryptodome
+    - run: python -m pip install -c requirements/constraints.txt cryptography pycryptodome
     - uses: actions/download-artifact@v4
       with:
         name: qwen-production-state-${{ inputs.task_slot }}

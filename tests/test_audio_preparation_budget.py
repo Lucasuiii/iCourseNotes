@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import yaml
 from scripts import production_qwen as pipeline
+from scripts.production import preparation
+from src.runtime import audio_preparation
 from src.ai.qwen_transcriber import QwenTranscriber, RATE
 
 
@@ -49,8 +51,8 @@ class PreparationBudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, 'deadline exceeded'):
             self.stream(read, eof, clock, timeout=2400)
         clock = [0]; read, eof = self.progressing_reader(6, clock)
-        t = self.stream(read, eof, clock, timeout=pipeline.PREPARE_STREAM_TIMEOUT,
-                        idle_timeout=pipeline.PREPARE_IDLE_TIMEOUT)
+        t = self.stream(read, eof, clock, timeout=audio_preparation.PREPARE_STREAM_TIMEOUT,
+                        idle_timeout=audio_preparation.PREPARE_IDLE_TIMEOUT)
         self.assertEqual(t.last_audio_duration, 6 * 512 / RATE)
         self.assertEqual(t.last_prepare_stats['elapsed_seconds'], 3000)
         self.assertTrue(t.last_prepare_stats['stream_eof'])
@@ -59,15 +61,15 @@ class PreparationBudgetTests(unittest.TestCase):
         clock = [0]
         with self.assertRaisesRegex(TimeoutError, 'Audio preparation stalled') as failure:
             self.stream(lambda _: b'', lambda: False, clock,
-                timeout=pipeline.PREPARE_STREAM_TIMEOUT, idle_timeout=pipeline.PREPARE_IDLE_TIMEOUT)
-        self.assertLess(clock[0], pipeline.PREPARE_STREAM_TIMEOUT)
+                timeout=audio_preparation.PREPARE_STREAM_TIMEOUT, idle_timeout=audio_preparation.PREPARE_IDLE_TIMEOUT)
+        self.assertLess(clock[0], audio_preparation.PREPARE_STREAM_TIMEOUT)
         self.assertEqual(pipeline.failure_code(failure.exception), 'preparation_stalled')
 
     def test_continuous_progress_still_cannot_exceed_the_absolute_deadline(self):
         clock = [0]; read, eof = self.progressing_reader(20, clock)
         with self.assertRaisesRegex(TimeoutError, 'deadline exceeded') as failure:
-            self.stream(read, eof, clock, timeout=pipeline.PREPARE_STREAM_TIMEOUT,
-                        idle_timeout=pipeline.PREPARE_IDLE_TIMEOUT)
+            self.stream(read, eof, clock, timeout=audio_preparation.PREPARE_STREAM_TIMEOUT,
+                        idle_timeout=audio_preparation.PREPARE_IDLE_TIMEOUT)
         self.assertEqual(pipeline.failure_code(failure.exception), 'preparation_deadline')
         self.assertLess(clock[0], 20 * 500)
 
@@ -90,7 +92,7 @@ class PreparationBudgetTests(unittest.TestCase):
             t.last_prepare_stats = {'elapsed_seconds':301, 'stream_eof':False}
             spec = {}
             with self.assertRaises(TimeoutError) as caught:
-                pipeline.prepare_audio_stream(t, handle, spec)
+                preparation.prepare_audio_stream(t, handle, spec)
             self.assertIs(caught.exception, failure)
             self.assertEqual(path.read_bytes(), b'original PCM')
             kwargs = t.prepare_pcm_stream.call_args.kwargs
@@ -115,7 +117,7 @@ class PreparationBudgetTests(unittest.TestCase):
         jobs = yaml.load((root/'.github/workflows/qwen_production_lecture.yml').read_text(),
                          Loader=yaml.BaseLoader)['jobs']
         prepare = jobs['prepare']
-        self.assertGreaterEqual(int(prepare['timeout-minutes'])*60-pipeline.PREPARE_STREAM_TIMEOUT, 1800)
+        self.assertGreaterEqual(int(prepare['timeout-minutes'])*60-audio_preparation.PREPARE_STREAM_TIMEOUT, 1800)
         upload = next(s for s in prepare['steps'] if
             s.get('with', {}).get('name') == 'qwen-production-prepare-${{ inputs.task_slot }}')
         self.assertIn('always()', upload['if'])

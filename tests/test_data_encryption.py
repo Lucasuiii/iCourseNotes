@@ -1,11 +1,15 @@
 """Authenticated publication and legacy reader interoperability."""
 import base64
+import os
 from contextlib import closing
+import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from src.data import crypto_box, sharder
 from src.data.database import Database
@@ -31,12 +35,16 @@ class EncryptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             crypto_box.decrypt(blob, KEY + 'wrong')
 
+    @staticmethod
+    def _cbc(plaintext):
+        return subprocess.run(
+            ['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-iter', '100000', '-pass', 'pass:' + KEY],
+            input=plaintext, stdout=subprocess.PIPE, check=True, timeout=15,
+        ).stdout
+
     @unittest.skipUnless(shutil.which('openssl') and shutil.which('node'), 'OpenSSL and Node.js required')
     def test_legacy_cbc_and_python_to_browser_gcm(self):
-        legacy = subprocess.run(
-            ['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-iter', '100000', '-pass', 'pass:' + KEY],
-            input=PLAINTEXT, stdout=subprocess.PIPE, check=True, timeout=15,
-        ).stdout
+        legacy = self._cbc(PLAINTEXT)
         self.assertEqual(crypto_box.decrypt(legacy, KEY), PLAINTEXT)
         with self.assertRaises(ValueError):
             crypto_box.decrypt(legacy, KEY, require_authenticated=True)
@@ -73,3 +81,68 @@ Promise.all(process.argv.slice(2).map(blob => window.ICS.crypto.decrypt(Buffer.f
             shutil.copyfile(root / 'second' / 'shards' / name, shards / name)
             with self.assertRaisesRegex(ValueError, 'index digest'):
                 sharder.reassemble_database(index, shards, root / 'bad.db', KEY)
+            with self.assertRaisesRegex(ValueError, 'index digest'):
+                sharder.replace_shards(root / 'source.db', root / 'first', KEY)
+            self.assertEqual(sharder.load_index(root / 'first/icourse-index.enc', KEY), index)
+
+
+    def test_incremental_publication_preserves_unmodified_ciphertext_and_noop_index(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'SUBSCRIBED_COURSE_IDS': '10'}):
+            root = Path(tmp)
+            source = root / 'source.db'
+            db = Database(str(source))
+            with closing(db.conn):
+                for cid, sid in [('10', '1'), ('20', '2')]:
+                    db.upsert_course(cid, 'Course ' + cid, '')
+                    db.insert_lecture(sid, cid, 'Lesson', '2026-10-01')
+                    db.update_summary(sid, 'Initial summary', 'fixture')
+            first = root / 'first'
+            initial = sharder.shard_database(source, first, KEY)
+            # Exercise a publication based on a reassembled data branch, not the original SQLite file.
+            restored = root / 'restored.db'
+            sharder.reassemble_database(initial, first / 'shards', restored, KEY)
+            self.assertEqual(sharder.shard_database(restored, root / 'noop', KEY, previous_dir=first), initial)
+            self.assertEqual((first / 'icourse-index.enc').read_bytes(),
+                             (root / 'noop/icourse-index.enc').read_bytes())
+            db = Database(str(restored))
+            with closing(db.conn):
+                db.update_summary('1', 'Replacement summary', 'fixture')
+            updated = sharder.replace_shards(restored, first, KEY)
+            old_entries = {entry['bin']: entry for entry in initial['shards']}
+            new_entries = {entry['bin']: entry for entry in updated['shards']}
+            self.assertEqual(new_entries['cold'], old_entries['cold'])
+            self.assertEqual(new_entries['meta'], old_entries['meta'])
+            self.assertNotEqual(new_entries['hot']['sha256'], old_entries['hot']['sha256'])
+
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL is required')
+    def test_legacy_shards_round_trip_then_migrate_to_authenticated_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source.db'
+            db = Database(str(source))
+            with closing(db.conn):
+                db.upsert_course('10', 'Legacy course', '')
+                db.insert_lecture('1', '10', 'Lesson', '2026-10-01')
+                db.update_summary('1', 'Legacy summary', 'fixture')
+            data = root / 'data'
+            legacy = sharder.shard_database(source, data, KEY)
+            legacy['version'] = 4
+            for item in legacy['shards']:
+                path = data / 'shards' / item['name']
+                blob = self._cbc(crypto_box.decrypt(path.read_bytes(), KEY))
+                path.write_bytes(blob)
+                item.update(sha256=hashlib.sha256(blob).hexdigest(), size=len(blob))
+            index = data / 'icourse-index.enc'
+            index.write_bytes(self._cbc(json.dumps(legacy).encode()))
+            restored = root / 'restored.db'
+            sharder.reassemble_database(sharder.load_index(index, KEY), data / 'shards', restored, KEY)
+            migrated = sharder.replace_shards(restored, data, KEY)
+            self.assertTrue(index.read_bytes().startswith(crypto_box.GCM_MAGIC))
+            self.assertTrue(all(path.read_bytes().startswith(crypto_box.GCM_MAGIC)
+                                for path in (data / 'shards').iterdir()))
+            final_db = root / 'final.db'
+            sharder.reassemble_database(migrated, data / 'shards', final_db, KEY)
+            with closing(Database(str(final_db)).conn) as conn:
+                self.assertEqual(conn.execute("SELECT summary FROM lectures WHERE sub_id='1'").fetchone()[0],
+                                 'Legacy summary')

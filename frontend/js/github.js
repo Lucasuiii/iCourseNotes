@@ -239,7 +239,7 @@ function _newRequestId() {
   ].join("-");
 }
 
-async function _privateRequest(owner, repo, dbKey, kind, courseIds, subIds = "") {
+async function _privateRequest(owner, repo, dbKey, kind, courseIds, subIds = "", option = "") {
   for (const ids of [courseIds, subIds]) {
     if (ids && (ids.length > 10000 || !/^[A-Za-z0-9._:-]+(?:,[A-Za-z0-9._:-]+)*$/.test(ids))) {
       throw new Error("课程或课次列表格式无效");
@@ -248,8 +248,9 @@ async function _privateRequest(owner, repo, dbKey, kind, courseIds, subIds = "")
   const requestId = _newRequestId();
   const bytes = new TextEncoder().encode(JSON.stringify({
     request_id: requestId, course_ids: courseIds, sub_ids: subIds,
+    issued_at: Math.floor(Date.now() / 1000),
   }));
-  const context = "actions-request:" + (owner + "/" + repo).toLowerCase() + ":" + kind + ":" + requestId;
+  const context = ["actions-request-v2", (owner + "/" + repo).toLowerCase(), kind, requestId, option].join(":");
   const cipher = await ICS.crypto.encrypt(bytes, ICS.crypto.buildStoragePassword({ dbkey: dbKey }),
     ICS.crypto.NEW_ITERATIONS, context);
   let binary = "";
@@ -278,7 +279,7 @@ async function _triggerSingleRunWorkflow(owner, repo, ref, token, courseIds, use
     .map(String).map((s) => s.trim()).filter(Boolean).join(",");
   if (!ids) throw new Error("单次运行列表为空");
   const inputs = {
-    ...await _privateRequest(owner, repo, dbKey, "single-run", ids),
+    ...await _privateRequest(owner, repo, dbKey, "single-run", ids, "", useOfficial ? "true" : "false"),
     use_official_transcript: useOfficial ? "true" : "false",
   };
   const res = await fetch(url, {
@@ -373,11 +374,12 @@ async function _triggerExportWorkflow(
   if (!courseIds) throw new Error("导出课程为空");
   const lectureIds = (Array.isArray(subIds) ? subIds : String(subIds || "").split(","))
     .map(String).map((s) => s.trim()).filter(Boolean).join(",");
+  const format = exportType || "PDF";
   const payload = {
     ref,
     inputs: {
-      ...await _privateRequest(owner, repo, dbKey, "export", courseIds, lectureIds),
-      export_type: exportType || "PDF",
+      ...await _privateRequest(owner, repo, dbKey, "export", courseIds, lectureIds, format),
+      export_type: format,
     },
   };
   const res = await fetch(url, {

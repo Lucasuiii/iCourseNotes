@@ -10,6 +10,7 @@ from scripts.pool_progress import PoolProgress, show_progress
 from scripts import production_pool as pool
 from test_production_pool import journal, Simulation
 from test_shared_asr_queue import MemoryStore
+from scripts.production import artifacts as prod_artifacts
 
 
 class ProgressTests(unittest.TestCase):
@@ -141,8 +142,8 @@ class ProgressTests(unittest.TestCase):
                 patch.object(pool, 'store_for', return_value=store), \
                 patch.object(pool, 'PoolProgress', side_effect=OSError('private path')), \
                 patch.object(pool, 'controller', return_value=state) as controller, \
-                patch('scripts.production_qwen.out', side_effect=lambda name: Path(self.temp.name)/name), \
-                patch('scripts.production_qwen.write_outputs') as outputs, \
+                patch.object(prod_artifacts, 'out', side_effect=lambda name: Path(self.temp.name)/name), \
+                patch.object(prod_artifacts, 'write_outputs') as outputs, \
                 patch('sys.stdout', io.StringIO()) as output:
             pool.main()
         controller.assert_called_once(); self.assertIsNone(controller.call_args.kwargs['progress'])

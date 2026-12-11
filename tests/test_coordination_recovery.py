@@ -20,6 +20,8 @@ from scripts.shared_asr_worker import run_worker
 from src.api.auth_recovery import authenticated_session
 from src.pipeline.asr_queue import initial_queue
 from test_shared_asr_queue import MemoryStore, plan_for
+from scripts.production import planning as prod_planning
+from scripts.production import recognition as prod_recognition
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,7 +70,7 @@ class CoordinationRecoveryTests(unittest.TestCase):
     def test_early_worker_failure_writes_safe_stage_diagnostics_before_queue_exists(self):
         error = CoordinationError('github_read', 'service_unavailable', 3)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'RUNNER_TEMP': tmp}), \
-             patch('sys.argv', ['production_qwen', 'worker']), patch.object(pipeline, 'worker', side_effect=error):
+             patch('sys.argv', ['production_qwen', 'worker']), patch.object(prod_recognition, 'worker', side_effect=error):
             with self.assertRaises(CoordinationError): pipeline.main()
             audit = json.loads(pipeline.out('pipeline-failure.json').read_text())
         self.assertEqual(audit['error_code'], 'coordination_failure')
@@ -99,7 +101,7 @@ class CoordinationRecoveryTests(unittest.TestCase):
         error.auth_failure_diagnostics = {'failure_phase':'webvpn_context','error_type':'ReadTimeout',
             'failure':'auth_read_timeout','auth_attempts':3}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{'RUNNER_TEMP':tmp}), \
-             patch('sys.argv',['production_qwen','plan']), patch.object(pipeline,'plan',side_effect=error):
+             patch('sys.argv',['production_qwen','plan']), patch.object(prod_planning,'plan',side_effect=error):
             with self.assertRaises(requests.exceptions.ReadTimeout): pipeline.main()
             audit=json.loads(pipeline.out('pipeline-failure.json').read_text())
         self.assertEqual(audit['authentication']['failure_phase'],'webvpn_context')

@@ -14,7 +14,11 @@ import yaml
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from scripts import production_prepared_bundle as bundle
 from scripts import production_qwen as pipeline
+from scripts.production import preparation
 from scripts import sharded_qwen_pilot as shards
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import preparation as prod_preparation
+from scripts import production_db as prod_production_db
 
 
 class PreparedBundleTests(unittest.TestCase):
@@ -106,8 +110,8 @@ class PreparedBundleTests(unittest.TestCase):
             'audio_diagnostics':{'audio_seconds':600, 'private_url':'https://secret'}}
         error = ValueError('Prepared bundle exceeds total size limit')
         with patch.object(bundle, 'MAX_BYTES', 4096), patch.object(bundle, 'PART_BYTES', 1024), \
-                patch.object(pipeline, 'lecture_snapshot', return_value=b'snapshot'):
-            pipeline.preserve_preparation_failure(MagicMock(), '1', spec, files, None, error)
+                patch.object(prod_production_db, 'lecture_snapshot', return_value=b'snapshot'):
+            preparation.preserve_preparation_failure(MagicMock(), '1', spec, files, None, error)
             saved = shards.unseal(self.path, 'prepared')
         saved_spec = json.loads(saved['specification.json'])
         self.assertEqual(saved['lecture.flac'], files['lecture.flac'])
@@ -126,9 +130,9 @@ class PreparedBundleTests(unittest.TestCase):
     def test_secondary_checkpoint_failure_is_recorded_without_replacing_original_error(self):
         error = TimeoutError('private-url and password must never appear')
         spec = {'course_id':'10', 'lecture':{'sub_id':'1'}, 'prepare_phase':'vad'}
-        with patch.object(pipeline, 'lecture_snapshot', return_value=b'snapshot'), \
-                patch.object(pipeline, 'encode', side_effect=OSError('private-secret')):
-            pipeline.preserve_preparation_failure(MagicMock(), '1', spec, {}, None, error)
+        with patch.object(prod_production_db, 'lecture_snapshot', return_value=b'snapshot'), \
+                patch.object(prod_artifacts, 'encode', side_effect=OSError('private-secret')):
+            preparation.preserve_preparation_failure(MagicMock(), '1', spec, {}, None, error)
         audit = json.loads(pipeline.out('prepare-failure.json').read_text())
         self.assertEqual(audit['error_type'], 'TimeoutError')
         self.assertEqual(audit['secondary_error_types'], ['OSError','OSError'])
@@ -153,10 +157,10 @@ class PreparedBundleTests(unittest.TestCase):
     def test_prepare_propagates_original_error_when_both_retention_attempts_fail(self):
         db = MagicMock(); db.get_lecture.return_value = {'summary':'existing summary'}
         original = ValueError('Prepared bundle exceeds total size limit')
-        with patch.object(pipeline, 'artifact', return_value=False), \
-                patch.object(pipeline, 'task_files', return_value=(db,'10','private title',{'sub_id':'1'})), \
-                patch.object(pipeline, 'lecture_snapshot', return_value=b'snapshot'), \
-                patch.object(pipeline, 'encode', side_effect=[original, OSError('private'), OSError('private')]), \
+        with patch.object(prod_artifacts, 'artifact', return_value=False), \
+                patch.object(prod_preparation, 'task_files', return_value=(db,'10','private title',{'sub_id':'1'})), \
+                patch.object(prod_production_db, 'lecture_snapshot', return_value=b'snapshot'), \
+                patch.object(prod_artifacts, 'encode', side_effect=[original, OSError('private'), OSError('private')]), \
                 patch.dict('sys.modules', {'main':SimpleNamespace(login_with_retry=MagicMock()),
                     'src.pipeline.ppt_pipeline':SimpleNamespace(PPTPipeline=MagicMock()),
                     'src.api.icourse':SimpleNamespace(ICourseClient=MagicMock())}):

@@ -2,7 +2,6 @@
 from contextlib import closing
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -39,7 +38,7 @@ def apply(store, manifest, review, approval_hash):
     if any(t.get("preview_only") for t in manifest["targets"]):
         raise ValueError("New-lecture previews cannot publish through historical apply")
     from scripts.production_db import command, auth_env, load_remote
-    from src.data.sharder import shard_database, load_index, reassemble_database
+    from src.data.sharder import replace_shards, load_index, reassemble_database
     if policy.digest(review) != approval_hash:
         raise ValueError('Approval fingerprint does not match the reviewed result')
     if manifest['repository'] != os.environ.get('GITHUB_REPOSITORY'):
@@ -64,12 +63,11 @@ def apply(store, manifest, review, approval_hash):
         command(['git', 'init', '-q', str(checkout)])
         command(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=checkout, env=env)
         command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
-        shutil.rmtree(checkout/'data', ignore_errors=True)
         # Preserve the latest formal subscription metadata while re-encoding;
         # this entry is authorized to replace notes, not change subscriptions.
         subscribed = os.environ.pop('SUBSCRIBED_COURSE_IDS', None)
         try:
-            shard_database(str(database), str(checkout/'data'), os.environ['DB_ENCRYPTION_KEY'])
+            replace_shards(database, checkout/'data', os.environ['DB_ENCRYPTION_KEY'])
         finally:
             if subscribed is not None:
                 os.environ['SUBSCRIBED_COURSE_IDS'] = subscribed

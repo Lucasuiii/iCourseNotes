@@ -369,7 +369,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install cryptography pycryptodome requests
+    - run: python -m pip install -c requirements/constraints.txt cryptography pycryptodome requests
     - name: 实时课堂进度（展开查看块数与 Worker 链接）
       id: controller
       run: python -m scripts.production_pool

@@ -6,13 +6,17 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
 from src.pipeline import history_refresh as policy
+from scripts.production import artifacts
+from src.data import database as data_database
+from scripts import parallel_courses
+from scripts import production_db
+from scripts import sharded_qwen_pilot as shards
 
 WORKFLOW = '.github/workflows/history_refresh.yml'
 
@@ -29,16 +33,16 @@ def isolated_flags():
         raise ValueError('Historical preview cannot use a recording rank')
 
 
-def selection(runtime, client, db, revision, selected):
+def selection(client, db, revision, selected):
     """Select exact previously successful IDs, never ranks or a latest recording."""
     from src.runtime import config
     from src.runtime.session_rules import lecture_is_selected
     isolated_flags()
     course = selected['course_id']
-    if course not in runtime.configured_courses(os.environ['COURSE_IDS']):
+    if course not in parallel_courses.configured_courses(os.environ['COURSE_IDS']):
         raise ValueError('Historical course is no longer subscribed')
     manifest = policy.baseline_manifest(db.conn, selected, revision)
-    history = runtime.snapshot(db, runtime.root()/'history-snapshot.db')
+    history = production_db.snapshot(db, artifacts.root()/'history-snapshot.db')
     detail = client.get_course_detail(course)
     tasks = []
     for target in manifest['targets']:
@@ -51,12 +55,12 @@ def selection(runtime, client, db, revision, selected):
         if not client.get_video_url(course, target['sub_id']):
             raise ValueError('Exact historical recording is not playable')
         tasks.append((course, detail['title'], lecture))
-    scratch = runtime.Database(str(runtime.root()/'history-preview.db'))
+    scratch = data_database.Database(str(artifacts.root()/'history-preview.db'))
     try:
         scratch.upsert_course(course, detail['title'], detail.get('teacher', ''))
         for _, _, lecture in tasks:
             scratch.insert_lecture(lecture['sub_id'], course, lecture.get('sub_title', ''), lecture['date'])
-        return {'queue.json': runtime.shards.encoded(tasks), 'database.db': runtime.snapshot(scratch, runtime.root()/'scratch.db'),
+        return {'queue.json': shards.encoded(tasks), 'database.db': production_db.snapshot(scratch, artifacts.root()/'scratch.db'),
                 'history.db': history, 'history-refresh.json': policy.encoded(manifest)}
     finally:
         scratch.conn.close()
@@ -117,26 +121,25 @@ def read_source(run, *, active_review=False):
 
 
 def review():
-    from scripts import production_qwen as runtime
     from scripts.sharded_qwen_pilot import environment
     from scripts.production_result_export import encrypt
     run = os.environ['GITHUB_RUN_ID']; state = read_source(run, active_review=True)
     recipient = base64.b64decode(os.environ['RECIPIENT_PUBLIC_KEY'], validate=True)
     if len(recipient) != 32: raise ValueError('Invalid review recipient')
-    runtime.artifact('qwen-production-queue', runtime.root()/'queue-source', run=run, required=True)
-    files = runtime.decode(runtime.root()/'queue-source'/'queue.enc', 'queue')
+    artifacts.artifact('qwen-production-queue', artifacts.root()/'queue-source', run=run, required=True)
+    files = artifacts.decode(artifacts.root()/'queue-source'/'queue.enc', 'queue')
     manifest = json.loads(files['history-refresh.json'])
     if len(manifest['targets']) != state['task_count']:
         raise ValueError('Historical pool and queue differ')
-    history = runtime.root()/'baseline.db'; history.write_bytes(files['history.db'])
+    history = artifacts.root()/'baseline.db'; history.write_bytes(files['history.db'])
     approval = dict(manifest, source_run=run, source_sha=state['sha'], targets=[])
     payload = {}; comparisons = []
     for target in manifest['targets']:
-        slot = target['slot']; destination = runtime.root()/'review-source'/str(slot)
-        runtime.artifact(f'qwen-production-state-{slot}', destination, run=run, required=True)
+        slot = target['slot']; destination = artifacts.root()/'review-source'/str(slot)
+        artifacts.artifact(f'qwen-production-state-{slot}', destination, run=run, required=True)
         with environment({'COURSE_SLOT': str(slot)}):
-            final = runtime.decode(destination/'state.enc', 'state')
-        path = runtime.root()/f'candidate-{slot}.db'; path.write_bytes(final['database.db'])
+            final = artifacts.decode(destination/'state.enc', 'state')
+        path = artifacts.root()/f'candidate-{slot}.db'; path.write_bytes(final['database.db'])
         fresh = policy.validate_candidate(path, final, target, run)
         with closing(sqlite3.connect(history)) as conn:
             old = policy.lesson_state(conn, target['course_id'], target['sub_id'])
@@ -153,12 +156,12 @@ def review():
                             'recognition_coverage': coverage, 'review': json.loads(final['review.json'])})
     approval_hash = policy.validate_approval(approval)
     payload['approval.json'] = policy.encoded(approval)
-    runtime.encode(payload, 'history-approval', runtime.out('approval.enc'))
-    runtime.out('comparison.enc').write_bytes(encrypt(policy.encoded({
+    artifacts.encode(payload, 'history-approval', artifacts.out('approval.enc'))
+    artifacts.out('comparison.enc').write_bytes(encrypt(policy.encoded({
         'source_run': run, 'approval_sha256': approval_hash, 'lectures': comparisons}), recipient, run, 0))
     audit = {'status': 'review_ready', 'lecture_count': len(comparisons), 'approval_sha256': approval_hash,
              'publication': False, 'email': False}
-    runtime.out('history-audit.json').write_bytes(policy.encoded(audit))
+    artifacts.out('history-audit.json').write_bytes(policy.encoded(audit))
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a') as out:
@@ -169,15 +172,14 @@ def review():
 
 
 def approval_source():
-    from scripts import production_qwen as runtime
     from scripts.sharded_qwen_pilot import environment
     run = os.environ['SOURCE_RUN_ID']; expected = os.environ['APPROVAL_SHA256']
     policy.numeric(run)
     if not re.fullmatch('[0-9a-f]{64}', expected): raise ValueError('Explicit approval fingerprint required')
     state = read_source(run)
-    runtime.artifact('icourse-history-review', runtime.root()/'approved-source', run=run, required=True)
+    artifacts.artifact('icourse-history-review', artifacts.root()/'approved-source', run=run, required=True)
     with environment({'GITHUB_RUN_ID': run, 'COURSE_SLOT': '0'}):
-        files = runtime.decode(runtime.root()/'approved-source'/'approval.enc', 'history-approval')
+        files = artifacts.decode(artifacts.root()/'approved-source'/'approval.enc', 'history-approval')
     approval = json.loads(files['approval.json'])
     if (policy.validate_approval(approval) != expected or approval['source_run'] != run
             or approval['source_sha'] != state['sha'] or len(approval['targets']) != state['task_count']
@@ -185,9 +187,9 @@ def approval_source():
         raise ValueError('Explicit historical approval does not match preview')
     candidates = {}
     for target in approval['targets']:
-        if target['course_id'] not in runtime.configured_courses(os.environ['COURSE_IDS']):
+        if target['course_id'] not in parallel_courses.configured_courses(os.environ['COURSE_IDS']):
             raise ValueError('Historical course is no longer subscribed')
-        path = runtime.root()/f'approved-{target["slot"]}.db'
+        path = artifacts.root()/f'approved-{target["slot"]}.db'
         path.write_bytes(files[f'candidate-{target["slot"]}.db'])
         fresh = policy.candidate(path, target)
         if policy.digest(fresh) != target['candidate_hash']:
@@ -202,41 +204,39 @@ def approval_source():
 
 
 def prepare_apply():
-    from scripts import production_qwen as runtime
     from scripts.production_pool import verify_previous_pool
     verify_previous_pool()
     approval, candidates = approval_source()
-    target = runtime.root()/'apply.db'; revision = runtime.load_remote(target)
+    target = artifacts.root()/'apply.db'; revision = production_db.load_remote(target)
     if revision is None: raise ValueError('Formal historical database disappeared')
-    before = runtime.Database(str(target))
-    try: backup = runtime.snapshot(before, runtime.root()/'backup.db')
+    before = data_database.Database(str(target))
+    try: backup = production_db.snapshot(before, artifacts.root()/'backup.db')
     finally: before.conn.close()
     changed = policy.replace_batch(target, approval, candidates)
-    runtime.write_outputs(changed=str(changed).lower())
+    artifacts.write_outputs(changed=str(changed).lower())
     if not changed:
         print('Historical approval already applied; no second overwrite')
         return
     staging = {'revision': revision, 'approval_sha256': policy.digest(approval),
                'merged_sha256': hashlib.sha256(target.read_bytes()).hexdigest(), 'source_run': approval['source_run']}
-    runtime.encode({'database.db': backup, 'approval.json': policy.encoded(approval),
-                    'staging.json': policy.encoded(staging)}, 'history-backup', runtime.out('backup.enc'))
-    staging['backup_sha256'] = hashlib.sha256(runtime.out('backup.enc').read_bytes()).hexdigest()
-    (runtime.root()/'staging.json').write_bytes(policy.encoded(staging))
+    artifacts.encode({'database.db': backup, 'approval.json': policy.encoded(approval),
+                    'staging.json': policy.encoded(staging)}, 'history-backup', artifacts.out('backup.enc'))
+    staging['backup_sha256'] = hashlib.sha256(artifacts.out('backup.enc').read_bytes()).hexdigest()
+    (artifacts.root()/'staging.json').write_bytes(policy.encoded(staging))
     print('Historical replacement staged; encrypted backup must upload before commit')
 
 
 def commit_apply():
-    from scripts import production_qwen as runtime
     from scripts import production_db as storage
-    from src.data.sharder import shard_database
+    from src.data.sharder import replace_shards
     from scripts.validate_db import validate_database
-    staged = json.loads((runtime.root()/'staging.json').read_bytes())
-    uploaded = runtime.root()/'uploaded-backup'
-    runtime.artifact('icourse-history-backup-'+os.environ.get('GITHUB_RUN_ATTEMPT', '1'),
+    staged = json.loads((artifacts.root()/'staging.json').read_bytes())
+    uploaded = artifacts.root()/'uploaded-backup'
+    artifacts.artifact('icourse-history-backup-'+os.environ.get('GITHUB_RUN_ATTEMPT', '1'),
                      uploaded, required=True)
     if hashlib.sha256((uploaded/'backup.enc').read_bytes()).hexdigest() != staged['backup_sha256']:
         raise ValueError('Uploaded historical backup differs from the staged backup')
-    target = runtime.root()/'apply.db'
+    target = artifacts.root()/'apply.db'
     if hashlib.sha256(target.read_bytes()).hexdigest() != staged['merged_sha256']:
         raise ValueError('Staged historical database changed')
     validate_database(str(target))
@@ -251,8 +251,7 @@ def commit_apply():
         storage.command(['git', 'init', '-q', tmp])
         storage.command(['git', 'fetch', '-q', '--depth=1', url, staged['revision']], cwd=checkout, env=storage.auth_env())
         storage.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
-        shutil.rmtree(checkout/'data', ignore_errors=True)
-        shard_database(str(target), str(checkout/'data'), os.environ['DB_ENCRYPTION_KEY'])
+        replace_shards(target, checkout/'data', os.environ['DB_ENCRYPTION_KEY'])
         storage.command(['git', 'add', '-A', 'data'], cwd=checkout)
         storage.command(['git', '-c', 'user.name=github-actions[bot]', '-c',
             'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit', '-q', '-m',
@@ -261,7 +260,7 @@ def commit_apply():
         try: storage.command(['git', 'push', url, 'HEAD:refs/heads/data'], cwd=checkout, env=storage.auth_env())
         except subprocess.CalledProcessError:
             if remote() != head: raise  # Never replay an unknown publication.
-    runtime.out('history-audit.json').write_bytes(policy.encoded({
+    artifacts.out('history-audit.json').write_bytes(policy.encoded({
         'status': 'applied', 'approval_sha256': staged['approval_sha256'], 'email': False}))
     print('Approved historical results published; original email receipts preserved')
 

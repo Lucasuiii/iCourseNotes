@@ -20,6 +20,8 @@ from scripts.pool_progress import PoolProgress, show_progress
 
 from src.pipeline.runner_budget import (MAX_TOTAL, MAX_JOBS, MAX_COURSES, MAX_WORKERS, MAX_PREPARES,
     TARGET_SECONDS, DEFAULT_RTF, estimate_rtf, desired_workers)
+from scripts.production import artifacts
+from scripts import sharded_qwen_pilot as shards
 WORKFLOW = 'qwen_production_stage.yml'
 TERMINAL = {'success', 'failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'startup_failure', 'stale', 'neutral'}
 # Only explicit CLI HTTP responses proving rejection release a reservation.
@@ -328,15 +330,14 @@ class Actions:
 
 
 def workload(slot, course, attempt):
-    from scripts import production_qwen as pipeline
     from scripts.shared_asr_worker import store_for as queue_store
     from src.pipeline.asr_queue import validate_queue
     if 'plan' not in course:
-        target = pipeline.root()/'pool-inputs'/str(slot)
-        if not pipeline.artifact(f'qwen-production-worker-plan-{slot}', target, required=True):
+        target = artifacts.root()/'pool-inputs'/str(slot)
+        if not artifacts.artifact(f'qwen-production-worker-plan-{slot}', target, required=True):
             raise ValueError('Prepared stage disappeared')
-        with pipeline.shards.environment({'COURSE_SLOT': str(slot)}):
-            files = pipeline.decode(target/'worker-plan.enc', 'worker-plan')
+        with shards.environment({'COURSE_SLOT': str(slot)}):
+            files = artifacts.decode(target/'worker-plan.enc', 'worker-plan')
         spec = json.loads(files['specification.json'])
         course['mode'] = spec['mode']; course['plan'] = spec.get('plan', {})
         # Keep only the immutable small plan in the private journal, not audio.
@@ -547,11 +548,10 @@ def public_audit(state, ended, error=None):
 
 
 def main():
-    from scripts import production_qwen as pipeline
     store = store_for()
     progress = None
     try:
-        progress = PoolProgress(pipeline.out('pool-progress.json'), repository=os.environ['GITHUB_REPOSITORY'],
+        progress = PoolProgress(artifacts.out('pool-progress.json'), repository=os.environ['GITHUB_REPOSITORY'],
                                 summary=os.environ.get('GITHUB_STEP_SUMMARY'))
     except Exception:
         print('进度显示暂不可用；调度与检查点继续按原流程处理。', flush=True)
@@ -571,8 +571,8 @@ def main():
             ended = all(t['status'] == 'completed' for t in state['tickets'])
         except Exception: pass  # Still retain a safe failure marker on transport errors.
         show_progress(progress, state, {}, final=True, error=error is not None)
-        pipeline.out('pool-audit.json').write_text(json.dumps(public_audit(state, ended, error)))
-        pipeline.write_outputs(all_ended=ended)
+        artifacts.out('pool-audit.json').write_text(json.dumps(public_audit(state, ended, error)))
+        artifacts.write_outputs(all_ended=ended)
         store.close()
 
 

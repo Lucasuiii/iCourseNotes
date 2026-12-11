@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from scripts.production import artifacts
 
 
 def audio_stats(path):
@@ -52,7 +53,6 @@ def listening_offsets(levels, duration):
 
 
 def inspect():
-    from scripts import production_qwen as pipeline
     from scripts import sharded_qwen_pilot as shards
     from scripts.production_result_export import encrypt, identity, validate_inspection_source
     from src.ai.qwen_transcriber import QwenTranscriber
@@ -63,10 +63,10 @@ def inspect():
     info = json.loads(subprocess.check_output(['gh','api',
         f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{run}'], stderr=subprocess.PIPE, timeout=60))
     validate_inspection_source(info, run, slot)
-    target = pipeline.root()/'audio-inspection-source'
-    pipeline.artifact(f'qwen-production-prepare-{slot}', target, run=run, required=True)
+    target = artifacts.root()/'audio-inspection-source'
+    artifacts.artifact(f'qwen-production-prepare-{slot}', target, run=run, required=True)
     with shards.environment({'GITHUB_RUN_ID':run, 'COURSE_SLOT':str(slot)}):
-        files = pipeline.decode(target/'prepared.enc', 'prepared')
+        files = artifacts.decode(target/'prepared.enc', 'prepared')
     spec = json.loads(files['specification.json']); plan = spec.get('plan')
     from scripts.qwen_sharding import validate_plan
     if plan:
@@ -81,12 +81,12 @@ def inspect():
         expected_hash, expected_duration = evidence['audio_sha256'], evidence['audio_seconds']
     blob = files['lecture.flac']; digest = hashlib.sha256(blob).hexdigest()
     if digest != expected_hash: raise ValueError('Prepared audio hash changed')
-    flac = pipeline.root()/'inspection.flac'; flac.write_bytes(blob)
+    flac = artifacts.root()/'inspection.flac'; flac.write_bytes(blob)
     del files, blob
     metrics, levels = audio_stats(flac)
     if abs(metrics['audio_seconds']-expected_duration) > .1:
         raise ValueError('Prepared audio duration changed')
-    raw = pipeline.root()/'inspection.raw'
+    raw = artifacts.root()/'inspection.raw'
     shards.command(['ffmpeg','-nostdin','-v','error','-i',str(flac),'-f','f32le',
                     '-ar','16000','-ac','1','-y',str(raw)], timeout=300)
     transcriber = QwenTranscriber()
@@ -107,14 +107,14 @@ def inspect():
         'repeat_vad_speech_seconds':sum(b-a for a,b in transcriber.last_vad_windows),
         'repeat_vad_intervals':transcriber.last_vad_windows, 'clips':[]}
     for i,start in enumerate(listening_offsets(levels, metrics['audio_seconds'])):
-        clip = pipeline.root()/f'inspection-{i}.mp3'
+        clip = artifacts.root()/f'inspection-{i}.mp3'
         shards.command(['ffmpeg','-nostdin','-v','error','-ss',str(start),'-i',str(flac),
                         '-t','10','-ar','16000','-ac','1','-codec:a','libmp3lame','-b:a','32k',
                         '-y',str(clip)], timeout=30)
         data = clip.read_bytes()
         payload['clips'].append({'start_seconds':start, 'duration_seconds':min(10,metrics['audio_seconds']-start),
                                 'sha256':hashlib.sha256(data).hexdigest(), 'mp3_base64':base64.b64encode(data).decode()})
-    pipeline.out('audio-inspection.enc').write_bytes(encrypt(shards.encoded(payload), recipient, run, slot))
+    artifacts.out('audio-inspection.enc').write_bytes(encrypt(shards.encoded(payload), recipient, run, slot))
     print('Existing audio inspected and bounded clips exported encrypted; no ASR or acquisition')
 
 

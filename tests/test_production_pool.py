@@ -17,6 +17,8 @@ from scripts import production_qwen as pipeline
 from scripts import sharded_qwen_pilot as shards
 from scripts.qwen_sharding import build_audio_plan, validate_plan
 from test_shared_asr_queue import MemoryStore, decoded
+from scripts.production import artifacts as prod_artifacts
+from scripts import production_db as prod_production_db
 
 ROOT = Path(__file__).resolve().parents[1]
 FLAGS = {'AUTO_COURSE_TERMS': 'false', 'PUBLISH_RESULTS': 'false', 'SEND_EMAIL': 'false'}
@@ -338,7 +340,7 @@ class OwnerTests(unittest.TestCase):
     def test_plan_owner_gate_runs_before_authentication_or_input_selection(self):
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}), \
              patch.object(pool, 'verify_previous_pool', side_effect=ValueError('old children active')) as gate, \
-             patch.object(pipeline, 'artifact') as select:
+             patch.object(prod_artifacts, 'artifact') as select:
             with self.assertRaises(ValueError): pipeline.plan()
             gate.assert_called_once(); select.assert_not_called()
 
@@ -411,7 +413,7 @@ class ChildAuthorizationTests(unittest.TestCase):
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'POOL_ARTIFACTS': 'true',
                                     'GITHUB_RUN_ID': '100', 'GITHUB_REPOSITORY': 'test/repo'}), \
              patch.object(pool, 'store_for', return_value=MemoryStore(None)), \
-             patch.object(pipeline.subprocess, 'check_output', side_effect=[
+             patch.object(prod_artifacts.subprocess, 'check_output', side_effect=[
                  json.dumps({'run_attempt': 1}).encode(), json.dumps([{'jobs': [{
                      'name': 'lecture / finalize-0', 'steps': [{'name': 'Finalize through LectureRunner with saved quota',
                      'started_at': '2026-10-07', 'conclusion': 'failure'}]}]}]).encode()]):
@@ -422,7 +424,7 @@ class ChildAuthorizationTests(unittest.TestCase):
         t.update(run='100', status='completed', conclusion='success')
         with patch.dict(os.environ, {'POOL_ARTIFACTS': 'true', 'GITHUB_RUN_ID': '99', 'GITHUB_REPOSITORY': 'test/repo'}), \
              patch.object(pool, 'store_for', return_value=MemoryStore(state)), \
-             patch.object(pipeline.subprocess, 'check_output', side_effect=[
+             patch.object(prod_artifacts.subprocess, 'check_output', side_effect=[
                  json.dumps([{'artifacts': []}]).encode(),
                  json.dumps([{'artifacts': [{'name': 'qwen-production-worker-input-0', 'expired': False}]}]).encode()]), \
              patch.object(shards, 'command') as download:
@@ -534,10 +536,10 @@ class AudioAndStorageTests(unittest.TestCase):
                     self.assertFalse(row['processed_at'])
                 finally: stored.conn.close()
             with patch.object(pool, 'store_for', return_value=MemoryStore(state)), \
-                 patch.object(pipeline, 'artifact', side_effect=present), \
-                 patch.object(pipeline, 'decode', return_value={'database.db': source, 'specification.json': spec}), \
-                 patch.object(pipeline, 'publish', side_effect=publish) as publisher, \
-                 patch.object(pipeline, 'encode') as encoder:
+                 patch.object(prod_artifacts, 'artifact', side_effect=present), \
+                 patch.object(prod_artifacts, 'decode', return_value={'database.db': source, 'specification.json': spec}), \
+                 patch.object(prod_production_db, 'publish', side_effect=publish) as publisher, \
+                 patch.object(prod_artifacts, 'encode') as encoder:
                 pipeline.persist_pool_failures()
             publisher.assert_called_once()
             self.assertEqual(encoder.call_args.args[1], 'pool-failures')
@@ -547,7 +549,7 @@ class AudioAndStorageTests(unittest.TestCase):
 
     def test_failure_progress_waits_until_all_children_are_ended(self):
         state = journal(1); pool.reserve(state, 0, 'asr', 1)
-        with patch.object(pool, 'store_for', return_value=MemoryStore(state)), patch.object(pipeline, 'publish') as publisher:
+        with patch.object(pool, 'store_for', return_value=MemoryStore(state)), patch.object(prod_production_db, 'publish') as publisher:
             with self.assertRaises(ValueError): pipeline.persist_pool_failures()
             publisher.assert_not_called()
 
@@ -663,7 +665,7 @@ class SelectionReplayTests(unittest.TestCase):
                 (target/'queue.enc').write_bytes((pipeline.root()/'fixture.enc').read_bytes());return True
             api=lambda path:info if path.endswith('/99') else child
             with patch.object(pool,'store_for',return_value=MemoryStore(state)), \
-                 patch.object(pool,'api',side_effect=api),patch.object(pipeline,'artifact',side_effect=download):
+                 patch.object(pool,'api',side_effect=api),patch.object(prod_artifacts,'artifact',side_effect=download):
                 copied=pipeline.validation_selection_queue('99')
             self.assertEqual(copied['database.db'],files['database.db'])
             self.assertEqual(copied['history.db'],files['history.db'])
@@ -678,7 +680,7 @@ class SelectionReplayTests(unittest.TestCase):
                 if change=='source_sha':changed_info['head_sha']='b'*40
                 with patch.object(pool,'store_for',return_value=MemoryStore(altered)), \
                      patch.object(pool,'api',side_effect=lambda path:changed_info if path.endswith('/99') else changed_child), \
-                     patch.object(pipeline,'artifact') as fetch:
+                     patch.object(prod_artifacts,'artifact') as fetch:
                     with self.assertRaises(ValueError):pipeline.validation_selection_queue('99')
                     fetch.assert_not_called()
 

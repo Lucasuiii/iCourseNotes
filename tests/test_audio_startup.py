@@ -8,6 +8,7 @@ from src.runtime.scheduler import AudioDownloader, _PendingSpawn
 from src.runtime.media_protocol import MediaTransportError
 from src.runtime.audio_preparation import startup_diagnostics
 from scripts import production_resource_fetch as resource
+from scripts.production import artifacts as prod_artifacts
 
 
 class AudioStartupTests(unittest.TestCase):
@@ -71,8 +72,8 @@ class AudioStartupTests(unittest.TestCase):
                 failure={'phase':'media_transport_start','error_type':'MediaTransportError','error_code':'source_changed'}
                 downloader.startup_failure.return_value=failure
                 with patch.object(resource,'check_request'),patch.dict(os.environ,{'COURSE_SLOT':'0'}), \
-                     patch.object(resource.pipeline,'artifact'),patch.object(resource.shards,'unseal',return_value={'selections.json':json.dumps([selected]).encode()}), \
-                     patch.object(resource.pipeline,'root',return_value=Path(tmp)), \
+                     patch.object(prod_artifacts,'artifact'),patch.object(resource.shards,'unseal',return_value={'selections.json':json.dumps([selected]).encode()}), \
+                     patch.object(prod_artifacts,'root',return_value=Path(tmp)), \
                      patch.object(resource,'authenticated_session') as login,patch.object(resource,'AudioDownloader',return_value=downloader),patch.object(resource,'save_result') as save:
                     if login_error:login.side_effect=ValueError('private credentials')
                     self.assertFalse(resource.fetch())

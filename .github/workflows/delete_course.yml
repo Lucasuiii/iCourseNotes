@@ -36,7 +36,6 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install pycryptodome
 
       - name: Fetch and decrypt database
         env:
@@ -69,12 +68,14 @@ jobs:
       - name: Delete lecture(s) or course(s)
         env:
           PRIVATE_ACTION_CIPHERTEXT: ${{ inputs.request_ciphertext }}
+          PRIVATE_REQUEST_TOKEN: ${{ github.token }}
+          PRIVATE_REQUEST_BRANCH: ${{ github.event.repository.default_branch }}
           DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           REQUEST_ID: ${{ inputs.request_id }}
         run: |
           request_env=$(python scripts/private_action_request.py delete "$REQUEST_ID") || exit 2
           eval "$request_env"
-          unset PRIVATE_ACTION_CIPHERTEXT DB_ENCRYPTION_KEY REQUEST_ID
+          unset PRIVATE_ACTION_CIPHERTEXT PRIVATE_REQUEST_TOKEN PRIVATE_REQUEST_BRANCH PRIVATE_REQUEST_OPTION DB_ENCRYPTION_KEY REQUEST_ID
           if [ -z "$COURSE_IDS_INPUT" ]; then
             echo "::error::No courses selected for deletion."
             exit 2
@@ -109,13 +110,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python scripts/validate_db.py data/icourse.db
-          # Shard into a fresh directory — data/sharded still holds the
-          # fetched pre-delete shard files, and a deleted course's shard
-          # must not survive into the push.
-          rm -rf data/sharded_out
-          mkdir -p data/sharded_out
-          python scripts/db_shard.py shard data/icourse.db data/sharded_out
-
           # Preserve data-branch history so an accidental deletion remains
           # recoverable. Local publishers are outside Actions concurrency:
           # parent this snapshot to exactly the commit we read, so a newer
@@ -129,10 +123,7 @@ jobs:
           git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
           git fetch -q --depth=1 "$GITHUB_WORKSPACE" "$DELETE_DATA_BASE_SHA"
           git checkout -q -b data FETCH_HEAD
-          rm -rf data
-          mkdir -p data/shards
-          cp "$GITHUB_WORKSPACE/data/sharded_out/icourse-index.enc" data/
-          cp "$GITHUB_WORKSPACE"/data/sharded_out/shards/*.db.gz.enc data/shards/
+          python "$GITHUB_WORKSPACE/scripts/db_shard.py" shard "$GITHUB_WORKSPACE/data/icourse.db" data --replace
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A data/

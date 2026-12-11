@@ -18,6 +18,8 @@ from scripts.qwen_sharding import build_audio_plan, fingerprint
 from scripts.asr_queue_store import GitHubQueueStore
 from src.pipeline.asr_queue import SharedQueue, initial_queue, validate_queue
 from src.pipeline.prepared_lecture import assemble_material
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import recognition as prod_recognition
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -222,12 +224,12 @@ class SharedQueueTests(unittest.TestCase):
         files = {'specification.json': json.dumps({'mode': 'sharded', 'plan': plan}).encode()}
         store = MagicMock()
         with patch.dict(os.environ, {'SHARD_ID': '1', 'GITHUB_RUN_ATTEMPT': '2'}), \
-             patch.object(pipeline, 'read_preparation', return_value=files), \
-             patch.object(pipeline, 'shared_local_checkpoints', return_value=checkpoints), \
+             patch.object(prod_artifacts, 'read_preparation', return_value=files), \
+             patch.object(prod_recognition, 'shared_local_checkpoints', return_value=checkpoints), \
              patch('scripts.shared_asr_worker.store_for', return_value=store), \
              patch('src.pipeline.asr_queue.SharedQueue.restore_rows', side_effect=lambda rows, attempt: restored.extend(rows)), \
              patch('scripts.shared_asr_worker.run_worker', side_effect=lambda *a, **kw: self.assertEqual(restored, checkpoints[0]+checkpoints[1]) or {}) as worker, \
-             patch.object(pipeline, 'out'):
+             patch.object(prod_artifacts, 'out'):
             pipeline.worker()
             self.assertEqual(worker.call_args.kwargs['previous_rows'], checkpoints[1])
             store.close.assert_called_once()
@@ -290,11 +292,11 @@ class SharedQueueTests(unittest.TestCase):
             db.write_meta('qwen_pipeline:1', json.dumps({'recovery': {'run_id': '99', 'task_slot': 0, 'plan_hash': fingerprint(plan)}}))
             spec = {'mode': 'sharded', 'plan': plan}
             def present(name, *args, **kwargs): return '-prepare-' in name
-            with patch.object(pipeline, 'artifact', side_effect=present), \
-                 patch.object(pipeline, 'decode', return_value={'specification.json': json.dumps(spec).encode()}), \
-                 patch.object(pipeline, 'shared_local_checkpoints', return_value={0: [decoded(block)]}), \
+            with patch.object(prod_artifacts, 'artifact', side_effect=present), \
+                 patch.object(prod_artifacts, 'decode', return_value={'specification.json': json.dumps(spec).encode()}), \
+                 patch.object(prod_recognition, 'shared_local_checkpoints', return_value={0: [decoded(block)]}), \
                  patch('scripts.shared_asr_worker.store_for', return_value=store), \
-                 patch.object(pipeline.subprocess, 'check_output', return_value=json.dumps({'status': 'in_progress', 'run_attempt': 1}).encode()) as info:
+                 patch.object(prod_artifacts.subprocess, 'check_output', return_value=json.dumps({'status': 'in_progress', 'run_attempt': 1}).encode()) as info:
                 with self.assertRaises(ValueError): pipeline.recover_preparation(db, '10', '1')
                 self.assertEqual(store.state['blocks']['0']['status'], 'claimed')
                 info.return_value = json.dumps({'status': 'completed', 'run_attempt': 1}).encode()
@@ -317,9 +319,9 @@ class SharedQueueTests(unittest.TestCase):
                 'RECIPIENT_PUBLIC_KEY': base64.b64encode(b'p'*32).decode(), 'INCLUDE_TRANSCRIPT': 'true'}), \
              patch.object(exporter.subprocess, 'check_output', return_value=json.dumps({'status': 'completed',
                 'conclusion': 'success', 'path': '.github/workflows/parallel_pilot.yml'}).encode()), \
-             patch.object(pipeline, 'root', return_value=Path('/unused')), patch.object(pipeline, 'artifact') as download, \
-             patch.object(pipeline, 'decode', return_value=files), patch.object(exporter, 'summary_payload', return_value={}), \
-             patch.object(pipeline, 'shared_results', return_value=queue.results()), patch.object(pipeline, 'out') as output, \
+             patch.object(prod_artifacts, 'root', return_value=Path('/unused')), patch.object(prod_artifacts, 'artifact') as download, \
+             patch.object(prod_artifacts, 'decode', return_value=files), patch.object(exporter, 'summary_payload', return_value={}), \
+             patch.object(prod_recognition, 'shared_results', return_value=queue.results()), patch.object(prod_artifacts, 'out') as output, \
              patch.object(exporter, 'encrypt', side_effect=lambda payload, *a: payload):
             exporter.export()
             download.assert_called_once()

@@ -7,11 +7,12 @@ import json
 import os
 import sys
 from pathlib import Path
-from scripts import production_pool as pool, production_qwen as pipeline
+from scripts import production_pool as pool
 from scripts import sharded_qwen_pilot as shards
 from scripts.qwen_sharding import validate_plan
 from src.pipeline.asr_queue import validate_queue
 from scripts.coordination_transport import read_with_retry
+from scripts.production import artifacts
 
 HISTORY_LIMIT=128
 
@@ -55,10 +56,10 @@ def inspect():
                 or child['display_title']!=f'icourse-stage-{run}-{ticket["nonce"]}'
                 or child['run_attempt']!=1):
             raise ValueError('Block inspection child mismatch')
-    target=pipeline.root()/'block-inspection-source'
-    pipeline.artifact(f'qwen-production-worker-plan-{slot}',target,run=run,required=True)
+    target=artifacts.root()/'block-inspection-source'
+    artifacts.artifact(f'qwen-production-worker-plan-{slot}',target,run=run,required=True)
     with shards.environment({'GITHUB_RUN_ID':run,'COURSE_SLOT':str(slot)}):
-        files=pipeline.decode(target/'worker-plan.enc','worker-plan')
+        files=artifacts.decode(target/'worker-plan.enc','worker-plan')
     spec=json.loads(files['specification.json']);plan=spec['plan'];validate_plan(plan)
     if plan['run_id']!=run or plan['course_slot']!=slot or plan.get('execution')!='shared_queue':
         raise ValueError('Block inspection immutable plan mismatch')
@@ -83,7 +84,7 @@ def inspect():
     for ticket in state['tickets']:
         if ticket['slot']!=slot or ticket['stage']!='asr' or ticket['conclusion']!='failure':continue
         destination=target/str(ticket['worker'])
-        pipeline.artifact(f'qwen-production-shared-{slot}-{ticket["worker"]}',destination,run=run,required=True)
+        artifacts.artifact(f'qwen-production-shared-{slot}-{ticket["worker"]}',destination,run=run,required=True)
         audit=json.loads((destination/'worker-audit.json').read_text())
         if audit['worker_id']!=ticket['worker'] or audit['run_attempt']!=ticket['attempt']:
             raise ValueError('Block inspection worker audit mismatch')
@@ -96,7 +97,7 @@ def inspect():
     payload={'source_run_id':run,'source_commit':state['sha'],'source_slot':slot,
              'queue_counts':counts,'history_states_read':len(history),
              'historical_token_limits':{'normal':2048,'unhinted_echo_retry':256},'workers':workers}
-    pipeline.out('block-inspection.json').write_bytes(shards.encoded(payload))
+    artifacts.out('block-inspection.json').write_bytes(shards.encoded(payload))
     print('Ended block history inspected; only safe IDs, intervals and counts exported')
 
 

@@ -8,6 +8,9 @@ from unittest.mock import MagicMock, patch
 
 import yaml
 from scripts import production_resource_fetch as resource
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import planning as prod_planning
+from scripts.production import preparation as prod_preparation
 
 
 class ResourceFetchTests(unittest.TestCase):
@@ -24,11 +27,11 @@ class ResourceFetchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{
                 'COURSE_IDS':'1,2,3,4','GITHUB_RUN_ATTEMPT':'1','GITHUB_RUN_ID':'123',
                 'RECIPIENT_PUBLIC_KEY':base64.b64encode(public).decode()}), \
-             patch.object(resource.pipeline,'root',return_value=Path(tmp)), \
-             patch.object(resource.pipeline,'out',side_effect=lambda name:Path(tmp)/name), \
+             patch.object(prod_artifacts,'root',return_value=Path(tmp)), \
+             patch.object(prod_artifacts,'out',side_effect=lambda name:Path(tmp)/name), \
              patch.object(resource,'load_remote') as load,patch.object(resource,'Database') as db, \
              patch.object(resource,'authenticated_session') as login,patch.object(resource,'select_latest',return_value=rows), \
-             patch.object(resource.shards,'seal') as seal,patch.object(resource.pipeline,'write_outputs') as outputs:
+             patch.object(resource.shards,'seal') as seal,patch.object(prod_artifacts,'write_outputs') as outputs:
             resource.plan()
             self.assertEqual(seal.call_args.args[1],'resource-selection')
             self.assertEqual(outputs.call_args.kwargs['tasks']['include'],[{'task_slot':i} for i in range(4)])
@@ -42,7 +45,7 @@ class ResourceFetchTests(unittest.TestCase):
         def latest(client, db, course):
             if course == '2': raise ValueError('private provider message')
             return (course, 'private title', {'sub_id': course+'1', '_validation': {'date':'2026-10-01'}}), 'private teacher'
-        with patch.object(resource.pipeline, 'latest_validation_task', side_effect=latest) as select:
+        with patch.object(prod_planning, 'latest_validation_task', side_effect=latest) as select:
             rows=resource.select_latest(object(), object(), ['1','2','3','4'])
         self.assertEqual(select.call_count,4)
         self.assertEqual([r['status'] for r in rows],['selected','selection_failed','selected','selected'])
@@ -77,13 +80,13 @@ class ResourceFetchTests(unittest.TestCase):
                                   'pcm_sample_aligned':True,'decode_error_counts':{}})
                     files['lecture.flac']=b'actual retained audio'
                 with patch.object(resource,'check_request'), patch.dict(os.environ,{'COURSE_SLOT':'0'}), \
-                     patch.object(resource.pipeline,'artifact'),patch.object(resource.shards,'unseal',return_value=rows), \
-                     patch.object(resource.pipeline,'root',return_value=Path(tmp)), \
-                     patch.object(resource.pipeline,'out',side_effect=lambda name:Path(tmp)/name), \
+                     patch.object(prod_artifacts,'artifact'),patch.object(resource.shards,'unseal',return_value=rows), \
+                     patch.object(prod_artifacts,'root',return_value=Path(tmp)), \
+                     patch.object(prod_artifacts,'out',side_effect=lambda name:Path(tmp)/name), \
                      patch.object(resource,'authenticated_session') as login, \
                      patch.object(resource,'AudioDownloader',return_value=downloader), \
                      patch.object(resource,'wait_audio'), \
-                     patch.object(resource.pipeline,'retain_prepared_audio',side_effect=retain), \
+                     patch.object(prod_preparation,'retain_prepared_audio',side_effect=retain), \
                      patch.object(resource.shards,'seal') as seal,patch.object(resource,'save_result') as save:
                     self.assertEqual(resource.fetch(),not invalid)
                 downloader.schedule.assert_called_once()
@@ -102,8 +105,8 @@ class ResourceFetchTests(unittest.TestCase):
     def test_unavailable_selection_is_reported_without_authentication(self):
         row={'task_slot':0,'course_id':'1','status':'selection_failed','error_type':'ValueError'}
         with patch.object(resource,'check_request'),patch.dict(os.environ,{'COURSE_SLOT':'0'}), \
-             patch.object(resource.pipeline,'root',return_value=Path('/tmp/resource-test')), \
-             patch.object(resource.pipeline,'artifact'),patch.object(resource.shards,'unseal',return_value={'selections.json':json.dumps([row]).encode()}), \
+             patch.object(prod_artifacts,'root',return_value=Path('/tmp/resource-test')), \
+             patch.object(prod_artifacts,'artifact'),patch.object(resource.shards,'unseal',return_value={'selections.json':json.dumps([row]).encode()}), \
              patch.object(resource,'save_result') as save,patch.object(resource,'authenticated_session') as login:
             self.assertFalse(resource.fetch())
             login.assert_not_called();save.assert_called_once()
@@ -138,8 +141,8 @@ class FrozenResourceTests(unittest.TestCase):
         def unseal(*args,**kwargs):
             self.assertEqual(os.environ['GITHUB_RUN_ID'],'100')
             return {'selections.json':json.dumps(rows).encode()}
-        with patch.dict(os.environ,env),patch.object(resource.pipeline,'root',return_value=Path('/tmp/frozen-resource-test')),patch.object(resource.subprocess,'check_output',return_value=json.dumps(info).encode()), \
-             patch.object(resource.pipeline,'artifact') as artifact,patch.object(resource.shards,'unseal',side_effect=unseal), \
+        with patch.dict(os.environ,env),patch.object(prod_artifacts,'root',return_value=Path('/tmp/frozen-resource-test')),patch.object(resource.subprocess,'check_output',return_value=json.dumps(info).encode()), \
+             patch.object(prod_artifacts,'artifact') as artifact,patch.object(resource.shards,'unseal',side_effect=unseal), \
              patch.object(resource,'authenticated_session') as login,patch.object(resource,'select_latest') as select:
             frozen=resource.frozen_resource_selection('100')
             self.assertEqual(os.environ['GITHUB_RUN_ID'],'200')
@@ -151,6 +154,6 @@ class FrozenResourceTests(unittest.TestCase):
         for status,path in [('in_progress','.github/workflows/qwen_production_resources.yml'),('completed','other.yml')]:
             with patch.dict(os.environ,{'GITHUB_RUN_ID':'200','GITHUB_REPOSITORY':'owner/repo'}), \
                  patch.object(resource.subprocess,'check_output',return_value=json.dumps({'status':status,'path':path}).encode()), \
-                 patch.object(resource.pipeline,'artifact') as artifact:
+                 patch.object(prod_artifacts,'artifact') as artifact:
                 with self.assertRaises(ValueError):resource.frozen_resource_selection('100')
                 artifact.assert_not_called()

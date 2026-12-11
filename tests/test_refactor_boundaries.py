@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 from src.data.checkpoint_database import CheckpointDatabase
 from src.data.database import Database
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import planning as prod_planning
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,20 +124,15 @@ class CheckpointTests(unittest.TestCase):
 
 
 class OperationalStageTests(unittest.TestCase):
-    def test_stage_accepts_explicit_services_and_legacy_adapter_preserves_injection(self):
-        from scripts.production import planning
-        from scripts import production_qwen as pipeline
-        services = SimpleNamespace(validation_rank=lambda: 3)
-        with patch.dict(os.environ, {'VALIDATION_LECTURE_RANKS': ''}):
-            self.assertEqual(planning.validation_ranks(services), [3])
-            with patch.object(pipeline, 'validation_rank', return_value=2):
-                self.assertEqual(pipeline.validation_ranks(), [2])
+    def test_validation_rank_uses_the_planning_module(self):
+        with patch.dict(os.environ, {'VALIDATION_LECTURE_RANKS': '', 'VALIDATION_LECTURE_RANK': '2'}):
+            self.assertEqual(prod_planning.validation_ranks(), [2])
 
     def test_previous_pool_identity_uses_its_journal_before_legacy_history(self):
         from scripts import production_qwen as pipeline
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'POOL_ARTIFACTS': 'false',
                                      'GITHUB_RUN_ID': '99'}), \
-             patch.object(pipeline, '_POOL_RUNS', {'77'}), \
+             patch.object(prod_artifacts, '_POOL_RUNS', {'77'}), \
              patch('scripts.production_pool.finalization_attempt', return_value=2) as prior:
             self.assertEqual(pipeline.last_finalization_attempt('77', 0), 2)
         prior.assert_called_once_with('77', 0, False, allow_legacy=False)
@@ -155,6 +152,19 @@ class OperationalStageTests(unittest.TestCase):
 class WorkflowBoundaryTests(unittest.TestCase):
     def load(self, path):
         return yaml.load((ROOT/path).read_text(), Loader=yaml.BaseLoader)
+
+    def test_single_run_explicitly_maps_model_provider_secrets(self):
+        from src.runtime.config import MODEL_PROVIDERS
+
+        workflow = self.load('.github/workflows/single_run.yml')
+        run = next(step for step in workflow['jobs']['run']['steps'] if step.get('id') == 'recognition')
+        self.assertNotIn('SECRETS_CONTEXT', run['env'])
+        self.assertNotIn('toJSON(secrets)', str(workflow))
+        for provider in MODEL_PROVIDERS:
+            for field in ('api_key_env', 'base_url_env'):
+                name = provider.get(field)
+                if name:
+                    self.assertEqual(run['env'][name], '${{ secrets.' + name + ' }}')
 
     def test_stage_authorization_precedes_inference_and_private_credentials(self):
         steps = self.load('.github/workflows/qwen_production_stage.yml')['jobs']['execute']['steps']

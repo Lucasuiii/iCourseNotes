@@ -57,8 +57,9 @@ Promise.all([
                 inputs = call["inputs"]
                 self.assertFalse({"course_id", "course_ids", "sub_ids"} & inputs.keys())
                 workflow = call["url"].split("/")[-2].removesuffix(".yml")
-                body = open_request(workflows[workflow], inputs["request_id"],
-                                    inputs["request_ciphertext"], KEY, "owner/repo")
+                option = inputs.get("use_official_transcript", inputs.get("export_type", ""))
+                body, _ = open_request(workflows[workflow], inputs["request_id"],
+                                       inputs["request_ciphertext"], KEY, "owner/repo", option)
                 requests.append(body)
                 document = (ROOT / f".github/workflows/{workflow}.yml").read_text()
                 self.assertIn("PRIVATE_ACTION_CIPHERTEXT: ${{ inputs.request_ciphertext }}", document)
@@ -70,8 +71,8 @@ Promise.all([
         ])
         first, second = (call["inputs"] for call in calls if "single_run.yml" in call["url"])
         with self.assertRaises(ValueError):
-            open_request("single-run", first["request_id"], second["request_ciphertext"], KEY, "owner/repo")
+            open_request("single-run", first["request_id"], second["request_ciphertext"], KEY, "owner/repo", second["use_official_transcript"])
         with self.assertRaises(ValueError):
             open_request("delete", first["request_id"], first["request_ciphertext"], KEY, "owner/repo")
         with self.assertRaises(ValueError):
-            open_request("single-run", first["request_id"], first["request_ciphertext"], KEY, "another/repo")
+            open_request("single-run", first["request_id"], first["request_ciphertext"], KEY, "another/repo", first["use_official_transcript"])

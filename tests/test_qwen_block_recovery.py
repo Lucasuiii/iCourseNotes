@@ -21,6 +21,8 @@ from src.pipeline.prepared_lecture import assemble_material
 from test_shared_asr_queue import plan_for, decoded, MemoryStore
 from recognition_fixtures import database
 from scripts import production_qwen as pipeline, production_pool as pool
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import recognition as prod_recognition
 
 MODULES={'torch':SimpleNamespace(inference_mode=nullcontext),
          'transformers':SimpleNamespace(StoppingCriteriaList=list)}
@@ -260,7 +262,7 @@ class TerminalFailureTests(unittest.TestCase):
             payload=snapshot(db,root/'snapshot.db');db.conn.close()
             spec={'course_id':'10','course_title':'高代','lecture':{'sub_id':'1','_validation':{'date':'2026-09-29'}},'mode':'sharded','plan':plan}
             pipeline.encode({'specification.json':pipeline.shards.encoded(spec),'database.db':payload},'prepared',root/'inbox'/'prepared.enc')
-            with patch.object(pipeline,'artifact',return_value=False),patch.object(pipeline,'shared_results',return_value=q.results(require_complete=False)),patch.object(pipeline.shards,'command') as commands,patch('src.ai.summarizer.Summarizer') as summarize:
+            with patch.object(prod_artifacts,'artifact',return_value=False),patch.object(prod_recognition,'shared_results',return_value=q.results(require_complete=False)),patch.object(pipeline.shards,'command') as commands,patch('src.ai.summarizer.Summarizer') as summarize:
                 with self.assertRaises(IncompleteQwenRecognitionError):pipeline.gather()
             summarize.assert_not_called();commands.assert_not_called()
             audit=json.loads((root/'out/validation-result.json').read_text())

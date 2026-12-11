@@ -413,7 +413,9 @@ async function _loadShard(owner, repo, entry, shardMeta, authenticated, password
   if ((authenticated || expectedHash !== undefined) && !/^[0-9a-f]{64}$/.test(expectedHash || "")) {
     throw new Error("Invalid shard digest for " + entry.name);
   }
-  var cacheKey = "shard:" + entry.sha + ":" + (expectedHash || "legacy") + ":" + authenticated;
+  var cacheKey = authenticated
+    ? "authenticated-shard:" + expectedHash
+    : "legacy-shard:" + entry.sha + ":" + (expectedHash || "no-digest");
   var cached = await _cacheGet(cacheKey);
   if (cached) return { bytes: cached, downloaded: false };
 

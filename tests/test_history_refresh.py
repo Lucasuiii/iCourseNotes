@@ -22,6 +22,8 @@ from scripts import production_qwen as runtime
 from scripts.production_db import snapshot, lecture_snapshot
 from scripts import production_pool as pool
 from recognition_fixtures import fixture
+from scripts.production import artifacts as prod_artifacts
+from scripts import production_db as prod_production_db
 
 ROOT = Path(__file__).resolve().parents[1]
 ISOLATED = {'AUTO_COURSE_TERMS': 'false', 'PUBLISH_RESULTS': 'false', 'SEND_EMAIL': 'false',
@@ -270,8 +272,8 @@ class HistoryPolicyTests(unittest.TestCase):
                           'QWEN_PRODUCTION_TASK':'true','GITHUB_RUN_ID':'100','COURSE_SLOT':'0'}), \
              patch.object(entry, 'approval_source', return_value=(self.approval, self.candidates)), \
              patch('scripts.production_pool.verify_previous_pool'), \
-             patch.object(runtime, 'load_remote', side_effect=load), \
-             patch.object(runtime, 'write_outputs') as outputs, patch.object(runtime, 'publish') as publish:
+             patch.object(prod_production_db, 'load_remote', side_effect=load), \
+             patch.object(prod_artifacts, 'write_outputs') as outputs, patch.object(prod_production_db, 'publish') as publish:
             entry.prepare_apply(); outputs.assert_called_once_with(changed='true'); publish.assert_not_called()
             backup = runtime.decode(runtime.out('backup.enc'), 'history-backup')
             restored = self.root/'restored.db'; restored.write_bytes(backup['database.db'])
@@ -310,7 +312,7 @@ class HistoryPolicyTests(unittest.TestCase):
              'GITHUB_RUN_ID':'99','COURSE_SLOT':'0','RECIPIENT_PUBLIC_KEY':base64.b64encode(public).decode()}
         state={'task_count':2,'sha':'b'*40}
         with environment(env), patch.object(entry,'read_source',return_value=state), \
-             patch.object(runtime,'artifact'), patch.object(runtime,'decode',side_effect=decode):
+             patch.object(prod_artifacts,'artifact'), patch.object(prod_artifacts,'decode',side_effect=decode):
             entry.review()
             report=json.loads(decrypt(runtime.out('comparison.enc').read_bytes(),key,'99',0))
             self.assertEqual(report['lectures'][0]['old']['summary'],'旧摘要1')
@@ -337,7 +339,7 @@ class HistoryPolicyTests(unittest.TestCase):
                 target.mkdir(parents=True,exist_ok=True);(target/'approval.enc').write_bytes(approved)
             with environment({'GITHUB_RUN_ID':'100','SOURCE_RUN_ID':'99','COURSE_IDS':'10',
                               'APPROVAL_SHA256':report['approval_sha256']}), \
-                 patch.object(runtime,'artifact',side_effect=artifact), \
+                 patch.object(prod_artifacts,'artifact',side_effect=artifact), \
                  patch('src.runtime.config.COURSE_SESSION_EXCLUSIONS',{'10':[(6,1,2)]}):
                 approval,paths=entry.approval_source()
                 self.assertEqual(policy.digest(approval),report['approval_sha256'])
@@ -377,8 +379,8 @@ class HistoricalEntryTests(unittest.TestCase):
                      QWEN_PRODUCTION_TASK='true',DB_ENCRYPTION_KEY='x'*40,COURSE_SLOT='0')
             with patch.dict(os.environ,env), patch.dict(sys.modules,modules), \
                  patch.object(icourse,'ICourseClient',return_value=client), \
-                 patch.object(runtime,'root',return_value=root), patch.object(runtime,'artifact',return_value=False), \
-                 patch.object(runtime,'load_remote',side_effect=load), patch.object(runtime,'write_outputs'), \
+                 patch.object(prod_artifacts,'root',return_value=root), patch.object(prod_artifacts,'artifact',return_value=False), \
+                 patch.object(prod_production_db,'load_remote',side_effect=load), patch.object(prod_artifacts,'write_outputs'), \
                  patch.object(pool,'store_for',return_value=store), patch.object(pool,'save') as save:
                 runtime.plan()
                 files=runtime.decode(root/'out'/'queue.enc','queue')
@@ -408,8 +410,8 @@ class HistoricalEntryTests(unittest.TestCase):
             client = MagicMock(); client.get_course_detail.return_value = {'title':'课程','teacher':'教师',
                 'lectures':[{'sub_id':'1','date':'2026-10-04','sub_title':'课次'}]}
             client.get_video_url.return_value = 'mock-private-url'
-            with patch.dict(os.environ, ISOLATED), patch.object(runtime,'root',return_value=root):
-                files = entry.selection(runtime,client,db,'a'*40,{'course_id':'10','lecture_ids':['1']})
+            with patch.dict(os.environ, ISOLATED), patch.object(prod_artifacts,'root',return_value=root):
+                files = entry.selection(client,db,'a'*40,{'course_id':'10','lecture_ids':['1']})
                 entry.validate_queue(files, {'course_id':'10','lecture_ids':['1']})
                 with self.assertRaises(ValueError): entry.validate_queue(files,{'course_id':'10','lecture_ids':['2']})
             self.assertEqual(db.get_lecture('1'),before)
@@ -482,8 +484,8 @@ class HistoricalEntryTests(unittest.TestCase):
     def test_commit_checks_uploaded_backup_before_any_git_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'staging.json').write_bytes(policy.encoded({'backup_sha256':'a'*64}))
-            with patch.object(runtime,'root',return_value=root), \
-                 patch.object(runtime,'artifact',side_effect=ValueError('Required recovery artifact is absent')), \
+            with patch.object(prod_artifacts,'root',return_value=root), \
+                 patch.object(prod_artifacts,'artifact',side_effect=ValueError('Required recovery artifact is absent')), \
                  patch('scripts.production_db.command') as command:
                 with self.assertRaises(ValueError): entry.commit_apply()
                 command.assert_not_called()
@@ -496,7 +498,7 @@ class HistoricalEntryTests(unittest.TestCase):
             (root/'staging.json').write_bytes(policy.encoded({'backup_sha256':hashlib.sha256(backup).hexdigest(),
                 'merged_sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'revision':'a'*40}))
             with patch.dict(os.environ,{'GITHUB_REPOSITORY':'example/repo'}), \
-                 patch.object(runtime,'root',return_value=root), patch.object(runtime,'artifact'), \
+                 patch.object(prod_artifacts,'root',return_value=root), patch.object(prod_artifacts,'artifact'), \
                  patch('scripts.production_db.command',return_value=('b'*40+'\trefs/heads/data').encode()) as command, \
                  patch('src.data.sharder.shard_database') as sharder:
                 with self.assertRaisesRegex(ValueError,'changed after backup'): entry.commit_apply()
@@ -530,7 +532,7 @@ class HistoricalEntryTests(unittest.TestCase):
                     raise subprocess.CalledProcessError(1,args)  # Remote accepted, response lost.
                 return result
             with patch.dict(os.environ,{'GITHUB_REPOSITORY':'example/repo','DB_ENCRYPTION_KEY':'x'*40}), \
-                 patch.object(runtime,'root',return_value=root), patch.object(runtime,'artifact'), \
+                 patch.object(prod_artifacts,'root',return_value=root), patch.object(prod_artifacts,'artifact'), \
                  patch.object(storage,'command',side_effect=local):
                 entry.commit_apply()
             head=git('--git-dir',str(bare),'rev-parse','refs/heads/data').decode().strip()

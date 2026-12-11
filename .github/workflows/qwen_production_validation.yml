@@ -45,6 +45,8 @@ name: Qwen Production Pipeline Validation
     - 'scripts/production/**'
     - '.github/actions/qwen-cpu-model/**'
     - '.github/actions/qwen-asr-runtime/**'
+    - 'requirements*.txt'
+    - 'requirements/**'
     - 'src/ai/qwen_*.py'
     - 'src/data/checkpoint_database.py'
     - 'tests/test_refactor_boundaries.py'
@@ -101,6 +103,8 @@ name: Qwen Production Pipeline Validation
     - 'scripts/production/**'
     - '.github/actions/qwen-cpu-model/**'
     - '.github/actions/qwen-asr-runtime/**'
+    - 'requirements*.txt'
+    - 'requirements/**'
     - 'src/ai/qwen_*.py'
     - 'src/data/checkpoint_database.py'
     - 'tests/test_refactor_boundaries.py'
@@ -169,7 +173,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install cryptography pycryptodome
+    - run: python -m pip install -c requirements/constraints.txt cryptography pycryptodome
     - run: python -m scripts.production_result_export
     - uses: actions/upload-artifact@v4
       with:
@@ -201,7 +205,7 @@ jobs:
       with:
         python-version: '3.12'
     - run: |
-        python -m pip install cryptography pycryptodome numpy soundfile sherpa-onnx
+        python -m pip install -c requirements/constraints.txt cryptography pycryptodome numpy soundfile sherpa-onnx
         sudo apt-get update
         sudo apt-get install -y ffmpeg
         scripts/install_vad_model.sh silero_vad.onnx
@@ -239,7 +243,7 @@ jobs:
       with:
         python-version: '3.12'
     - run: |
-        python -m pip install cryptography pycryptodome requests
+        python -m pip install -c requirements/constraints.txt cryptography pycryptodome requests
         sudo apt-get update
         sudo apt-get install -y ffmpeg
     - run: python -m scripts.production_media_inspection
@@ -272,7 +276,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install cryptography pycryptodome requests
+    - run: python -m pip install -c requirements/constraints.txt cryptography pycryptodome requests
     - run: python -m scripts.production_auth_inspection
     - uses: actions/upload-artifact@v4
       if: ${{ always() }}
@@ -303,7 +307,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install cryptography pycryptodome
+    - run: python -m pip install -c requirements/constraints.txt cryptography pycryptodome
     - run: python -m scripts.production_block_inspection
     - uses: actions/upload-artifact@v4
       with:
@@ -324,7 +328,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install PyYAML cryptography pycryptodome requests openai pillow numpy soundfile
+    - run: python -m pip install -c requirements/constraints.txt PyYAML cryptography pycryptodome requests openai pillow numpy soundfile
     - run: |
         sudo apt-get update
         sudo apt-get install -y ffmpeg

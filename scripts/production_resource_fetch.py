@@ -11,7 +11,6 @@ from pathlib import Path
 import sys
 import time
 
-from scripts import production_qwen as pipeline
 from scripts import sharded_qwen_pilot as shards
 from scripts.parallel_courses import configured_courses
 from scripts.production_db import load_remote
@@ -22,6 +21,10 @@ from src.api.webvpn import WebVPNSession
 from src.data.database import Database
 from src.runtime.audio_preparation import PREPARE_STREAM_TIMEOUT, PREPARE_IDLE_TIMEOUT, validate_prepared_audio
 from src.runtime.scheduler import AudioDownloader
+from scripts.production import artifacts
+from scripts.production import diagnostics
+from scripts.production import planning
+from scripts.production import preparation as production_preparation
 
 
 def check_request():
@@ -35,10 +38,10 @@ def check_request():
 
 def save_result(row, slot):
     recipient = check_request()
-    pipeline.out('resource-result.enc').write_bytes(encrypt(
+    artifacts.out('resource-result.enc').write_bytes(encrypt(
         shards.encoded(row), recipient, os.environ['GITHUB_RUN_ID'], slot))
     # Only the fixed safe audit is public; lesson names/IDs remain encrypted.
-    pipeline.out('resource-audit.json').write_bytes(shards.encoded(public_resource_audit(row['audit'])))
+    artifacts.out('resource-audit.json').write_bytes(shards.encoded(public_resource_audit(row['audit'])))
 
 
 def select_latest(client, db, courses):
@@ -47,7 +50,7 @@ def select_latest(client, db, courses):
     for slot, course in enumerate(courses):
         row = {'task_slot': slot, 'course_id': course}
         try:
-            task, teacher = pipeline.latest_validation_task(client, db, course)
+            task, teacher = planning.latest_validation_task(client, db, course)
             row.update(status='selected', task=task, teacher=teacher)
         except Exception as error:
             row.update(status='selection_failed', error_type=type(error).__name__)
@@ -105,8 +108,8 @@ def frozen_resource_selection(source):
     if (info.get('status') != 'completed'
             or info.get('path') != '.github/workflows/qwen_production_resources.yml'):
         raise ValueError('Resource selection source must have ended')
-    target = pipeline.root()/'source-selection'
-    pipeline.artifact('icourse-resource-selection', target, run=source, required=True)
+    target = artifacts.root()/'source-selection'
+    artifacts.artifact('icourse-resource-selection', target, run=source, required=True)
     with shards.environment({'GITHUB_RUN_ID': source}):
         files = shards.unseal(target/'selection.enc', 'resource-selection', slot=0)
     rows = json.loads(files['selections.json'])
@@ -141,25 +144,25 @@ def plan():
                 rows = frozen_resource_selection(source)
             else:
                 courses = configured_courses(os.environ['COURSE_IDS'])
-                pipeline.out('selection-audit.json').write_bytes(shards.encoded(
+                artifacts.out('selection-audit.json').write_bytes(shards.encoded(
                     {'resource_only': True, 'course_count': len(courses), 'status': 'selecting'}))
                 if len(courses) != 4:
                     raise ValueError('Expected exactly four configured subscriptions')
-                load_remote(pipeline.root()/'resource-history.db')
-                db = Database(str(pipeline.root()/'resource-history.db'))
+                load_remote(artifacts.root()/'resource-history.db')
+                db = Database(str(artifacts.root()/'resource-history.db'))
                 vpn = authenticated_session(factory=factory)
                 rows = select_latest(ICourseClient(vpn), db, courses)
         shards.seal({'selections.json': shards.encoded(rows)}, 'resource-selection',
-                    pipeline.out('selection.enc'), slot=0)
-        pipeline.out('selection-export.enc').write_bytes(encrypt(
+                    artifacts.out('selection.enc'), slot=0)
+        artifacts.out('selection-export.enc').write_bytes(encrypt(
             shards.encoded({'resource_only': True, 'selections': rows}), check_request(),
             os.environ['GITHUB_RUN_ID'], 255))
         audit = selection_audit(rows)
         audit['requested_slots'] = slots
-        pipeline.out('selection-audit.json').write_bytes(shards.encoded(audit))
-        pipeline.write_outputs(tasks={'include': [{'task_slot': i} for i in slots]})
+        artifacts.out('selection-audit.json').write_bytes(shards.encoded(audit))
+        artifacts.write_outputs(tasks={'include': [{'task_slot': i} for i in slots]})
     finally:
-        pipeline.out('authentication-audit.json').write_bytes(shards.encoded(
+        artifacts.out('authentication-audit.json').write_bytes(shards.encoded(
             {'authenticated': vpn is not None, 'frozen_selection_reused': bool(source),
              'attempts': [s.auth_diagnostics for s in sessions]}))
         if db is not None: db.conn.close()
@@ -184,8 +187,8 @@ def fetch():
     check_request()
     slot = int(os.environ['COURSE_SLOT'])
     if not 0 <= slot < 4: raise ValueError('Invalid resource slot')
-    pipeline.artifact('icourse-resource-selection', pipeline.root()/'selection', required=True)
-    rows = shards.unseal(pipeline.root()/'selection'/'selection.enc', 'resource-selection', slot=0)
+    artifacts.artifact('icourse-resource-selection', artifacts.root()/'selection', required=True)
+    rows = shards.unseal(artifacts.root()/'selection'/'selection.enc', 'resource-selection', slot=0)
     selected = json.loads(rows['selections.json'])[slot]
     if selected['task_slot'] != slot: raise ValueError('Frozen resource slot differs')
     audit = dict(selection_audit([selected])['courses'][0], resource_only=True,
@@ -203,7 +206,7 @@ def fetch():
             audit['phase'] = 'authentication'
             vpn = authenticated_session()
             audit['phase'] = 'audio_startup'
-            downloader = AudioDownloader(str(pipeline.root()/'audio'), max_concurrent=1)
+            downloader = AudioDownloader(str(artifacts.root()/'audio'), max_concurrent=1)
             downloader.schedule(ICourseClient(vpn, media_reauth_factory=fresh_media_session), course, lecture['sub_id'], preserve_timestamps=True)
             handle = downloader.get(lecture['sub_id'], timeout=180)
             if handle is None:
@@ -213,19 +216,19 @@ def fetch():
             wait_audio(handle)
             audit['phase'] = 'audio_retention'
             # Preserve actual samples/hash/diagnostics before testing completeness.
-            pipeline.retain_prepared_audio(handle, spec, files)
+            production_preparation.retain_prepared_audio(handle, spec, files)
             audit['phase'] = 'audio_validation'
             validate_prepared_audio(spec)
         audit.update(status='complete', phase='complete')
     except Exception as error:
-        audit.update(status='failed', error_type=type(error).__name__, error_code=pipeline.failure_code(error))
+        audit.update(status='failed', error_type=type(error).__name__, error_code=diagnostics.failure_code(error))
         if audit.get('phase') == 'authentication':
             from src.runtime.audio_preparation import startup_diagnostics
             audit['authentication_diagnostics'] = startup_diagnostics('authentication', error)
         if handle is not None:
             try:
                 with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    pipeline.retain_prepared_audio(handle, spec, files)
+                    production_preparation.retain_prepared_audio(handle, spec, files)
             except Exception as retention_error:
                 audit['retention_error_type'] = type(retention_error).__name__
     finally:
@@ -238,7 +241,7 @@ def fetch():
         if files:
             files['specification.json'] = shards.encoded(spec)
             try:
-                shards.seal(files, 'prepared', pipeline.out('resource-audio.enc'), slot=slot)
+                shards.seal(files, 'prepared', artifacts.out('resource-audio.enc'), slot=slot)
             except Exception as checkpoint_error:
                 audit.update(status='failed', checkpoint_error_type=type(checkpoint_error).__name__)
         save_result(row, slot)

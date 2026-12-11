@@ -1,4 +1,5 @@
 import base64
+from contextlib import closing
 import hashlib
 import io
 import json
@@ -200,14 +201,16 @@ class SummaryFiguresTests(unittest.TestCase):
         import sqlite3
         meta = Path(self.tmp.name)/'meta.db'; course = Path(self.tmp.name)/'course.db'
         _build_meta_shard(str(self.path), str(meta)); _build_shard_db(str(self.path), ['1'], str(course))
-        with sqlite3.connect(meta) as conn: self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 0)
-        with sqlite3.connect(course) as conn: self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 1)
+        with closing(sqlite3.connect(meta)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 0)
+        with closing(sqlite3.connect(course)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM meta WHERE key='summary_figures:2'").fetchone()[0], 1)
         out = Path(self.tmp.name)/'encrypted'; restored = Path(self.tmp.name)/'restored.db'
         index = shard_database(str(self.path), str(out), 'test-encryption-password')
         self.assertFalse(any('事件集合'.encode() in p.read_bytes() for p in out.rglob('*.enc')))
         reassemble_database(index, str(out/'shards'), str(restored), 'test-encryption-password')
         validate_database(str(restored))
-        with sqlite3.connect(restored) as conn:
+        with closing(sqlite3.connect(restored)) as conn:
             self.assertEqual(json.loads(conn.execute("SELECT value FROM meta WHERE key='summary_figures:2'").fetchone()[0])['figures'], state['figures'])
 
     def test_foreign_course_assets_or_missing_markdown_reference_fail_validation(self):

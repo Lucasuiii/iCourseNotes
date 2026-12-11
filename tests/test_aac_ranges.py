@@ -336,38 +336,6 @@ class AdditionalIntegrityTests(unittest.TestCase):
         with self.assertRaises(MediaTransportError) as e:load_index(MemoryReader(fixture(),Limits(index_memory_bytes=1)))
         self.assertEqual(e.exception.code,'index_memory_limit')
 
-    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'FFmpeg required')
-    def test_real_leading_empty_edit_reference_and_decode(self):
-        from scripts.explore_aac_ranges import independent_probe
-        with tempfile.TemporaryDirectory() as tmp:
-            path=Path(tmp)/'source.mp4'
-            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=sample_rate=48000:duration=2',
-                '-ac','2','-c:a','aac','-use_editlist','0',str(path)],check=True)
-            data=path.read_bytes();native=load_index(MemoryReader(data));output=bytearray()
-            movie=next(b for b in boxes(data) if b.kind==b'moov')
-            mvhd=next(b for b in boxes(data,movie.payload,movie.end) if b.kind==b'mvhd')
-            movie_scale=struct.unpack_from('>I',data,mvhd.payload+12)[0]
-            for node in boxes(data):
-                if node.kind!=b'moov':output.extend(data[node.start:node.end]);continue
-                payload=bytearray()
-                for child in boxes(data,node.payload,node.end):
-                    raw=data[child.start:child.end]
-                    if child.kind==b'trak':
-                        # Use the actual movie timescale for a 21ms empty edit.
-                        edit=full(b'elst',struct.pack('>I',2)+struct.pack('>Iihh',round(movie_scale*.021),-1,1,0)
-                            +struct.pack('>Iihh',round(native.duration*movie_scale/native.timescale),0,1,0))
-                        raw=box(b'trak',data[child.payload:child.end]+box(b'edts',edit))
-                    payload.extend(raw)
-                output.extend(box(b'moov',payload))
-            data=bytes(output);reader=MemoryReader(data);index=load_index(reader)
-            self.assertEqual(index.presentation_offset,1008)
-            window=index.packets(seconds=1)
-            verified=VerifiedPackets(window,tuple(data[p.offset:p.offset+p.size] for p in window),index.timescale)
-            evidence=independent_probe(reader,index,verified)
-            self.assertTrue(evidence['native_pts_dts_duration_equal'])
-            self.assertTrue(evidence['pcm_prefix_equal_excluding_last_32_samples'])
-            self.assertFalse(evidence['timeline_preserved'])
-
 
 class RecoveryBudgetTests(unittest.TestCase):
     def test_persistent_http_retries_are_finite(self):

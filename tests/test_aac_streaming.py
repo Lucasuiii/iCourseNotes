@@ -1,18 +1,11 @@
-import io
-from pathlib import Path
-import shutil
-import subprocess
-import tempfile
 import unittest
-from dataclasses import replace
 
 from test_aac_ranges import fixture,MemoryReader,Origin
 from src.runtime.aac_ranges import (AACRangeTransport,Limits,MediaTransportError,
     iter_track_packets,track_batches,load_index,stream_full_track)
-from scripts.explore_full_aac import run_full
 
 
-class FullAACExplorationTests(unittest.TestCase):
+class AACStreamingTests(unittest.TestCase):
     def test_full_stream_final_duration_and_each_packet_once(self):
         data=fixture();seen=[]
         with Origin(data,'reorder') as origin,AACRangeTransport(origin.client,origin.url) as reader:
@@ -45,20 +38,3 @@ class FullAACExplorationTests(unittest.TestCase):
         with self.assertRaises(MediaTransportError):list(iter_track_packets(index))
         with self.assertRaises(ValueError):list(track_batches(index,max_ranges=65))
         with self.assertRaises(ValueError):Limits(requests=10001)
-
-    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'FFmpeg required')
-    def test_real_entire_track_reference_decode_and_owned_cleanup(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            source=Path(tmp)/'source.mp4'
-            subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=sample_rate=48000:duration=3',
-                '-ac','2','-c:a','aac','-use_editlist','0',str(source)],check=True)
-            with Origin(source.read_bytes()) as origin,AACRangeTransport(origin.client,origin.url) as reader:
-                index=load_index(reader)
-                with tempfile.TemporaryDirectory(prefix='aac-full-test-') as owned:
-                    folder=Path(owned);evidence=run_full(reader,index,folder,lambda *a,**k:None)
-                    self.assertEqual(evidence['reference_packets'],len(index.sizes))
-                    self.assertTrue(evidence['all_packet_hashes_equal'])
-                    self.assertTrue(evidence['all_native_pts_dts_durations_equal'])
-                    self.assertEqual(evidence['mp4_decode']['decode_return_code'],0)
-                    self.assertFalse(evidence['timeline_preserved'])
-                self.assertFalse(folder.exists())

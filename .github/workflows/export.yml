@@ -22,7 +22,7 @@ on:
         default: 'HTML'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   export:
@@ -149,19 +149,22 @@ jobs:
           EXPORT_COURSE_ID: ${{ secrets.EXPORT_COURSE_IDS || secrets.COURSE_IDS }}
           EXPORT_SUB_IDS: ${{ secrets.EXPORT_SUB_IDS }}
           PRIVATE_ACTION_CIPHERTEXT: ${{ inputs.request_ciphertext }}
+          PRIVATE_REQUEST_TOKEN: ${{ github.token }}
+          PRIVATE_REQUEST_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPORT_TYPE: ${{ inputs.export_type }}
           DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           REQUEST_ID: ${{ inputs.request_id }}
         run: |
           if [ -n "$REQUEST_ID" ] || [ -n "$PRIVATE_ACTION_CIPHERTEXT" ]; then
-            request_env=$(python scripts/private_action_request.py export "$REQUEST_ID") || exit 2
+            request_env=$(PRIVATE_REQUEST_OPTION="$EXPORT_TYPE" python scripts/private_action_request.py export "$REQUEST_ID") || exit 2
             eval "$request_env"
           fi
-          unset PRIVATE_ACTION_CIPHERTEXT DB_ENCRYPTION_KEY REQUEST_ID
+          unset PRIVATE_ACTION_CIPHERTEXT PRIVATE_REQUEST_TOKEN PRIVATE_REQUEST_BRANCH DB_ENCRYPTION_KEY REQUEST_ID
           if [ -z "$EXPORT_COURSE_ID" ]; then
             echo "::error::No export course selection is configured."
             exit 2
           fi
-          case "${{ inputs.export_type }}" in
+          case "$EXPORT_TYPE" in
             "HTML")
               EXPORT_FLAG=""
               ;;
@@ -170,6 +173,10 @@ jobs:
               ;;
             "Markdown")
               EXPORT_FLAG="--md"
+              ;;
+            *)
+              echo "::error::Invalid export format."
+              exit 2
               ;;
           esac
           if [ -n "$EXPORT_SUB_IDS" ]; then

@@ -2,7 +2,7 @@
 """Bidirectional DB shard CLI used by GitHub Actions workflows.
 
 Usage:
-    python scripts/db_shard.py shard      <db_path>    <output_dir>
+    python scripts/db_shard.py shard      <db_path>    <output_dir> [--replace]
     python scripts/db_shard.py reassemble <input_dir>  <db_path>
 
 Reads the storage password from DB_ENCRYPTION_KEY.  For compatibility with
@@ -26,6 +26,7 @@ from src.data.sharder import (
     SHARDS_DIR,
     load_index,
     reassemble_database,
+    replace_shards,
     shard_database,
 )
 
@@ -51,12 +52,15 @@ def _password() -> str:
     return derive_new_password(stuid, uispsw)
 
 
-def _cmd_shard(db_path: str, output_dir: str):
+def _cmd_shard(db_path: str, output_dir: str, *, replace: bool):
     if not os.path.isfile(db_path):
         print(f"error: not a file: {db_path}", file=sys.stderr)
         sys.exit(1)
-    os.makedirs(output_dir, exist_ok=True)
-    index = shard_database(db_path, output_dir, _password())
+    password = _password()
+    if replace:
+        index = replace_shards(db_path, output_dir, password)
+    else:
+        index = shard_database(db_path, output_dir, password)
     n = len(index["shards"])
     print(f"sharded → {n} shard(s) under {output_dir}/")
 
@@ -75,12 +79,16 @@ def _cmd_reassemble(input_dir: str, db_path: str):
 
 
 def main():
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    replace = args[-1:] == ["--replace"]
+    if replace:
+        args.pop()
+    if len(args) != 3 or (replace and args[0] != "shard"):
         print(__doc__, file=sys.stderr)
-        sys.exit(2)
-    cmd, a, b = sys.argv[1], sys.argv[2], sys.argv[3]
+        sys.exit(1)
+    cmd, a, b = args
     if cmd == "shard":
-        _cmd_shard(a, b)
+        _cmd_shard(a, b, replace=replace)
     elif cmd == "reassemble":
         _cmd_reassemble(a, b)
     else:

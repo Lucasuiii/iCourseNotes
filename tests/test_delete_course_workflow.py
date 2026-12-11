@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import yaml
@@ -16,6 +17,7 @@ from src.data.database import Database
 from src.data.sharder import shard_database, load_index, reassemble_database
 from src.pipeline.summary_review import digest
 from scripts.validate_db import validate_database
+from test_private_action_request import LedgerFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = 'offline-delete-test-key-' + '0' * 32
@@ -27,6 +29,8 @@ class DeleteCourseWorkflowTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        ledger = LedgerFixture()
+        self.addCleanup(ledger.close)
         self.remote = self.root / 'remote.git'
         self.writer = self.root / 'writer'
         self.workspace = self.root / 'workspace'
@@ -34,6 +38,7 @@ class DeleteCourseWorkflowTests(unittest.TestCase):
                         DB_ENCRYPTION_KEY=KEY, STUID='', UISPSW='', SUBSCRIBED_COURSE_IDS='',
                         GITHUB_WORKSPACE=str(self.workspace), GITHUB_ENV=str(self.root / 'github-env'),
                         GITHUB_TOKEN='offline-token', GITHUB_REPOSITORY='offline/fixture', REQUEST_ID=REQUEST,
+                        GITHUB_API_URL=ledger.url, PRIVATE_REQUEST_TOKEN='offline-token', PRIVATE_REQUEST_BRANCH='main',
                         PYTHONPATH='',
                         GIT_CONFIG_COUNT='1',
                         GIT_CONFIG_KEY_0=f'url.{self.remote}.insteadOf',
@@ -97,8 +102,9 @@ class DeleteCourseWorkflowTests(unittest.TestCase):
         return result
 
     def fetch_and_delete(self, sub_ids=''):
-        payload = json.dumps({'request_id': REQUEST, 'course_ids': '10', 'sub_ids': sub_ids}).encode()
-        context = f'actions-request:offline/fixture:delete:{REQUEST}'.encode()
+        payload = json.dumps({'request_id': REQUEST, 'course_ids': '10', 'sub_ids': sub_ids,
+                              'issued_at': int(time.time())}).encode()
+        context = f'actions-request-v2:offline/fixture:delete:{REQUEST}:'.encode()
         self.env['PRIVATE_ACTION_CIPHERTEXT'] = base64.b64encode(encrypt(payload, KEY, aad=context)).decode()
         self.step('Fetch and decrypt database')
         env_path = Path(self.env['GITHUB_ENV'])

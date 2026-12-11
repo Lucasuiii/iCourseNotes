@@ -17,7 +17,8 @@ const _INVALID_TERMS_EXACT = ["25"];
 
 const _SQL_CDN = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0";
 let _db = null;
-let _SQL = null;
+const _SQL_WASM_INTEGRITY = "sha384-R/MwdqDq6/VfWyY+p8u2RAFr+3gVOgzxeJqDeDxCnpQaVqOc9tEFLu4wdQfoDpb5";
+let _sqlPromise = null;
 
 function _schemaSql() {
   // schema.js loads before this file via index.html and registers the SQL
@@ -29,12 +30,23 @@ function _schemaSql() {
   return s;
 }
 
-async function _ensureSqlJs() {
-  if (_SQL) return _SQL;
-  _SQL = await window.initSqlJs({
-    locateFile: (file) => `${_SQL_CDN}/${file}`,
+async function _loadSqlJs() {
+  const response = await fetch(`${_SQL_CDN}/sql-wasm.wasm`, {
+    integrity: _SQL_WASM_INTEGRITY,
+    credentials: "omit",
   });
-  return _SQL;
+  if (!response.ok) throw new Error("Could not fetch SQL.js WebAssembly");
+  return window.initSqlJs({ wasmBinary: await response.arrayBuffer() });
+}
+
+async function _ensureSqlJs() {
+  if (!_sqlPromise) {
+    _sqlPromise = _loadSqlJs().catch(error => {
+      _sqlPromise = null;
+      throw error;
+    });
+  }
+  return _sqlPromise;
 }
 
 async function _initFromBytes(dbBytes) {

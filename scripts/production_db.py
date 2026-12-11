@@ -195,7 +195,7 @@ def publish(delta, course_id=None, sub_id=None, *, baseline_check=None):
 
 def update_remote(update, *, message='chore: publish encrypted Qwen lecture result', verify=False):
     """Apply a database change to the current head, repeating only on confirmed races."""
-    from src.data.sharder import shard_database
+    from src.data.sharder import replace_shards
     from scripts.parallel_courses import bundle_key
     bundle_key(os.environ['DB_ENCRYPTION_KEY'])
     url = 'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'.git'
@@ -212,10 +212,9 @@ def update_remote(update, *, message='chore: publish encrypted Qwen lecture resu
                 command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
             else:
                 command(['git', 'checkout', '-q', '-b', 'data'], cwd=checkout)
-            shutil.rmtree(checkout/'data', ignore_errors=True)
             key = os.environ['DB_ENCRYPTION_KEY']
             data = checkout/'data'
-            shard_database(str(merged), str(data), key)
+            replace_shards(merged, data, key)
             if verify:
                 from src.data.sharder import load_index, reassemble_database
                 from scripts.verify_db_equivalence import verify_equivalent

@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -228,7 +227,7 @@ def prepare_apply():
 def commit_apply():
     from scripts import production_qwen as runtime
     from scripts import production_db as storage
-    from src.data.sharder import shard_database
+    from src.data.sharder import replace_shards
     from scripts.validate_db import validate_database
     staged = json.loads((runtime.root()/'staging.json').read_bytes())
     uploaded = runtime.root()/'uploaded-backup'
@@ -251,8 +250,7 @@ def commit_apply():
         storage.command(['git', 'init', '-q', tmp])
         storage.command(['git', 'fetch', '-q', '--depth=1', url, staged['revision']], cwd=checkout, env=storage.auth_env())
         storage.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
-        shutil.rmtree(checkout/'data', ignore_errors=True)
-        shard_database(str(target), str(checkout/'data'), os.environ['DB_ENCRYPTION_KEY'])
+        replace_shards(target, checkout/'data', os.environ['DB_ENCRYPTION_KEY'])
         storage.command(['git', 'add', '-A', 'data'], cwd=checkout)
         storage.command(['git', '-c', 'user.name=github-actions[bot]', '-c',
             'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit', '-q', '-m',

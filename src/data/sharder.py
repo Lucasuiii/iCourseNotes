@@ -3,7 +3,8 @@
 Persistent slot assignment groups subscribed (hot) and historical (cold)
 courses in stable slots. Adding a course or opening a shard does not
 renumber existing slots. The browser caches decoded files for the current
-session. Each publication uses fresh salt and nonce for every file.
+session, including across revisions when the publisher reuses a verified
+ciphertext. New or changed files use fresh salt and nonce.
 
 SUBSCRIPTION SOURCE
 ===================
@@ -42,11 +43,13 @@ digest of each shard.
 
 from __future__ import annotations
 
+from pathlib import Path
 import gzip
 import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 
@@ -259,9 +262,12 @@ def _build_meta_shard(source_db: str, output_path: str) -> None:
     dst = sqlite3.connect(output_path)
     try:
         dst.executescript(_SCHEMA_SQL)
-        for table in ("all_courses", "meta"):
-            rows = src.execute(f"SELECT * FROM {table}" + (
-                " WHERE key NOT GLOB 'summary_review:*' AND key NOT IN (SELECT 'summary_figures:' || sub_id FROM lectures)" if table == 'meta' else "")).fetchall()
+        for table, query in (
+            ("all_courses", "SELECT * FROM all_courses ORDER BY course_id, term"),
+            ("meta", "SELECT * FROM meta WHERE key NOT GLOB 'summary_review:*' "
+                     "AND key NOT IN (SELECT 'summary_figures:' || sub_id FROM lectures) ORDER BY key"),
+        ):
+            rows = src.execute(query).fetchall()
             if not rows:
                 continue
             cols = list(rows[0].keys())
@@ -300,7 +306,7 @@ def _build_shard_db(source_db: str, course_ids: list[str],
         placeholders = ",".join("?" * len(course_ids))
 
         course_rows = src.execute(
-            f"SELECT * FROM courses WHERE course_id IN ({placeholders})",
+            f"SELECT * FROM courses WHERE course_id IN ({placeholders}) ORDER BY course_id",
             course_ids,
         ).fetchall()
         for row in course_rows:
@@ -313,16 +319,16 @@ def _build_shard_db(source_db: str, course_ids: list[str],
         for table in ("lectures", "ppt_pages", "meta"):
             if table == "lectures":
                 rows = src.execute(
-                    f"SELECT * FROM lectures WHERE course_id IN ({placeholders})",
+                    f"SELECT * FROM lectures WHERE course_id IN ({placeholders}) ORDER BY sub_id",
                     course_ids,
                 ).fetchall()
             elif table == "meta":
-                rows = src.execute(f"SELECT * FROM meta WHERE key IN (SELECT 'summary_figures:' || sub_id FROM lectures WHERE course_id IN ({placeholders})) OR key IN (SELECT 'summary_review:' || sub_id FROM lectures WHERE course_id IN ({placeholders}))", [*course_ids, *course_ids]).fetchall()
+                rows = src.execute(f"SELECT * FROM meta WHERE key IN (SELECT 'summary_figures:' || sub_id FROM lectures WHERE course_id IN ({placeholders})) OR key IN (SELECT 'summary_review:' || sub_id FROM lectures WHERE course_id IN ({placeholders})) ORDER BY key", [*course_ids, *course_ids]).fetchall()
             else:
                 rows = src.execute(
                     f"""SELECT pp.* FROM ppt_pages pp
                         JOIN lectures l ON pp.sub_id = l.sub_id
-                        WHERE l.course_id IN ({placeholders})""",
+                        WHERE l.course_id IN ({placeholders}) ORDER BY pp.sub_id, pp.page_num""",
                     course_ids,
                 ).fetchall()
             if not rows:
@@ -340,13 +346,69 @@ def _build_shard_db(source_db: str, course_ids: list[str],
         src.close()
 
 
+class _ShardWriter:
+    def __init__(self, output_dir, previous_dir, password):
+        self.output = Path(output_dir)
+        self.previous = Path(previous_dir) if previous_dir is not None else None
+        self.password = password
+        self.old_index = None
+        self.old_index_blob = None
+        self.old_shards = {}
+        if self.previous is not None:
+            if self.previous.resolve() == self.output.resolve():
+                raise ValueError("Shard output must be separate from its baseline")
+            path = self.previous / INDEX_FILENAME
+            if path.is_file():
+                blob = path.read_bytes()
+                if blob.startswith(crypto_box.GCM_MAGIC):
+                    self.old_index = _decode_index(blob, password)
+                    self.old_index_blob = blob
+                    self.old_shards = {item["name"]: item for item in self.old_index["shards"]}
+
+    def shard(self, name, raw, **metadata):
+        ciphertext = None
+        old = self.old_shards.get(name)
+        if old is not None:
+            previous = (self.previous / SHARDS_DIR / name).read_bytes()
+            if hashlib.sha256(previous).hexdigest() != old["sha256"]:
+                raise ValueError(f"Previous shard {name!r} does not match its index digest")
+            plaintext = crypto_box.decrypt(previous, self.password, require_authenticated=True)
+            if gzip.decompress(plaintext) == raw:
+                ciphertext = previous
+        if ciphertext is None:
+            ciphertext = crypto_box.encrypt(gzip.compress(raw, compresslevel=9, mtime=0), self.password)
+        (self.output / SHARDS_DIR / name).write_bytes(ciphertext)
+        return {"name": name, "sha256": hashlib.sha256(ciphertext).hexdigest(),
+                "size": len(ciphertext), **metadata}
+
+    def index(self, index):
+        if index == self.old_index:
+            blob = self.old_index_blob
+        else:
+            data = json.dumps(index, separators=(",", ":"), sort_keys=True).encode("utf-8")
+            blob = crypto_box.encrypt(data, self.password)
+        (self.output / INDEX_FILENAME).write_bytes(blob)
+
+
+def replace_shards(db_path, data_dir, password):
+    """Build from a checked-out data snapshot, then replace its publication tree."""
+    data = Path(data_dir)
+    with tempfile.TemporaryDirectory(prefix=".shards-", dir=data.parent) as temp:
+        staged = Path(temp) / "data"
+        index = shard_database(db_path, staged, password, previous_dir=data)
+        if data.exists():
+            shutil.rmtree(data)
+        staged.replace(data)
+    return index
+
+
 # ── Top-level entry point ─────────────────────────────────────────────────
 
 def shard_database(
     db_path: str,
     output_dir: str,
     password: str,
-    target_size: int = 0,
+    target_size: int = 0, *, previous_dir=None,
 ) -> dict:
     """Split ``db_path`` into encrypted shards under ``output_dir``.
 
@@ -358,6 +420,7 @@ def shard_database(
 
     shards_dir = os.path.join(output_dir, SHARDS_DIR)
     os.makedirs(shards_dir, exist_ok=True)
+    writer = _ShardWriter(output_dir, previous_dir, password)
 
     # ── Compute PSA assignment first ───────────────────────────────
     # The order matters: we must persist the new PSA + subscription
@@ -381,18 +444,7 @@ def shard_database(
             meta_raw = f.read()
     finally:
         os.unlink(meta_tmp)
-    meta_gz = gzip.compress(meta_raw, compresslevel=9, mtime=0)
-    meta_enc = crypto_box.encrypt(meta_gz, password)
-    meta_sha = hashlib.sha256(meta_enc).hexdigest()
-    meta_path = os.path.join(shards_dir, META_SHARD_NAME)
-    with open(meta_path, "wb") as f:
-        f.write(meta_enc)
-    meta_entry = {
-        "name": META_SHARD_NAME,
-        "bin": "meta",
-        "sha256": meta_sha,
-        "size": len(meta_enc),
-    }
+    meta_entry = writer.shard(META_SHARD_NAME, meta_raw, bin="meta")
 
     # ── Course-data shards ────────────────────────────────────────
     shard_entries: list[dict] = []
@@ -406,8 +458,6 @@ def shard_database(
                 # index via _assign_psa's "lowest unused" rule.
                 continue
             name = f"{prefix}-{shard_idx:04d}.db.gz.enc"
-            shard_path = os.path.join(shards_dir, name)
-
             with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
                 tmp_path = tmp.name
             try:
@@ -417,19 +467,7 @@ def shard_database(
             finally:
                 os.unlink(tmp_path)
 
-            gzipped = gzip.compress(raw, compresslevel=9, mtime=0)
-            encrypted = crypto_box.encrypt(gzipped, password)
-            sha256 = hashlib.sha256(encrypted).hexdigest()
-            with open(shard_path, "wb") as f:
-                f.write(encrypted)
-
-            shard_entries.append({
-                "name": name,
-                "bin": bin_name,
-                "sha256": sha256,
-                "size": len(encrypted),
-                "course_ids": cids,
-            })
+            shard_entries.append(writer.shard(name, raw, bin=bin_name, course_ids=cids))
 
     shard_entries.insert(0, meta_entry)
 
@@ -437,20 +475,16 @@ def shard_database(
         "version": INDEX_VERSION,
         "shards": shard_entries,
     }
-    index_bytes = json.dumps(
-        index, separators=(",", ":"), sort_keys=True,
-    ).encode("utf-8")
-    encrypted_index = crypto_box.encrypt(index_bytes, password)
-    with open(os.path.join(output_dir, INDEX_FILENAME), "wb") as f:
-        f.write(encrypted_index)
-
+    writer.index(index)
     return index
 
 
 def load_index(index_path: str, password: str) -> dict:
     """Decrypt and parse an icourse-index.enc file."""
-    with open(index_path, "rb") as f:
-        encrypted = f.read()
+    return _decode_index(Path(index_path).read_bytes(), password)
+
+
+def _decode_index(encrypted: bytes, password: str) -> dict:
     plaintext = crypto_box.decrypt(encrypted, password)
     if not crypto_box.is_json_obj(plaintext):
         raise ValueError(

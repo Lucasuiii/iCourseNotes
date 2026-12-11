@@ -191,6 +191,7 @@ jobs:
         python scripts/rerun_date.py prepare --date "$RERUN_DATE" \
           --expected-count "$RERUN_EXPECTED_COUNT"
     - name: Run
+      id: recognition
       timeout-minutes: 350
       env:
         StuId: ${{ secrets.STUID }}
@@ -198,6 +199,9 @@ jobs:
         UIS_OTP_SECRET: ${{ secrets.UIS_OTP_SECRET }}
         COURSE_IDS: ${{ secrets.COURSE_IDS }}
         PRIVATE_ACTION_CIPHERTEXT: ${{ inputs.request_ciphertext }}
+        PRIVATE_REQUEST_TOKEN: ${{ github.token }}
+        PRIVATE_REQUEST_BRANCH: ${{ github.event.repository.default_branch }}
+        PRIVATE_REQUEST_OPTION: ${{ inputs.use_official_transcript && 'true' || 'false' }}
         DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         REQUEST_ID: ${{ inputs.request_id }}
         COURSE_SESSION_RULES: ${{ secrets.COURSE_SESSION_RULES }}
@@ -218,10 +222,15 @@ jobs:
         SECRETS_CONTEXT: ${{ toJSON(secrets) }}
       run: |
         if [ -n "$REQUEST_ID" ] || [ -n "$PRIVATE_ACTION_CIPHERTEXT" ]; then
+          if [ -n "$RETRY_ALL_FAILED" ]; then
+            echo "::error::A private request cannot be combined with failure retries."
+            exit 2
+          fi
           request_env=$(python scripts/private_action_request.py single-run "$REQUEST_ID") || exit 2
           eval "$request_env"
+          echo "private_request_claimed=true" >> "$GITHUB_OUTPUT"
         fi
-        unset PRIVATE_ACTION_CIPHERTEXT DB_ENCRYPTION_KEY REQUEST_ID
+        unset PRIVATE_ACTION_CIPHERTEXT PRIVATE_REQUEST_TOKEN PRIVATE_REQUEST_BRANCH PRIVATE_REQUEST_OPTION DB_ENCRYPTION_KEY REQUEST_ID
         if [ -z "$COURSE_IDS" ]; then
           echo "::error::No courses selected for the single run."
           exit 2
@@ -233,7 +242,10 @@ jobs:
       if: inputs.rerun_date != ''
       run: python scripts/rerun_date.py verify
     - name: Deploy database to data branch
-      if: always() && (inputs.rerun_date == '' || success())
+      if: >-
+        always() && (inputs.rerun_date == '' || success()) &&
+        ((!inputs.request_id && !inputs.request_ciphertext) ||
+         steps.recognition.outputs.private_request_claimed == 'true')
       env:
         STUID: ${{ secrets.STUID }}
         UISPSW: ${{ secrets.UISPSW }}
@@ -269,10 +281,6 @@ jobs:
 
         python scripts/validate_db.py "$DEPLOY_DB"
 
-        rm -rf data/sharded_out
-        mkdir -p data/sharded_out
-        python scripts/db_shard.py shard "$DEPLOY_DB" data/sharded_out
-
         rm -rf /tmp/db_deploy
         mkdir -p /tmp/db_deploy
         cd /tmp/db_deploy
@@ -285,10 +293,7 @@ jobs:
         else
           git checkout -q -b data
         fi
-        rm -rf data
-        mkdir -p data/shards
-        cp "$GITHUB_WORKSPACE/data/sharded_out/icourse-index.enc" data/
-        cp "$GITHUB_WORKSPACE"/data/sharded_out/shards/*.db.gz.enc data/shards/
+        python "$GITHUB_WORKSPACE/scripts/db_shard.py" shard "$GITHUB_WORKSPACE/$DEPLOY_DB" data --replace
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git add -A data/

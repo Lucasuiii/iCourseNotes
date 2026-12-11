@@ -36,6 +36,8 @@ jobs:
         python -m unittest discover -s tests -p "test_windows*.py" -v
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         python -m unittest discover -s tests -p test_uis_second_factor.py -v
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python -m unittest discover -s tests -p test_summary_figures.py -v
   installer:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/windows-app-v')
     runs-on: windows-latest
@@ -68,7 +70,7 @@ jobs:
         $py = "$install\runtime\python.exe"
         Push-Location $env:RUNNER_TEMP
         try {
-          & $py -c "import torch, PySide6.QtWebEngineWidgets, qwen_asr, win32crypt; assert torch.version.cuda; from windows_app.settings import ROOT, DEFAULT_VAD; assert DEFAULT_VAD.is_file(); assert (ROOT / 'macos-app/web/note.html').is_file()"
+          & $py -c "import torch, PySide6.QtWebEngineWidgets, qwen_asr, win32crypt; assert torch.version.cuda; from windows_app.settings import ROOT, DEFAULT_VAD; assert DEFAULT_VAD.is_file(); assert (ROOT / 'macos-app/web/note.html').is_file(); from src.pipeline.summary_figures import WINDOW_GUIDANCE; assert WINDOW_GUIDANCE"
           if ($LASTEXITCODE) { throw 'Installed imports or assets failed' }
           & $py -m windows_app --workspace "$env:RUNNER_TEMP\client-workspace" --doctor
           if ($LASTEXITCODE) { throw 'Installed doctor failed' }
@@ -108,8 +110,9 @@ jobs:
         compgen -G 'iCourseNotes-Setup-*.bin' >/dev/null
         sha256sum iCourseNotes-Setup.exe iCourseNotes-Setup-*.bin > SHA256SUMS.txt
         cat > release-notes.md <<'EOF'
-        iCourseNotes 首个 Windows x64 预览。请下载 EXE 和所有 BIN，放在同一个目录，再运行安装程序。
+        iCourseNotes Windows x64 预览。请下载 EXE 和所有 BIN，放在同一个目录，再运行安装程序。
 
+        - 转录引导配图会从摘要成稿中取得板书和例题时间段，再抓取原录播画面交给视觉模型筛选。
         - 首次设置支持关联旧项目、配置复旦 UIS 二次验证、填写摘要服务密钥和下载 Qwen 模型。
         - 本机识别支持 NVIDIA CUDA、块级进度、占用和功耗。读笔记时无需显卡。
         - 安装器带 Python、Qt 与 CUDA 版 PyTorch。Git、GitHub CLI、FFmpeg、NVIDIA 驱动和模型权重按需准备。

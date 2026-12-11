@@ -34,6 +34,8 @@ cp "$LICENSE_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM.md"
 cp -R "$HERE/web" "$APP/Contents/Resources/web"
 cp "$RENDERER" "$APP/Contents/Resources/web/render.js"
+sed 's|src="../../frontend/js/render.js"|src="render.js"|' \
+    "$HERE/web/note.html" > "$APP/Contents/Resources/web/note.html"
 mkdir -p "$APP/Contents/Resources/bridge/templates"
 cp "$HERE/bridge/"*.py "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/templates/"*.py "$APP/Contents/Resources/bridge/templates/"

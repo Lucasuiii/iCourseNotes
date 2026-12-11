@@ -28,7 +28,7 @@ shutil.copytree(site, runtime/'Lib/site-packages', ignore=shutil.ignore_patterns
 # A ._pth file isolates the application from user Python/PYTHONPATH and keeps
 # all paths relative to the installed runtime after relocation.
 (runtime/'python312._pth').write_text('..\nLib\nDLLs\nLib/site-packages\nimport site\n', encoding='utf-8')
-for dirname in ('windows_app', 'src', 'scripts', 'prompts', 'frontend'):
+for dirname in ('windows_app', 'src', 'scripts', 'prompts', 'frontend', 'requirements'):
     shutil.copytree(root/dirname, stage/dirname, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo', 'packaging', '.env*', '*.enc', '*.db', '*.log'))
 glossary = root/'prompts/course_glossary.enc'
 if glossary.is_file():

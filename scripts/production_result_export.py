@@ -17,6 +17,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from scripts.production import artifacts
+from scripts.production import recognition as production_recognition
 
 PREFIX = b'ICEX1'
 MAX_EXPORT = 2 * 1024 * 1024
@@ -173,7 +175,6 @@ def validate_summary_source(info, run, slot, *, read_pool=None, inspect_run=None
 
 
 def export():
-    from scripts import production_qwen as pipeline
     from scripts import sharded_qwen_pilot as shards
     run, slot = os.environ['SOURCE_RUN_ID'], int(os.environ['SOURCE_SLOT'])
     identity(run, slot)
@@ -182,25 +183,25 @@ def export():
     info = json.loads(subprocess.check_output(['gh','api',
         f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{run}'], stderr=subprocess.PIPE, timeout=60))
     validate_summary_source(info, run, slot)
-    target = pipeline.root()/'export-source'
-    pipeline.artifact(f'qwen-production-state-{slot}', target, run=run, required=True)
+    target = artifacts.root()/'export-source'
+    artifacts.artifact(f'qwen-production-state-{slot}', target, run=run, required=True)
     with shards.environment({'GITHUB_RUN_ID':run, 'COURSE_SLOT':str(slot)}):
-        files = pipeline.decode(target/'state.enc', 'state')
+        files = artifacts.decode(target/'state.enc', 'state')
     payload = summary_payload(files)
     if os.environ.get('INCLUDE_TRANSCRIPT') == 'true':
         spec = json.loads(files['specification.json'])
         results = []
         if spec['plan'].get('execution') == 'shared_queue':
-            results = pipeline.shared_results(spec['plan'])
+            results = production_recognition.shared_results(spec['plan'])
         else:
             for shard in spec['plan']['shards']:
                 shard_id = shard['shard_id']; destination = target/str(shard_id)
-                pipeline.artifact(f'qwen-production-asr-{slot}-{shard_id}', destination, run=run, required=True)
+                artifacts.artifact(f'qwen-production-asr-{slot}-{shard_id}', destination, run=run, required=True)
                 with shards.environment({'GITHUB_RUN_ID':run, 'COURSE_SLOT':str(slot)}):
-                    results.append(json.loads(pipeline.decode(destination/'worker-result.enc', f'result-{shard_id}')['result.json']))
+                    results.append(json.loads(artifacts.decode(destination/'worker-result.enc', f'result-{shard_id}')['result.json']))
         payload['raw_qwen'] = raw_qwen_payload(spec, results)
     payload = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
-    pipeline.out('summary-export.enc').write_bytes(encrypt(payload, recipient, run, slot))
+    artifacts.out('summary-export.enc').write_bytes(encrypt(payload, recipient, run, slot))
     print('Completed summary exported encrypted; no models, audio acquisition, email or publication')
 
 

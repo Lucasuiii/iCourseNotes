@@ -1,0 +1,5 @@
+-r common.in
+pygments
+weasyprint==70.0
+CairoSVG==2.9.1
+bleach==6.3.0

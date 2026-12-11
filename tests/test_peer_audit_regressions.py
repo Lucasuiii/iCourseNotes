@@ -16,6 +16,8 @@ from scripts import production_resource_fetch as resource
 from src.runtime.audio_preparation import collect_decode_diagnostics, validate_prepared_audio
 from test_production_pool import journal, Simulation
 from test_shared_asr_queue import MemoryStore
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import preparation as prod_preparation
 
 
 class DispatchTests(unittest.TestCase):
@@ -83,8 +85,8 @@ class DispatchTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{'GITHUB_RUN_ID':'99','GITHUB_REPOSITORY':'owner/repo'}), \
                  patch.object(pool,'store_for',return_value=store),patch.object(pool,'PoolProgress',return_value=None), \
                  patch.object(pool,'controller',side_effect=pool.CoordinationError('github_dispatch','authorization',1)), \
-                 patch.object(pipeline,'out',side_effect=lambda name:Path(tmp)/name), \
-                 patch.object(pipeline,'write_outputs') as output:
+                 patch.object(prod_artifacts,'out',side_effect=lambda name:Path(tmp)/name), \
+                 patch.object(prod_artifacts,'write_outputs') as output:
                 with self.assertRaises(pool.CoordinationError):pool.main()
                 audit=json.loads((Path(tmp)/'pool-audit.json').read_bytes())
             self.assertEqual(audit['all_ended'],rejected)
@@ -112,7 +114,7 @@ class PrivacyTests(unittest.TestCase):
             'audio_diagnostics':{'source_transport':{'url':'private-url'},'audio_sha256':'private-hash'}}}
         with tempfile.TemporaryDirectory() as tmp, patch.object(resource,'check_request',return_value=public), \
              patch.dict(os.environ,{'GITHUB_RUN_ID':'99'}), \
-             patch.object(resource.pipeline,'out',side_effect=lambda name:Path(tmp)/name):
+             patch.object(prod_artifacts,'out',side_effect=lambda name:Path(tmp)/name):
             resource.save_result(row,0)
             self.assertEqual(json.loads(decrypt((Path(tmp)/'resource-result.enc').read_bytes(),private,'99',0)),row)
             audit=json.loads((Path(tmp)/'resource-audit.json').read_bytes())
@@ -138,15 +140,15 @@ class UnknownDurationTests(unittest.TestCase):
             transcriber.last_audio_duration=4;transcriber.last_media_duration=None
             transcriber.last_vad_windows=[(0,4)];transcriber.last_prepare_stats={'stream_eof':True}
             lecture={'sub_id':'1','date':'2026-10-04'}
-            with patch.object(pipeline,'artifact',return_value=False), \
-                 patch.object(pipeline,'task_files',return_value=(db,'10','概率论',lecture)), \
-                 patch.object(pipeline,'recover_preparation',return_value=None), \
+            with patch.object(prod_artifacts,'artifact',return_value=False), \
+                 patch.object(prod_preparation,'task_files',return_value=(db,'10','概率论',lecture)), \
+                 patch.object(prod_preparation,'recover_preparation',return_value=None), \
                  patch.dict('sys.modules',{'main':SimpleNamespace(login_with_retry=lambda:None),
                     'src.pipeline.ppt_pipeline':SimpleNamespace(PPTPipeline=MagicMock()),
                     'src.api.icourse':SimpleNamespace(ICourseClient=MagicMock())}), \
                  patch('src.runtime.scheduler.Scheduler',return_value=scheduler), \
                  patch('src.ai.qwen_transcriber.QwenTranscriber',return_value=transcriber), \
-                 patch('scripts.shared_asr_worker.initialize'),patch.object(pipeline,'write_outputs'):
+                 patch('scripts.shared_asr_worker.initialize'),patch.object(prod_artifacts,'write_outputs'):
                 pipeline.prepare()
             files=pipeline.decode(root/'out'/'prepared.enc','prepared')
             spec=json.loads(files['specification.json'])
@@ -230,9 +232,9 @@ class ConcurrencyAndCostTests(unittest.TestCase):
         from scripts import production_qwen as pipeline
         ticket={'stage':'asr','slot':0,'worker':1,'attempt':1}
         with tempfile.TemporaryDirectory() as tmp,patch.object(stage,'context',return_value=(ticket,dict(os.environ))), \
-             patch.object(pipeline,'root',return_value=Path(tmp)), \
-             patch.object(pipeline,'out',side_effect=lambda name:Path(tmp)/name), \
-             patch.object(pipeline,'artifact') as artifact, \
+             patch.object(prod_artifacts,'root',return_value=Path(tmp)), \
+             patch.object(prod_artifacts,'out',side_effect=lambda name:Path(tmp)/name), \
+             patch.object(prod_artifacts,'artifact') as artifact, \
              patch.object(stage.subprocess,'run',return_value=SimpleNamespace(returncode=0)):
             inbox=Path(tmp)/'inbox';inbox.mkdir();(inbox/'prepared.enc').write_bytes(b'x'*123)
             stage.execute();audit=json.loads((Path(tmp)/'stage-audit.json').read_bytes())

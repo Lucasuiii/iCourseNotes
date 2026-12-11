@@ -18,7 +18,9 @@ jobs:
       with:
         python-version: '3.12'
         cache: pip
-        cache-dependency-path: requirements-runtime.txt
+        cache-dependency-path: |
+          requirements-runtime.txt
+          requirements/constraints.txt
     - uses: actions/setup-node@v4
       with:
         node-version: '24'
@@ -27,7 +29,7 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y ffmpeg fonts-noto-cjk libpango-1.0-0 libcairo2
     - name: Install the shared runtime and test dependencies
-      run: python -m pip install -r requirements-runtime.txt PyYAML
+      run: python -m pip install -r requirements-runtime.txt -r requirements/ci.in
     - run: npm ci --ignore-scripts
     - name: Verify generated frontend CSS
       run: npm run build:frontend && git diff --exit-code -- frontend/css/tailwind.css
@@ -44,6 +46,6 @@ jobs:
       with:
         python-version: '3.12'
     - name: Install portable test dependencies
-      run: python -m pip install numpy requests
+      run: python -m pip install -c requirements/constraints.txt numpy requests
     - name: Verify PCM, checkpoints and lecture outcomes
       run: python -m unittest discover -s tests -p test_pcm_recognition.py

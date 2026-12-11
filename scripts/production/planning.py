@@ -1,4 +1,4 @@
-"""Formal planning stage, with explicit runtime services and frozen inputs."""
+"""Formal planning stage for the production pipeline."""
 from __future__ import annotations
 import json
 import os
@@ -7,14 +7,21 @@ import subprocess
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from scripts import production_db
+from scripts import sharded_qwen_pilot as shards
+from scripts.parallel_courses import configured_courses
+from scripts.production import artifacts
+from src.data import database
+from src.pipeline import qwen_plan
 
-def validation_course(runtime):
+
+def validation_course():
     course = os.environ.get('VALIDATION_COURSE_ID', '').strip()
-    rank = runtime.validation_rank()
-    ranks = runtime.validation_ranks()
+    rank = validation_rank()
+    ranks = validation_ranks()
     source = os.environ.get('VALIDATION_SOURCE_RUN_ID', '').strip()
     selection_source = os.environ.get('VALIDATION_SELECTION_RUN_ID', '').strip()
-    on_date = runtime.validation_on_date()
+    on_date = validation_on_date()
     if on_date and (source or selection_source):
         raise ValueError('Exact validation date cannot change a frozen source selection')
     if selection_source and (not selection_source.isascii() or not selection_source.isdigit()):
@@ -24,7 +31,7 @@ def validation_course(runtime):
     if source and (not source.isascii() or not source.isdigit()):
         raise ValueError('Invalid validation source run')
     if not course and (rank != 1 or os.environ.get('VALIDATION_LECTURE_RANKS', '').strip()
-                       or runtime.validation_before_date() or on_date or source or selection_source):
+                       or validation_before_date() or on_date or source or selection_source):
         raise ValueError('Recording rank is only allowed in isolated course validation')
     if course:
         courses = [item.strip() for item in course.split(',')]
@@ -38,22 +45,22 @@ def validation_course(runtime):
         course = ','.join(courses)
         if os.environ.get('PUBLISH_RESULTS') != 'false' or os.environ.get('SEND_EMAIL') != 'false':
             raise ValueError('Classroom validation requires publication and email disabled')
-        if any(item not in runtime.configured_courses(os.environ['COURSE_IDS']) for item in courses):
+        if any(item not in configured_courses(os.environ['COURSE_IDS']) for item in courses):
             raise ValueError('Validation course is not subscribed')
     return course
 
 
-def validation_rank(runtime):
+def validation_rank():
     raw = os.environ.get('VALIDATION_LECTURE_RANK', '1').strip()
     if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 10:
         raise ValueError('Invalid reverse recording rank')
     return int(raw)
 
 
-def validation_ranks(runtime):
+def validation_ranks():
     raw = os.environ.get('VALIDATION_LECTURE_RANKS', '').strip()
-    if not raw: return [runtime.validation_rank()]
-    if runtime.validation_rank() != 1:
+    if not raw: return [validation_rank()]
+    if validation_rank() != 1:
         raise ValueError('Conflicting validation recording ranks')
     values = [part.strip() for part in raw.split(',')]
     if (not 1 <= len(values) <= 5 or any(not v.isascii() or not v.isdigit()
@@ -64,7 +71,7 @@ def validation_ranks(runtime):
     return ranks
 
 
-def validation_before_date(runtime):
+def validation_before_date():
     raw = os.environ.get('VALIDATION_BEFORE_DATE', '').strip()
     if raw:
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw):
@@ -74,7 +81,7 @@ def validation_before_date(runtime):
     return raw
 
 
-def validation_on_date(runtime):
+def validation_on_date():
     raw = os.environ.get('VALIDATION_ON_DATE', '').strip()
     if raw:
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw):
@@ -84,7 +91,7 @@ def validation_on_date(runtime):
     return raw
 
 
-def validation_source_queue(runtime, source):
+def validation_source_queue(source):
     """Explicit new-input trial, locked to a pre-ASR failure's exact lesson.
 
     This is not ASR recovery: only a completed preparation with no retained
@@ -97,14 +104,14 @@ def validation_source_queue(runtime, source):
     if (info['status'] != 'completed' or info.get('conclusion') != 'failure'
             or info.get('path', '').split('@')[0] != '.github/workflows/parallel_pilot.yml'):
         raise ValueError('Validation source must be a completed failed formal pilot')
-    target = runtime.root()/'validation-source'
-    runtime.artifact('qwen-production-queue', target/'queue', run=source, required=True)
-    runtime.artifact('qwen-production-prepare-0', target/'prepared', run=source, required=True)
-    with runtime.shards.environment({'GITHUB_RUN_ID': source, 'COURSE_SLOT': '0'}):
-        files = runtime.decode(target/'queue'/'queue.enc', 'queue')
-        prepared = runtime.decode(target/'prepared'/'prepared.enc', 'prepared')
-    tasks = runtime.read_json(files['queue.json'])
-    spec = runtime.read_json(prepared['specification.json'])
+    target = artifacts.root()/'validation-source'
+    artifacts.artifact('qwen-production-queue', target/'queue', run=source, required=True)
+    artifacts.artifact('qwen-production-prepare-0', target/'prepared', run=source, required=True)
+    with shards.environment({'GITHUB_RUN_ID': source, 'COURSE_SLOT': '0'}):
+        files = artifacts.decode(target/'queue'/'queue.enc', 'queue')
+        prepared = artifacts.decode(target/'prepared'/'prepared.enc', 'prepared')
+    tasks = json.loads(files['queue.json'])
+    spec = json.loads(prepared['specification.json'])
     if (len(tasks) != 1 or spec.get('mode') != 'failed' or spec.get('plan')
             or 'lecture.flac' in prepared or spec.get('material') or spec.get('review')
             or str(tasks[0][0]) != str(spec.get('course_id')) or tasks[0][2] != spec.get('lecture')):
@@ -113,14 +120,14 @@ def validation_source_queue(runtime, source):
     if (os.environ.get('AUTO_COURSE_TERMS') == 'true') != bool(frozen):
         raise ValueError('Validation source glossary mode differs')
     if frozen:
-        runtime.validate_frozen_terms(frozen, str(tasks[0][0]), tasks[0][2])
+        validate_frozen_terms(frozen, str(tasks[0][0]), tasks[0][2])
         tasks[0][2]['_frozen_glossary'] = frozen
     tasks[0][2]['_validation']['source_run_id'] = source
-    files['queue.json'] = runtime.shards.encoded(tasks)
+    files['queue.json'] = shards.encoded(tasks)
     return files
 
 
-def validation_selection_queue(runtime, source):
+def validation_selection_queue(source):
     """Explicitly authorized fresh trial; freeze an ended pre-ASR batch selection.
 
     This does not recover/repeat recognized blocks or reset cloud review quota.
@@ -146,32 +153,32 @@ def validation_selection_queue(runtime, source):
                 or child['path'].split('@')[0]!='.github/workflows/'+pool.WORKFLOW
                 or child['display_title']!=f'icourse-stage-{source}-{ticket["nonce"]}' or child['run_attempt']!=1):
             raise ValueError('Selection source child still active or mismatched')
-    target=runtime.root()/'selection-source'
-    runtime.artifact('qwen-production-queue',target,run=source,required=True)
-    with runtime.shards.environment({'GITHUB_RUN_ID':source}):
-        files=runtime.decode(target/'queue.enc','queue')
-    tasks=runtime.read_json(files['queue.json'])
+    target=artifacts.root()/'selection-source'
+    artifacts.artifact('qwen-production-queue',target,run=source,required=True)
+    with shards.environment({'GITHUB_RUN_ID':source}):
+        files=artifacts.decode(target/'queue.enc','queue')
+    tasks=json.loads(files['queue.json'])
     if len(tasks)!=state['task_count'] or any(not task[2].get('_validation') for task in tasks):
         raise ValueError('Selection source is not an isolated validation queue')
     for task in tasks:
         task[2]['_validation'].pop('source_run_id',None)
         task[2]['_validation']['selection_source_run_id']=source
-    files['queue.json']=runtime.shards.encoded(tasks)
+    files['queue.json']=shards.encoded(tasks)
     return files
 
 
-def validate_frozen_terms(runtime, frozen, course, lecture):
+def validate_frozen_terms(frozen, course, lecture):
     terms = frozen.get('terms')
     if (frozen.get('schema') != 1 or str(frozen.get('course_id')) != course
             or str(frozen.get('sub_id')) != str(lecture['sub_id'])
             or frozen.get('lecture_date') != lecture.get('date')
             or not isinstance(terms, list) or len(terms) > 30
             or any(not isinstance(t, str) or not 1 <= len(t) <= 80 for t in terms)
-            or frozen.get('terms_sha256') != runtime.fingerprint(terms)):
+            or frozen.get('terms_sha256') != qwen_plan.fingerprint(terms)):
         raise ValueError('Frozen glossary belongs to another lecture or input')
 
 
-def latest_validation_task(runtime, client, db, course, *, today=None, rank=1, before_date='', on_date=''):
+def latest_validation_task(client, db, course, *, today=None, rank=1, before_date='', on_date=''):
     """Probe actual playback, including entries with stale playback_status.
 
     No benchmark acquisition limit or cached summary is used. Deleted lectures
@@ -260,7 +267,7 @@ def daily_filter(tasks, db, client, *, now=None):
     return ready, claimed, deferred
 
 
-def plan(runtime):
+def plan():
     historical = os.environ.get('HISTORY_REFRESH_TARGETS', '').strip()
     if historical:
         from scripts import history_refresh
@@ -269,43 +276,43 @@ def plan(runtime):
     if os.environ.get('GITHUB_ACTIONS') == 'true':
         from scripts.production_pool import verify_previous_pool
         verify_previous_pool()  # Also gate legacy mode after an orphaned pool.
-    requested = runtime.validation_course()
+    requested = validation_course()
     courses = requested.split(',') if requested else []
-    requested_recordings = [(course, rank) for course in courses for rank in runtime.validation_ranks()]
+    requested_recordings = [(course, rank) for course in courses for rank in validation_ranks()]
     # On a workflow rerun keep opaque slot identities and exact selections fixed.
-    if runtime.artifact('qwen-production-queue', runtime.root()/'previous'):
-        files = runtime.decode(runtime.root()/'previous'/'queue.enc', 'queue')
+    if artifacts.artifact('qwen-production-queue', artifacts.root()/'previous'):
+        files = artifacts.decode(artifacts.root()/'previous'/'queue.enc', 'queue')
     elif os.environ.get('VALIDATION_SELECTION_RUN_ID', '').strip():
         if int(os.environ.get('GITHUB_RUN_ATTEMPT','1'))>1:
             raise ValueError('Rerun has lost its queue checkpoint; refusing a new selection')
-        files=runtime.validation_selection_queue(os.environ['VALIDATION_SELECTION_RUN_ID'].strip())
+        files=validation_selection_queue(os.environ['VALIDATION_SELECTION_RUN_ID'].strip())
     elif os.environ.get('VALIDATION_SOURCE_RUN_ID', '').strip():
         if int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')) > 1:
             raise ValueError('Rerun has lost its queue checkpoint; refusing a new selection')
-        files = runtime.validation_source_queue(os.environ['VALIDATION_SOURCE_RUN_ID'].strip())
+        files = validation_source_queue(os.environ['VALIDATION_SOURCE_RUN_ID'].strip())
     else:
         if int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')) > 1:
             raise ValueError('Rerun has lost its queue checkpoint; refusing a new selection')
         from main import login_with_retry, _enumerate_lectures, _crawl_semester_catalog
         from src.api.icourse import ICourseClient
         from src.runtime.reporter import Reporter
-        db = runtime.Database(str(runtime.root()/'queue.db'))
+        db = database.Database(str(artifacts.root()/'queue.db'))
         try:
-            db.conn.close(); revision = runtime.load_remote(runtime.root()/'queue.db'); db = runtime.Database(str(runtime.root()/'queue.db'))
+            db.conn.close(); revision = production_db.load_remote(artifacts.root()/'queue.db'); db = database.Database(str(artifacts.root()/'queue.db'))
             reporter = Reporter()
             client = ICourseClient(login_with_retry())
             if historical:
-                files = history_refresh.selection(runtime, client, db, revision, selected)
-                tasks = runtime.read_json(files['queue.json'])
+                files = history_refresh.selection(client, db, revision, selected)
+                tasks = json.loads(files['queue.json'])
             elif courses:
-                exact = {'on_date': runtime.validation_on_date()} if runtime.validation_on_date() else {}
-                selections = [runtime.latest_validation_task(client, db, course, rank=rank,
-                    before_date=runtime.validation_before_date(), **exact) for course, rank in requested_recordings]
-                history = runtime.snapshot(db, runtime.root()/'history.db')
+                exact = {'on_date': validation_on_date()} if validation_on_date() else {}
+                selections = [latest_validation_task(client, db, course, rank=rank,
+                    before_date=validation_before_date(), **exact) for course, rank in requested_recordings]
+                history = production_db.snapshot(db, artifacts.root()/'history.db')
                 # A separate scratch database forces this authorized lecture
                 # through ASR even when production already has a summary.
                 # The original encrypted history remains in the queue bundle.
-                db.conn.close(); db = runtime.Database(str(runtime.root()/'validation.db'))
+                db.conn.close(); db = database.Database(str(artifacts.root()/'validation.db'))
                 tasks = []
                 for task, teacher in selections:
                     course = task[0]
@@ -320,10 +327,10 @@ def plan(runtime):
                 tasks, claimed, deferred = daily_filter(tasks, db, client)
                 print(f'Skipped {claimed} lectures claimed by local recognition; '
                       f'deferred {deferred} without a playable recording yet', flush=True)
-            if len(tasks) > runtime.MAX_TASKS:
+            if len(tasks) > qwen_plan.MAX_TASKS:
                 raise ValueError('Queue exceeds 256 tasks; narrow the subscribed course scope')
             if not historical:
-                files = {'queue.json': runtime.shards.encoded(tasks), 'database.db': runtime.snapshot(db, runtime.root()/'snapshot.db')}
+                files = {'queue.json': shards.encoded(tasks), 'database.db': production_db.snapshot(db, artifacts.root()/'snapshot.db')}
                 if courses: files['history.db'] = history
                 else:
                     audit = enumeration.public_audit()
@@ -331,16 +338,16 @@ def plan(runtime):
                                  deferred_count=deferred, repeated_failure_count=sum(
                                      (db.get_lecture(str(t[2]['sub_id'])).get('error_count') or 0) >= 3
                                      for t in tasks))
-                    files['enumeration.json'] = runtime.shards.encoded(audit)
+                    files['enumeration.json'] = shards.encoded(audit)
         finally:
             db.conn.close()
-    tasks = runtime.read_json(files['queue.json'])
+    tasks = json.loads(files['queue.json'])
     identities = [(str(t[0]), str(t[2]['sub_id'])) for t in tasks]
-    if len(tasks) > runtime.MAX_TASKS or len(set(identities)) != len(identities):
+    if len(tasks) > qwen_plan.MAX_TASKS or len(set(identities)) != len(identities):
         raise ValueError('Invalid or duplicate lecture queue')
     if historical:
         history_refresh.validate_queue(files, selected)
-        runtime.out('plan-audit.json').write_bytes(runtime.shards.encoded({
+        artifacts.out('plan-audit.json').write_bytes(shards.encoded({
             'mode': 'historical_preview', 'lecture_count': len(tasks), 'publication': False, 'email': False}))
     elif 'history-refresh.json' in files:
         raise ValueError('Historical queue requires explicit original selection')
@@ -352,10 +359,10 @@ def plan(runtime):
         for (course, rank), task in zip(requested_recordings, tasks):
             lecture = task[2]; audit = lecture.get('_validation')
             if (not audit or audit.get('playable_rank', 1) != rank
-                    or audit.get('before_date', '') != runtime.validation_before_date()
-                    or audit.get('on_date', '') != runtime.validation_on_date()
-                    or (runtime.validation_on_date() and lecture.get('date') != runtime.validation_on_date())
-                    or (runtime.validation_before_date() and str(lecture.get('date', '')) >= runtime.validation_before_date())):
+                    or audit.get('before_date', '') != validation_before_date()
+                    or audit.get('on_date', '') != validation_on_date()
+                    or (validation_on_date() and lecture.get('date') != validation_on_date())
+                    or (validation_before_date() and str(lecture.get('date', '')) >= validation_before_date())):
                 raise ValueError('Validation queue does not match the requested recording')
             if audit.get('source_run_id', '') != os.environ.get('VALIDATION_SOURCE_RUN_ID', '').strip():
                 raise ValueError('Validation queue does not match its source run')
@@ -365,8 +372,8 @@ def plan(runtime):
                 raise ValueError('Frozen validation lesson is now excluded')
         selection = tasks[0][2]['_validation'] if len(tasks) == 1 else {'courses': [
             dict(task_slot=i, course_id=str(task[0]), **task[2]['_validation']) for i, task in enumerate(tasks)]}
-        runtime.out('validation-selection.json').write_bytes(runtime.shards.encoded(selection))
-    runtime.encode(files, 'queue', runtime.out('queue.enc'))
+        artifacts.out('validation-selection.json').write_bytes(shards.encoded(selection))
+    artifacts.encode(files, 'queue', artifacts.out('queue.enc'))
     if os.environ.get('SHARD_MODE') == 'shared' and tasks:
         from scripts.production_pool import initial_state, read_state, save, store_for
         flags = {key: os.environ.get(key, 'false') for key in ('AUTO_COURSE_TERMS', 'PUBLISH_RESULTS', 'SEND_EMAIL')}
@@ -383,8 +390,8 @@ def plan(runtime):
                 if any(previous[k] != expected[k] for k in ('run_id', 'sha', 'task_count', 'flags')):
                     raise ValueError('Frozen runner-pool configuration changed')
         finally: store.close()
-        runtime.out('pool-audit.json').write_bytes(runtime.shards.encoded({'protocol': 1, 'parent_run_id': os.environ['GITHUB_RUN_ID']}))
+        artifacts.out('pool-audit.json').write_bytes(shards.encoded({'protocol': 1, 'parent_run_id': os.environ['GITHUB_RUN_ID']}))
     if 'enumeration.json' in files:
-        runtime.out('plan-audit.json').write_bytes(files['enumeration.json'])
-    runtime.write_outputs(tasks={'include': [{'task_slot': i} for i in range(len(tasks))]}, count=len(tasks))
+        artifacts.out('plan-audit.json').write_bytes(files['enumeration.json'])
+    artifacts.write_outputs(tasks={'include': [{'task_slot': i} for i in range(len(tasks))]}, count=len(tasks))
     print(f'Planned {len(tasks)} lectures; at most 5 active pipelines and 15 runners', flush=True)

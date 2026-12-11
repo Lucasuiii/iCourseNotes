@@ -115,6 +115,25 @@ Runner 退出理解为所有音频已立即删除。
 删除会清除摘要、转录和 PPT OCR，并保留一个不含课程内容的永久忽略标记，因此后续
 每日任务不会重新生成或补发该课次。
 
+如在 `src/runtime/config.py` 添加模型供应商，需在相应工作流的识别或摘要步骤显式映射
+该供应商使用的 API Key 和可选地址。
+
+## 更新 Python 依赖
+
+安装入口继续使用根目录的 `requirements-*.txt`。公共依赖在
+`requirements/common.in`，平台或用途声明在相应的 `.in` 文件。共享约束包含
+Linux、Windows 和 Apple Silicon 的直接及传递版本，新建环境使用 Python 3.12。Windows CUDA 与云端 CPU
+仍从各自的 PyTorch 索引取对应的构建。
+
+修改依赖声明后，从仓库根目录重新解析并提交约束文件：
+
+```bash
+uv pip compile --universal --python-version 3.12 --no-annotate \
+  requirements/runtime.in requirements/windows.in requirements/qwen.in \
+  requirements/qwen-model.in requirements/local-mlx.in requirements/ci.in \
+  -o requirements/constraints.txt
+```
+
 ## 更新前端和读取加密数据
 
 修改前端样式类后运行 `npm ci --ignore-scripts` 和 `npm run build:frontend`，提交

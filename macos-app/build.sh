@@ -9,6 +9,8 @@ if [[ ! -f "$LICENSE_ROOT/LICENSE" && -z "${ICOURSE_LICENSE_ROOT:-}" ]]; then
   LICENSE_ROOT="$(/usr/bin/plutil -extract path raw -o - "$ROOT/work/local-runtime/active-source.json")"
 fi
 BUILD="$HERE/.build"
+RENDERER="$ROOT/frontend/js/render.js"
+test -f "$RENDERER"
 
 cd "$HERE"
 swift build -c release --arch arm64
@@ -31,6 +33,7 @@ cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$LICENSE_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM.md"
 cp -R "$HERE/web" "$APP/Contents/Resources/web"
+cp "$RENDERER" "$APP/Contents/Resources/web/render.js"
 mkdir -p "$APP/Contents/Resources/bridge/templates"
 cp "$HERE/bridge/"*.py "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/templates/"*.py "$APP/Contents/Resources/bridge/templates/"

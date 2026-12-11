@@ -18,6 +18,8 @@ from scripts.production_db import lecture_snapshot
 from src.data.database import Database
 from src.data.schema import SCHEMA_SQL
 from src.runtime.enumeration import CourseEnumerationError
+from scripts.production import artifacts as prod_artifacts
+from scripts import production_db as prod_production_db
 
 
 class EnumerationSafetyTests(unittest.TestCase):
@@ -121,8 +123,8 @@ class EnumerationSafetyTests(unittest.TestCase):
                 stack.enter_context(patch.object(main,'login_with_retry',return_value=None))
                 stack.enter_context(patch.object(main,'_crawl_semester_catalog'))
                 stack.enter_context(patch('src.api.icourse.ICourseClient',return_value=self.fixture(outcomes, new)))
-                stack.enter_context(patch.object(pipeline,'artifact',return_value=False))
-                stack.enter_context(patch.object(pipeline,'load_remote',return_value=None))
+                stack.enter_context(patch.object(prod_artifacts,'artifact',return_value=False))
+                stack.enter_context(patch.object(prod_production_db,'load_remote',return_value=None))
                 pipeline.plan()
                 audit=json.loads(pipeline.out('plan-audit.json').read_text())
                 self.assertNotIn('10',json.dumps(audit)); self.assertNotIn('private',json.dumps(audit))

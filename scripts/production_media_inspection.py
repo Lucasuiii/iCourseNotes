@@ -16,6 +16,7 @@ import sys
 import time
 import uuid
 from urllib.parse import parse_qsl,urlsplit,urlunsplit,urlencode
+from scripts.production import artifacts
 
 
 ENTRIES = ('format=start_time,duration,size:'
@@ -273,7 +274,7 @@ def probe_relay_late_packets(client, signed_url, retained_seconds, stream):
 
 def inspect():
     import base64
-    from scripts import production_qwen as pipeline, sharded_qwen_pilot as shards
+    from scripts import sharded_qwen_pilot as shards
     from scripts.production_result_export import encrypt, identity, validate_inspection_source
     from src.api.webvpn import WebVPNSession
     from src.api.icourse import ICourseClient
@@ -291,11 +292,11 @@ def inspect():
         validate_inspection_source(info, run, slot)
         payload['source_commit'] = info['head_sha']
         stage = 'retained_artifact'
-        target = pipeline.root()/'media-inspection-source'
-        pipeline.artifact(f'qwen-production-prepare-{slot}', target, run=run, required=True)
+        target = artifacts.root()/'media-inspection-source'
+        artifacts.artifact(f'qwen-production-prepare-{slot}', target, run=run, required=True)
         stage = 'retained_input'
         with shards.environment({'GITHUB_RUN_ID':run, 'COURSE_SLOT':str(slot)}):
-            files = pipeline.decode(target/'prepared.enc', 'prepared')
+            files = artifacts.decode(target/'prepared.enc', 'prepared')
         spec = json.loads(files['specification.json']); del files
         lecture = spec['lecture']; course = str(spec['course_id'])
         payload.update(course_id=course, sub_id=str(lecture['sub_id']), date=lecture.get('date'),
@@ -379,7 +380,7 @@ def inspect():
         try:
             if vpn is not None: vpn.session.close()
         finally:
-            pipeline.out('media-inspection.enc').write_bytes(encrypt(shards.encoded(payload), recipient, run, slot))
+            artifacts.out('media-inspection.enc').write_bytes(encrypt(shards.encoded(payload), recipient, run, slot))
 
 
 if __name__ == '__main__':

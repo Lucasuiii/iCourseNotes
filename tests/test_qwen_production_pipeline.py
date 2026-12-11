@@ -17,6 +17,11 @@ from scripts import production_qwen as pipeline
 from src.data.database import Database
 from src.pipeline.prepared_lecture import assemble_material, cached_material
 from recognition_fixtures import _load_runner_class, database, fixture
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import planning as prod_planning
+from scripts.production import preparation as prod_preparation
+from scripts import production_db as prod_production_db
+from scripts.production import recovery as prod_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,10 +138,10 @@ class ClassroomSelectionTests(unittest.TestCase):
                 _crawl_semester_catalog=MagicMock())
             client = MagicMock(); client.get_video_url.return_value = 'https://private.example/video'
             with patch.dict('sys.modules', {'main':fake_main}), \
-                 patch.object(pipeline, 'artifact', return_value=False), \
-                 patch.object(pipeline, 'load_remote', side_effect=lambda path:path.write_bytes(original)), \
+                 patch.object(prod_artifacts, 'artifact', return_value=False), \
+                 patch.object(prod_production_db, 'load_remote', side_effect=lambda path:path.write_bytes(original)), \
                  patch('src.api.icourse.ICourseClient', return_value=client), \
-                 patch.object(pipeline, 'write_outputs'):
+                 patch.object(prod_artifacts, 'write_outputs'):
                 pipeline.plan()
             saved = pipeline.decode(root/'out'/'queue.enc', 'queue')
             self.assertEqual(json.loads(saved['queue.json']), [['10', '课程', task[2]]])
@@ -178,10 +183,10 @@ class ClassroomSelectionTests(unittest.TestCase):
                 file='queue.enc' if name=='qwen-production-queue' else 'prepared.enc'
                 (target/file).write_bytes((root/('old-'+file)).read_bytes());return True
             info={'status':'completed','conclusion':'failure','path':'.github/workflows/parallel_pilot.yml'}
-            with patch.object(pipeline,'artifact',side_effect=download), \
-                 patch.object(pipeline.subprocess,'check_output',return_value=json.dumps(info).encode()), \
-                 patch.object(pipeline,'write_outputs'), \
-                 patch.object(pipeline,'latest_validation_task') as select:
+            with patch.object(prod_artifacts,'artifact',side_effect=download), \
+                 patch.object(prod_artifacts.subprocess,'check_output',return_value=json.dumps(info).encode()), \
+                 patch.object(prod_artifacts,'write_outputs'), \
+                 patch.object(prod_planning,'latest_validation_task') as select:
                 pipeline.plan()
             select.assert_not_called()
             saved=pipeline.decode(root/'out'/'queue.enc','queue');task=json.loads(saved['queue.json'])[0]
@@ -191,8 +196,8 @@ class ClassroomSelectionTests(unittest.TestCase):
             with pipeline.shards.environment({'GITHUB_RUN_ID':'99'}):
                 with self.assertRaises(Exception):pipeline.decode(root/'out'/'queue.enc','queue')
             with patch.dict(os.environ,{'GITHUB_RUN_ATTEMPT':'2'}), \
-                 patch.object(pipeline,'artifact',return_value=False), \
-                 patch.object(pipeline,'validation_source_queue') as source:
+                 patch.object(prod_artifacts,'artifact',return_value=False), \
+                 patch.object(prod_planning,'validation_source_queue') as source:
                 with self.assertRaisesRegex(ValueError,'Rerun has lost its queue checkpoint'):
                     pipeline.plan()
                 source.assert_not_called()
@@ -201,9 +206,9 @@ class ClassroomSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,{'RUNNER_TEMP':tmp,
                 'GITHUB_REPOSITORY':'owner/repo','AUTO_COURSE_TERMS':'false'}):
             for status,conclusion in [('in_progress',None),('completed','success')]:
-                with patch.object(pipeline.subprocess,'check_output',return_value=json.dumps({
+                with patch.object(prod_artifacts.subprocess,'check_output',return_value=json.dumps({
                         'status':status,'conclusion':conclusion,'path':'.github/workflows/parallel_pilot.yml'}).encode()), \
-                     patch.object(pipeline,'artifact') as fetch:
+                     patch.object(prod_artifacts,'artifact') as fetch:
                     with self.assertRaises(ValueError):pipeline.validation_source_queue('99')
                     fetch.assert_not_called()
             lecture={'sub_id':'1'};queue={'queue.json':json.dumps([['10','概率论',lecture]]).encode()}
@@ -212,9 +217,9 @@ class ClassroomSelectionTests(unittest.TestCase):
                 spec['mode']=extra.get('mode','failed')
                 prepared={'specification.json':json.dumps(spec).encode()}
                 if extra.get('audio'):prepared['lecture.flac']=b'original'
-                with patch.object(pipeline.subprocess,'check_output',return_value=json.dumps({
+                with patch.object(prod_artifacts.subprocess,'check_output',return_value=json.dumps({
                         'status':'completed','conclusion':'failure','path':'.github/workflows/parallel_pilot.yml'}).encode()), \
-                     patch.object(pipeline,'artifact'),patch.object(pipeline,'decode',side_effect=[queue,prepared]):
+                     patch.object(prod_artifacts,'artifact'),patch.object(prod_artifacts,'decode',side_effect=[queue,prepared]):
                     with self.assertRaises(ValueError):pipeline.validation_source_queue('99')
 
     def test_cutoff_selects_older_recording_and_rejects_invalid_dates(self):
@@ -317,9 +322,9 @@ class ClassroomSelectionTests(unittest.TestCase):
             client.get_video_url.return_value='https://private.example/recording'
             fake_main=SimpleNamespace(login_with_retry=lambda:None,_enumerate_lectures=MagicMock(),
                 _crawl_semester_catalog=MagicMock())
-            with patch.dict('sys.modules',{'main':fake_main}), patch.object(pipeline,'artifact',return_value=False), \
-                 patch.object(pipeline,'load_remote',side_effect=lambda path:path.write_bytes(original)), \
-                 patch('src.api.icourse.ICourseClient',return_value=client), patch.object(pipeline,'write_outputs'):
+            with patch.dict('sys.modules',{'main':fake_main}), patch.object(prod_artifacts,'artifact',return_value=False), \
+                 patch.object(prod_production_db,'load_remote',side_effect=lambda path:path.write_bytes(original)), \
+                 patch('src.api.icourse.ICourseClient',return_value=client), patch.object(prod_artifacts,'write_outputs'):
                 pipeline.plan()
             saved=pipeline.decode(root/'out'/'queue.enc','queue');tasks=json.loads(saved['queue.json'])
             self.assertEqual([(t[0],t[2]['sub_id'],t[2]['_validation']['playable_rank']) for t in tasks],
@@ -336,15 +341,15 @@ class ClassroomSelectionTests(unittest.TestCase):
             self.assertEqual([(r['task_slot'],r['course_id'],r['playable_rank']) for r in audit['courses']],
                 [(0,'10',1),(1,'10',2)])
             self.assertNotIn('sub_id',json.dumps(audit));self.assertNotIn('https:',json.dumps(audit))
-            with patch.dict(os.environ,{'GITHUB_RUN_ATTEMPT':'2'}), patch.object(pipeline,'artifact',return_value=True), \
-                 patch.object(pipeline,'decode',return_value=saved), patch.object(pipeline,'latest_validation_task') as select, \
-                 patch.object(pipeline,'write_outputs'):
+            with patch.dict(os.environ,{'GITHUB_RUN_ATTEMPT':'2'}), patch.object(prod_artifacts,'artifact',return_value=True), \
+                 patch.object(prod_artifacts,'decode',return_value=saved), patch.object(prod_planning,'latest_validation_task') as select, \
+                 patch.object(prod_artifacts,'write_outputs'):
                 pipeline.plan();select.assert_not_called()
                 for changes in ({'VALIDATION_LECTURE_RANKS':'2,1'},{'VALIDATION_LECTURE_RANKS':'1'}):
                     with patch.dict(os.environ,changes):
                         with self.assertRaises(ValueError): pipeline.plan()
                 tampered=dict(saved,**{'queue.json':pipeline.shards.encoded(list(reversed(tasks)))})
-                with patch.object(pipeline,'decode',return_value=tampered):
+                with patch.object(prod_artifacts,'decode',return_value=tampered):
                     with self.assertRaises(ValueError): pipeline.plan()
             fake_main._enumerate_lectures.assert_not_called();fake_main._crawl_semester_catalog.assert_not_called()
 
@@ -352,8 +357,8 @@ class ClassroomSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             'RUNNER_TEMP': tmp, 'VALIDATION_COURSE_ID': '10001', 'VALIDATION_LECTURE_RANK': '2',
             'PUBLISH_RESULTS': 'false', 'SEND_EMAIL': 'false', 'COURSE_IDS': '10001'}), \
-             patch.object(pipeline, 'artifact', return_value=True), \
-             patch.object(pipeline, 'decode', return_value={'queue.json': json.dumps([
+             patch.object(prod_artifacts, 'artifact', return_value=True), \
+             patch.object(prod_artifacts, 'decode', return_value={'queue.json': json.dumps([
                  ['10001', '高代', {'sub_id': '1', '_validation': {'date': '2026-09-29', 'playable_rank': 1}}]
              ]).encode()}):
             with self.assertRaises(ValueError): pipeline.plan()
@@ -429,9 +434,9 @@ class ClassroomSelectionTests(unittest.TestCase):
             fake_main=SimpleNamespace(login_with_retry=lambda:None, _enumerate_lectures=MagicMock(),
                                       _crawl_semester_catalog=MagicMock())
             with patch.dict('sys.modules', {'main':fake_main}), \
-                 patch.object(pipeline,'artifact',return_value=False), \
-                 patch.object(pipeline,'load_remote',side_effect=lambda path:path.write_bytes(original)), \
-                 patch('src.api.icourse.ICourseClient',return_value=client), patch.object(pipeline,'write_outputs'):
+                 patch.object(prod_artifacts,'artifact',return_value=False), \
+                 patch.object(prod_production_db,'load_remote',side_effect=lambda path:path.write_bytes(original)), \
+                 patch('src.api.icourse.ICourseClient',return_value=client), patch.object(prod_artifacts,'write_outputs'):
                 pipeline.plan()
             saved=pipeline.decode(root/'out'/'queue.enc','queue'); tasks=json.loads(saved['queue.json'])
             self.assertEqual([t[0] for t in tasks], ['10','20'])
@@ -446,11 +451,11 @@ class ClassroomSelectionTests(unittest.TestCase):
             self.assertEqual([x['course_id'] for x in audit['courses']], ['10','20'])
             self.assertNotIn('sub_id',json.dumps(audit)); self.assertNotIn('https:',json.dumps(audit))
             with patch.dict(os.environ, {'GITHUB_RUN_ATTEMPT':'2'}), \
-                 patch.object(pipeline,'artifact',return_value=True), patch.object(pipeline,'decode',return_value=saved), \
-                 patch.object(pipeline,'latest_validation_task') as select, patch.object(pipeline,'write_outputs'):
+                 patch.object(prod_artifacts,'artifact',return_value=True), patch.object(prod_artifacts,'decode',return_value=saved), \
+                 patch.object(prod_planning,'latest_validation_task') as select, patch.object(prod_artifacts,'write_outputs'):
                 pipeline.plan(); select.assert_not_called()
                 tampered=dict(saved, **{'queue.json':pipeline.shards.encoded(list(reversed(tasks)))})
-                with patch.object(pipeline,'decode',return_value=tampered):
+                with patch.object(prod_artifacts,'decode',return_value=tampered):
                     with self.assertRaises(ValueError): pipeline.plan()
             fake_main._enumerate_lectures.assert_not_called()
             fake_main._crawl_semester_catalog.assert_not_called()
@@ -476,8 +481,8 @@ class ClassroomSelectionTests(unittest.TestCase):
             fake_main=SimpleNamespace(login_with_retry=lambda:None, _enumerate_lectures=MagicMock(),
                                       _crawl_semester_catalog=MagicMock())
             with patch.dict('sys.modules', {'main':fake_main}), \
-                 patch.object(pipeline,'artifact',return_value=False), patch.object(pipeline,'load_remote',side_effect=load), \
-                 patch('src.api.icourse.ICourseClient',return_value=client), patch.object(pipeline,'write_outputs') as outputs:
+                 patch.object(prod_artifacts,'artifact',return_value=False), patch.object(prod_production_db,'load_remote',side_effect=load), \
+                 patch('src.api.icourse.ICourseClient',return_value=client), patch.object(prod_artifacts,'write_outputs') as outputs:
                 pipeline.plan()
             saved=pipeline.decode(root/'out'/'queue.enc','queue')
             tasks=json.loads(saved['queue.json']);self.assertEqual(len(tasks),1)
@@ -681,8 +686,8 @@ class EncryptedStageTests(unittest.TestCase):
             second=MagicMock();second.auth_diagnostics=[{'stage':'api_verification','verified':True}]
             client=MagicMock();client.get_video_url.return_value='private-url';client.get_stream_params.return_value=('url','header')
             with patch.object(inspection.subprocess,'check_output',return_value=json.dumps(info).encode()), \
-                 patch.object(pipeline,'artifact',return_value=True), \
-                 patch.object(pipeline,'decode',return_value={'specification.json':json.dumps(spec).encode()}), \
+                 patch.object(prod_artifacts,'artifact',return_value=True), \
+                 patch.object(prod_artifacts,'decode',return_value={'specification.json':json.dumps(spec).encode()}), \
                  patch('src.api.webvpn.WebVPNSession',side_effect=[first,second]) as factory, \
                  patch('src.api.icourse.ICourseClient',return_value=client), \
                  patch.object(inspection.time,'sleep') as sleep, \
@@ -723,8 +728,8 @@ class EncryptedStageTests(unittest.TestCase):
             spec={'course_id':'10','lecture':{'sub_id':'1','date':'2026-09-24'},'audio_diagnostics':{'audio_seconds':4000}}
             vpn=MagicMock();vpn.login.side_effect=RuntimeError('private-password-and-signed-url')
             with patch.object(inspection.subprocess,'check_output',return_value=json.dumps(info).encode()), \
-                 patch.object(pipeline,'artifact',return_value=True), \
-                 patch.object(pipeline,'decode',return_value={'specification.json':json.dumps(spec).encode()}), \
+                 patch.object(prod_artifacts,'artifact',return_value=True), \
+                 patch.object(prod_artifacts,'decode',return_value={'specification.json':json.dumps(spec).encode()}), \
                  patch('src.api.webvpn.WebVPNSession',return_value=vpn), \
                  patch.object(inspection,'probe_headers') as probe:
                 with self.assertRaises(RuntimeError):inspection.inspect()
@@ -842,14 +847,14 @@ class EncryptedStageTests(unittest.TestCase):
             scheduler=MagicMock();scheduler.audio_downloader.get.return_value=handle
             transcriber=MagicMock();transcriber.prepare_pcm_stream.return_value=[(1,3)]
             transcriber.last_audio_duration=4;transcriber.last_media_duration=400;transcriber.last_vad_windows=[(1,3)]
-            with patch.object(pipeline,'artifact',return_value=False), \
-                 patch.object(pipeline,'task_files',return_value=(db,'10','概率论',lecture)), \
+            with patch.object(prod_artifacts,'artifact',return_value=False), \
+                 patch.object(prod_preparation,'task_files',return_value=(db,'10','概率论',lecture)), \
                  patch.dict('sys.modules',{'main':SimpleNamespace(login_with_retry=lambda:None),
                     'src.pipeline.ppt_pipeline':SimpleNamespace(PPTPipeline=MagicMock()),
                     'src.api.icourse':SimpleNamespace(ICourseClient=MagicMock())}), \
                  patch('src.runtime.scheduler.Scheduler',return_value=scheduler), \
                  patch('src.ai.qwen_transcriber.QwenTranscriber',return_value=transcriber), \
-                 patch.object(pipeline,'freeze_course_terms') as freeze:
+                 patch.object(prod_preparation,'freeze_course_terms') as freeze:
                 with self.assertRaisesRegex(ValueError,'Production audio is incomplete'):pipeline.prepare()
             freeze.assert_not_called();transcriber.recognize_blocks.assert_not_called()
             scheduler.audio_downloader.schedule.assert_called_once_with(ANY,'10','1',preserve_timestamps=True)
@@ -861,14 +866,14 @@ class EncryptedStageTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(saved['lecture.flac']).hexdigest(),spec['audio_diagnostics']['audio_sha256'])
             self.assertNotIn('private-url',json.dumps(spec))
             (root/'inbox').mkdir();pipeline.encode(saved,'prepared',root/'inbox'/'prepared.enc')
-            with patch.object(pipeline,'artifact',return_value=False):
+            with patch.object(prod_artifacts,'artifact',return_value=False):
                 with self.assertRaisesRegex(ValueError,'Preparation failed'):pipeline.gather()
             audit=json.loads((root/'out'/'validation-result.json').read_bytes())
             self.assertEqual(audit['audio_seconds'],4);self.assertEqual(audit['media_seconds'],400)
             self.assertEqual(audit['frozen_terms_count'],1);self.assertEqual(audit['asr_execution'],'not_started')
             self.assertFalse(audit['asr_complete']);self.assertFalse(audit['processed'])
-            with patch.object(pipeline,'artifact',return_value=True),patch.object(pipeline,'decode',return_value=saved), \
-                 patch.object(pipeline,'task_files') as task:
+            with patch.object(prod_artifacts,'artifact',return_value=True),patch.object(prod_artifacts,'decode',return_value=saved), \
+                 patch.object(prod_preparation,'task_files') as task:
                 with self.assertRaisesRegex(ValueError,'Production audio is incomplete'):pipeline.prepare()
             task.assert_not_called()
 
@@ -915,7 +920,7 @@ class EncryptedStageTests(unittest.TestCase):
             transcriber.prepare_pcm_stream.return_value = []; transcriber.last_vad_windows = []
             with patch.object(inspection.subprocess,'check_output',return_value=json.dumps({
                     'status':'completed','path':'.github/workflows/parallel_pilot.yml','head_sha':'a'*40}).encode()), \
-                 patch.object(pipeline,'artifact') as artifact, patch.object(pipeline,'decode',return_value=files), \
+                 patch.object(prod_artifacts,'artifact') as artifact, patch.object(prod_artifacts,'decode',return_value=files), \
                  patch('src.ai.qwen_transcriber.QwenTranscriber',return_value=transcriber):
                 inspection.inspect()
             artifact.assert_called_once_with('qwen-production-prepare-0',root/'audio-inspection-source',run='99',required=True)
@@ -932,7 +937,7 @@ class EncryptedStageTests(unittest.TestCase):
             files['specification.json']=pipeline.shards.encoded(spec)
             with patch.object(inspection.subprocess,'check_output',return_value=json.dumps({
                     'status':'completed','path':'.github/workflows/parallel_pilot.yml','head_sha':'a'*40}).encode()), \
-                 patch.object(pipeline,'artifact'),patch.object(pipeline,'decode',return_value=files), \
+                 patch.object(prod_artifacts,'artifact'),patch.object(prod_artifacts,'decode',return_value=files), \
                  patch('src.ai.qwen_transcriber.QwenTranscriber',return_value=transcriber):
                 inspection.inspect()
             failed=json.loads(decrypt((root/'out'/'audio-inspection.enc').read_bytes(),raw_private,'99',0))
@@ -961,7 +966,7 @@ class EncryptedStageTests(unittest.TestCase):
                                 'prepared', root/'inbox'/'prepared.enc')
                 llm = MagicMock()
                 with patch.dict('sys.modules', {'src.pipeline.lecture_runner': SimpleNamespace(LectureRunner=Runner)}), \
-                     patch.object(pipeline, 'artifact', return_value=False), \
+                     patch.object(prod_artifacts, 'artifact', return_value=False), \
                      patch('src.ai.summarizer.Summarizer', return_value=llm), \
                      patch('src.runtime.config.DOUBAO_ASR_API_KEY', ''), \
                      patch.object(pipeline.shards, 'command') as commands:
@@ -1001,7 +1006,7 @@ class EncryptedStageTests(unittest.TestCase):
                             'prepared',root/'inbox'/'prepared.enc')
             llm=MagicMock();llm.summarize.side_effect=[RuntimeError('temporary'),('恢复后的摘要','test')]
             with patch.dict('sys.modules', {'src.pipeline.lecture_runner':SimpleNamespace(LectureRunner=Runner)}), \
-                 patch.object(pipeline,'artifact',return_value=False), \
+                 patch.object(prod_artifacts,'artifact',return_value=False), \
                  patch('src.ai.summarizer.Summarizer',return_value=llm), \
                  patch('src.runtime.config.DOUBAO_ASR_API_KEY',''), \
                  patch.object(pipeline.shards,'command') as commands:
@@ -1016,7 +1021,7 @@ class EncryptedStageTests(unittest.TestCase):
                 (target/'state.enc').write_bytes((root/'out'/'state.enc').read_bytes())
                 return True
             with patch.dict('sys.modules', {'src.pipeline.lecture_runner':SimpleNamespace(LectureRunner=Runner)}), \
-                 patch.object(pipeline,'artifact',side_effect=restore), \
+                 patch.object(prod_artifacts,'artifact',side_effect=restore), \
                  patch('src.ai.summarizer.Summarizer',return_value=llm), \
                  patch('src.runtime.config.DOUBAO_ASR_API_KEY',''), \
                  patch.object(pipeline.shards,'command') as commands:
@@ -1046,7 +1051,7 @@ class EncryptedStageTests(unittest.TestCase):
                   'plan':plan,'media_seconds':600}
             pipeline.encode({'specification.json':pipeline.shards.encoded(spec),'database.db':payload},
                             'prepared',root/'inbox'/'prepared.enc')
-            with patch.object(pipeline,'artifact',return_value=False),patch('src.ai.summarizer.Summarizer') as llm:
+            with patch.object(prod_artifacts,'artifact',return_value=False),patch('src.ai.summarizer.Summarizer') as llm:
                 with self.assertRaises(FileNotFoundError):pipeline.gather()
             llm.assert_not_called();saved=pipeline.decode(root/'out'/'state.enc','state')
             path=root/'verified.db';path.write_bytes(saved['database.db']);db=Database(str(path))
@@ -1075,7 +1080,7 @@ class EncryptedStageTests(unittest.TestCase):
                         sid=int(name.rsplit('-',1)[1])
                         pipeline.encode({'result.json':pipeline.shards.encoded(results[sid])},f'result-{sid}',target/'worker-result.enc')
                 return True
-            with patch.object(pipeline,'artifact',side_effect=artifacts):
+            with patch.object(prod_artifacts,'artifact',side_effect=artifacts):
                 files=pipeline.recover_preparation(db,'10','1')
             updated=json.loads(files['specification.json'])['plan']
             self.assertEqual(updated['run_id'],'99');self.assertEqual(updated['course_slot'],3)
@@ -1099,7 +1104,7 @@ class EncryptedStageTests(unittest.TestCase):
 
 class RecoveryBoundaryTests(unittest.TestCase):
     def test_later_lost_finalization_cannot_refund_an_older_artifact(self):
-        with patch.object(pipeline,'last_finalization_attempt',return_value=2):
+        with patch.object(prod_recovery,'last_finalization_attempt',return_value=2):
             with self.assertRaises(ValueError):pipeline.validate_checkpoint_age({'attempt.json':b'1'},'99',0)
             pipeline.validate_checkpoint_age({'attempt.json':b'2'},'99',0)
 
@@ -1155,7 +1160,7 @@ class CompletedSummaryRecoveryTests(unittest.TestCase):
             pipeline.encode({'specification.json':pipeline.shards.encoded(spec),'database.db':payload},
                             'prepared',root/'inbox'/'prepared.enc')
             with patch.dict('sys.modules', {'src.pipeline.lecture_runner':SimpleNamespace(LectureRunner=Runner)}), \
-                 patch.object(pipeline,'artifact',return_value=False),patch('src.ai.summarizer.Summarizer') as llm:
+                 patch.object(prod_artifacts,'artifact',return_value=False),patch('src.ai.summarizer.Summarizer') as llm:
                 pipeline.gather()
             llm.assert_not_called();saved=pipeline.decode(root/'out'/'state.enc','state')
             path=root/'verified.db';path.write_bytes(saved['database.db']);db=Database(str(path))

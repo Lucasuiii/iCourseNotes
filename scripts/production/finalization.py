@@ -1,4 +1,4 @@
-"""Formal finalization stage, with explicit runtime services and frozen inputs."""
+"""Formal finalization stage for the production pipeline."""
 from __future__ import annotations
 import hashlib
 import json
@@ -8,28 +8,37 @@ from src.pipeline.lecture_result import LectureStatus
 from src.pipeline.prepared_lecture import RecognitionCoverageError, RecognitionNeedsReview, finalize_recognition, require_resolved_recognition
 from src.pipeline.recognition_coverage import SHORT_GAP_LIMIT_SECONDS
 
+from scripts import production_db
+from scripts import sharded_qwen_pilot as shards
+from scripts.production import artifacts
+from scripts.production import recognition
+from scripts.production import recovery as checkpoint_recovery
+from scripts.production.diagnostics import failure_code
+from src.data import checkpoint_database
+from src.pipeline import qwen_plan
 
-def gather(runtime):
+
+def gather():
     slot = int(os.environ['COURSE_SLOT'])
-    files = runtime.read_preparation(); spec = runtime.read_json(files['specification.json'])
-    prior = runtime.root()/'previous'
-    restored_current = runtime.artifact(f'qwen-production-state-{slot}', prior)
+    files = artifacts.read_preparation(); spec = json.loads(files['specification.json'])
+    prior = artifacts.root()/'previous'
+    restored_current = artifacts.artifact(f'qwen-production-state-{slot}', prior)
     if restored_current:
-        saved = runtime.decode(prior/'state.enc', 'state')
+        saved = artifacts.decode(prior/'state.enc', 'state')
         if saved['specification.json'] != files['specification.json']:
             raise ValueError('Finalization checkpoint belongs to a different prepared lecture')
-        runtime.validate_checkpoint_age(saved, os.environ['GITHUB_RUN_ID'], slot, prior_only=True)
+        checkpoint_recovery.validate_checkpoint_age(saved, os.environ['GITHUB_RUN_ID'], slot, prior_only=True)
         files['database.db'] = saved['database.db']
-        review = runtime.read_json(saved['review.json'])
+        review = json.loads(saved['review.json'])
     else:
-        if runtime.last_finalization_attempt(os.environ['GITHUB_RUN_ID'], slot, prior_only=True):
+        if checkpoint_recovery.last_finalization_attempt(os.environ['GITHUB_RUN_ID'], slot, prior_only=True):
             raise ValueError('Prior finalization quota is unknown; fresh review forbidden')
         review = spec.get('review', {})
     from src.ai.qwen_review_ledger import validate_ledger
     from src.runtime import config
     validate_ledger(review)
-    (runtime.root()/'course.db').write_bytes(files['database.db'])
-    db = runtime.CheckpointDatabase(str(runtime.root()/'course.db'))
+    (artifacts.root()/'course.db').write_bytes(files['database.db'])
+    db = checkpoint_database.CheckpointDatabase(str(artifacts.root()/'course.db'))
     course, lecture = spec['course_id'], spec['lecture']; sub_id = str(lecture['sub_id'])
     material = spec.get('material')
     initial_errors = db.get_lecture(sub_id).get('error_count') or 0
@@ -42,7 +51,7 @@ def gather(runtime):
             metadata = {'review': review, 'updated_at': datetime.now(timezone.utc).isoformat()}
             if spec['mode'] == 'sharded':
                 metadata['recovery'] = {'run_id': os.environ['GITHUB_RUN_ID'], 'task_slot': slot,
-                                        'plan_hash': runtime.fingerprint(spec['plan'])}
+                                        'plan_hash': qwen_plan.fingerprint(spec['plan'])}
             if material is not None and db.get_lecture(sub_id).get('transcript'):
                 durable = {k:v for k,v in material.items() if k != 'audio_path'}
                 transcript = db.get_lecture(sub_id)['transcript']
@@ -56,13 +65,13 @@ def gather(runtime):
                     metadata['recognition_coverage'] = material.get('recognition_coverage')
                     metadata.update(audio_sha256=material['audio_sha256'], plan_hash=material['plan_hash'],
                                     audio_seconds=material['audio_seconds'])
-                    cost = runtime.asr_cost(material)
+                    cost = checkpoint_recovery.asr_cost(material)
                     if cost: metadata['asr_cost'] = cost
             db.write_meta('qwen_pipeline:'+sub_id, json.dumps(metadata, ensure_ascii=False))
-        payload = {'specification.json': files['specification.json'], 'review.json': runtime.shards.encoded(review),
-                   'attempt.json': runtime.shards.encoded(int(os.environ.get('GITHUB_RUN_ATTEMPT', '1'))),
-                   'database.db': runtime.lecture_snapshot(db, runtime.root()/'snapshot.db', course, sub_id)}
-        runtime.encode(payload, 'state', runtime.out('state.enc'))
+        payload = {'specification.json': files['specification.json'], 'review.json': shards.encoded(review),
+                   'attempt.json': shards.encoded(int(os.environ.get('GITHUB_RUN_ATTEMPT', '1'))),
+                   'database.db': production_db.lecture_snapshot(db, artifacts.root()/'snapshot.db', course, sub_id)}
+        artifacts.encode(payload, 'state', artifacts.out('state.enc'))
         if lecture.get('_validation'):
             plan = spec.get('plan', {})
             frozen_terms = plan.get('recognition_terms', spec.get('glossary_snapshot', {}).get('terms', []))
@@ -72,7 +81,7 @@ def gather(runtime):
                 asr_execution=plan.get('execution', 'not_started'),
                 automatic_terms=os.environ.get('AUTO_COURSE_TERMS') == 'true',
                 frozen_terms_count=len(frozen_terms),
-                frozen_terms_sha256=runtime.fingerprint(frozen_terms),
+                frozen_terms_sha256=qwen_plan.fingerprint(frozen_terms),
                 glossary_saved=bool(db.read_meta('auto_glossary:'+str(course)+':'+sub_id)),
                 glossary_candidates=sum(g['stage'] == 'candidate' for g in stages),
                 glossary_confirmed=sum(g['stage'] == 'confirmed' for g in stages),
@@ -110,7 +119,7 @@ def gather(runtime):
                 asr_integrity_passed=bool(material and (material.get('recognition_coverage') or {}).get('accepted', material.get('complete'))),
                 asr_gap_tolerated=bool(material and not material.get('complete') and (material.get('recognition_coverage') or {}).get('accepted')),
                 asr_complete=bool(material and material.get('complete') and not missing_intervals))
-            runtime.out('validation-result.json').write_bytes(runtime.shards.encoded(audit))
+            artifacts.out('validation-result.json').write_bytes(shards.encoded(audit))
     db.checkpoint = checkpoint
     try:
         checkpoint()
@@ -118,13 +127,13 @@ def gather(runtime):
         if spec['mode'] == 'sharded':
             plan = spec['plan']
             if plan.get('execution') == 'shared_queue':
-                results = runtime.shared_results(plan, require_complete=False)
+                results = recognition.shared_results(plan, require_complete=False)
             else:
                 results = []
                 for shard in plan['shards']:
-                    path = runtime.root()/'results'/f'qwen-production-asr-{slot}-{shard["shard_id"]}'/'worker-result.enc'
-                    result = runtime.read_json(runtime.decode(path, f'result-{shard["shard_id"]}')['result.json'])
-                    runtime.validate_result(plan, result, shard['shard_id'])
+                    path = artifacts.root()/'results'/f'qwen-production-asr-{slot}-{shard["shard_id"]}'/'worker-result.enc'
+                    result = json.loads(artifacts.decode(path, f'result-{shard["shard_id"]}')['result.json'])
+                    qwen_plan.validate_result(plan, result, shard['shard_id'])
                     results.append(result)
             def record_coverage(report):
                 nonlocal coverage, missing_intervals
@@ -134,10 +143,10 @@ def gather(runtime):
             def load_audio():
                 if hashlib.sha256(files['lecture.flac']).hexdigest() != plan['audio_sha256']:
                     raise ValueError('Prepared audio hash changed')
-                flac = runtime.root()/'lecture.flac'
+                flac = artifacts.root()/'lecture.flac'
                 flac.write_bytes(files['lecture.flac'])
-                raw = runtime.root()/'audio.raw'
-                runtime.shards.command(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(flac), '-f', 'f32le',
+                raw = artifacts.root()/'audio.raw'
+                shards.command(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(flac), '-f', 'f32le',
                                         '-ac', '1', '-ar', '16000', '-y', str(raw)], timeout=300)
                 if abs(raw.stat().st_size/64000-plan['audio_seconds']) > .1:
                     raise ValueError('Decoded finalization audio differs from the immutable plan')
@@ -187,7 +196,7 @@ def gather(runtime):
         # counted once. A missing shard or hard failure gets an explicit stage.
         already_counted = (restored_current and row.get('error_stage')) or spec['mode'] == 'failed'
         if not already_counted and (row.get('error_count') or 0) == initial_errors:
-            db.update_error(sub_id, 'sharded_finalize', runtime.failure_code(error))
+            db.update_error(sub_id, 'sharded_finalize', failure_code(error))
         checkpoint()
         raise
     finally:

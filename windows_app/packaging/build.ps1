@@ -23,7 +23,7 @@ try {
     Checked $envPython @('-m', 'pip', 'install', '--upgrade', 'pip')
     Checked $envPython @('-m', 'pip', 'install', 'torch==2.11.0', '--index-url', $CudaIndex)
     Checked $envPython @('-m', 'pip', 'install', '-r', 'requirements-windows.txt')
-    Checked $envPython @('-m', 'pip', 'install', 'qwen-asr==0.0.6', '-r', 'requirements-qwen.txt')
+    Checked $envPython @('-m', 'pip', 'install', '-r', 'requirements/qwen-model.in', '-r', 'requirements-qwen.txt')
     Checked $envPython @('-m', 'pip', 'check')
     Checked $envPython @('windows_app/packaging/stage.py', $stage)
     Checked (Join-Path $stage 'runtime\python.exe') @('-c', 'import torch, PySide6.QtWebEngineWidgets, qwen_asr, win32crypt; assert torch.version.cuda, "CUDA PyTorch required"')

@@ -67,7 +67,7 @@ jobs:
       env:
         PYTHONPATH: tests
       run: |
-        python -m pip install PyYAML==6.0.3
+        python -m pip install -c requirements/constraints.txt PyYAML==6.0.3
         python -m unittest test_qwen_sharding.ShardPlanTests test_qwen_workflow_schedule
   plan:
     if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -113,9 +113,9 @@ jobs:
       with:
         python-version: '3.12'
     - run: |
-        python -m pip install requests pycryptodome cryptography
+        python -m pip install -c requirements/constraints.txt requests pycryptodome cryptography
         if [ "$PREPARE_MODE" = private_latest ] && [ "$REUSE_SHARDED_RUN_ID" = '' ]; then
-          python -m pip install numpy sherpa-onnx
+          python -m pip install -c requirements/constraints.txt numpy sherpa-onnx
           scripts/install_vad_model.sh "$RUNNER_TEMP/silero_vad.onnx"
         fi
         if ! command -v ffmpeg >/dev/null; then
@@ -192,7 +192,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    - run: python -m pip install cryptography
+    - run: python -m pip install -c requirements/constraints.txt cryptography
     - uses: actions/download-artifact@v4
       with:
         pattern: qwen-shard-plan-*

@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install cryptography
+      - run: python -m pip install -c requirements/constraints.txt cryptography
       - name: Check expiry and reclaim eligible refs
         env:
           DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}

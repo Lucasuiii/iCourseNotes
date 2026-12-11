@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install summary dependencies only
-        run: python -m pip install cryptography openai requests
+        run: python -m pip install -c requirements/constraints.txt cryptography openai requests
       - uses: actions/download-artifact@v4
         with:
           name: qwen-asr-encrypted-result

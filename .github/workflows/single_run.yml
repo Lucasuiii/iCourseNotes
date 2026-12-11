@@ -35,7 +35,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ${{ env.pythonLocation }}/lib/python*/site-packages
-        key: pip-${{ hashFiles('requirements-runtime.txt') }}
+        key: pip-${{ hashFiles('requirements*.txt', 'requirements/**') }}
     - name: Install Python dependencies
       if: steps.cache-pip.outputs.cache-hit != 'true'
       run: pip install -r requirements-runtime.txt
@@ -219,7 +219,12 @@ jobs:
         GEMINI_SUMMARY_MODELS: ${{ vars.GEMINI_SUMMARY_MODELS }}
         DOUBAO_ASR_API_KEY: ${{ secrets.DOUBAO_ASR_API_KEY }}
         TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
-        SECRETS_CONTEXT: ${{ toJSON(secrets) }}
+        DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        DASHSCOPE_BASE_URL: ${{ secrets.DASHSCOPE_BASE_URL }}
+        DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
+        GEMINI_BASE_URL: ${{ secrets.GEMINI_BASE_URL }}
       run: |
         if [ -n "$REQUEST_ID" ] || [ -n "$PRIVATE_ACTION_CIPHERTEXT" ]; then
           if [ -n "$RETRY_ALL_FAILED" ]; then
@@ -235,8 +240,6 @@ jobs:
           echo "::error::No courses selected for the single run."
           exit 2
         fi
-        eval "$(python scripts/provider_env.py)"
-        unset SECRETS_CONTEXT
         python -u main.py
     - name: Verify exact-date rerun before publishing
       if: inputs.rerun_date != ''

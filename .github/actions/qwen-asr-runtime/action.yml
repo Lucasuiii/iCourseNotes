@@ -8,7 +8,7 @@ runs:
   using: composite
   steps:
   - shell: bash
-    run: python -m pip install cryptography soundfile
+    run: python -m pip install -c requirements/constraints.txt cryptography soundfile
   - uses: ./.github/actions/qwen-cpu-model
     if: ${{ inputs.inference == 'true' }}
     with:

@@ -10,6 +10,8 @@ from src.data.database import Database
 from src.ai.summarizer import Summarizer
 from scripts.merge_db import merge_delta as merge
 from src.ai.automatic_glossary import term_stages
+from scripts.production import artifacts as prod_artifacts
+from scripts import production_db as prod_production_db
 
 
 def evidence(term, source, quote):
@@ -246,7 +248,7 @@ class AutomaticGlossaryTests(unittest.TestCase):
             blob = snapshot(remote, Path(tmp)/'saved.db'); remote.conn.close()
             def load(path): path.write_bytes(blob); return 'a'*40
             with patch.dict(os.environ, {'PUBLISH_RESULTS': 'true'}), \
-                 patch.object(pipeline, 'root', return_value=Path(tmp)), patch.object(pipeline, 'load_remote', side_effect=load), \
+                 patch.object(prod_artifacts, 'root', return_value=Path(tmp)), patch.object(prod_production_db, 'load_remote', side_effect=load), \
                  patch('src.ai.course_glossary.course_terms', return_value=[]):
                 frozen = pipeline.freeze_course_terms(local, '10', '高代', '2')
             self.assertEqual(frozen['terms'], ['镜像变换'])
@@ -259,7 +261,7 @@ class AutomaticGlossaryTests(unittest.TestCase):
         from scripts import production_qwen as pipeline
         db = MagicMock(); db.get_lecture.return_value = {'date': '2026-10-04'}; db.read_meta_prefix.return_value = []
         with patch.dict(os.environ, {'PUBLISH_RESULTS': 'false'}), \
-             patch.object(pipeline, 'load_remote') as load, patch('src.ai.course_glossary.course_terms', return_value=['矩阵']):
+             patch.object(prod_production_db, 'load_remote') as load, patch('src.ai.course_glossary.course_terms', return_value=['矩阵']):
             self.assertEqual(pipeline.freeze_course_terms(db, '10', '高代', '2')['terms'], ['矩阵'])
             load.assert_not_called()
 

@@ -16,6 +16,8 @@ from src.pipeline.prepared_lecture import assemble_material
 from recognition_fixtures import _load_runner_class, database
 from scripts.production_db import snapshot
 from scripts import production_qwen as pipeline
+from scripts.production import artifacts as prod_artifacts
+from scripts.production import recognition as prod_recognition
 
 
 def fixture(spans=((0, 4),), *, partial=False, audio_sha256='a'*64, run_id='99'):
@@ -239,7 +241,7 @@ class EncryptedFallbackTests(unittest.TestCase):
                     }]}
                 pipeline.encode({'specification.json':pipeline.shards.encoded(spec),'database.db':payload,'lecture.flac':flac},'prepared',root/'inbox/prepared.enc')
                 llm=MagicMock();llm.summarize.return_value=('课堂摘要','test')
-                with patch.object(pipeline,'artifact',return_value=False),patch.object(pipeline,'shared_results',return_value=results), \
+                with patch.object(prod_artifacts,'artifact',return_value=False),patch.object(prod_recognition,'shared_results',return_value=results), \
                     patch('src.runtime.config.DOUBAO_ASR_API_KEY',key), \
                     patch('src.ai.qwen_missing_fallback.rescue_intervals_pcm',return_value=([],gap_seconds,True)) as cloud, \
                     patch.dict('sys.modules',{'src.pipeline.lecture_runner':SimpleNamespace(LectureRunner=Runner)}), \
@@ -289,7 +291,7 @@ class EncryptedFallbackTests(unittest.TestCase):
                     self.assertEqual(ledger['attempts'][0]['status'],'reserved')
                     self.assertTrue(Path(args[0]).is_file())
                     return response(*args,**kw) if success else ([],1,True)
-                with patch.object(pipeline,'artifact',return_value=False),patch.object(pipeline,'shared_results',return_value=results), \
+                with patch.object(prod_artifacts,'artifact',return_value=False),patch.object(prod_recognition,'shared_results',return_value=results), \
                     patch('src.runtime.config.DOUBAO_ASR_API_KEY','fake'), \
                     patch('src.ai.qwen_missing_fallback.rescue_intervals_pcm',side_effect=cloud) as call, \
                     patch.dict('sys.modules',{'src.pipeline.lecture_runner':SimpleNamespace(LectureRunner=Runner)}), \
@@ -336,7 +338,7 @@ class EncryptedFallbackTests(unittest.TestCase):
                 spec=dict(course_id='10',course_title='高代',lecture={'sub_id':'1'},mode='sharded',plan=plan,
                           media_seconds=400 if fault=='media_shortfall' else 4)
                 pipeline.encode({'specification.json':pipeline.shards.encoded(spec),'database.db':payload,'lecture.flac':flac},'prepared',root/'inbox/prepared.enc')
-                with patch.object(pipeline,'artifact',return_value=False),patch.object(pipeline,'shared_results',return_value=results), \
+                with patch.object(prod_artifacts,'artifact',return_value=False),patch.object(prod_recognition,'shared_results',return_value=results), \
                      patch('src.runtime.config.DOUBAO_ASR_API_KEY','fake'),patch('src.ai.qwen_missing_fallback.rescue_intervals_pcm') as cloud:
                     with self.assertRaisesRegex(ValueError,'audio'):
                         pipeline.gather()

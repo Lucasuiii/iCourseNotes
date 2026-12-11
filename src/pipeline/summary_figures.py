@@ -248,7 +248,6 @@ def collect(client, course, sub, pages, segments, duration, *, retained=(), wind
     from src.pipeline.homework_visual import video_frame
     candidates, hashes, errors = [], set(), []
     seeks = 0
-    stream_params = None
     video_unavailable = False
 
     def add(image, seconds, source, metadata=None):
@@ -274,19 +273,19 @@ def collect(client, course, sub, pages, segments, duration, *, retained=(), wind
             errors.append(type(error).__name__)
 
     def capture_at(seconds, metadata=None):
-        nonlocal seeks, stream_params, video_unavailable
+        nonlocal seeks, video_unavailable
         if video_unavailable or seeks >= 8 or len(candidates) >= MAX_CANDIDATES:
             return
         seeks += 1
         try:
-            if stream_params is None:
-                url = client.get_video_url(course, sub)
-                if not url:
-                    errors.append('no_video')
-                    video_unavailable = True
-                    return
-                stream_params = client.get_stream_params(url)
-            capture = video_frame(stream_params, seconds, diagnostic=True)
+            # Each FFmpeg process opens a new stream. A prior seek's signed URL
+            # can return HTTP 403 when reused by the next process.
+            url = client.get_video_url(course, sub)
+            if not url:
+                errors.append('no_video')
+                video_unavailable = True
+                return
+            capture = video_frame(client.get_stream_params(url), seconds, diagnostic=True)
             if capture.get('error_code'):
                 errors.append(capture['error_code'])
             else:

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from PIL import Image, ImageDraw
 from src.data.database import Database
@@ -55,6 +55,9 @@ class SummaryFiguresTests(unittest.TestCase):
             return stream.getvalue()
 
         client = MagicMock()
+        signatures = [f'signed-stream-{i}' for i in range(8)]
+        client.get_video_url.side_effect = signatures
+        client.get_stream_params.side_effect = lambda url: (url, '')
         windows = [{'start': 100, 'end': 160, 'target': '证明'},
                    {'start': 300, 'end': 360, 'target': '例题'}]
         frame = {'seconds': 149, 'image': board(149), 'source': 'cached'}
@@ -68,7 +71,8 @@ class SummaryFiguresTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertNotIn(149, [call.args[1] for call in read.call_args_list])
         self.assertLessEqual(read.call_count, 8)
-        client.get_video_url.assert_called_once()
+        self.assertEqual(client.get_video_url.call_args_list, [call('1', '2')] * read.call_count)
+        self.assertEqual([seek.args[0][0] for seek in read.call_args_list], signatures[:read.call_count])
 
     def test_actual_pixels_placed_in_whitelisted_section_and_exported(self):
         accepted = figures.validate_selection(self.selection, [self.image], figures.sections(self.summary))

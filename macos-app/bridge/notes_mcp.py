@@ -174,10 +174,10 @@ class NotesRepository:
         from local_library import read_index
 
         storage = self.bridge.notes_store()
-        index = storage.read('index.enc') if storage.exists('index.enc') else {'lectures': []}
-        editions = self.bridge.local_note_editions()
-        published_rows = self.bridge.list_with_local_editions(storage, index.get('lectures', []))
-        published_ids = {r['sub_id'] for r in index.get('lectures', [])}
+        with self.bridge.note_cache_module().snapshot(storage) as index:
+            editions = self.bridge.local_note_editions()
+            published_rows = self.bridge.list_with_local_editions(storage, index)
+            published_ids = {r['sub_id'] for r in index['lectures']}
 
         items: list[dict] = []
         for row in published_rows:
@@ -377,17 +377,20 @@ class NotesRepository:
         source = item['source']
 
         if source in ('data', 'local_edition'):
-            filename = f'lecture-{sid}.enc'
-            path = self.bridge.STATE / 'notes-cache' / filename
-            st = self._file_stamp(path)
-            stamp = (st[0], st[1], self._editions_stamp())
-            if nid in self._note_cache and self._note_cache[nid][0] == stamp:
-                self._note_cache.move_to_end(nid)
-                return self._note_cache[nid][1]
             storage = self.bridge.notes_store()
-            if not storage.exists(filename):
-                raise self.bridge.Refused(f'本地缓存中未找到笔记 {sid}，请先在应用内同步。')
-            note = self.bridge.note_with_local_edition(storage.read(filename), self.bridge.local_note_editions())
+            cache = self.bridge.note_cache_module()
+            with cache.snapshot(storage) as index:
+                if not any(str(row['sub_id']) == sid for row in index['lectures']):
+                    raise self.bridge.Refused(f'本地缓存中未找到笔记 {sid}，请先在应用内同步。')
+                filename = cache.filename(index, sid)
+                st = self._file_stamp(storage.root / filename)
+                stamp = (st[0], st[1], filename + ':' + self._editions_stamp())
+                if nid in self._note_cache and self._note_cache[nid][0] == stamp:
+                    self._note_cache.move_to_end(nid)
+                    return self._note_cache[nid][1]
+                if not storage.exists(filename):
+                    raise self.bridge.Refused(f'本地缓存中未找到笔记 {sid}，请先在应用内同步。')
+                note = self.bridge.note_with_local_edition(storage.read(filename), self.bridge.local_note_editions())
             asr = sorted(self.bridge.OUTPUTS.glob(f"local-latest-{note['course_id']}-{sid}-*/asr-transcript.md"))
             if asr:
                 note = dict(note, asr_transcript=asr[-1].read_text())
@@ -435,7 +438,7 @@ class NotesRepository:
         nid = item['note_id']
         source = item['source']
         if source in ('data', 'local_edition'):
-            st = self._file_stamp(self.bridge.STATE / 'notes-cache' / f"lecture-{item['sub_id']}.enc")
+            st = self._file_stamp(self.bridge.STATE / 'notes-cache' / 'index.enc')
             stamp = (st[0], st[1], ('T:' if include_transcript else 'S:') + self._editions_stamp())
         elif source == 'archive':
             st = self._file_stamp(self.bridge.STATE / 'imported-notes' / 'index.enc')

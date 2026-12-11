@@ -406,16 +406,25 @@ const _DETAIL_VIEW_LABEL = {
 };
 
 /* ── Sharded loading helpers ── */
-async function _loadShard(owner, repo, entry, password, token) {
+async function _loadShard(owner, repo, entry, shardMeta, authenticated, password, token) {
   // Returns { bytes, downloaded: bool } — downloaded=true means we hit
   // the network; false means an in-session cache hit.
-  var cacheKey = "shard:" + entry.sha;
+  var expectedHash = shardMeta.sha256;
+  if ((authenticated || expectedHash !== undefined) && !/^[0-9a-f]{64}$/.test(expectedHash || "")) {
+    throw new Error("Invalid shard digest for " + entry.name);
+  }
+  var cacheKey = "shard:" + entry.sha + ":" + (expectedHash || "legacy") + ":" + authenticated;
   var cached = await _cacheGet(cacheKey);
   if (cached) return { bytes: cached, downloaded: false };
 
   var encBytes = await ICS.github.fetchBlobBytes(owner, repo, entry.sha, token);
+  if (expectedHash) {
+    var digest = new Uint8Array(await window.crypto.subtle.digest("SHA-256", encBytes));
+    var digestHex = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+    if (digestHex !== expectedHash) throw new Error("Shard digest mismatch: " + entry.name);
+  }
   var gzipped = await ICS.crypto.decrypt(
-    encBytes, password, ICS.crypto.NEW_ITERATIONS,
+    encBytes, password, ICS.crypto.NEW_ITERATIONS, authenticated,
   );
   if (!ICS.crypto.isGzip(gzipped)) {
     throw new Error(
@@ -435,7 +444,13 @@ async function _fetchAndDecryptIndex(owner, repo, indexSha, password, token) {
   if (!ICS.crypto.isJsonObj(indexBytes)) {
     throw new Error("Shard index decrypted to non-JSON bytes — wrong key?");
   }
-  return JSON.parse(new TextDecoder().decode(indexBytes));
+  var index = JSON.parse(new TextDecoder().decode(indexBytes));
+  var version = index?.version ?? 0;
+  if (!Array.isArray(index?.shards) || !Number.isInteger(version) || version < 0 || version > 5 ||
+      (version === 5) !== ICS.crypto.isAuthenticated(indexEnc)) {
+    throw new Error("Invalid shard index version or envelope");
+  }
+  return index;
 }
 
 async function _loadFromShardManifest(manifest, owner, repo, password, token, progress) {
@@ -464,10 +479,9 @@ async function _loadFromShardManifest(manifest, owner, repo, password, token, pr
     var shardMeta = index.shards[i];
     var entry = manifest.shards.find(function (s) { return s.name === shardMeta.name; });
     if (!entry) {
-      console.warn("Shard listed in index but missing from tree:", shardMeta.name);
-      continue;
+      throw new Error("Shard listed in index but missing from tree: " + shardMeta.name);
     }
-    var result = await _loadShard(owner, repo, entry, password, token);
+    var result = await _loadShard(owner, repo, entry, shardMeta, index.version === 5, password, token);
     if (result.downloaded) {
       downloaded++;
       if (progress) progress(downloaded, total, shardMeta.name);
@@ -1265,7 +1279,7 @@ document.addEventListener("alpine:init", () => {
         const subIds = selected.map((lec) => String(lec.sub_id)).join(",");
         await ICS.github.triggerExportWorkflow(
           this.repoOwner, this.repoName, "main", creds.token,
-          this.currentCourse.course_id, "PDF", subIds
+          this.currentCourse.course_id, "PDF", subIds, creds.dbkey
         );
         this.exportDialogOpen = false;
         this._toast(
@@ -1363,7 +1377,7 @@ document.addEventListener("alpine:init", () => {
 
         await ICS.github.triggerDeleteWorkflow(
           this.repoOwner, this.repoName, "main", creds.token,
-          [currentCid], selectedSubIds,
+          [currentCid], selectedSubIds, creds.dbkey,
         );
         this.deleteDialogOpen = false;
         this._toast("已触发删除，内容清除后该课次会被永久忽略", "success");
@@ -1435,7 +1449,7 @@ document.addEventListener("alpine:init", () => {
         this.courseDeleteRequested = [...this.courseDeleteRequested, cid];
         dispatchStarted = true;
         await ICS.github.triggerDeleteWorkflow(
-          this.repoOwner, this.repoName, "main", creds.token, [cid], [],
+          this.repoOwner, this.repoName, "main", creds.token, [cid], [], creds.dbkey,
         );
         this.courseDeleteTarget = null;
         this._toast("已提交整门课删除；Actions 完成后刷新首页，课程将移除", "success");
@@ -1834,12 +1848,9 @@ document.addEventListener("alpine:init", () => {
       this.singleRunTriggering = true;
       this.subsError = "";
       try {
-        // Store the temporary selection in a dedicated encrypted secret, so
-        // the persisted COURSE_IDS subscription remains untouched and course
-        // IDs do not appear in public workflow_dispatch metadata.
         await ICS.github.triggerSingleRunWorkflow(
           this.repoOwner, this.repoName, "main", creds.token,
-          this.singleRunIds, this.singleRunUseOfficial,
+          this.singleRunIds, this.singleRunUseOfficial, creds.dbkey,
         );
         this._toast(
           "已触发单次运行，处理 " + this.singleRunIds.length + " 门课。请到 Actions 查看进度",

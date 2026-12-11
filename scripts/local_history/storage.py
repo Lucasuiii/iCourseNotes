@@ -1,5 +1,6 @@
 """Private atomic checkpoints, a process lock and immutable provenance."""
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -82,17 +83,23 @@ class Store:
         return (self.root/name).is_file()
 
     @contextmanager
-    def lock(self):
-        path = self.root/'run.lock'
+    def lock(self, *, name='run.lock', wait=False):
+        path = self.root / name
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             if os.name == 'nt':
                 import msvcrt
-                os.write(fd, b'0'); os.lseek(fd, 0, 0)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if not wait or exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                        time.sleep(0.05)
             else:
                 import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
             raise RuntimeError('Another local history command is running') from None

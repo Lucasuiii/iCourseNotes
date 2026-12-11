@@ -1,22 +1,8 @@
-/**
- * OpenSSL-compatible AES-256-CBC encryption/decryption using Web Crypto API.
- *
- * File format (same as `openssl enc -aes-256-cbc -salt -pbkdf2`):
- *   Bytes  0-7:  "Salted__"  (magic header)
- *   Bytes  8-15: 8-byte random salt
- *   Bytes 16+:   AES-256-CBC ciphertext (PKCS7 padded)
- *
- * Personal deployments use DB_ENCRYPTION_KEY directly as the OpenSSL
- * password. The older UIS-derived helpers remain for data migration only.
- *
- * Derivation:
- *   PBKDF2-HMAC-SHA256(password, salt, iterations, dkLen=48)
- *   -> first 32 bytes = AES key, last 16 bytes = IV
- */
+// AES-256-GCM with PBKDF2-SHA256. Read older OpenSSL CBC envelopes for migration.
 
 window.ICS = window.ICS || {};
 
-var MAGIC = new TextEncoder().encode("Salted__");
+var GCM_MAGIC = new TextEncoder().encode("ICSGCM01");
 var NEW_ITERATIONS = 100000;
 var LEGACY_ITERATIONS = 10000;
 
@@ -50,13 +36,41 @@ async function _deriveKeyAndIV(password, salt, iterations) {
     baseKey, 48 * 8
   );
   var key = await window.crypto.subtle.importKey(
-    "raw", bits.slice(0, 32), { name: "AES-CBC" }, false, ["encrypt", "decrypt"]
+    "raw", bits.slice(0, 32), { name: "AES-CBC" }, false, ["decrypt"]
   );
   return { key: key, iv: new Uint8Array(bits.slice(32, 48)) };
 }
 
-async function _icsDecrypt(encryptedBytes, password, iterations) {
+async function _gcmKey(password, salt, iterations, operation) {
+  var baseKey = await window.crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]
+  );
+  return window.crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+    baseKey, { name: "AES-GCM", length: 256 }, false, [operation]
+  );
+}
+
+function _gcmParams(iv, context = "") {
+  return { name: "AES-GCM", iv, tagLength: 128,
+    additionalData: new TextEncoder().encode("ICSGCM01" + context) };
+}
+
+function _isAuthenticated(bytes) {
+  return GCM_MAGIC.every((byte, index) => byte === bytes[index]);
+}
+
+async function _icsDecrypt(encryptedBytes, password, iterations, requireAuthenticated = false) {
   iterations = iterations || NEW_ITERATIONS;
+  _checkWebCrypto();
+  if (_isAuthenticated(encryptedBytes)) {
+    if (encryptedBytes.length < 52) throw new Error("Truncated authenticated envelope");
+    var key = await _gcmKey(password, encryptedBytes.slice(8, 24), iterations, "decrypt");
+    return new Uint8Array(await window.crypto.subtle.decrypt(
+      _gcmParams(encryptedBytes.slice(24, 36)), key, encryptedBytes.slice(36)
+    ));
+  }
+  if (requireAuthenticated) throw new Error("Expected an authenticated envelope");
   var headerStr = new TextDecoder().decode(encryptedBytes.slice(0, 8));
   if (headerStr !== "Salted__") {
     throw new Error("Invalid file: missing OpenSSL 'Salted__' header");
@@ -70,19 +84,19 @@ async function _icsDecrypt(encryptedBytes, password, iterations) {
   return new Uint8Array(plainBuffer);
 }
 
-async function _icsEncrypt(plainBytes, password, iterations) {
-  iterations = iterations || NEW_ITERATIONS;
+async function _icsEncrypt(plainBytes, password, iterations, context = "") {
   _checkWebCrypto();
-  var salt = window.crypto.getRandomValues(new Uint8Array(8));
-  var derived = await _deriveKeyAndIV(password, salt, iterations);
-  var cipherBuffer = await window.crypto.subtle.encrypt(
-    { name: "AES-CBC", iv: derived.iv }, derived.key, plainBytes
-  );
-  var cipherBytes = new Uint8Array(cipherBuffer);
-  var result = new Uint8Array(MAGIC.length + salt.length + cipherBytes.length);
-  result.set(MAGIC, 0);
-  result.set(salt, MAGIC.length);
-  result.set(cipherBytes, MAGIC.length + salt.length);
+  var salt = window.crypto.getRandomValues(new Uint8Array(16));
+  var nonce = window.crypto.getRandomValues(new Uint8Array(12));
+  var key = await _gcmKey(password, salt, iterations || NEW_ITERATIONS, "encrypt");
+  var ciphertext = new Uint8Array(await window.crypto.subtle.encrypt(
+    _gcmParams(nonce, context), key, plainBytes
+  ));
+  var result = new Uint8Array(36 + ciphertext.length);
+  result.set(GCM_MAGIC, 0);
+  result.set(salt, 8);
+  result.set(nonce, 24);
+  result.set(ciphertext, 36);
   return result;
 }
 
@@ -138,8 +152,9 @@ async function _icsDecryptWithFallback(encryptedBytes, secrets, validate) {
       return { data: ptV2, version: "v2" };
     }
   } catch (e) {
-    // fall through to legacy
+    if (_isAuthenticated(encryptedBytes)) throw e;
   }
+  if (_isAuthenticated(encryptedBytes)) throw new Error("Invalid authenticated plaintext");
   var pwLegacy = _icsBuildPasswordLegacy(secrets);
   var ptLegacy = await _icsDecrypt(encryptedBytes, pwLegacy, LEGACY_ITERATIONS);
   if (validate && !validate(ptLegacy)) {
@@ -154,6 +169,7 @@ async function _icsDecryptWithFallback(encryptedBytes, secrets, validate) {
 window.ICS.crypto = {
   decrypt: _icsDecrypt,
   encrypt: _icsEncrypt,
+  isAuthenticated: _isAuthenticated,
   buildPassword: _icsBuildPasswordV2,
   buildPasswordV2: _icsBuildPasswordV2,
   buildPasswordLegacy: _icsBuildPasswordLegacy,

@@ -1,10 +1,13 @@
 from contextlib import closing
+import shutil
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts.local_history import note_cache
+from scripts.local_history.storage import Store
 from windows_app import library
 
 
@@ -24,12 +27,25 @@ class LibraryTests(unittest.TestCase):
                     insert into lectures values('1','2','2026-09-01','Lesson','Summary','Transcript','Qwen',null,null);
                 ''')
             def load(dst):
-                import shutil
                 shutil.copyfile(source, dst)
                 return 'revision'
+
             key = 'a' * 32
+            cache = Store(root / 'notes-cache', key)
+            cache.save('index.enc', {'lectures': [{'sub_id': '2'}]})
+            cache.save('lecture-2.enc', {'summary': 'Legacy macOS snapshot'})
+            self.assertEqual(note_cache.read_remote(cache, '2')['summary'], 'Legacy macOS snapshot')
+            orphan = cache.root / ('a' * 32 + '-lecture-9.enc')
+            orphan.write_bytes(b'incomplete')
+            scratch = cache.root / 'sync-tmp'
+            scratch.mkdir()
+            (scratch / 'remote.db').write_bytes(b'interrupted download')
             with patch('scripts.production_db.load_remote', side_effect=load):
                 self.assertEqual(library.sync(root, key)['lectures'], 1)
+            self.assertFalse(orphan.exists())
+            self.assertFalse(scratch.exists())
+            self.assertFalse(cache.exists('lecture-2.enc'))
+            generation = cache.read('index.enc')['generation']
             self.assertEqual(library.list_remote(root, key)[0]['id'], 'data:2')
             self.assertEqual(library.read_remote(root, key, 'data:2')['summary'], 'Summary')
             self.assertEqual(library.note_payload(source, '1', '2')['course_title'], 'Course')
@@ -39,6 +55,28 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(library.read_remote(root, key, 'data:2')['summary'], 'Summary')
             with self.assertRaises(ValueError):
                 library.read_remote(root, key, 'data:../../secret')
+
+            with closing(sqlite3.connect(source)) as c, c:
+                c.execute("update lectures set summary='New snapshot'")
+            save = Store.save
+
+            def interrupt(store, name, value):
+                save(store, name, value)
+                if name.endswith('-lecture-2.enc'):
+                    self.assertEqual(library.read_remote(root, key, 'data:2')['summary'], 'Summary')
+                    raise OSError('interrupted before index commit')
+
+            with patch('scripts.production_db.load_remote', side_effect=load):
+                with patch.object(Store, 'save', interrupt):
+                    with self.assertRaisesRegex(RuntimeError, 'existing offline notes'):
+                        library.sync(root, key)
+                self.assertEqual(cache.read('index.enc')['generation'], generation)
+                self.assertEqual(len(list(cache.root.glob('*-lecture-*.enc'))), 1)
+                library.sync(root, key)
+
+            self.assertEqual(library.read_remote(root, key, 'data:2')['summary'], 'New snapshot')
+            self.assertFalse(cache.exists(generation + '-lecture-2.enc'))
+            self.assertEqual(len(list(cache.root.glob('*-lecture-*.enc'))), 1)
 
 
 if __name__ == '__main__':

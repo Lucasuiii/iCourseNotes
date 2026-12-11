@@ -138,12 +138,22 @@ def apply_editorial_revision(summary, figures, artifact, course_id, sub_id, date
 
 # ------------------------------------------------------------------ terms
 
+def note_cache_module():
+    source = HERE.parents[1]
+    if not (source / 'scripts/local_history/note_cache.py').is_file():
+        source = active_source()
+    if str(source) not in sys.path:
+        sys.path.insert(0, str(source))
+    from scripts.local_history import note_cache
+    return note_cache
+
+
 def term_for(course_id, date, known):
-    return _sibling('bridge_notes').term_for(course_id, date, known)
+    return note_cache_module().term_for(course_id, date, known)
 
 
 def term_label(code):
-    return _sibling('bridge_notes').term_label(code)
+    return note_cache_module().term_label(code)
 
 
 def known_terms():
@@ -340,11 +350,11 @@ def cmd_notes_import(args):
 
 
 def figure_payload(raw_meta):
-    return _sibling('bridge_notes').figure_payload(_SELF, raw_meta)
+    return note_cache_module().figure_payload(raw_meta)
 
 
 def review_payload(raw):
-    return _sibling('bridge_notes').review_payload(_SELF, raw)
+    return note_cache_module().review_payload(raw)
 
 
 def provider_env():
@@ -375,8 +385,8 @@ def note_with_local_edition(note, editions):
     return _sibling('bridge_notes').note_with_local_edition(note, editions)
 
 
-def list_with_local_editions(storage, rows):
-    return _sibling('bridge_notes').list_with_local_editions(_SELF, storage, rows)
+def list_with_local_editions(storage, index):
+    return _sibling('bridge_notes').list_with_local_editions(_SELF, storage, index)
 
 
 def cmd_notes_list(args):

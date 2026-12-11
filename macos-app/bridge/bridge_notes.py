@@ -10,7 +10,6 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import time
 
 
 def apply_summary_formatting(b, summary, artifact, course_id, sub_id, date):
@@ -80,29 +79,6 @@ def apply_editorial_revision(b, summary, figures, artifact, course_id, sub_id, d
     return final, state
 
 
-def term_for(course_id, date, known):
-    """Official term code from data (e.g. 2026-20271), else inferred from the lecture date."""
-    if known.get(course_id):
-        return known[course_id]
-    try:
-        y, m = int(date[:4]), int(date[5:7])
-    except (TypeError, ValueError):
-        return 'unknown'
-    if m >= 8:
-        return f'{y}-{y+1}1'
-    if m == 1:
-        return f'{y-1}-{y}1'
-    return f'{y-1}-{y}2'
-
-
-def term_label(code):
-    m = re.fullmatch(r'(\d{4})-(\d{4})(1|2|暑期)', code or '')
-    if not m:
-        return '其他'
-    part = {'1': '秋季学期', '2': '春季学期', '暑期': '暑期'}[m[3]]
-    return f'{m[1]}–{m[2]} {part}'
-
-
 def known_terms(b):
     s = b.notes_store()
     return (s.read('index.enc').get('course_terms') or {}) if s.exists('index.enc') else {}
@@ -122,29 +98,6 @@ def cmd_notes_import(b, args):
     local_library = b._sibling('local_library')
     result = local_library.import_manifest(b.library_store(), args.manifest, b.term_label)
     b.out({'ok': True, **result})
-
-
-def figure_payload(b, raw_meta):
-    try:
-        state = json.loads(raw_meta) if raw_meta else {}
-    except ValueError:
-        return {'status': 'invalid', 'figures': []}
-    figs = []
-    for f in state.get('figures', []) or []:
-        if isinstance(f, dict) and re.fullmatch(r'[0-9a-f]{64}', str(f.get('id'))) and f.get('mime') == 'image/jpeg':
-            figs.append({'id': f['id'], 'mime': 'image/jpeg', 'data': f.get('data', ''), 'caption': f.get('caption'),
-                         'seconds': b.number(f.get('seconds'))})
-    return {'status': b.safe_code(state.get('status')), 'error_type': b.safe_code(state.get('error_type')), 'figures': figs}
-
-
-def review_payload(b, raw):
-    try:
-        audit = json.loads(raw) if raw else None
-    except ValueError:
-        return None
-    if not isinstance(audit, dict):
-        return None
-    return {'status': b.safe_code(audit.get('status')), 'issues': len(audit.get('issues', []) or [])}
 
 
 def provider_env(b):
@@ -192,47 +145,8 @@ def remote_lecture(b, cid, sid):
 
 def cmd_notes_sync(b, args):
     b.provider_env()
-    from scripts.production_db import load_remote
-    b.STATE.mkdir(mode=0o700, exist_ok=True)
-    tmp = b.STATE / 'notes-sync-tmp'
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(mode=0o700)
-    try:
-        db = tmp / 'remote.db'
-        with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            revision = load_remote(db)
-        s = b.notes_store()
-        index = []
-        with contextlib.closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as c:
-            c.row_factory = sqlite3.Row
-            titles = {r['course_id']: r['title'] for r in c.execute('select course_id,title from courses')}
-            terms = {}
-            for r in c.execute('select a.course_id, a.term from all_courses a join courses c using(course_id) order by a.last_seen_at'):
-                if re.fullmatch(r'\d{4}-\d{4}(1|2|暑期)', r['term'] or ''):
-                    terms[str(r['course_id'])] = r['term']
-            meta = {r['key']: r['value'] for r in c.execute("select key,value from meta where key like 'summary_figures:%' or key like 'summary_review:%'")}
-            for r in c.execute('select * from lectures where summary is not null and summary != "" and deleted_at is null order by date desc'):
-                sid = str(r['sub_id'])
-                cid = str(r['course_id'])
-                figures = b.figure_payload(meta.get('summary_figures:' + sid))
-                term = b.term_for(cid, r['date'], terms)
-                payload = {'sub_id': sid, 'course_id': cid, 'course_title': titles.get(cid) or cid, 'date': r['date'],
-                           'term': term, 'term_label': b.term_label(term),
-                           'title': r['sub_title'], 'summary': r['summary'], 'transcript': r['transcript'] or '',
-                           'summary_model': r['summary_model'], 'emailed': bool(r['emailed_at']), 'figures': figures,
-                           'review': b.review_payload(meta.get('summary_review:' + sid)), 'source': 'data', 'revision': revision}
-                s.save('lecture-' + sid + '.enc', payload)
-                index.append({k: payload[k] for k in ('sub_id', 'course_id', 'course_title', 'date', 'title', 'emailed', 'term', 'term_label')} |
-                             {'figures': len(figures['figures']), 'transcript_chars': len(payload['transcript']),
-                              'summary_chars': len(payload['summary'])})
-        s.save('index.enc', {'revision': revision, 'synced_at': time.time(), 'lectures': index, 'course_terms': terms})
-        keep = {'lecture-' + x['sub_id'] + '.enc' for x in index} | {'index.enc'}
-        for p in (b.STATE / 'notes-cache').glob('lecture-*.enc'):
-            if p.name not in keep:
-                p.unlink()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    b.out({'ok': True, 'revision': revision, 'lectures': len(index)})
+    result = b.note_cache_module().sync(b.notes_store())
+    b.out({'ok': True, **result})
 
 
 def publication_status(b, control):
@@ -304,14 +218,15 @@ def note_with_local_edition(note, editions):
                 review={'status': edition['review_status']}, source='local')
 
 
-def list_with_local_editions(b, storage, rows):
+def list_with_local_editions(b, storage, index):
+    rows = index['lectures']
     editions = b.local_note_editions()
     if not editions:
         return rows
     updated = []
     for row in rows:
         if row['sub_id'] in editions:
-            filename = 'lecture-' + row['sub_id'] + '.enc'
+            filename = b.note_cache_module().filename(index, row['sub_id'])
             if storage.exists(filename):
                 note = b.note_with_local_edition(storage.read(filename), editions)
                 row = dict(row, summary_chars=len(note['summary']))
@@ -322,12 +237,13 @@ def list_with_local_editions(b, storage, rows):
 def cmd_notes_list(b, args):
     local_library = b._sibling('local_library')
     s = b.notes_store()
-    index = s.read('index.enc') if s.exists('index.enc') else {'lectures': [], 'revision': None, 'synced_at': None}
+    with b.note_cache_module().snapshot(s) as index:
+        rows = b.list_with_local_editions(s, index)
     published = {x['sub_id'] for x in index['lectures']}
     local = [x for x in b.local_lectures() if x['sub_id'] not in published or x['status'] not in ('completed', 'delivered')]
     external = list(b.external_summary_index(b.external_summary_store()).values())
     b.out({'ok': True, 'revision': b.safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
-           'lectures': b.list_with_local_editions(s, index['lectures']) + local_library.lectures(b.library_store()) + external,
+           'lectures': rows + local_library.lectures(b.library_store()) + external,
            'local': local})
 
 
@@ -335,7 +251,7 @@ def cmd_notes_search_corpus(b, args):
     """Read the effective summaries once, with no images or transcripts in the search payload."""
     local_library = b._sibling('local_library')
     storage = b.notes_store()
-    index = storage.read('index.enc') if storage.exists('index.enc') else {'lectures': []}
+    cache = b.note_cache_module()
     editions = b.local_note_editions()
     entries = []
     omitted = 0
@@ -345,13 +261,15 @@ def cmd_notes_search_corpus(b, args):
         if isinstance(summary, str) and summary.strip():
             entries.append({'id': row_id, 'summary': summary})
 
-    published = {row['sub_id'] for row in index['lectures']}
-    for row in index['lectures']:
-        sid = row['sub_id']
-        try:
-            append('d' + sid, b.note_with_local_edition(storage.read('lecture-' + sid + '.enc'), editions))
-        except Exception:
-            omitted += 1
+    with cache.snapshot(storage) as index:
+        published = {row['sub_id'] for row in index['lectures']}
+        for row in index['lectures']:
+            sid = row['sub_id']
+            try:
+                payload = storage.read(cache.filename(index, sid))
+                append('d' + sid, b.note_with_local_edition(payload, editions))
+            except Exception:
+                omitted += 1
     external = b.external_summary_store()
     for sid, row in b.external_summary_index(external).items():
         try:
@@ -501,11 +419,11 @@ def cmd_note(b, args):
             raise b.Refused('本机还没有导入这堂课的外部成稿')
         b.out({'ok': True, 'note': storage.read(row['artifact'])})
         return
-    s = b.notes_store()
-    name = 'lecture-' + args.sub_id + '.enc'
-    if not s.exists(name):
-        raise b.Refused('本地缓存中没有这堂笔记，请先同步')
-    note = b.note_with_local_edition(s.read(name), b.local_note_editions())
+    try:
+        payload = b.note_cache_module().read_remote(b.notes_store(), args.sub_id)
+    except FileNotFoundError:
+        raise b.Refused('本地缓存中没有这堂笔记，请先同步') from None
+    note = b.note_with_local_edition(payload, b.local_note_editions())
     asr = sorted(b.OUTPUTS.glob('local-latest-' + note['course_id'] + '-' + args.sub_id + '-*/asr-transcript.md'))
     note['asr_transcript'] = asr[-1].read_text() if asr else ''
     b.out({'ok': True, 'note': note})

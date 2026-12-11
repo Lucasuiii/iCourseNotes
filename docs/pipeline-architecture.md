@@ -1,6 +1,6 @@
 # 正式处理链代码结构
 
-本轮只调整职责和依赖，选课范围、音频完整性门禁、识别重试、加密格式、队列协议、复核额度与邮件规则保持原有行为。
+正式处理链的核心规则在 `src`，命令行及 Actions 的编排入口在 `scripts`。
 
 ## 核心与运行入口
 
@@ -39,19 +39,14 @@
 
 转录、摘要、处理状态和错误更新会触发课堂检查点；邮件与失败通知的批量成功标记触发回执检查点。普通 metadata 写入不触发回调，避免递归。
 
-邮件发送使用显式 `database_factory` 注入，原默认路径继续使用普通 Database。运行期间不修改 Database 类方法，也不通过 `__getattribute__` 拦截方法。SMTP 已接收但回执未保存时仍可能重复投递，本轮没有引入恰好一次发信承诺。
+邮件发送使用显式 `database_factory` 注入，原默认路径继续使用普通 Database。运行期间不修改 Database 类方法，也不通过 `__getattribute__` 拦截方法。SMTP 已接收但回执未保存时仍可能重复投递，恢复时须核对原投递结果。
 
 ## Actions 共享配置
 
 - `qwen-cpu-model`：集中固定 CPU torch、qwen-asr 及可选识别依赖的安装。
 - `qwen-asr-runtime`：动态与固定 Worker 共用基础依赖、CPU 安装和原缓存。已完成输入的 `SHARD_ID=-1` 继续跳过模型安装。
 - `qwen-pilot-runtime`：准备和汇总的完整环境，按需调用 CPU 安装。
-- Pool stage 的两个执行步骤合并，保留先验证预约身份再安装推理依赖/提供凭据的顺序。汇总阶段显示名称仍是 `Finalize through LectureRunner with saved quota`，恢复门禁依赖这个名称。
+- 子任务先验证预约身份，再安装推理依赖并提供凭据。汇总阶段显示名称仍是 `Finalize through LectureRunner with saved quota`，恢复门禁依赖这个名称。
 
-日程仅台北时间 18:00（UTC+8）一次。共享队列、owner、先预约后派发、不重放未知派发和每堂 900 秒/40 段云复核限制没有调整。旧 benchmark 等独立实验入口保留原环境，未开展大范围重写。
 
-## 验证与边界
-
-原有本地 Git/SQLite/加密集成、音频完整性、队列终态、失败恢复与额度回归继续执行。新增边界测试验证核心导入不依赖脚本或初始化模型、旧导入兼容、显式提交回调、CLI 清理范围和 Actions 认证顺序。
-
-这类结构回归不替代真实校园、SMTP 或模型推理验证。本轮不创建新课堂试跑，不改变 Secrets、正式数据或邮件接收人；重构 PR 合并前，main 及已冻结课堂任务继续使用原代码。
+操作细节见[正式处理链](parallel-course-pilot.md)和[Runner 调度与共享 ASR 队列](global-runner-pool.md)。

@@ -83,7 +83,7 @@ flowchart LR
 | **调度与发布节奏** | 按 VAD 原块时长与历史速度估算 Worker 数；单堂全部块完成后立即独立进 `LectureRunner` 总结、审核并推库，整批收尾时按课程批量发信 | 识别完成停在**待审核**，先在离线阅读器审阅再批量勾选推送；过程可随时在块边界安全暂停、保留检查点续跑 |
 | **容错与检查点** | AES-GCM 加密 Git CAS 派发日志与检查点保留 **7 天**，中途失败重跑父工作流即可只补未完成块，不丢失已识别分片 | 加密检查点本地持久保存，断电或暂停后直接从已完成块续跑；也可直接导入本机音视频离线转写 |
 
-> 技术细节可参阅 [正式处理链](docs/parallel-course-pilot.md)、[全局 Runner 调度](docs/global-runner-pool.md) 与 [共享 ASR 队列](docs/shared-asr-queue.md)。
+> 技术细节可参阅 [正式处理链](docs/parallel-course-pilot.md)、[Runner 调度与共享 ASR 队列](docs/global-runner-pool.md)。
 
 ### 2. 成稿路线：免 API 模式 vs 商业 API 模式
 
@@ -200,10 +200,12 @@ python -m unittest discover -s tests
 | [共用识别流程](docs/recognition-pipeline.md) | 两端调用链、质量规则与资源恢复 |
 | [处理链代码结构](docs/pipeline-architecture.md) | 核心模块与运行入口 |
 | [正式处理链](docs/parallel-course-pilot.md) | 规划、识别、汇总与发布 |
-| [共享 ASR 队列](docs/shared-asr-queue.md) | 动态领块、协调分支与恢复 |
+| [Runner 调度与共享 ASR 队列](docs/global-runner-pool.md) | 动态领块、协调分支与恢复 |
 | [作业与课务复核](docs/homework-review.md) | 多帧图像、题号依据与摘要保留 |
 | [课程术语库](docs/automatic-course-glossary.md) | 候选、确认、日期隔离与冻结 |
-| [媒体签名与范围续传](docs/signed-media-transport.md) | 完整音频获取与源标识验证 |
+| [笔记生成、配图与理论审核](docs/summary-figures.md) | 时间轴取图、图片存储和审核修订 |
+| [Qwen 隔离基准与分片试验](docs/qwen-sharded-pilot.md) | 手动对照工作流与结果复用 |
+| [媒体获取、认证与续传](docs/signed-media-transport.md) | 完整音频获取与源标识验证 |
 | [历史更新](docs/historical-refresh.md) | 历史课程重跑与审批覆盖 |
 
 </details>

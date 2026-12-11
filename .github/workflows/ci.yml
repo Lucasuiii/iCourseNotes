@@ -29,6 +29,8 @@ jobs:
     - name: Install the shared runtime and test dependencies
       run: python -m pip install -r requirements-runtime.txt PyYAML
     - run: npm ci --ignore-scripts
+    - name: Verify generated frontend CSS
+      run: npm run build:frontend && git diff --exit-code -- frontend/css/tailwind.css
     - name: Full repository tests including frontend security
       run: python -m unittest discover -s tests
   windows-recognition:

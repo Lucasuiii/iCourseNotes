@@ -1,4 +1,5 @@
 """Exercise actual deletion workflow shell steps against offline encrypted data."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 
 import yaml
 
+from src.data.crypto_box import encrypt
 from src.data.database import Database
 from src.data.sharder import shard_database, load_index, reassemble_database
 from src.pipeline.summary_review import digest
@@ -31,9 +33,8 @@ class DeleteCourseWorkflowTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ['PATH'],
                         DB_ENCRYPTION_KEY=KEY, STUID='', UISPSW='', SUBSCRIBED_COURSE_IDS='',
                         GITHUB_WORKSPACE=str(self.workspace), GITHUB_ENV=str(self.root / 'github-env'),
-                        GITHUB_TOKEN='offline-token', REQUEST_ID=REQUEST,
+                        GITHUB_TOKEN='offline-token', GITHUB_REPOSITORY='offline/fixture', REQUEST_ID=REQUEST,
                         PYTHONPATH='',
-                        PRIVATE_ACTION_REQUEST=json.dumps({'request_id': REQUEST, 'course_ids': '10'}),
                         GIT_CONFIG_COUNT='1',
                         GIT_CONFIG_KEY_0=f'url.{self.remote}.insteadOf',
                         GIT_CONFIG_VALUE_0='https://x-access-token:offline-token@github.com/offline/fixture.git',
@@ -96,8 +97,9 @@ class DeleteCourseWorkflowTests(unittest.TestCase):
         return result
 
     def fetch_and_delete(self, sub_ids=''):
-        self.env['PRIVATE_ACTION_REQUEST'] = json.dumps({
-            'request_id': REQUEST, 'course_ids': '10', 'sub_ids': sub_ids})
+        payload = json.dumps({'request_id': REQUEST, 'course_ids': '10', 'sub_ids': sub_ids}).encode()
+        context = f'actions-request:offline/fixture:delete:{REQUEST}'.encode()
+        self.env['PRIVATE_ACTION_CIPHERTEXT'] = base64.b64encode(encrypt(payload, KEY, aad=context)).decode()
         self.step('Fetch and decrypt database')
         env_path = Path(self.env['GITHUB_ENV'])
         if env_path.exists():

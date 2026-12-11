@@ -12,6 +12,10 @@
   "devDependencies": {
     "dompurify": "3.4.16",
     "jsdom": "26.1.0",
-    "marked": "15.0.12"
+    "marked": "15.0.12",
+    "tailwindcss": "3.4.17"
+  },
+  "scripts": {
+    "build:frontend": "tailwindcss --input frontend/css/tailwind.input.css --output frontend/css/tailwind.css --content frontend/index.html,frontend/js/*.js --minify"
   }
 }

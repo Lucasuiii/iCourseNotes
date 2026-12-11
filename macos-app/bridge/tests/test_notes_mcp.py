@@ -159,6 +159,27 @@ class NotesMCPTests(unittest.TestCase):
             self.assertFalse(tool['annotations']['destructiveHint'])
         self.assertEqual(responses[3]['error']['code'], -32601)
 
+    def test_catalog_read_and_search_follow_published_generation(self):
+        with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
+            self.assertIn('柯西', self.repo.read_note(note_id='data:1002')['summary'])
+            self.assertEqual(self.repo.search_notes(query='新版缓存标记')['count'], 0)
+
+            store = self.bridge.notes_store()
+            cache = self.bridge.note_cache_module()
+            with cache.snapshot(store) as index:
+                generation = dict(index, generation='a' * 32)
+                for row in generation['lectures']:
+                    sid = row['sub_id']
+                    note = store.read(cache.filename(index, sid))
+                    if sid == '1002':
+                        note['summary'] = '新版缓存标记'
+                    store.save(cache.filename(generation, sid), note)
+                store.save('index.enc', generation)
+
+            self.assertEqual(self.repo.read_note(note_id='data:1002')['summary'], '新版缓存标记')
+            hits = self.repo.search_notes(query='新版缓存标记')['results']
+            self.assertEqual([row['note_id'] for row in hits], ['data:1002'])
+
     def test_list_search_read_and_lazy_image_loading(self):
         with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
             listed = self.repo.list_notes()

@@ -239,6 +239,24 @@ function _newRequestId() {
   ].join("-");
 }
 
+async function _privateRequest(owner, repo, dbKey, kind, courseIds, subIds = "") {
+  for (const ids of [courseIds, subIds]) {
+    if (ids && (ids.length > 10000 || !/^[A-Za-z0-9._:-]+(?:,[A-Za-z0-9._:-]+)*$/.test(ids))) {
+      throw new Error("课程或课次列表格式无效");
+    }
+  }
+  const requestId = _newRequestId();
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    request_id: requestId, course_ids: courseIds, sub_ids: subIds,
+  }));
+  const context = "actions-request:" + (owner + "/" + repo).toLowerCase() + ":" + kind + ":" + requestId;
+  const cipher = await ICS.crypto.encrypt(bytes, ICS.crypto.buildStoragePassword({ dbkey: dbKey }),
+    ICS.crypto.NEW_ITERATIONS, context);
+  let binary = "";
+  for (const byte of cipher) binary += String.fromCharCode(byte);
+  return { request_id: requestId, request_ciphertext: btoa(binary) };
+}
+
 async function _setCourseIdsSecret(owner, repo, token, courseIds) {
   // Convenience: encrypts the comma-joined COURSE_IDS list against the
   // repo's public key and writes it as the ``COURSE_IDS`` secret in one
@@ -253,21 +271,14 @@ async function _setCourseIdsSecret(owner, repo, token, courseIds) {
   return value;
 }
 
-async function _triggerSingleRunWorkflow(owner, repo, ref, token, courseIds, useOfficial) {
+async function _triggerSingleRunWorkflow(owner, repo, ref, token, courseIds, useOfficial, dbKey) {
   _requireManagementToken(token);
   const url = `${_GH_API}/repos/${owner}/${repo}/actions/workflows/single_run.yml/dispatches`;
   const ids = (Array.isArray(courseIds) ? courseIds : [])
     .map(String).map((s) => s.trim()).filter(Boolean).join(",");
   if (!ids) throw new Error("单次运行列表为空");
-  const requestId = _newRequestId();
-  await _setRepoSecrets(owner, repo, token, {
-    SINGLE_RUN_REQUEST: JSON.stringify({
-      request_id: requestId,
-      course_ids: ids,
-    }),
-  });
   const inputs = {
-    request_id: requestId,
+    ...await _privateRequest(owner, repo, dbKey, "single-run", ids),
     use_official_transcript: useOfficial ? "true" : "false",
   };
   const res = await fetch(url, {
@@ -278,7 +289,7 @@ async function _triggerSingleRunWorkflow(owner, repo, ref, token, courseIds, use
       inputs: inputs,
     }),
   });
-  if (res.status === 204) return;
+  if (res.status === 200 || res.status === 204) return;
   const body = await res.text();
   if (res.status === 403 || res.status === 404) {
     throw new Error(
@@ -303,7 +314,7 @@ function _deleteRequestError(message, phase, outcome, status) {
   return error;
 }
 
-async function _triggerDeleteWorkflow(owner, repo, ref, token, courseIds, subIds) {
+async function _triggerDeleteWorkflow(owner, repo, ref, token, courseIds, subIds, dbKey) {
   _requireManagementToken(token);
   const url = `${_GH_API}/repos/${owner}/${repo}/actions/workflows/delete_course.yml/dispatches`;
   const ids = (Array.isArray(courseIds) ? courseIds : [])
@@ -311,20 +322,13 @@ async function _triggerDeleteWorkflow(owner, repo, ref, token, courseIds, subIds
   if (!ids) throw new Error("删除列表为空");
   const lectureIds = (Array.isArray(subIds) ? subIds : [])
     .map(String).map((s) => s.trim()).filter(Boolean).join(",");
-  let requestId;
+  let inputs;
   try {
     const workflow = await fetch(url.replace(/\/dispatches$/, ""), { headers: _ghHeaders(token) });
     if (!workflow.ok) throw new Error("无法检查删除工作流（HTTP " + workflow.status + "），请核对仓库名称及 Actions 权限。");
     const info = await workflow.json();
     if (info.state !== "active") throw new Error("删除工作流已停用，请先在 GitHub Actions 中启用 Delete Course Data。");
-    requestId = _newRequestId();
-    await _setRepoSecrets(owner, repo, token, {
-      DELETE_REQUEST: JSON.stringify({
-        request_id: requestId,
-        course_ids: ids,
-        sub_ids: lectureIds,
-      }),
-    });
+    inputs = await _privateRequest(owner, repo, dbKey, "delete", ids, lectureIds);
   } catch (error) {
     throw _deleteRequestError(error?.message || "删除请求准备失败", "prepare", "not_sent");
   }
@@ -335,13 +339,13 @@ async function _triggerDeleteWorkflow(owner, repo, ref, token, courseIds, subIds
       headers: { ..._ghHeaders(token), "Content-Type": "application/json" },
       body: JSON.stringify({
         ref: ref || "main",
-        inputs: { request_id: requestId },
+        inputs,
       }),
     });
   } catch (error) {
     throw _deleteRequestError("删除派发时连接中断，GitHub 是否接受尚未确认。", "dispatch", "unknown");
   }
-  if (res.status === 204) return;
+  if (res.status === 200 || res.status === 204) return;
   // A complete 4xx status proves rejection even if its optional body is unreadable.
   if ([400, 401, 403, 404, 409, 422].includes(res.status)) {
     const detail = res.status === 401 || res.status === 403
@@ -355,7 +359,7 @@ async function _triggerDeleteWorkflow(owner, repo, ref, token, courseIds, subIds
 }
 
 async function _triggerExportWorkflow(
-  owner, repo, ref, token, courseId, exportType, subIds
+  owner, repo, ref, token, courseId, exportType, subIds, dbKey
 ) {
   _requireManagementToken(token);
   // Fires the existing .github/workflows/export.yml workflow_dispatch.
@@ -369,18 +373,10 @@ async function _triggerExportWorkflow(
   if (!courseIds) throw new Error("导出课程为空");
   const lectureIds = (Array.isArray(subIds) ? subIds : String(subIds || "").split(","))
     .map(String).map((s) => s.trim()).filter(Boolean).join(",");
-  const requestId = _newRequestId();
-  await _setRepoSecrets(owner, repo, token, {
-    EXPORT_REQUEST: JSON.stringify({
-      request_id: requestId,
-      course_ids: courseIds,
-      sub_ids: lectureIds,
-    }),
-  });
   const payload = {
     ref,
     inputs: {
-      request_id: requestId,
+      ...await _privateRequest(owner, repo, dbKey, "export", courseIds, lectureIds),
       export_type: exportType || "PDF",
     },
   };
@@ -389,7 +385,7 @@ async function _triggerExportWorkflow(
     headers: { ..._ghHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  if (res.status === 204) return; // success — workflow_dispatch returns 204 No Content
+  if (res.status === 200 || res.status === 204) return;
   const body = await res.text();
   if (res.status === 403 || res.status === 404) {
     throw new Error(

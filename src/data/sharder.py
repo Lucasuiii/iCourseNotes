@@ -1,73 +1,9 @@
-"""Shard the SQLite database into encrypted chunks for incremental fetch.
+"""Split the SQLite database into bounded, independently authenticated files.
 
-WHY SHARD
-=========
-Once the DB grows past ~50MB the frontend pays a long re-download tax for
-every commit, even if only one course changed.  Sharding by course lets the
-frontend hold a content-addressed cache (sha256 → bytes) and re-pull only
-the shards whose hash actually changed, which collapses the typical update
-to <1MB on the wire.
-
-WHY *PERSISTENT SLOT ASSIGNMENT* (PSA), NOT HASH-MOD
-====================================================
-An earlier version used ``int(course_id) % num_shards``.  That had two
-structural problems that broke the cache-locality goal of sharding itself:
-
-  1. *Volatile and stable courses were spread evenly across all shards*.
-     The user's currently-subscribed (volatile) courses and their long
-     tail of historical / single-run (stable) courses were interleaved
-     by hash.  Every routine run produced new bytes for at least one
-     subscribed course, which dirtied at least one course per shard
-     on average → roughly every shard changed → cache invalidated.
-
-  2. *Shard count depended on ceil(N_courses / 15)*.  Whenever
-     ``N_courses`` crossed a 15-multiple — a new course discovered by
-     single-run, or a course removed — ``num_shards`` ticked and
-     ``cid % num_shards`` reassigned EVERY course in one go.  A single
-     unrelated event triggered a full global reshuffle.
-
-Cache-locality requires three properties simultaneously:
-
-    (a) Volatile courses cluster together so a routine run only dirties
-        a small known set of shards.
-    (b) Stable courses cluster separately so their shards never change
-        after the single event that first wrote them.
-    (c) No event — adding a course, growing a bin past its pack size,
-        crossing any threshold — ever triggers a global reassignment.
-
-PSA delivers all three by persisting each course's ``(bin, shard_idx)``
-slot in the ``meta`` table and reusing it across runs:
-
-    - ``hot`` bin   = courses in the current subscription list.
-    - ``cold`` bin  = everything else (single-run residue, unsubscribed
-                      historic courses, etc.).
-    - Each course's slot is sticky.  A course only moves when its bin
-      changes (subscribe / unsubscribe an existing-in-DB course), which
-      is rare — by far the most common subscription change is "+1 new
-      course" which has never been in the DB and goes straight to hot.
-    - New courses go to the lowest non-full shard in their bin; if all
-      shards in that bin are full, the lowest unused index opens a
-      fresh shard.  Opening a fresh shard does NOT renumber any
-      existing one.
-
-The full event matrix:
-
-    +-----------------------------------+-------------------+----------+
-    | event                             | shards dirtied    | reshuffle|
-    +-----------------------------------+-------------------+----------+
-    | routine run: hot course produces  |        1 (hot)    |    no    |
-    |     new lecture / new summary     |                   |          |
-    | single-run on brand-new course    |        1 (cold)   |    no    |
-    | single-run on existing cold course|        1 (cold)   |    no    |
-    | subscribe brand-new course        |        1 (hot)    |    no    |
-    |     (the common case — course is  |                   |          |
-    |     not yet in the DB)            |                   |          |
-    | subscribe existing-cold course    |    2 (1H + 1C)    |    no    |
-    | unsubscribe (rare)                |    2 (1H + 1C)    |    no    |
-    | hot bin needs new shard           |        1 (hot)    |    no    |
-    | cold bin needs new shard          |        1 (cold)   |    no    |
-    | "global reshuffle"                |        0          |   never  |
-    +-----------------------------------+-------------------+----------+
+Persistent slot assignment groups subscribed (hot) and historical (cold)
+courses in stable slots. Adding a course or opening a shard does not
+renumber existing slots. The browser caches decoded files for the current
+session. Each publication uses fresh salt and nonce for every file.
 
 SUBSCRIPTION SOURCE
 ===================
@@ -91,7 +27,7 @@ The strategy:
 LAYOUT under ``output_dir``
 ===========================
     icourse-index.enc                — encrypted JSON index (small,
-                                       always re-fetched)
+                                       cached per revision)
     shards/meta-0000.db.gz.enc       — meta + all_courses catalog
     shards/shard-hot-NNNN.db.gz.enc  — hot bin (≤10 courses each)
     shards/shard-cold-NNNN.db.gz.enc — cold bin (≤30 courses each)
@@ -100,7 +36,8 @@ Trust model: every shard and the index are encrypted with the storage password
 provided by ``scripts/db_shard.py``. Personal deployments use a dedicated
 ``DB_ENCRYPTION_KEY``; the UIS-derived v2 password remains a compatibility
 fallback only. The data branch is public; file names and shard count leak, but
-row content is encrypted.
+row content is encrypted. The authenticated index commits to the ciphertext
+digest of each shard.
 """
 
 from __future__ import annotations
@@ -109,6 +46,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import tempfile
 
@@ -118,7 +56,7 @@ from src.data.schema import SCHEMA_SQL as _SCHEMA_SQL
 # ── Public layout constants ───────────────────────────────────────────────
 INDEX_FILENAME = "icourse-index.enc"
 SHARDS_DIR = "shards"
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 META_SHARD_NAME = "meta-0000.db.gz.enc"
 
 # Legacy parameters of ``shard_database`` — accepted but ignored.  Kept so
@@ -225,10 +163,7 @@ def _assign_psa(
     Two passes:
 
       Pass 1 — preserve each course's previous slot iff its bin is
-               unchanged.  This is the whole point of PSA: course X
-               lands in the same shard run after run → byte-identical
-               encrypted blob → identical Git blob sha → frontend cache
-               hit.
+               unchanged. A course stays in the same slot across runs.
 
       Pass 2 — assign every other course (brand new, OR migrated
                because its bin flipped) to the lowest-numbered shard
@@ -447,7 +382,7 @@ def shard_database(
     finally:
         os.unlink(meta_tmp)
     meta_gz = gzip.compress(meta_raw, compresslevel=9, mtime=0)
-    meta_enc = crypto_box.encrypt(meta_gz, password, deterministic=True)
+    meta_enc = crypto_box.encrypt(meta_gz, password)
     meta_sha = hashlib.sha256(meta_enc).hexdigest()
     meta_path = os.path.join(shards_dir, META_SHARD_NAME)
     with open(meta_path, "wb") as f:
@@ -483,7 +418,7 @@ def shard_database(
                 os.unlink(tmp_path)
 
             gzipped = gzip.compress(raw, compresslevel=9, mtime=0)
-            encrypted = crypto_box.encrypt(gzipped, password, deterministic=True)
+            encrypted = crypto_box.encrypt(gzipped, password)
             sha256 = hashlib.sha256(encrypted).hexdigest()
             with open(shard_path, "wb") as f:
                 f.write(encrypted)
@@ -505,9 +440,7 @@ def shard_database(
     index_bytes = json.dumps(
         index, separators=(",", ":"), sort_keys=True,
     ).encode("utf-8")
-    encrypted_index = crypto_box.encrypt(
-        index_bytes, password, deterministic=True,
-    )
+    encrypted_index = crypto_box.encrypt(index_bytes, password)
     with open(os.path.join(output_dir, INDEX_FILENAME), "wb") as f:
         f.write(encrypted_index)
 
@@ -523,7 +456,15 @@ def load_index(index_path: str, password: str) -> dict:
         raise ValueError(
             "decrypted index does not look like JSON — wrong password?"
         )
-    return json.loads(plaintext)
+    index = json.loads(plaintext)
+    if not isinstance(index, dict) or not isinstance(index.get("shards"), list):
+        raise ValueError("Invalid shard index")
+    version = index.get("version", 0)
+    if type(version) is not int or not 0 <= version <= INDEX_VERSION:
+        raise ValueError("Unsupported shard index version")
+    if (version == INDEX_VERSION) != encrypted.startswith(crypto_box.GCM_MAGIC):
+        raise ValueError("Shard index version does not match its encryption envelope")
+    return index
 
 
 def _migrate_shard_schema(target: sqlite3.Connection) -> None:
@@ -594,14 +535,21 @@ def reassemble_database(
         target.executescript(_SCHEMA_SQL)
         target.commit()
 
+        authenticated = index.get("version") == INDEX_VERSION
         for shard in index.get("shards", []):
-            shard_path = os.path.join(shards_dir, shard["name"])
+            name = shard.get("name") if isinstance(shard, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.db\.gz\.enc", name):
+                raise ValueError("Invalid shard filename")
+            shard_path = os.path.join(shards_dir, name)
             with open(shard_path, "rb") as f:
                 encrypted = f.read()
-            gzipped = crypto_box.decrypt(encrypted, password)
+            expected_hash = shard.get("sha256")
+            if (authenticated or expected_hash is not None) and hashlib.sha256(encrypted).hexdigest() != expected_hash:
+                raise ValueError(f"Shard {name!r} does not match its index digest")
+            gzipped = crypto_box.decrypt(encrypted, password, require_authenticated=authenticated)
             if not crypto_box.is_gzip(gzipped):
                 raise ValueError(
-                    f"decrypted shard {shard['name']!r} is not gzip — "
+                    f"decrypted shard {name!r} is not gzip — "
                     f"wrong password?"
                 )
             raw = gzip.decompress(gzipped)

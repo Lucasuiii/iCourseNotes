@@ -1,18 +1,20 @@
-"""Validate a private frontend request and emit shell-safe environment values.
-
-The course and lecture IDs live inside a GitHub Actions secret.  Only an opaque
-request UUID is sent as workflow_dispatch metadata.  Capturing this program's
-stdout and evaluating it in the workflow keeps selected IDs out of the run
-metadata and prevents a stale secret from being used by a later request.
-"""
+"""Open an authenticated frontend selection and emit shell-safe environment values."""
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
 import shlex
 import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.data.crypto_box import decrypt
 
 
 _REQUEST_ID_RE = re.compile(
@@ -59,13 +61,29 @@ def parse_request(kind: str, request_id: str, envelope: str) -> dict[str, str]:
     raise ValueError("unknown private request kind")
 
 
+def open_request(kind: str, request_id: str, ciphertext: str, key: str,
+                 repository: str) -> dict[str, str]:
+    if not _REQUEST_ID_RE.fullmatch(request_id or ""):
+        raise ValueError("request ID has an invalid format")
+    if not repository or len(key) < 32 or not 1 <= len(ciphertext) <= 54000:
+        raise ValueError("private request or workflow configuration is missing or invalid")
+    aad = f"actions-request:{repository.lower()}:{kind}:{request_id}".encode()
+    try:
+        blob = base64.b64decode(ciphertext, validate=True)
+        envelope = decrypt(blob, key, aad=aad, require_authenticated=True)
+        return parse_request(kind, request_id, envelope.decode())
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("private request authentication or validation failed") from exc
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print("error: expected request kind and request ID", file=sys.stderr)
         return 2
     try:
-        values = parse_request(
-            sys.argv[1], sys.argv[2], os.environ.get("PRIVATE_ACTION_REQUEST", "")
+        values = open_request(
+            sys.argv[1], sys.argv[2], os.environ.get("PRIVATE_ACTION_CIPHERTEXT", ""),
+            os.environ.get("DB_ENCRYPTION_KEY", "").strip(), os.environ.get("GITHUB_REPOSITORY", ""),
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

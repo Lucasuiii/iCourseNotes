@@ -106,18 +106,18 @@ const exportWrapper = window.document.createElement('div'); exportWrapper.innerH
 assert.equal(exportWrapper.querySelectorAll('img[src^="data:image/jpeg;base64,"]').length, 24);
 target.innerHTML = window.ICS.render.renderMarkdown(figureMd, [{...figure, data: 'aW52YWxpZA=='}]);
 assert.equal(target.querySelectorAll('img').length, 0);
-// Production dependencies use complete versions. Tailwind's Play CDN lacks
-// CORS, so it cannot use anonymous SRI without blocking the stylesheet runtime.
+// Production serves compiled Tailwind CSS and integrity-checks remote resources.
 const index = new JSDOM(fs.readFileSync(path.join(root, 'frontend/index.html'), 'utf8'));
-const remote = [...index.window.document.querySelectorAll('script[src^="https:"],link[href^="https:"]')];
-assert.equal(remote.length, 10);
+const document = index.window.document;
+assert.ok(document.querySelector('link[rel="stylesheet"][href^="css/tailwind.css"]'));
+assert.ok(fs.statSync(path.join(root, 'frontend/css/tailwind.css')).size > 0);
+const remote = [...document.querySelectorAll('script[src^="https:"],link[href^="https:"]')];
+assert.equal(remote.length, 9);
 for (const element of remote) {
   const url = element.getAttribute('src') || element.getAttribute('href');
   assert.match(url, /(?:@|\/)(\d+\.\d+\.\d+)(?:\/|$)/);
-  if (!url.startsWith('https://cdn.tailwindcss.com/')) {
-    assert.match(element.getAttribute('integrity'), /^sha384-[A-Za-z0-9+/]{64}$/);
-    assert.equal(element.getAttribute('crossorigin'), 'anonymous');
-  }
+  assert.match(element.getAttribute('integrity'), /^sha384-[A-Za-z0-9+/]{64}$/);
+  assert.equal(element.getAttribute('crossorigin'), 'anonymous');
 }
 index.window.close();
 // Aware timestamps remain stable across host/browser timezone choices.

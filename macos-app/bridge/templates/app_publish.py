@@ -11,10 +11,6 @@ import os,sys,json,sqlite3,contextlib,shutil,hashlib,base64,io,time,importlib.ut
 from pathlib import Path
 os.umask(0o077);R=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('guarded_finalize',R/'finalize.py');f=importlib.util.module_from_spec(spec);spec.loader.exec_module(f)
-source=json.loads((R/'source.json').read_text())
-repository=source.get('repository','Lucasuiii/iCourseNotes')
-if f.URL!='https://github.com/'+repository+'.git' or os.environ.get('GITHUB_REPOSITORY')!=repository:
- raise RuntimeError('RepositoryMismatch')
 CID,SID,DAY=f.CID,f.SID,f.DAY
 def status(**v):
  p=R/'app-publication-status.json';old=json.loads(p.read_text()) if p.exists() else {}
@@ -217,6 +213,10 @@ def publish(request):
  st=json.loads((R/'execution-status.json').read_text());st.update(status='completed',phase='complete',updated=time.time(),pid=None,worker_pid=None,data_commit=final,email_status=email_status,figures=result['figures'],cleanup_complete=True);f.record('execution-status.json',st)
  status(status='completed',cleanup_complete=True,bytes_freed=freed)
 if __name__=='__main__':
+ source=json.loads((R/'source.json').read_text()) if (R/'source.json').exists() else {}
+ repository=source.get('repository','Lucasuiii/iCourseNotes')
+ if f.URL!='https://github.com/'+repository+'.git' or os.environ.get('GITHUB_REPOSITORY')!=repository:
+  raise RuntimeError('RepositoryMismatch')
  p=argparse.ArgumentParser();p.add_argument('--request',required=True);a=p.parse_args()
  assert a.request in ('app-dry-run-request.json','app-publication-request.json')
  request=json.loads((R/a.request).read_text())

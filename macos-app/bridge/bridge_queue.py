@@ -174,7 +174,8 @@ def history(b, root, sub_id, seconds=3600):
 def cmd_status(b, args):
     crypto = None
     try:
-        b.store(b.WORK)
+        # The project may alias work/ to its task directory. Probe the private leaf.
+        b.notes_store()
         crypto = b.store
     except Exception as e:
         crypto_error = type(e).__name__

@@ -45,6 +45,14 @@ class RetryRuleTests(unittest.TestCase):
         self.b.store(control/f'lecture-{sid}').save(f'1-{sid}.enc', state)
         return {'course_id': '1', 'sub_id': sid, 'course_title': '课程', 'date': '2026-11-04', 'control': str(control)}
 
+    def test_status_with_aliased_work_directory(self):
+        b = self.b
+        b.WORK.rename(self.root/'tasks')
+        b.WORK.symlink_to(self.root/'tasks')
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out') as out:
+            b.cmd_status(SimpleNamespace(queue=None, limit=1, decrypt_all=False, history_sub=None))
+            self.assertIsNone(out.call_args.args[0]['crypto_error'])
+
     def test_fork_scope(self):
         b = self.b
         b.STATE.mkdir()

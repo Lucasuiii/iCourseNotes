@@ -48,6 +48,13 @@ struct AccountSettings: View {
     @State private var busy = false
     @State private var loaded = false
     @State private var showOTP = false
+    @State private var otpAvailableFor: String?
+    private var otpCandidate: String? {
+        guard personal, loaded, draft["UIS_OTP_SECRET"] == nil,
+              let id = draft["STUID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else { return nil }
+        return id
+    }
     @State private var confirmReset = false
     @State private var confirmSwitch = false
     private var changed: Bool { draft != saved || courses != savedCourses || provider != savedProvider }
@@ -223,12 +230,22 @@ struct AccountSettings: View {
     }
 
     private var campus: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 18) {
             card {
                 LabeledContent("复旦学号") { TextField("学号", text: field("STUID")).frame(width: 295) }
                 Divider()
                 LabeledContent("UIS 密码") { SecureField("统一身份认证密码", text: field("UISPSW")).frame(width: 295) }
                 Divider()
+                if let student = otpCandidate, otpAvailableFor == student {
+                    HStack {
+                        Label("本机项目有该学号的双重验证密钥", systemImage: "key.fill")
+                            .font(.callout)
+                        Spacer()
+                        Button("导入密钥") { perform(.importOTP(student)) }
+                    }
+                    Text("仅填入验证器密钥，保存后写入个人钥匙串。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 DisclosureGroup("双重验证（学校要求时必填）", isExpanded: $showOTP) {
                     SecureField("验证器绑定密钥（Base32）", text: field("UIS_OTP_SECRET")).padding(.top, 6)
                     Text("填写绑定复旦 UIS 验证器时的长期密钥。请勿填写六位动态码。")
@@ -239,6 +256,21 @@ struct AccountSettings: View {
                 } else { probe(.campus, "验证登录") }
             }
             privacy
+        }
+        .task(id: otpCandidate) {
+            otpAvailableFor = nil
+            guard let student = otpCandidate, let bridge = model.bridge else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
+                let result = try await Task.detached {
+                    try store.projectOTP(at: bridge.engineRoot, student: student, reveal: false)
+                }.value
+                guard !Task.isCancelled, student == otpCandidate else { return }
+                if result["status"] == "available" { otpAvailableFor = student }
+            } catch {
+                // Missing or unreadable projects leave manual entry available.
+            }
         }
     }
 
@@ -356,7 +388,7 @@ struct AccountSettings: View {
         failed = false
     }
 
-    private enum Operation: Equatable { case load, save, reset, importLegacy, check(Page), changeWorkspace }
+    private enum Operation: Equatable { case load, save, reset, importLegacy, importOTP(String), check(Page), changeWorkspace }
 
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
@@ -389,6 +421,8 @@ struct AccountSettings: View {
                         let valid = try store.validated(values)
                         try store.write(valid)
                         return valid
+                    case .importOTP(let student):
+                        return try store.projectOTP(at: bridge.engineRoot, student: student, reveal: true)
                     case .importLegacy: return try store.validated([:], importing: true)
                     case .check(let item):
                         let subset = values.filter { ($0.key == DesktopCredentials.api) == (item == .api) }
@@ -413,6 +447,16 @@ struct AccountSettings: View {
                     message = "已获取 \(rows.count) 门课程"
                     page = .courses
                 case .check(let item): checks[item] = result["status"] ?? "unavailable"
+                case .importOTP(let student):
+                    guard student == otpCandidate, let seed = result["UIS_OTP_SECRET"] else {
+                        otpAvailableFor = nil
+                        failed = true
+                        message = "项目配置已变化，请重新检查学号或手动填写。"
+                        return
+                    }
+                    field("UIS_OTP_SECRET").wrappedValue = seed
+                    showOTP = true
+                    message = "已填入密钥，保存后生效。"
                 case .importLegacy:
                     if DesktopCredentials.campus.allSatisfy({ draft[$0] == nil }) {
                         for key in DesktopCredentials.campus { draft[key] = result[key] }
@@ -443,6 +487,11 @@ struct AccountSettings: View {
                 }
             } catch {
                 failed = true
+                if case .importOTP = action {
+                    otpAvailableFor = nil
+                    message = "无法读取项目密钥，请检查项目配置或手动填写。"
+                    return
+                }
                 switch error {
                 case let e as BridgeError: message = e.message
                 case DesktopCredentials.Failure.invalid: message = "请同时填写学号和密码，并检查 OTP 密钥格式。"

@@ -11,12 +11,35 @@ if __name__ == '__main__':
 from src.runtime.local_setup import read_private_env, read_private_text, validate_input
 
 
+def project_env(project):
+    cfg = json.loads(read_private_text(project/'.local-history-refresh/settings.json'))
+    env = {}
+    for path in cfg['env_files']:
+        env.update(read_private_env(path))
+    return env
+
+
+def project_otp(engine, student, *, reveal):
+    """Return only availability until the user chooses import. Recheck on every call."""
+    if not student or not student.isascii() or not student.isdigit():
+        return {}
+    runtime = (engine/'work/local-runtime').resolve(strict=True)
+    active = json.loads((runtime/'active-source.json').read_text())
+    project = Path(active['path']).resolve(strict=True)
+    project.relative_to(runtime)
+    env = project_env(project)
+    ids = {env[key].strip() for key in ('STUID', 'StuId') if env.get(key)}
+    if ids != {student}:
+        return {}
+    otp = validate_input({'UIS_OTP_SECRET': env.get('UIS_OTP_SECRET', '')})
+    if not otp:
+        return {}
+    return otp if reveal else {'status': 'available'}
+
+
 def credentials(draft, project=None):
     if project is not None:
-        cfg = json.loads(read_private_text(project/'.local-history-refresh/settings.json'))
-        env = {}
-        for path in cfg['env_files']:
-            env.update(read_private_env(path))
+        env = project_env(project)
         draft = {'STUID': env.get('STUID', env.get('StuId', '')),
                  'UISPSW': env.get('UISPSW', env.get('UISPsw', '')),
                  'UIS_OTP_SECRET': env.get('UIS_OTP_SECRET', ''),
@@ -38,7 +61,11 @@ if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
         with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink):
-            result = credentials(request['values'], ROOT if request['import'] else None)
+            if request.get('projectOTP') in ('detect', 'import'):
+                result = project_otp(Path(request['engine']), request['student'],
+                                     reveal=request['projectOTP'] == 'import')
+            else:
+                result = credentials(request['values'], ROOT if request['import'] else None)
             if request.get('check'):
                 from src.runtime.desktop_checks import check_campus, check_deepseek
                 if request['check'] == 'courses':

@@ -51,6 +51,46 @@ extension SettingsTests {
         XCTAssertTrue(Bridge.configured(root).personal)
     }
 
+    func testPersonalOTPImportOnlyForCurrentStudent() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let runtime = root.appending(path: "work/local-runtime")
+        let project = runtime.appending(path: "fixture")
+        let engine = root.appending(path: "bundle")
+        let source = engine.appending(path: "source")
+        for dir in [project.appending(path: ".local-history-refresh"), source.appending(path: "scripts"),
+                    engine.appending(path: "python/bin")] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try fm.createSymbolicLink(at: engine.appending(path: "python/bin/python3"), withDestinationURL: URL(fileURLWithPath: "/usr/bin/python3"))
+        try fm.createSymbolicLink(at: source.appending(path: "src"), withDestinationURL: repo.appending(path: "src"))
+        try fm.copyItem(at: repo.appending(path: "scripts/mac_credentials.py"), to: source.appending(path: "scripts/mac_credentials.py"))
+        try Data("fixture".utf8).write(to: source.appending(path: "revision"))
+        let pointer = runtime.appending(path: "active-source.json")
+        try JSONEncoder().encode(["path": project.path]).write(to: pointer)
+        let settings = project.appending(path: ".local-history-refresh/settings.json")
+        let env = project.appending(path: "fixture.env")
+        try JSONEncoder().encode(["env_files": [env.path]]).write(to: settings)
+        let fixture = "StuId=00123\nUISPsw=fake\nDEEPSEEK_API_KEY=test\nUIS_OTP_SECRET=jbsw-y3dp-ehpk-3pxp\n"
+        try Data(fixture.utf8).write(to: env)
+        for file in [settings, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        let store = DesktopCredentials(root: root, engine: engine)
+        func lookup(_ student: String, reveal: Bool) throws -> DesktopCredentials.Values {
+            try store.projectOTP(at: root, student: student, reveal: reveal)
+        }
+        XCTAssertEqual(try lookup("00123", reveal: false), ["status": "available"])
+        XCTAssertEqual(try lookup("123", reveal: true), [:])
+        XCTAssertEqual(try lookup("00123", reveal: true), ["UIS_OTP_SECRET": "JBSWY3DPEHPK3PXP"])
+        try Data((fixture + "STUID=456\n").utf8).write(to: env)
+        XCTAssertEqual(try lookup("00123", reveal: true), [:])
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: env.path)
+        XCTAssertThrowsError(try lookup("00123", reveal: false))
+        try JSONEncoder().encode(["path": root.path]).write(to: pointer)
+        XCTAssertThrowsError(try lookup("00123", reveal: true))
+    }
+
     func testTemporaryKeychainRecord() throws {
         guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else {
             throw XCTSkip("Opt in for a temporary macOS Keychain write")

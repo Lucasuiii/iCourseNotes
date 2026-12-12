@@ -58,6 +58,18 @@ struct DesktopCredentials: Sendable {
     // Reuse the same literal env parser and input validation as Windows.
     // The helper communicates only over private pipes, never the bridge log.
     func validated(_ draft: Values, importing: Bool = false, check: String = "", term: Int = 0) throws -> Values {
+        try exchange(["values": draft, "import": importing, "check": check, "term": term],
+                     timeout: check == "courses" ? 140 : 70)
+    }
+
+    // Only the bundled helper runs during personal setup. The old project is data, never code.
+    func projectOTP(at project: URL, student: String, reveal: Bool) throws -> Values {
+        guard let engine, Bridge(projectRoot: engine).bundled, Bridge.isProject(project) else { return [:] }
+        return try exchange(["projectOTP": reveal ? "import" : "detect", "engine": project.path,
+                             "student": student], timeout: 8)
+    }
+
+    private func exchange(_ request: [String: Any], timeout seconds: Double) throws -> Values {
         let process = Process(), input = Pipe(), output = Pipe()
         let engine = engine ?? root
         process.executableURL = Bridge(projectRoot: engine).python
@@ -67,10 +79,10 @@ struct DesktopCredentials: Sendable {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let payload = try JSONSerialization.data(withJSONObject: ["values": draft, "import": importing, "check": check, "term": term])
+        let payload = try JSONSerialization.data(withJSONObject: request)
         try process.run()
         let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + (check == "courses" ? 140 : 70), execute: timeout)
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
         defer { timeout.cancel() }
         try input.fileHandleForWriting.write(contentsOf: payload)
         try input.fileHandleForWriting.close()

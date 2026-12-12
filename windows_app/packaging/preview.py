@@ -92,6 +92,8 @@ class Preview(MainWindow):
     def open_settings(self, *, first_launch=False):
         dialog = SetupDialog(self.controller, self._call, self.controller.settings(), parent=self)
         dialog.setWindowTitle('预览设置 · 仅供查看')
+        dialog.save_button.hide()
+        dialog.check_button.hide()
         for edit in dialog.findChildren(QLineEdit):
             edit.setReadOnly(True)
         for button in dialog.findChildren(QPushButton):

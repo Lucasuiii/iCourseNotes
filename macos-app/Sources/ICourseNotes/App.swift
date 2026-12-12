@@ -134,6 +134,11 @@ struct RootView: View {
                 }
             }
         }
+        .sheet(isPresented: $model.showSetup) {
+            AccountSettings(model: model, onboarding: true, switchWorkspace: { _ in })
+                .tint(AppTheme.accent(for: model.accent))
+                .interactiveDismissDisabled()
+        }
         .toolbar {
             // Left navigation group + centered principal + flexible spacers + far-right primaryAction group.
             ToolbarItemGroup(placement: .navigation) {
@@ -169,6 +174,16 @@ struct RootView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 SettingsLink { Label("设置", systemImage: "gearshape") }
                     .help("设置（⌘,）")
+                if model.installer.running && model.section != .recognize {
+                    Button { model.section = .recognize } label: {
+                        if model.installer.downloading {
+                            HStack {
+                                ProgressView(value: model.installer.progress).frame(width: 74)
+                                Text(model.installer.progress, format: .percent).monospacedDigit()
+                            }
+                        } else { Text(model.installer.status) }
+                    }.help("查看语音模型准备进度")
+                }
                 if model.currentQueue?.coordinatorAlive == true { RunningChip() }
                 if model.bridge != nil, model.section == .recognize,
                    let qs = model.status?.queues, qs.count > 1 {

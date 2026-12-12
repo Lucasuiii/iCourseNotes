@@ -17,6 +17,10 @@ struct RecognizeScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                if let bridge = model.bridge, bridge.personal, !model.installer.ready {
+                    ModelSetup(installer: model.installer, bridge: bridge)
+                        .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
+                }
                 if let q = model.currentQueue, q.coordinatorAlive {
                     queueBlock(q)
                     scanBlock

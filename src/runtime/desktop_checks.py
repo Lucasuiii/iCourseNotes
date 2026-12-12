@@ -20,7 +20,7 @@ def check_deepseek(key):
         return 'network'
 
 
-def check_campus(values):
+def check_campus(values, *, on_verified=None):
     if not values.get('STUID') or not values.get('UISPSW'):
         return 'missing'
     from scripts.local_history.runtime import choose_access_mode
@@ -33,8 +33,12 @@ def check_campus(values):
         mode = choose_access_mode('auto')
         vpn = authenticated_session(max_attempts=1, student_id=values['STUID'], password=values['UISPSW'],
                                     factory=partial(WebVPNSession, access_mode=mode))
-        vpn.session.close()
-        return mode
+        try:
+            if on_verified:
+                on_verified(vpn)
+            return mode
+        finally:
+            vpn.session.close()
     except AuthenticationError as error:
         return {'authentication_rejected': 'rejected', 'second_factor_required': 'otp',
                 'otp_secret_invalid': 'otp', 'second_factor_rejected': 'otp'}.get(error.reason, 'unavailable')

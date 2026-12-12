@@ -59,5 +59,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+if [[ "${ICOURSE_THIN_BUILD:-0}" != 1 ]]; then
+  python3 "$HERE/tools/bundle_engine.py" "$APP/Contents/Resources/engine"
+fi
 codesign --force --deep --sign - "$APP" >/dev/null
 echo "Built: $APP"

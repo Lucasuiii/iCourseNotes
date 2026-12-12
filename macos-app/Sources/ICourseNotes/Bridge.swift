@@ -12,7 +12,29 @@ struct Bridge: Sendable {
         self.personal = personal
     }
 
-    var python: URL { engineRoot.appending(path: "work/qwen-local-asr-test-env/bin/python") }
+    static var bundledEngine: URL? {
+        guard let root = Bundle.main.resourceURL?.appending(path: "engine"),
+              FileManager.default.isExecutableFile(atPath: root.appending(path: "python/bin/python3").path)
+        else { return nil }
+        return root
+    }
+
+    var runtimeRoot: URL { personal ? Self.bundledEngine ?? engineRoot : engineRoot }
+    var bundled: Bool { FileManager.default.fileExists(atPath: runtimeRoot.appending(path: "source/revision").path) }
+    var python: URL { runtimeRoot.appending(path: bundled ? "python/bin/python3" : "work/qwen-local-asr-test-env/bin/python") }
+
+    func helper(_ name: String) throws -> URL {
+        if bundled { return runtimeRoot.appending(path: "source/scripts/" + name) }
+        let runtime = runtimeRoot.appending(path: "work/local-runtime").resolvingSymlinksInPath()
+        struct Source: Decodable { let path: String }
+        let pointer = try Data(contentsOf: runtime.appending(path: "active-source.json"))
+        let path = try JSONDecoder().decode(Source.self, from: pointer).path
+        let file = URL(fileURLWithPath: path).appending(path: "scripts/" + name).resolvingSymlinksInPath()
+        guard file.path.hasPrefix(runtime.path + "/"), FileManager.default.fileExists(atPath: file.path) else {
+            throw DesktopCredentials.Failure.unavailable
+        }
+        return file
+    }
     /// Packaged builds use their bundled bridge.
     /// No compile-time source path is used, so builds do not embed the builder's directories.
     var script: URL {
@@ -59,7 +81,7 @@ struct Bridge: Sendable {
             if isProject(adjacent) { return adjacent }
             url = url.deletingLastPathComponent()
         }
-        return nil
+        return bundledEngine
     }
 
     func run<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval = 120) async throws -> T {
@@ -91,11 +113,17 @@ struct Bridge: Sendable {
                     let allowed = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"]
                     env = env.filter { allowed.contains($0.key) }
                     env["ICOURSE_PERSONAL"] = "1"
-                    env["ICOURSE_ENGINE_ROOT"] = engineRoot.path
+                    env["ICOURSE_ENGINE_ROOT"] = runtimeRoot.path
+                    env["PYTHONNOUSERSITE"] = "1"
+                    env["ICOURSE_MAC_MODEL"] = ModelInstaller.location.path
                     env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
                 }
                 env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
+                if bundled {
+                    env["PATH"] = python.deletingLastPathComponent().path + ":" + (env["PATH"] ?? "")
+                } else {
+                    env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
+                }
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
                 env["ICOURSE_PROJECT_ROOT"] = root.path
                 do {

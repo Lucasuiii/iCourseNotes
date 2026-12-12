@@ -116,6 +116,8 @@ final class AppModel {
     @ObservationIgnored private var pollRefresh: (id: UUID, task: Task<Void, Never>)?
     private var cloudTask: Task<Void, Never>?
 
+    let installer = ModelInstaller()
+    var showSetup = false
     var personal: Bool { bridge?.personal == true }
 
     init() {
@@ -139,6 +141,8 @@ final class AppModel {
                 do {
                     _ = try await Task.detached { try PersonalWorkspace.prepare() }.value
                     guard self.bridge?.projectRoot == bridge.projectRoot else { return }
+                    showSetup = !UserDefaults.standard.bool(forKey: "personalSetupComplete")
+                    installer.inspect(bridge)
                     startPolling()
                     await loadNotes(syncIfEmpty: false)
                     await loadInventory()
@@ -384,6 +388,11 @@ final class AppModel {
     func startRecognition(agyModel: String?) async {
         let selected = recognitionSelection
         guard let bridge, let control = inventory?.control, !selected.isEmpty, !starting else { return }
+        if personal && !installer.ready {
+            show("请先在设置的「本地识别」中下载或校验语音模型。", error: true)
+            showSetup = true
+            return
+        }
         starting = true
         defer { starting = false }
         do {

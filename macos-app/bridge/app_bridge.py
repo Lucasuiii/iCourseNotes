@@ -47,7 +47,8 @@ OUTPUTS = BASE/'outputs'
 PERSONAL = os.environ.get('ICOURSE_PERSONAL') == '1'
 ENGINE = Path(os.environ['ICOURSE_ENGINE_ROOT']) if PERSONAL else BASE
 RUNTIME = ENGINE/'work/local-runtime'
-PY = ENGINE/'work/qwen-local-asr-test-env/bin/python'
+BUNDLED = PERSONAL and (ENGINE/'source/revision').is_file()
+PY = ENGINE/'python/bin/python3' if BUNDLED else ENGINE/'work/qwen-local-asr-test-env/bin/python'
 STATE = WORK/'local-app'
 TEMPLATES = HERE/'templates'
 LAUNCH = WORK/'local-latest-launch.json'
@@ -88,6 +89,8 @@ def write_json(path, data):
 
 
 def active_source():
+    if BUNDLED:
+        return ENGINE/'source'
     info = read_json(RUNTIME/'active-source.json') or {}
     source = Path(info.get('path', RUNTIME/'repo')).resolve()
     source.relative_to(RUNTIME.resolve())

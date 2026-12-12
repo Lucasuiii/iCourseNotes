@@ -95,3 +95,39 @@ extension SettingsTests {
         XCTAssertThrowsError(try PersonalWorkspace.prepare(at: root))
     }
 }
+
+extension SettingsTests {
+    func testSemesterBoundaries() {
+        let date = ISO8601DateFormatter()
+        XCTAssertEqual(CampusCourse.termLabel(0, now: date.date(from: "2027-01-20T12:00:00Z")!), "2026 秋")
+        XCTAssertEqual(CampusCourse.termLabel(1, now: date.date(from: "2027-02-10T12:00:00Z")!), "2026 秋")
+    }
+
+    @MainActor func testInstallProgressArrivesBeforeCompletion() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        for dir in ["source/scripts", "python/bin"] {
+            try fm.createDirectory(at: root.appending(path: dir), withIntermediateDirectories: true)
+        }
+        try Data("test".utf8).write(to: root.appending(path: "source/revision"))
+        let helper = root.appending(path: "python/bin/python3")
+        let text = """
+        #!/bin/sh
+        echo '{"status":"downloading","done":500,"total":1000}'
+        sleep 1
+        echo '{"status":"network","done":0,"total":1000}'
+        """
+        try Data(text.utf8).write(to: helper)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let installer = ModelInstaller()
+        installer.inspect(Bridge(projectRoot: root))
+        for _ in 0..<30 where !installer.downloading { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertTrue(installer.running)
+        XCTAssertEqual(installer.progress, 0.5)
+        for _ in 0..<60 where installer.running { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(installer.ready)
+        XCTAssertFalse(installer.running)
+        XCTAssertTrue(installer.status.contains("继续下载"))
+    }
+}

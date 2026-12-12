@@ -57,27 +57,20 @@ struct DesktopCredentials: Sendable {
 
     // Reuse the same literal env parser and input validation as Windows.
     // The helper communicates only over private pipes, never the bridge log.
-    func validated(_ draft: Values, importing: Bool = false, check: String = "") throws -> Values {
+    func validated(_ draft: Values, importing: Bool = false, check: String = "", term: Int = 0) throws -> Values {
         let process = Process(), input = Pipe(), output = Pipe()
         let engine = engine ?? root
         process.executableURL = Bridge(projectRoot: engine).python
         process.currentDirectoryURL = root
-        let runtime = engine.appending(path: "work/local-runtime").resolvingSymlinksInPath()
-        let pointer = try Data(contentsOf: runtime.appending(path: "active-source.json"))
-        struct Source: Decodable { let path: String }
-        let path = try JSONDecoder().decode(Source.self, from: pointer).path
-        let helper = URL(fileURLWithPath: path).appending(path: "scripts/mac_credentials.py").resolvingSymlinksInPath()
-        guard helper.path.hasPrefix(runtime.path + "/"), FileManager.default.fileExists(atPath: helper.path) else {
-            throw Failure.unavailable
-        }
+        let helper = try Bridge(projectRoot: engine).helper("mac_credentials.py")
         process.arguments = ["-I", "-B", helper.path]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let payload = try JSONSerialization.data(withJSONObject: ["values": draft, "import": importing, "check": check])
+        let payload = try JSONSerialization.data(withJSONObject: ["values": draft, "import": importing, "check": check, "term": term])
         try process.run()
         let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 70, execute: timeout)
+        DispatchQueue.global().asyncAfter(deadline: .now() + (check == "courses" ? 140 : 70), execute: timeout)
         defer { timeout.cancel() }
         try input.fileHandleForWriting.write(contentsOf: payload)
         try input.fileHandleForWriting.close()

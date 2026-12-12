@@ -33,7 +33,10 @@ def load_env(path):
 def source_identity():
     from scripts.production_db import command
     from scripts.local_history.storage import tree_hash
-    return {'sha': command(['git', 'rev-parse', 'HEAD'], cwd=REPO).decode().strip(),
+    revision = REPO/'revision'
+    sha = (revision.read_text().strip() if os.environ.get('ICOURSE_PERSONAL') == '1' and revision.is_file()
+           else command(['git', 'rev-parse', 'HEAD'], cwd=REPO).decode().strip())
+    return {'sha': sha,
             'tree_hash': tree_hash(REPO, ['src/**/*.py', 'scripts/**/*.py', 'prompts/**/*', 'requirements*.txt', 'local-history.command'])}
 
 
@@ -379,8 +382,8 @@ def doctor(args):
               'audio_acquisition': args.audio_mode,
               'campus_logins': 0, 'inference_calls': 0, 'publication': False, 'email': False}
     good = not missing and sys.platform == 'darwin' and all(result[k] for k in
-        ('ffmpeg', 'git', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
-    good = good and (os.environ.get('ICOURSE_PERSONAL') == '1' or result['gh'])
+        ('ffmpeg', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
+    good = good and (os.environ.get('ICOURSE_PERSONAL') == '1' or (result['git'] and result['gh']))
     good = good and (transcript_only or result['summary_provider'])
     if not transcript_only and result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
@@ -446,6 +449,8 @@ def main(argv=None):
         if args.command == 'apply' or args.key_file:
             raise ValueError('Personal workspaces cannot publish or use project keys')
         args.vad_model = REPO/'assets/models/silero_vad.onnx'
+        if os.environ.get('ICOURSE_MAC_MODEL'):
+            args.model = Path(os.environ['ICOURSE_MAC_MODEL'])
     elif settings_path.is_file():
         if settings_path.is_symlink() or settings_path.stat().st_mode & 0o077:
             raise ValueError('Local settings must be private (chmod 600)')

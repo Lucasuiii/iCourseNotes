@@ -349,6 +349,8 @@ def cleanup_inventory(b, control):
 
 def source_identity(b):
     source = b.active_source()
+    if getattr(b, 'BUNDLED', False):
+        return source, (source/'revision').read_text().strip()
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
     dirty = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=source, text=True).strip()
     if dirty:

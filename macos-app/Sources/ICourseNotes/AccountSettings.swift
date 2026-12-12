@@ -2,13 +2,16 @@ import SwiftUI
 
 struct AccountSettings: View {
     let model: AppModel
+    var onboarding = false
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case workspace = "工作区", campus = "校园账号", api = "AI 服务"
+        case workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别"
         var icon: String {
             switch self {
             case .workspace: "folder.fill"
             case .campus: "graduationcap.fill"
+            case .courses: "books.vertical.fill"
+            case .resources: "waveform"
             case .api: "sparkles"
             }
         }
@@ -16,12 +19,25 @@ struct AccountSettings: View {
             switch self {
             case .workspace: "选择笔记的保存位置和同步方式。"
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
+            case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
+            case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "选择课次时可切换笔记生成服务。"
             }
         }
     }
 
     @State private var page = Page.workspace
+    @State private var term = 0
+    @State private var catalog: [Int: [CampusCourse]] = [:]
+    @State private var finishAfterSave = false
+    @State private var provider: SummaryProvider = .deepSeek
+    @State private var savedProvider: SummaryProvider = .deepSeek
+    private var pages: [Page] {
+        if onboarding { return [.campus, .courses, .api, .resources] }
+        return personal ? Page.allCases : [.workspace, .campus, .api]
+    }
+    private var step: Int { pages.firstIndex(of: page) ?? 0 }
+    private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
     @State private var draft: DesktopCredentials.Values = [:]
     @State private var saved: DesktopCredentials.Values = [:]
     @State private var courses = ""
@@ -33,13 +49,15 @@ struct AccountSettings: View {
     @State private var loaded = false
     @State private var confirmReset = false
     @State private var confirmSwitch = false
-    private var changed: Bool { draft != saved || courses != savedCourses }
+    private var changed: Bool { draft != saved || courses != savedCourses || provider != savedProvider }
     private var accent: Color { AppTheme.accent(for: model.accent) }
     private var personal: Bool { model.personal }
 
     private func field(_ key: String) -> Binding<String> {
         Binding(get: { draft[key] ?? "" }, set: { value in
             if key == "STUID", value != draft[key] {
+                catalog = [:]
+                if personal && draft[key] != nil { courses = "" }
                 draft["UISPSW"] = nil
                 draft["UIS_OTP_SECRET"] = nil
             }
@@ -56,8 +74,12 @@ struct AccountSettings: View {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
                     Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
                 }.padding(.bottom, 22)
-                ForEach(Page.allCases, id: \.self) { item in
-                    Button { page = item } label: {
+                if onboarding {
+                    Text("首次设置 · \(step + 1) / 4").font(.callout).foregroundStyle(.secondary)
+                    ProgressView(value: Double(step + 1), total: 4).padding(.bottom, 15)
+                }
+                ForEach(pages, id: \.self) { item in
+                    Button { page = item; message = "" } label: {
                         HStack(spacing: 10) {
                             Image(systemName: item.icon).frame(width: 20)
                             Text(item.rawValue).fontWeight(.medium)
@@ -71,6 +93,16 @@ struct AccountSettings: View {
                     }.buttonStyle(.plain)
                 }
                 Spacer()
+                if model.installer.running, page != .resources {
+                    Button { page = .resources } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if model.installer.downloading {
+                                ProgressView(value: model.installer.progress)
+                                Text(model.installer.status).monospacedDigit()
+                            } else { Text(model.installer.status) }
+                        }.font(.caption).padding(.bottom, 10)
+                    }.buttonStyle(.plain)
+                }
                 Label(personal ? "个人工作区" : "项目工作区", systemImage: personal ? "internaldrive" : "arrow.triangle.2.circlepath")
                     .font(.callout).foregroundStyle(.secondary).padding(.leading, 10)
             }.padding(.horizontal, 14).padding(.vertical, 24).frame(width: 185).background(.thinMaterial)
@@ -79,7 +111,7 @@ struct AccountSettings: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(page.rawValue).font(.system(size: 24, weight: .semibold, design: .serif))
+                            Text(onboarding && page == .campus ? "欢迎使用 iCourseNotes" : page.rawValue).font(.system(size: 24, weight: .semibold, design: .serif))
                             Text(page.hint).foregroundStyle(.secondary)
                         }
                         if let bridge = model.bridge {
@@ -87,12 +119,21 @@ struct AccountSettings: View {
                             case .workspace: workspace(bridge)
                             case .campus: campus
                             case .api: api
+                            case .courses:
+                                card {
+                                    CourseChooser(ids: $courses, term: $term, courses: catalog[term],
+                                                  fetch: { perform(.check(.courses)) }, canFetch: loginFilled)
+                                }
+                            case .resources:
+                                card { ModelSetup(installer: model.installer, bridge: bridge) }
+                                Label("已包含 Python、FFmpeg、OCR 和语音活动检测组件", systemImage: "shippingbox")
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
                         } else {
                             Text("请先在主窗口关联已安装的 iCourseNotes 运行环境。")
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
-                }.disabled(busy || !loaded)
+                }.id(page).disabled(busy || !loaded)
                 Divider()
                 HStack {
                     if busy { ProgressView().controlSize(.small) }
@@ -100,8 +141,14 @@ struct AccountSettings: View {
                         .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    if loaded {
-                        Button("还原") { draft = saved; courses = savedCourses; checks = [:]; message = "" }
+                    if onboarding {
+                        Button("稍后设置") { finishSetup(openRecognition: false) }
+                            .help("关闭引导，未保存的输入将被清除")
+                        if step > 0 { Button("上一步") { page = pages[step-1]; message = "" } }
+                        Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction).disabled(!loaded)
+                    } else if loaded {
+                        Button("还原") { draft = saved; courses = savedCourses; provider = savedProvider; catalog = [:]; checks = [:]; message = "" }
                             .disabled(!changed)
                         Button("保存") { perform(.save) }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!changed)
@@ -112,8 +159,11 @@ struct AccountSettings: View {
             }.background(AppTheme.paperBackground)
         }
         .frame(width: 736, height: 530)
-        .onAppear { perform(.load) }
-        .onDisappear { draft = [:]; saved = [:]; checks = [:]; loaded = false }
+        .onAppear {
+            if onboarding { page = model.installer.ready || !UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .campus : .resources }
+            perform(.load)
+        }
+        .onDisappear { draft = [:]; saved = [:]; catalog = [:]; checks = [:]; loaded = false }
         .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
         } message: { Text("笔记库密钥和原项目文件均保留。") }
@@ -151,14 +201,6 @@ struct AccountSettings: View {
                     }.buttonStyle(.plain).disabled(changed || (!local && !bridge.hasProjectSettings))
                 }
             }
-            if personal {
-                card {
-                    Text("订阅课程").font(.headline)
-                    TextField("输入 iCourse 课程 ID，用逗号分隔", text: $courses)
-                        .onChange(of: courses) { _, _ in message = "" }
-                    Text("填写课程详情页的数字 ID。保存后在识别页检查新回放。").font(.callout).foregroundStyle(.secondary)
-                }
-            }
             card {
                 Label("本机数据", systemImage: "lock.shield").font(.headline)
                 Text(personal ? "个人笔记库自动加密。清除登录凭据不会删除笔记或笔记库密钥。" :
@@ -189,7 +231,9 @@ struct AccountSettings: View {
                 DisclosureGroup("双重验证（可选）") {
                     SecureField("OTP 密钥，非六位动态验证码", text: field("UIS_OTP_SECRET")).padding(.top, 6)
                 }
-                probe(.campus, "验证登录")
+                if onboarding {
+                    Text("下一步会登录并读取本学期个人课表。不会下载回放或生成笔记。").font(.callout).foregroundStyle(.secondary)
+                } else { probe(.campus, "验证登录") }
             }
             privacy
         }
@@ -197,19 +241,29 @@ struct AccountSettings: View {
 
     private var api: some View {
         Group {
-            card {
-                HStack {
-                    Text("DeepSeek").font(.headline)
-                    Spacer()
-                    Link("获取 API Key ↗", destination: URL(string: "https://platform.deepseek.com/api_keys")!)
-                }
-                SecureField("DeepSeek API Key", text: field(DesktopCredentials.api))
-                probe(.api, "测试连接")
-                Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
+            if personal {
+                Picker("默认服务", selection: $provider) {
+                    Text("DeepSeek").tag(SummaryProvider.deepSeek)
+                    Text("Antigravity").tag(SummaryProvider.gemini)
+                }.pickerStyle(.segmented)
             }
-            card {
-                Label("Gemini · Antigravity", systemImage: "sparkles").font(.headline)
-                Text("已安装并登录 agy 时，可在识别页直接选择，无需填写 API Key。").foregroundStyle(.secondary)
+            if !personal || provider == .deepSeek {
+                card {
+                    HStack {
+                        Text("DeepSeek").font(.headline)
+                        Spacer()
+                        Link("获取 API Key ↗", destination: URL(string: "https://platform.deepseek.com/api_keys")!)
+                    }
+                    SecureField("DeepSeek API Key", text: field(DesktopCredentials.api))
+                    probe(.api, "测试连接")
+                    Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if !personal || provider == .gemini {
+                card {
+                    Label("Gemini · Antigravity", systemImage: "sparkles").font(.headline)
+                    Text("已安装并登录 agy 时，可在识别页直接选择，无需填写 API Key。").foregroundStyle(.secondary)
+                }
             }
             privacy
         }
@@ -222,7 +276,9 @@ struct AccountSettings: View {
     }
 
     private func isVerified(_ item: Page) -> Bool {
-        ["direct", "webvpn", "connected"].contains(checks[item] ?? "")
+        if item == .resources { return model.installer.ready }
+        if item == .courses { return !courses.isEmpty }
+        return ["direct", "webvpn", "connected"].contains(checks[item] ?? "")
     }
 
     private func probe(_ item: Page, _ title: String) -> some View {
@@ -254,21 +310,62 @@ struct AccountSettings: View {
         }
     }
 
+    private var nextTitle: String {
+        switch page {
+        case .campus: catalog[term] == nil ? "登录并获取课程" : "下一步"
+        case .resources: model.installer.ready ? "完成设置" : model.installer.running ? "保存并后台准备" : "保存并稍后准备"
+        default: "下一步"
+        }
+    }
+
+    private func finishSetup(openRecognition: Bool) {
+        UserDefaults.standard.set(true, forKey: "personalSetupComplete")
+        model.showSetup = false
+        if openRecognition { model.section = .recognize }
+    }
+
+    private func advance() {
+        message = ""
+        failed = true
+        switch page {
+        case .campus:
+            guard loginFilled else { message = "请填写学号和密码。"; return }
+            if catalog[term] == nil { perform(.check(.courses)); return }
+            page = .courses
+        case .courses:
+            guard let ids = try? PersonalWorkspace.normalize(courses), !ids.isEmpty else {
+                message = "请勾选课程或填写课程 ID。"; return
+            }
+            page = .api
+        case .api:
+            guard provider == .gemini || draft[DesktopCredentials.api] != nil else {
+                message = "请填写 API Key 或选择 Antigravity。"; return
+            }
+            page = .resources
+        case .resources:
+            finishAfterSave = true
+            perform(.save)
+        case .workspace: break
+        }
+        failed = false
+    }
+
     private enum Operation: Equatable { case load, save, reset, importLegacy, check(Page), changeWorkspace }
 
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
-        let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.engineRoot)
+        let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
         let values = draft
+        let requestedTerm = term
         if case .check(let item) = action { checks[item] = nil }
         busy = true
         failed = false
-        message = ""
+        message = action == .check(.courses) ? "正在登录并读取课表…" : ""
         Task { @MainActor in
-            defer { busy = false }
+            defer { busy = false; finishAfterSave = false }
             do {
                 if case .changeWorkspace = action {
-                    guard !model.scanning, !model.starting, !model.syncing, !model.publicationBusy,
+                    guard !model.scanning, !model.starting, !model.syncing, !model.publicationBusy, !model.installer.running,
                           !model.startingPush, model.busyAction == nil, model.exporting == nil,
                           !(model.status?.queues ?? []).contains(where: { $0.coordinatorAlive }) else {
                         throw BridgeError(message: "请等任务完成或暂停后再切换。")
@@ -289,11 +386,21 @@ struct AccountSettings: View {
                     case .importLegacy: return try store.validated([:], importing: true)
                     case .check(let item):
                         let subset = values.filter { ($0.key == DesktopCredentials.api) == (item == .api) }
-                        return try store.validated(subset, check: item == .api ? "api" : "campus")
+                        return try store.validated(subset, check: item == .api ? "api" : item == .courses ? "courses" : "campus", term: requestedTerm)
                     case .changeWorkspace: return [:]
                     }
                 }.value
                 switch action {
+                case .check(.courses):
+                    let code = result["status"] ?? "unavailable"
+                    checks[.campus] = code
+                    guard isVerified(.campus), let data = result["courses"] else {
+                        failed = true; message = feedback(code, .campus); return
+                    }
+                    let rows = try JSONDecoder().decode([CampusCourse].self, from: Data(data.utf8))
+                    catalog[requestedTerm] = rows
+                    message = "已获取 \(rows.count) 门课程"
+                    page = .courses
                 case .check(let item): checks[item] = result["status"] ?? "unavailable"
                 case .importLegacy:
                     if DesktopCredentials.campus.allSatisfy({ draft[$0] == nil }) {
@@ -305,15 +412,22 @@ struct AccountSettings: View {
                 default:
                     if case .save = action, personal {
                         UserDefaults.standard.set(ids, forKey: PersonalWorkspace.courses)
+                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
                         model.inventory = nil
                         model.selection = []
                     }
+                    if action == .reset { catalog = [:] }
+                    savedProvider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
+                    provider = savedProvider
                     saved = result
                     draft = result
                     loaded = true
                     savedCourses = personal ? UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? "" : ""
                     courses = savedCourses
-                    if case .save = action { message = "已保存，下次启动任务时生效。" }
+                    if case .save = action {
+                        message = "已保存，下次启动任务时生效。"
+                        if finishAfterSave { finishSetup(openRecognition: true) }
+                    }
                     else { checks = [:] }
                 }
             } catch {

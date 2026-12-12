@@ -41,11 +41,19 @@ if __name__ == '__main__':
             result = credentials(request['values'], ROOT if request['import'] else None)
             if request.get('check'):
                 from src.runtime.desktop_checks import check_campus, check_deepseek
-                code = (check_campus(result) if request['check'] == 'campus'
+                if request['check'] == 'courses':
+                    from src.api.personal_courses import my_courses
+                    rows = []
+                    def collect(vpn):
+                        rows.extend(my_courses(vpn, request.get('term', 0)))
+                    code = check_campus(result, on_verified=collect)
+                    result = {'status': code, 'courses': json.dumps(rows, ensure_ascii=False)}
+                else:
+                    code = (check_campus(result) if request['check'] == 'campus'
                         else check_deepseek(result.get('DEEPSEEK_API_KEY', '')))
-                result = {'status': code}
+                    result = {'status': code}
     except ValueError:
-        sys.exit(1 if request.get('import', True) else 2)
+        sys.exit(1 if request.get('import', True) or request.get('check') == 'courses' else 2)
     except Exception:
         sys.exit(1)
     json.dump(result, sys.stdout)

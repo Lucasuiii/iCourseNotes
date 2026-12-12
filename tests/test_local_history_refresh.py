@@ -82,6 +82,23 @@ class LocalHistoryTests(unittest.TestCase):
              patch.dict(os.environ, DB_ENCRYPTION_KEY='k'*64, GITHUB_REPOSITORY=self.manifest['repository']):
             self.assertEqual(entry.main(['--run-dir',str(self.store.root),'status']),0)
 
+    def test_mac_credentials_are_scoped_and_override_legacy_files(self):
+        path = self.root/'secrets.env'
+        atomic(path, b'STUID=old\nUISPSW=old\nUIS_OTP_SECRET=old\nDEEPSEEK_API_KEY=file\nCOURSE_IDS=42\n')
+        with patch.dict(os.environ, STUID='new', UISPSW='new', UIS_OTP_SECRET='',
+                        ICOURSE_MAC_CREDENTIALS='STUID,UISPSW,UIS_OTP_SECRET,COURSE_IDS',
+                        COURSE_IDS='other', DEEPSEEK_API_KEY='unrelated'):
+            entry.load_env(path)
+            self.assertEqual(os.environ['STUID'], 'new')
+            self.assertEqual(os.environ['UISPSW'], 'new')
+            self.assertEqual(os.environ['UIS_OTP_SECRET'], '')
+            self.assertEqual(os.environ['COURSE_IDS'], '42')
+            self.assertEqual(os.environ['DEEPSEEK_API_KEY'], 'file')
+            os.environ.update(ICOURSE_MAC_CREDENTIALS='DEEPSEEK_API_KEY', DEEPSEEK_API_KEY='new')
+            entry.load_env(path)
+            self.assertEqual(os.environ['STUID'], 'old')
+            self.assertEqual(os.environ['DEEPSEEK_API_KEY'], 'new')
+
     def test_literal_env_never_executes_shell(self):
         path = self.root/'secrets.env'
         atomic(path, b'LOCAL_TEST_VALUE=$(touch /tmp/do-not-run-local-test)\n')
@@ -467,6 +484,22 @@ class LocalHistoryTests(unittest.TestCase):
     def test_end_to_end_local_candidate_uses_normal_runner_without_services(self):
         self._normal_runner()
 
+    def test_personal_result_survives_removal_of_task_files(self):
+        from scripts.local_history.note_cache import read_remote
+        self.manifest.update(repository='personal', baseline_revision='personal')
+        self.targets[0].update(preview_only=True, before_hash=None)
+        self.manifest['targets'] = [self.targets[0]]
+        with patch.dict(os.environ, ICOURSE_PROJECT_ROOT=str(self.root), DB_ENCRYPTION_KEY='k'*48):
+            self._normal_runner()
+            self.store.save('progress.enc', {'lectures': {'10-1': {'status':'complete'}}})
+            entry.review(self.store, self.manifest)
+            entry.review(self.store, self.manifest)
+            library = Store(self.root/'work/local-app/personal-notes', 'k'*48)
+            self.assertEqual(len(library.read('index.enc')['lectures']), 1)
+            self.assertNotIn('完整的新笔记'.encode(), (library.root/'lecture-1.enc').read_bytes())
+            self.store.root.rename(self.root/'offline')
+            self.assertEqual(read_remote(library, '1')['summary'], '完整的新笔记')
+
     def test_full_run_reuses_verified_transcript_and_still_runs_review(self):
         self._normal_runner(automatic_terms=True, reuse_transcript=True)
 
@@ -633,7 +666,7 @@ class LocalHistoryTests(unittest.TestCase):
              patch('src.pipeline.homework_visual.video_frame',return_value={'image':b'vision-test','error_code':None}) as frame, \
              patch.object(config,'COURSE_SESSION_RULES',{}), patch.object(config,'COURSE_SESSION_EXCLUSIONS',{}), \
              patch.object(config,'USE_OFFICIAL_TRANSCRIPT',False), \
-             patch('scripts.local_history.runtime.check_actions', return_value=[]), \
+             patch('scripts.local_history.runtime.check_actions', return_value=[]) as actions, \
              patch.dict(os.environ, AUTO_COURSE_TERMS='true' if automatic_terms else 'false'):
             ppt.return_value.drain.return_value = SimpleNamespace(failed=0)
             if reuse_transcript:
@@ -658,6 +691,8 @@ class LocalHistoryTests(unittest.TestCase):
                 runtime.process(self.store, self.manifest, target, time.monotonic()+60)
             if resume:
                 runtime.process(self.store, self.manifest, target, time.monotonic()+60)
+        if self.manifest['repository'] == 'personal':
+            actions.assert_not_called()
         path, fresh = runtime.candidate_files(self.store, target)
         client.get_transcript_segments.assert_not_called()
         if full_review:

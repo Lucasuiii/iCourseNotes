@@ -3,21 +3,65 @@ import Foundation
 /// Runs `bridge/app_bridge.py` with the shared Python environment. Each call is
 /// one short-lived process that prints a single JSON object.
 struct Bridge: Sendable {
-    let projectRoot: URL
+    let engineRoot: URL
+    let personal: Bool
+    var projectRoot: URL { personal ? PersonalWorkspace.root : engineRoot }
 
-    var python: URL { projectRoot.appending(path: "work/qwen-local-asr-test-env/bin/python") }
+    init(projectRoot: URL, personal: Bool = false) {
+        self.engineRoot = projectRoot
+        self.personal = personal
+    }
+
+    static var bundledEngine: URL? {
+        guard let root = Bundle.main.resourceURL?.appending(path: "engine"),
+              FileManager.default.isExecutableFile(atPath: root.appending(path: "python/bin/python3").path)
+        else { return nil }
+        return root
+    }
+
+    var runtimeRoot: URL { personal ? Self.bundledEngine ?? engineRoot : engineRoot }
+    var bundled: Bool { FileManager.default.fileExists(atPath: runtimeRoot.appending(path: "source/revision").path) }
+    var python: URL { runtimeRoot.appending(path: bundled ? "python/bin/python3" : "work/qwen-local-asr-test-env/bin/python") }
+
+    func helper(_ name: String) throws -> URL {
+        if bundled { return runtimeRoot.appending(path: "source/scripts/" + name) }
+        let runtime = runtimeRoot.appending(path: "work/local-runtime").resolvingSymlinksInPath()
+        struct Source: Decodable { let path: String }
+        let pointer = try Data(contentsOf: runtime.appending(path: "active-source.json"))
+        let path = try JSONDecoder().decode(Source.self, from: pointer).path
+        let file = URL(fileURLWithPath: path).appending(path: "scripts/" + name).resolvingSymlinksInPath()
+        guard file.path.hasPrefix(runtime.path + "/"), FileManager.default.fileExists(atPath: file.path) else {
+            throw DesktopCredentials.Failure.unavailable
+        }
+        return file
+    }
     /// Packaged builds use their bundled bridge.
     /// No compile-time source path is used, so builds do not embed the builder's directories.
     var script: URL {
         if let bundled = Bundle.main.resourceURL?.appending(path: "bridge/app_bridge.py"),
            FileManager.default.fileExists(atPath: bundled.path) { return bundled }
-        if let source = try? Data(contentsOf: projectRoot.appending(path: "work/local-runtime/active-source.json")),
+        if let source = try? Data(contentsOf: engineRoot.appending(path: "work/local-runtime/active-source.json")),
            let config = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
            let path = config["path"] as? String {
             let bridge = URL(fileURLWithPath: path).appending(path: "macos-app/bridge/app_bridge.py")
             if FileManager.default.fileExists(atPath: bridge.path) { return bridge }
         }
-        return projectRoot.appending(path: "local-app/bridge/app_bridge.py")
+        return engineRoot.appending(path: "local-app/bridge/app_bridge.py")
+    }
+
+    static func configured(_ root: URL) -> Bridge {
+        let engine = Bridge(projectRoot: root)
+        return Bridge(projectRoot: root, personal: !engine.hasProjectSettings ||
+                      UserDefaults.standard.bool(forKey: PersonalWorkspace.preference))
+    }
+
+    var hasProjectSettings: Bool {
+        let pointer = engineRoot.appending(path: "work/local-runtime/active-source.json")
+        guard let data = try? Data(contentsOf: pointer),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = config["path"] as? String else { return false }
+        return FileManager.default.fileExists(atPath: URL(fileURLWithPath: path)
+            .appending(path: ".local-history-refresh/settings.json").path)
     }
 
     static func isProject(_ url: URL) -> Bool {
@@ -33,9 +77,11 @@ struct Bridge: Sendable {
         var url = Bundle.main.bundleURL.deletingLastPathComponent()
         for _ in 0..<4 {
             if isProject(url) { return url }
+            let adjacent = url.appending(path: "运行依赖")
+            if isProject(adjacent) { return adjacent }
             url = url.deletingLastPathComponent()
         }
-        return nil
+        return bundledEngine
     }
 
     func run<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval = 120) async throws -> T {
@@ -52,6 +98,42 @@ struct Bridge: Sendable {
         }
     }
 
+    private var otpHelper: String? {
+        Bundle.main.url(forAuxiliaryExecutable: "ICourseOTP")?.path
+    }
+
+    private var executablePath: String {
+        let system = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        return bundled ? python.deletingLastPathComponent().path + ":" + system : system
+    }
+
+    func exchange<T: Decodable>(_ name: String, in root: URL, request: [String: Any],
+                                timeout seconds: Double) throws -> T {
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = python
+        process.currentDirectoryURL = root
+        let helper = try helper(name)
+        var environment = ["PATH": executablePath, "HOME": URL.homeDirectory.path]
+        if name == "mac_credentials.py" { environment["ICOURSE_MAC_OTP_HELPER"] = otpHelper }
+        process.environment = environment
+        process.arguments = ["-I", "-B", helper.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let payload = try JSONSerialization.data(withJSONObject: request)
+        try process.run()
+        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
+        defer { timeout.cancel() }
+        try input.fileHandleForWriting.write(contentsOf: payload)
+        try input.fileHandleForWriting.close()
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus == 2 { throw DesktopCredentials.Failure.invalid }
+        guard process.terminationStatus == 0 else { throw DesktopCredentials.Failure.unavailable }
+        return try JSONDecoder().decode(T.self, from: result)
+    }
+
     func raw(_ args: [String], timeout: TimeInterval) async throws -> Data {
         let python = python, script = script, root = projectRoot
         return try await withCheckedThrowingContinuation { cont in
@@ -61,10 +143,47 @@ struct Bridge: Sendable {
                 p.arguments = [script.path] + args
                 p.currentDirectoryURL = root
                 var env = ProcessInfo.processInfo.environment
-                env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
+                env["ICOURSE_PERSONAL"] = nil
+                env["ICOURSE_MAC_CREDENTIALS"] = nil
+                env[AISettings.routes] = nil
+                if personal {
+                    let allowed = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"]
+                    env = env.filter { allowed.contains($0.key) }
+                    env["ICOURSE_PERSONAL"] = "1"
+                    env["ICOURSE_ENGINE_ROOT"] = runtimeRoot.path
+                    env["PYTHONNOUSERSITE"] = "1"
+                    env["ICOURSE_MAC_MODEL"] = ModelInstaller.location.path
+                    env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
+                }
+                env["ICOURSE_MAC_OTP_HELPER"] = ["scan", "start", "resume"].contains(args.first ?? "") ? otpHelper : nil
+                env["PATH"] = executablePath
+                if !bundled {
+                    env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
+                }
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
                 env["ICOURSE_PROJECT_ROOT"] = root.path
+                do {
+                    if personal {
+                        guard let key = try DesktopCredentials(root: root, database: true).read()["key"], key.count >= 32 else {
+                            throw BridgeError(message: "个人笔记库密钥不可用，请检查钥匙串。")
+                        }
+                        env["DB_ENCRYPTION_KEY"] = key
+                    }
+                    try DesktopCredentials.apply(to: &env, command: args.first, root: root)
+                    if args.contains("--agy-model") { env[AISettings.routes] = nil }
+                    if personal && ["scan", "start", "resume"].contains(args.first ?? "") {
+                        guard env["STUID"] != nil else { throw BridgeError(message: "请先在设置中保存校园账号。") }
+                        if args.contains("--deepseek") && env[AISettings.routes] == nil && env["DEEPSEEK_API_KEY"] == nil {
+                            throw BridgeError(message: "请先在设置中添加 API 服务，或选择本机 Antigravity。")
+                        }
+                    }
+                } catch let error as BridgeError {
+                    cont.resume(throwing: error)
+                    return
+                } catch {
+                    cont.resume(throwing: BridgeError(message: "无法读取钥匙串，请在设置中检查凭据。"))
+                    return
+                }
                 p.environment = env
                 let out = Pipe(), err = Pipe()
                 p.standardOutput = out

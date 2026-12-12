@@ -1,15 +1,17 @@
 """Pausing a pipelined queue stops the lecture on the GPU and lets a cloud-stage one finish."""
-import importlib.util
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'macos-app/bridge'))
+from bridge_runtime import Workspace
+import bridge_queue
 import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('pause_bridge', ROOT/'macos-app/bridge/app_bridge.py')
-bridge = importlib.util.module_from_spec(spec); spec.loader.exec_module(bridge)
+bridge = Workspace()
 
 
 class PipelinedPauseTests(unittest.TestCase):
@@ -24,13 +26,13 @@ class PipelinedPauseTests(unittest.TestCase):
             (control/'targets.json').write_text(json.dumps(targets))
             (control/'queue-status.json').write_text(json.dumps({'pid': 1, 'current_sub_id': list(stages)[-1],
                                                                  'active_sub_ids': list(stages)}))
-            status = lambda t, store: {'stage': stages[t['sub_id']],
-                                       'safe_to_pause': stages[t['sub_id']] in bridge.LOCAL_STAGES}
+            status = lambda ctx, t, store: {'stage': stages[t['sub_id']],
+                                       'safe_to_pause': stages[t['sub_id']] in bridge_queue.LOCAL_STAGES}
             printed, killed = [], []
-            with patch.object(bridge, 'queue_control', lambda p: control), patch.object(bridge, 'pid_alive', lambda *a: True), \
-                 patch.object(bridge, 'lecture_status', status), patch.object(bridge, 'store', None, create=True), \
-                 patch.object(bridge, 'out', printed.append), patch.object(bridge.os, 'kill', lambda pid, sig: killed.append(pid)):
-                bridge.cmd_pause(SimpleNamespace(control=str(control), after_current=False, force=force))
+            with patch.object(bridge_queue, 'queue_control', lambda ctx, p: control), patch.object(bridge, 'pid_alive', lambda *a: True), \
+                 patch.object(bridge_queue, 'lecture_status', status), patch.object(bridge, 'store', None, create=True), \
+                 patch.object(bridge, 'out', printed.append), patch.object(bridge_queue.os, 'kill', lambda pid, sig: killed.append(pid)):
+                bridge_queue.cmd_pause(bridge, SimpleNamespace(control=str(control), after_current=False, force=force))
             return printed[-1], killed, (control/'app-pause-request.json').exists()
 
     def test_only_the_local_stage_lecture_is_interrupted(self):

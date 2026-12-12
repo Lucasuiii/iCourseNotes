@@ -47,6 +47,8 @@ struct NoteDocument: Sendable {
 }
 
 struct NotesScreen: View {
+    @State private var profile: GitHubProfile?
+
     @Environment(AppModel.self) private var model
     let toolbarBridge: NotesToolbarBridge
     let isActive: Bool
@@ -198,6 +200,7 @@ struct NotesScreen: View {
                 VStack(spacing: 0) {
                     sidebarHeader
                     list.clipped()
+                    SidebarAccount(profile: profile, personal: model.personal)
                 }
                 .frame(width: min(280, max(200, liveSidebarWidth ?? sidebarWidth)))
                 .background(AppTheme.sidebarBackground)
@@ -207,6 +210,12 @@ struct NotesScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("")
+        .task(id: model.bridge?.projectRoot) {
+            profile = nil
+            guard let bridge = model.bridge, !bridge.personal else { return }
+            let account = try? await bridge.run(["github-profile"], as: GitHubProfile.self, timeout: 9)
+            if !Task.isCancelled { profile = account }
+        }
         .focusedSceneValue(\.focusNoteSearch, isActive ? focusSearchTarget : nil)
         .onAppear {
             loadExpansionIfNeeded()
@@ -335,7 +344,7 @@ struct NotesScreen: View {
     @ViewBuilder private var courseList: some View {
         let local = model.noteRows.filter(\.isLocal)
         if !local.isEmpty {
-            Text("本机新结果")
+            Text(model.personal ? "个人笔记" : "本机新结果")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
@@ -380,6 +389,10 @@ struct NotesScreen: View {
 
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Text("iCourseNotes")
+                .font(.system(size: 18, weight: .bold))
+                .tracking(-0.5)
+                .padding(.vertical, 4)
             if searchKey.query.isEmpty { termMenu }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -517,7 +530,7 @@ struct NotesScreen: View {
         let adjacent = adjacentNotes
         let visible = hasCurrentDocument
         return VStack(spacing: 0) {
-            if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
+            if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
                 NoteWebView(payload: loadedDocument?.payload, payloadVersion: payloadVersion,
@@ -731,6 +744,7 @@ private struct SidebarSearchRow: View {
 }
 
 struct NoteListRow: View {
+    @Environment(AppModel.self) private var model
     let row: NoteRow
     var showCourse = true
     var selected = false
@@ -773,16 +787,19 @@ struct NoteListRow: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: 62, alignment: .leading)
-                Text(weekday(row.date))
-                    .font(.system(size: 11))
-                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
+                let session = sessionLabel(row.title, date: row.date)
+                let scheduled = session.isEmpty || (session.hasPrefix("第") && session.hasSuffix("节"))
+                if scheduled {
+                    Text(weekday(row.date))
+                        .font(.system(size: 11))
+                        .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
+                        .fixedSize()
+                }
+                Text(session)
+                    .font(.system(size: scheduled ? 11 : 12))
+                    .foregroundStyle(selected ? accentColor : Color.primary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 26, alignment: .leading)
-                Text(sessionLabel(row.title, date: row.date))
-                    .font(.system(size: 11))
-                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
-                    .lineLimit(1)
+                    .help(session)
                 Spacer(minLength: 0)
                 badge
             }
@@ -790,7 +807,7 @@ struct NoteListRow: View {
     }
 
     @ViewBuilder private var badge: some View {
-        if row.isLocal {
+        if row.isLocal && !model.personal {
             // Not yet in data: the one state in this list that needs the user.
             HStack(spacing: 4) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)

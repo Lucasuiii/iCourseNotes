@@ -1,14 +1,28 @@
 """GitHub Actions cloud schedule health checks for the macOS app."""
 from datetime import datetime
 import json
+import time
 from pathlib import Path
 import shutil
 import subprocess
 import urllib.request
 
-CLOUD_REPOSITORY = 'Lucasuiii/iCourseNotes'
+from bridge_runtime import Refused, Workspace
+
 CLOUD_WORKFLOW = 'check.yml'
 CLOUD_STALE_SECONDS = 26 * 3600  # A daily schedule that has not succeeded for longer is silently broken.
+
+
+def cmd_profile(b: Workspace, args):
+    """Use the active CLI identity, never the repository owner or a public fallback."""
+    result = subprocess.run(
+        ['gh', 'api', '--hostname', 'github.com', 'user', '--jq', '{login, name, id}'],
+        capture_output=True, text=True, timeout=6, stdin=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        raise Refused('GitHub 账号不可用')
+    user = json.loads(result.stdout)
+    b.out({'ok': True, 'login': user['login'], 'name': user.get('name'), 'id': user['id']})
 
 
 def github_get(path):
@@ -55,11 +69,11 @@ def cloud_health(runs, now):
     return health, failures, last_success
 
 
-def cmd_cloud(b, args):
+def cmd_cloud(b: Workspace, args):
     """Daily cloud check status: run states only, no logs or private data."""
-    now = b.time.time()
+    now = time.time()
     try:
-        data = b.github_get(f'repos/{b.CLOUD_REPOSITORY}/actions/workflows/{b.CLOUD_WORKFLOW}/runs?per_page=10')
+        data = github_get(f'repos/{b.CLOUD_REPOSITORY}/actions/workflows/{CLOUD_WORKFLOW}/runs?per_page=10')
     except Exception as e:
         raise b.Refused('无法读取云端运行状态（' + type(e).__name__ + '）')
     runs = []
@@ -71,7 +85,7 @@ def cmd_cloud(b, args):
         if run['status'] != 'completed' or run['conclusion'] == 'success':
             continue
         try:
-            jobs = b.github_get(f'repos/{b.CLOUD_REPOSITORY}/actions/runs/{run["id"]}/jobs?per_page=30').get('jobs', [])
+            jobs = github_get(f'repos/{b.CLOUD_REPOSITORY}/actions/runs/{run["id"]}/jobs?per_page=30').get('jobs', [])
         except Exception:
             run['failed_jobs'] = []
             break  # Leave older runs unclassified rather than spending more requests.
@@ -81,7 +95,7 @@ def cmd_cloud(b, args):
         run['partial'] = {'plan', 'finalize'} <= ok and bool(run['failed_jobs'])
         if run['partial'] is False and run is not runs[0]:
             break  # The streak is known once a full failure past the newest run is found.
-    health, failures, last_success = b.cloud_health(runs, now)
+    health, failures, last_success = cloud_health(runs, now)
     latest = runs[0] if runs else None
     b.out({'ok': True, 'checked_at': now, 'health': health, 'consecutive_failures': failures,
            'last_success_at': last_success, 'latest': latest, 'runs': runs})

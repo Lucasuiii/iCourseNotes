@@ -9,21 +9,16 @@ import shutil
 import subprocess
 import time
 
-
-def lecture_control(b, path):
-    control = Path(path).resolve()
-    control.relative_to(b.WORK.resolve())
-    if not (control / 'selection.json').exists():
-        raise b.Refused('不是本地课次目录')
-    return control
+import bridge_notes
+from bridge_runtime import Workspace, render_template
 
 
-def cmd_approve(b, args):
+def cmd_approve(b: Workspace, args):
     """Local review decision only; nothing leaves this Mac until `push`."""
     control = b.lecture_control(args.control)
     if not (control / 'app_publish.py').exists():
         raise b.Refused('该课次不是由本地应用启动，请沿用原有交付流程')
-    note = b.local_note(control)
+    note = bridge_notes.local_note(b, control)
     if not note['publishable']:
         raise b.Refused(note.get('publish_block_reason') or '当前不可审核通过')
     if args.summary_sha256 != note.get('summary_sha256'):
@@ -43,7 +38,7 @@ def cmd_approve(b, args):
     b.out({'ok': True, 'approved': True})
 
 
-def cmd_unapprove(b, args):
+def cmd_unapprove(b: Workspace, args):
     control = b.lecture_control(args.control)
     if (control / 'app-publication-started.json').exists() or (control / 'app-publication-request.json').exists():
         raise b.Refused('已经开始推送，不能撤回审核')
@@ -51,10 +46,10 @@ def cmd_unapprove(b, args):
     b.out({'ok': True, 'approved': False})
 
 
-def reset_failed_attempt(b, control):
+def reset_failed_attempt(b: Workspace, control):
     """A failed push that never reached GitHub (no notes journal) may be retried once the user
     has chosen again; earlier attempt files are archived, never deleted."""
-    status = b.publication_status(control)
+    status = bridge_notes.publication_status(b, control)
     if (status.get('status') != 'failed' or (control / 'notes-publication.json').exists()
             or status.get('mail_reserved') or b.pid_alive(status.get('pid'), 'app_publish.py')):
         raise b.Refused('已经开始或完成推送，不会重复推送')
@@ -72,22 +67,22 @@ def reset_failed_attempt(b, control):
     b.write_json(control / 'execution-status.json', st)
 
 
-def cmd_push(b, args):
+def cmd_push(b: Workspace, args):
     control = b.lecture_control(args.control)
     with (control / 'app-push.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise b.Refused('这堂课正在准备推送，请稍候') from None
-        return b.push_lecture(args, control)
+        return push_lecture(b, args, control)
 
 
-def install_publisher(b, control):
+def install_publisher(b: Workspace, control):
     # Only publication code is upgraded. Frozen ASR/source/checkpoints stay bound to their original run.
     previous = control / 'publisher-history'
     files = b.read_json(control / 'control-files.json') or {}
     for name in ('app_publish.py', 'publication_support.py'):
-        text = b.render_template((b.TEMPLATES / name).read_text(), b.read_json(control / 'selection.json'), control.name, '')
+        text = render_template((b.TEMPLATES / name).read_text(), b.read_json(control / 'selection.json'), control.name, '')
         compile(text, str(control / name), 'exec')
         target = control / name
         if target.exists() and target.read_text() != text:
@@ -99,20 +94,20 @@ def install_publisher(b, control):
     b.write_json(control / 'control-files.json', files)
 
 
-def push_lecture(b, args, control):
+def push_lecture(b: Workspace, args, control):
     if not (control / 'app_publish.py').exists():
         raise b.Refused('该课次不是由本地应用启动，缺少应用发布脚本')
     if (not args.dry_run and ((control / 'app-publication-started.json').exists()
                               or (control / 'app-publication-request.json').exists())):
-        b.reset_failed_attempt(control)
+        reset_failed_attempt(b, control)
     if not args.dry_run:
         sel = b.read_json(control / 'selection.json')
-        _, remote = b.remote_lecture(sel['course_id'], sel['sub_id'])
+        _, remote = bridge_notes.remote_lecture(b, sel['course_id'], sel['sub_id'])
         if remote and remote['has_summary'] and remote['summary_sha256'] != args.overwrite_remote:
             b.out({'ok': False, 'conflict': True, 'message': '云端已经有这堂课的笔记，请先选择保留云端或用本机覆盖'})
             return
     approval = b.read_json(control / 'app-approval.json')
-    note = b.local_note(control)
+    note = bridge_notes.local_note(b, control)
     if getattr(args, 'expected_summary', None) and note.get('summary_sha256') != args.expected_summary:
         raise b.Refused('批量确认后内容已变化，请重新审核')
     if not note['publishable']:
@@ -131,7 +126,7 @@ def push_lecture(b, args, control):
     name = 'app-dry-run-request.json' if args.dry_run else 'app-publication-request.json'
     if not args.dry_run and (control / name).exists():
         raise b.Refused('已经提交过推送请求，不会重复推送')
-    b.install_publisher(control)
+    install_publisher(b, control)
     b.write_json(control / name, request)
     cmd = [str(b.PY), str(control / 'app_publish.py'), '--request', name]
     publisher_env = dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'))
@@ -151,22 +146,22 @@ def push_lecture(b, args, control):
     b.out({'ok': True, 'started': True, 'pid': child.pid})
 
 
-def batch_state(b):
+def batch_state(b: Workspace):
     state = b.read_json(b.STATE / 'push-batch.json')
     if state and state.get('status') == 'running' and not b.pid_alive(state.get('pid'), 'app_push_queue.py'):
         state = dict(state, status='interrupted', error_type='BatchWorkerExited')
     return state
 
 
-def cmd_push_batch_status(b, args):
-    b.out({'ok': True, 'batch': b.batch_state(), 'local': b.local_lectures()})
+def cmd_push_batch_status(b: Workspace, args):
+    b.out({'ok': True, 'batch': batch_state(b), 'local': bridge_notes.local_lectures(b)})
 
 
-def cmd_push_many(b, args):
+def cmd_push_many(b: Workspace, args):
     b.STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (b.STATE / 'push-batch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if (b.batch_state() or {}).get('status') == 'running':
+        if (batch_state(b) or {}).get('status') == 'running':
             raise b.Refused('上一批仍在推送，请等待完成')
         items = json.loads(args.items)
         if not isinstance(items, list) or not items:
@@ -175,9 +170,9 @@ def cmd_push_many(b, args):
         seen = set()
         for item in items:
             control = b.lecture_control(item['control'])
-            note = b.local_note(control)
+            note = bridge_notes.local_note(b, control)
             approval = b.read_json(control / 'app-approval.json') or {}
-            publication = b.publication_status(control)
+            publication = bridge_notes.publication_status(b, control)
             retryable = (publication.get('status') == 'failed' and not (control / 'notes-publication.json').exists()
                          and not publication.get('mail_reserved') and not b.pid_alive(publication.get('pid'), 'app_publish.py'))
             if not note.get('publishable') and not retryable:
@@ -205,11 +200,11 @@ def cmd_push_many(b, args):
     b.out({'ok': True, 'started': True, 'pid': child.pid})
 
 
-def cmd_compare(b, args):
+def cmd_compare(b: Workspace, args):
     """Is this lecture already in data? Shows both versions so the user can choose."""
     control = b.lecture_control(args.control)
-    note = b.local_note(control)
-    revision, remote = b.remote_lecture(note['course_id'], note['sub_id'])
+    note = bridge_notes.local_note(b, control)
+    revision, remote = bridge_notes.remote_lecture(b, note['course_id'], note['sub_id'])
     figs = (note.get('figures') or {}).get('figures') or []
     b.out({'ok': True, 'revision': b.safe_code(revision), 'conflict': bool(remote and remote['has_summary']), 'remote': remote,
            'local': {'summary_sha256': note.get('summary_sha256'), 'summary_chars': len(note.get('summary') or ''),
@@ -217,13 +212,13 @@ def cmd_compare(b, args):
                      'review': (note.get('review') or {}).get('status'), 'figures_status': (note.get('figures') or {}).get('status')}})
 
 
-def cmd_keep_remote(b, args):
+def cmd_keep_remote(b: Workspace, args):
     """Keep the cloud note: the local result is set aside, never written to data."""
     control = b.lecture_control(args.control)
     if (control / 'app-publication-started.json').exists():
-        b.reset_failed_attempt(control)
+        reset_failed_attempt(b, control)
     sel = b.read_json(control / 'selection.json')
-    revision, remote = b.remote_lecture(sel['course_id'], sel['sub_id'])
+    revision, remote = bridge_notes.remote_lecture(b, sel['course_id'], sel['sub_id'])
     if not (remote and remote['has_summary']):
         raise b.Refused('云端目前没有这堂课的笔记，无需保留云端版本')
     b.write_json(control / 'app-superseded.json', {'kept_remote': True, 'remote_revision': revision,
@@ -234,7 +229,7 @@ def cmd_keep_remote(b, args):
     b.out({'ok': True, 'kept_remote': True})
 
 
-def cmd_remote(b, args):
+def cmd_remote(b: Workspace, args):
     """Cheap remote check: the data branch head versus the local notes cache."""
     b.provider_env()
     from scripts.production_db import auth_env
@@ -244,9 +239,11 @@ def cmd_remote(b, args):
     if refs.returncode:
         raise b.Refused('无法连接 GitHub（git ls-remote 失败）')
     head = refs.stdout.split()[0] if refs.stdout.strip() else None
+    if not head:
+        raise b.Refused('该仓库缺少 data 分支，请先在自己的 fork 准备笔记库。')
     s = b.notes_store()
     index = s.read('index.enc') if s.exists('index.enc') else {}
     b.out({'ok': True, 'repository': os.environ['GITHUB_REPOSITORY'], 'remote_head': b.safe_code(head),
            'cached_revision': b.safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
            'up_to_date': bool(head) and head == index.get('revision'), 'checked_at': time.time(),
-           'local': b.local_lectures()})
+           'local': bridge_notes.local_lectures(b)})

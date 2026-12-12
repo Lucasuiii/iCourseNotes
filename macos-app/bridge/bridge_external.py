@@ -9,8 +9,14 @@ from pathlib import Path
 import re
 import sys
 
+from bridge_runtime import Workspace
 
-def external_summary_store(b):
+
+EXTERNAL_FIGURE_REF = re.compile(r'!\[([^\]\n]*)\]\((?:\./)?(figures/[^)\n]+)\)')
+AGY_TIMEOUT = 720
+
+
+def external_summary_store(b: Workspace):
     return b.store(b.STATE / 'external-summaries')
 
 
@@ -18,10 +24,12 @@ def external_summary_index(storage):
     return storage.read('index.enc') if storage.exists('index.enc') else {}
 
 
-def external_summary_inbox(b):
+def external_summary_inbox(b: Workspace):
     ready = []
     for marker in sorted(b.OUTPUTS.glob('local-latest-[0-9]*-[0-9]*-*/summary.ready')):
         control = b.WORK / marker.parent.name
+        if not b.matches_repository(control):
+            continue
         status = b.read_json(control / 'execution-status.json') or {}
         if status.get('status') != 'transcript_ready' or not marker.is_file() or marker.is_symlink():
             continue
@@ -32,7 +40,7 @@ def external_summary_inbox(b):
     return ready
 
 
-def read_external_file(b, folder, name, limit):
+def read_external_file(b: Workspace, folder, name, limit):
     path = (folder / name).resolve()
     if not path.is_relative_to(folder) or not path.is_file():
         raise b.Refused('缺少本地文件：' + Path(name).name)
@@ -43,12 +51,12 @@ def read_external_file(b, folder, name, limit):
     return raw
 
 
-def external_markdown(b, folder, markdown=None):
+def external_markdown(b: Workspace, folder, markdown=None):
     from PIL import Image, ImageOps
 
     if markdown is None:
         try:
-            markdown = b.read_external_file(folder, 'summary.md', 2 * 1024**2).decode('utf-8-sig')
+            markdown = read_external_file(b, folder, 'summary.md', 2 * 1024**2).decode('utf-8-sig')
         except UnicodeDecodeError:
             raise b.Refused('请将 summary.md 保存为 UTF-8') from None
     markdown = markdown.strip()
@@ -58,7 +66,7 @@ def external_markdown(b, folder, markdown=None):
 
     def add_figure(match):
         caption, name = match.groups()
-        raw = b.read_external_file(folder, name, 8 * 1024**2)
+        raw = read_external_file(b, folder, name, 8 * 1024**2)
         try:
             with Image.open(io.BytesIO(raw)) as image:
                 if image.format not in ('JPEG', 'PNG') or image.width * image.height > 24_000_000:
@@ -76,10 +84,10 @@ def external_markdown(b, folder, markdown=None):
         figures.setdefault(digest, {'id': digest, 'caption': caption, 'mime': 'image/jpeg', 'data': data})
         return f'![{caption}](#icourse-figure-{digest})'
 
-    return b.EXTERNAL_FIGURE_REF.sub(add_figure, markdown), list(figures.values())
+    return EXTERNAL_FIGURE_REF.sub(add_figure, markdown), list(figures.values())
 
 
-def external_summary_inputs(b, path, *, for_generation=False):
+def external_summary_inputs(b: Workspace, path, *, for_generation=False):
     control = b.lecture_control(path)
     selection = b.read_json(control / 'selection.json') or {}
     status = b.read_json(control / 'execution-status.json') or {}
@@ -96,7 +104,7 @@ def external_summary_inputs(b, path, *, for_generation=False):
     return selection, cid, sid, folder.resolve()
 
 
-def save_external_summary(b, selection, cid, sid, transcript, summary, figures, *, expected_version=None):
+def save_external_summary(b: Workspace, selection, cid, sid, transcript, summary, figures, *, expected_version=None):
     date = selection['date']
     term = b.term_for(cid, date, b.known_terms())
     metadata = {'sub_id': sid, 'course_id': cid, 'course_title': selection['course_title'],
@@ -106,9 +114,9 @@ def save_external_summary(b, selection, cid, sid, transcript, summary, figures, 
                 figures={'status': 'complete', 'figures': figures})
     version = hashlib.sha256(json.dumps(note, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     artifact = f'lecture-{sid}-{version}.enc'
-    storage = b.external_summary_store()
+    storage = external_summary_store(b)
     with storage.lock():
-        index = b.external_summary_index(storage)
+        index = external_summary_index(storage)
         previous = index.get(sid) or {}
         if previous and (previous['course_id'] != cid or previous['date'] != date):
             raise b.Refused('已有成稿的课次资料不一致，请核对课程和日期')
@@ -124,15 +132,15 @@ def save_external_summary(b, selection, cid, sid, transcript, summary, figures, 
         return True, version
 
 
-def cmd_import_external_summary(b, args):
-    selection, cid, sid, folder = b.external_summary_inputs(args.control)
+def cmd_import_external_summary(b: Workspace, args):
+    selection, cid, sid, folder = external_summary_inputs(b, args.control)
     marker = folder / 'summary.ready'
     if args.ready and (not marker.is_file() or marker.is_symlink()):
         b.out({'ok': True, 'changed': False, 'sub_id': sid})
         return
     ready_stamp = marker.stat() if args.ready else None
-    summary, figures = b.external_markdown(folder)
-    transcript = b.read_external_file(folder, 'transcript.md', 8 * 1024**2).decode('utf-8-sig')
+    summary, figures = external_markdown(b, folder)
+    transcript = read_external_file(b, folder, 'transcript.md', 8 * 1024**2).decode('utf-8-sig')
 
     def same_marker():
         try:
@@ -144,7 +152,7 @@ def cmd_import_external_summary(b, args):
     if ready_stamp is not None and not same_marker():
         raise b.Refused('成稿仍在更新，请完成写入后再导入')
 
-    changed, _ = b.save_external_summary(selection, cid, sid, transcript, summary, figures)
+    changed, _ = save_external_summary(b, selection, cid, sid, transcript, summary, figures)
     if ready_stamp is not None:
         with contextlib.suppress(FileNotFoundError):
             if same_marker():
@@ -152,7 +160,7 @@ def cmd_import_external_summary(b, args):
     b.out({'ok': True, 'changed': changed, 'sub_id': sid})
 
 
-def _agy_provider(b):
+def _agy_provider(b: Workspace):
     repo_root = b.HERE.parents[1]
     if (b.RUNTIME / 'active-source.json').exists() or (b.RUNTIME / 'repo/.git').exists():
         source = str(b.active_source())
@@ -166,7 +174,7 @@ def _agy_provider(b):
     return agy_provider
 
 
-def agy_executable(b):
+def agy_executable(b: Workspace):
     provider = _agy_provider(b)
     if executable := provider.find_agy_executable():
         return executable
@@ -183,26 +191,26 @@ def external_figure_files(folder):
                   and not re.search(r'[()\r\n]', file.name) and file.stat().st_size <= 8 * 1024**2)
 
 
-def agy_summary(b, executable, model, prompt, *, figures=None):
+def agy_summary(b: Workspace, executable, model, prompt, *, figures=None):
     provider = _agy_provider(b)
     try:
         text, _ = provider.summarize_with_agy(
-            prompt, model=model, timeout=b.AGY_TIMEOUT, executable=executable, figures=figures, quiet=True,
+            prompt, model=model, timeout=AGY_TIMEOUT, executable=executable, figures=figures, quiet=True,
         )
         return text
     except (provider.AgyProviderError, ValueError) as exc:
         raise b.Refused(str(exc)) from None
 
 
-def cmd_generate_agy_summary(b, args):
-    selection, cid, sid, folder = b.external_summary_inputs(args.control, for_generation=True)
+def cmd_generate_agy_summary(b: Workspace, args):
+    selection, cid, sid, folder = external_summary_inputs(b, args.control, for_generation=True)
     if not b.AGY_MODEL.fullmatch(args.model):
         raise b.Refused('请选择支持的 Antigravity 模型和推理档位')
-    executable = b.agy_executable()
-    transcript = b.read_external_file(folder, 'transcript.md', 8 * 1024**2).decode('utf-8-sig')
+    executable = agy_executable(b)
+    transcript = read_external_file(b, folder, 'transcript.md', 8 * 1024**2).decode('utf-8-sig')
     if not transcript.strip():
         raise b.Refused('转录还没有正文')
-    figure_files = b.external_figure_files(folder)
+    figure_files = external_figure_files(folder)
     figures = {f'figures/{file.name}': file for file in figure_files}
     image_names = list(figures)
     vision_guidance = (
@@ -226,11 +234,11 @@ def cmd_generate_agy_summary(b, args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise b.Refused('已有一堂课正在使用 Antigravity 成稿') from None
-        storage = b.external_summary_store()
+        storage = external_summary_store(b)
         with storage.lock():
-            previous = b.external_summary_index(storage).get(sid) or {}
-        markdown = b.agy_summary(executable, args.model, prompt, figures=figures or None)
-        summary, figures = b.external_markdown(folder, markdown)
-        changed, version = b.save_external_summary(selection, cid, sid, transcript, summary, figures,
+            previous = external_summary_index(storage).get(sid) or {}
+        markdown = agy_summary(b, executable, args.model, prompt, figures=figures or None)
+        summary, figures = external_markdown(b, folder, markdown)
+        changed, version = save_external_summary(b, selection, cid, sid, transcript, summary, figures,
                                                    expected_version=previous.get('artifact', ''))
     b.out({'ok': True, 'changed': changed, 'sub_id': sid, 'summary_version': version})

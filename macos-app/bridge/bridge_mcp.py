@@ -5,6 +5,10 @@ from pathlib import Path
 import re
 import shutil
 
+import bridge_external
+import bridge_notes
+from bridge_runtime import Workspace
+
 try:
     import tomllib
 except ImportError:
@@ -27,7 +31,7 @@ def _mcp_short_path(path, home):
         return str(path)
 
 
-def mcp_server_entry(b, include_type=False):
+def mcp_server_entry(b: Workspace, include_type=False):
     entry = {
         'command': str(b.PY),
         'args': [str(b.HERE / 'notes_mcp.py')],
@@ -199,9 +203,9 @@ def _mcp_entry_matches(cur, expected):
     return True
 
 
-def _inspect_agent_mcp(b, agent):
+def _inspect_agent_mcp(b: Workspace, agent):
     cfg_path = agent['config_path']
-    entry = b.mcp_server_entry(include_type=agent['include_type'])
+    entry = mcp_server_entry(b, include_type=agent['include_type'])
     configured = False
     up_to_date = False
     config_error = None
@@ -254,7 +258,7 @@ def _inspect_agent_mcp(b, agent):
     }
 
 
-def _mcp_notes_count(b):
+def _mcp_notes_count(b: Workspace):
     count = 0
     published = set()
     try:
@@ -273,20 +277,20 @@ def _mcp_notes_count(b):
     except Exception:
         pass
     try:
-        ext = b.external_summary_store()
-        count += len(b.external_summary_index(ext))
+        ext = bridge_external.external_summary_store(b)
+        count += len(bridge_external.external_summary_index(ext))
     except Exception:
         pass
     try:
-        count += len([x for x in b.local_lectures() if x['sub_id'] not in published or x['status'] not in ('completed', 'delivered')])
+        count += len([x for x in bridge_notes.local_lectures(b) if x['sub_id'] not in published or x['status'] not in ('completed', 'delivered')])
     except Exception:
         pass
     return count
 
 
-def mcp_status_payload(b):
-    base_entry = b.mcp_server_entry(include_type=False)
-    agents = [_inspect_agent_mcp(b, a) for a in b.mcp_agents_catalog()]
+def mcp_status_payload(b: Workspace):
+    base_entry = mcp_server_entry(b, include_type=False)
+    agents = [_inspect_agent_mcp(b, a) for a in mcp_agents_catalog()]
     visible_targets = [a for a in agents if a['detected'] or a['configured']]
     primary = agents[0]
     server_ok = (b.HERE / 'notes_mcp.py').is_file()
@@ -312,7 +316,7 @@ def mcp_status_payload(b):
     }
 
 
-def _read_editable_mcp_config(b, cfg_path):
+def _read_editable_mcp_config(b: Workspace, cfg_path):
     if not cfg_path.exists():
         return {}
     try:
@@ -361,7 +365,7 @@ def _normalize_toml_without_target(data):
     return cleaned
 
 
-def _prepare_toml_mcp_write(b, cfg_path, entry=None):
+def _prepare_toml_mcp_write(b: Workspace, cfg_path, entry=None):
     if tomllib is None:
         raise b.Refused('当前 Python 缺少 tomllib，无法安全编辑 config.toml')
     old_raw = ''
@@ -411,12 +415,12 @@ def _atomic_write_text(cfg_path, text):
     tmp.replace(cfg_path)
 
 
-def _prepare_agent_install(b, agent):
+def _prepare_agent_install(b: Workspace, agent):
     status = _inspect_agent_mcp(b, agent)
     if status['up_to_date']:
         return None
     cfg_path = agent['config_path']
-    entry = b.mcp_server_entry(include_type=agent['include_type'])
+    entry = mcp_server_entry(b, include_type=agent['include_type'])
     if agent['format'] == 'toml':
         text = _prepare_toml_mcp_write(b, cfg_path, entry=entry)
         return (cfg_path, text)
@@ -427,7 +431,7 @@ def _prepare_agent_install(b, agent):
     return (cfg_path, json.dumps(data, ensure_ascii=False, indent=2) + '\n')
 
 
-def _prepare_agent_uninstall(b, agent):
+def _prepare_agent_uninstall(b: Workspace, agent):
     cfg_path = agent['config_path']
     if not cfg_path.is_file():
         return None
@@ -443,8 +447,8 @@ def _prepare_agent_uninstall(b, agent):
     return (cfg_path, json.dumps(data, ensure_ascii=False, indent=2) + '\n')
 
 
-def _select_mcp_agents(b, agent_arg, install=True):
-    catalog = b.mcp_agents_catalog()
+def _select_mcp_agents(b: Workspace, agent_arg, install=True):
+    catalog = mcp_agents_catalog()
     target = (agent_arg or 'all').strip()
     if target != 'all':
         matched = [a for a in catalog if a['id'] == target]
@@ -457,11 +461,11 @@ def _select_mcp_agents(b, agent_arg, install=True):
     return [a for a in catalog if a['config_path'].is_file()]
 
 
-def cmd_mcp_status(b, args):
-    b.out(b.mcp_status_payload())
+def cmd_mcp_status(b: Workspace, args):
+    b.out(mcp_status_payload(b))
 
 
-def cmd_mcp_install(b, args):
+def cmd_mcp_install(b: Workspace, args):
     if not (b.HERE / 'notes_mcp.py').is_file():
         raise b.Refused('未找到 notes_mcp.py，请重新构建应用')
     if not b.PY.is_file() or not os.access(b.PY, os.X_OK):
@@ -473,10 +477,10 @@ def cmd_mcp_install(b, args):
             _atomic_write_text(cfg_path, text)
         except OSError as e:
             raise b.Refused(f'写入 {cfg_path.name} 失败：{type(e).__name__}') from None
-    b.out(b.mcp_status_payload())
+    b.out(mcp_status_payload(b))
 
 
-def cmd_mcp_uninstall(b, args):
+def cmd_mcp_uninstall(b: Workspace, args):
     targets = _select_mcp_agents(b, getattr(args, 'agent', None), install=False)
     writes = []
     for agent in targets:
@@ -488,4 +492,4 @@ def cmd_mcp_uninstall(b, args):
             _atomic_write_text(cfg_path, text)
         except OSError as e:
             raise b.Refused(f'写入 {cfg_path.name} 失败：{type(e).__name__}') from None
-    b.out(b.mcp_status_payload())
+    b.out(mcp_status_payload(b))

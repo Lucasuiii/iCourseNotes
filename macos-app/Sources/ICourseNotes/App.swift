@@ -33,6 +33,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 @main
 struct ICourseLocalApp: App {
     @State private var model = AppModel()
+    @State private var updates = AppUpdates()
     @AppStorage("appAppearance") private var appearance = AppAppearance.system
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
@@ -43,6 +44,9 @@ struct ICourseLocalApp: App {
                 .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)
                 .onAppear { model.startup() }
+                .task { await updates.check(automatic: true) }
+                .sheet(isPresented: $updates.visible) { UpdatePanel(updates: updates, model: model) }
+                .id(ObjectIdentifier(model))
                 .onChange(of: appearance, initial: true) { _, newAppearance in
                     // Native views and the reader inherit the same AppKit appearance.
                     NSApp.appearance = newAppearance.nativeAppearance
@@ -51,10 +55,15 @@ struct ICourseLocalApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { Task { await updates.check(automatic: false) } }
+            }
             NoteSearchCommands()
             CommandMenu("识别") {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
+                if !model.personal {
+                    Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
+                }
                 Divider()
                 Menu("批量导出") {
                     Button("PDF…") { model.section = .notes; model.showBatchExport = true }
@@ -62,6 +71,15 @@ struct ICourseLocalApp: App {
                     Button("Markdown…") { model.section = .notes; model.showBatchMarkdownExport = true }
                 }
             }
+        }
+        Settings {
+            AccountSettings(model: model) { personal in
+                model.stopWorkspace()
+                UserDefaults.standard.set(personal, forKey: PersonalWorkspace.preference)
+                model = AppModel()
+            }
+                .id(ObjectIdentifier(model))
+                .tint(AppTheme.accent(for: model.accent))
         }
     }
 }
@@ -122,10 +140,18 @@ struct RootView: View {
                 }
             }
         }
+        .sheet(isPresented: $model.showSetup) {
+            AccountSettings(model: model, onboarding: true, switchWorkspace: { _ in })
+                .tint(AppTheme.accent(for: model.accent))
+                .interactiveDismissDisabled()
+        }
         .toolbar {
             // Left navigation group + centered principal + flexible spacers + far-right primaryAction group.
             ToolbarItemGroup(placement: .navigation) {
-                if model.bridge != nil { AttentionButton() }
+                if model.personal {
+                    Label("个人工作区", systemImage: "internaldrive").labelStyle(.titleAndIcon)
+                        .foregroundStyle(.secondary)
+                } else if model.bridge != nil { AttentionButton() }
                 if model.bridge != nil, model.section == .notes {
                     Button {
                         notesSidebarVisible.toggle()
@@ -141,7 +167,7 @@ struct RootView: View {
             }
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $model.section) {
-                    ForEach(AppSection.allCases) { s in
+                    ForEach(AppSection.allCases.filter { !model.personal || $0 != .sync }) { s in
                         Text(title(for: s)).tag(s)
                     }
                 }
@@ -152,6 +178,20 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                if !notesSidebarVisible || model.section != .notes || model.bridge == nil {
+                    SettingsLink { Label("设置", systemImage: "gearshape") }
+                        .help("设置（⌘,）")
+                }
+                if model.installer.running && model.section != .recognize {
+                    Button { model.section = .recognize } label: {
+                        if model.installer.downloading {
+                            HStack {
+                                ProgressView(value: model.installer.progress).frame(width: 74)
+                                Text(model.installer.progress, format: .percent).monospacedDigit()
+                            }
+                        } else { Text(model.installer.status) }
+                    }.help("查看语音模型准备进度")
+                }
                 if model.currentQueue?.coordinatorAlive == true { RunningChip() }
                 if model.bridge != nil, model.section == .recognize,
                    let qs = model.status?.queues, qs.count > 1 {
@@ -245,7 +285,7 @@ struct RootView: View {
         let n: Int
         switch s {
         case .recognize: n = model.inventory?.ready?.filter { $0.selectable == true }.count ?? 0
-        case .notes: n = model.notes?.local?.filter { $0.status == "awaiting_content_review" && $0.approved != true }.count ?? 0
+        case .notes: n = model.personal ? 0 : model.notes?.local?.filter { $0.status == "awaiting_content_review" && $0.approved != true }.count ?? 0
         case .sync: n = model.notes?.local?.filter { $0.approved == true && $0.publicationStatus == nil }.count ?? 0
         }
         return n > 0 ? "\(s.title) \(n)" : s.title

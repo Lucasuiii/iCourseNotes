@@ -53,6 +53,11 @@ def figure_payload(raw):
             'figures': figures}
 
 
+def lecture_title(raw, fallback):
+    topic = _json(raw).get('lecture_title')
+    return topic if isinstance(topic, str) and 2 <= len(topic) <= 20 and topic.isprintable() else fallback
+
+
 def review_payload(raw):
     review = _json(raw)
     if not review:
@@ -90,7 +95,8 @@ def _payload(row, title, terms, meta, source, revision=None):
     coverage = coverage if isinstance(coverage, dict) else {}
     term = term_for(cid, row['date'], terms)
     return {'sub_id': sid, 'course_id': cid, 'course_title': title or cid,
-            'date': row['date'], 'term': term, 'term_label': term_label(term), 'title': row['sub_title'],
+            'date': row['date'], 'term': term, 'term_label': term_label(term),
+            'title': lecture_title(meta.get('summary_review:' + sid), row['sub_title']),
             'summary': row['summary'] or '', 'transcript': row['transcript'] or '',
             'summary_model': row['summary_model'], 'emailed': bool(row['emailed_at']),
             'figures': figure_payload(meta.get('summary_figures:' + sid)),
@@ -158,6 +164,31 @@ def _prune(store, index):
                 pass
 
 
+def _index_entry(payload):
+    item = {field: payload[field] for field in
+            ('sub_id', 'course_id', 'course_title', 'date', 'title', 'emailed', 'term', 'term_label')}
+    item.update(id='data:' + payload['sub_id'], figures=len(payload['figures']['figures']),
+                transcript_chars=len(payload['transcript']), summary_chars=len(payload['summary']))
+    return item
+
+
+def save_personal(store, db, course_id, sub_id):
+    # Commit the encrypted note before making it visible in the reader index.
+    payload = note_payload(db, course_id, sub_id, source='personal')
+    with snapshot(store) as index:
+        if 'generation' in index:
+            raise ValueError('Personal notes cannot replace a synchronized cache')
+        name = filename(index, sub_id)
+        previous = next((r for r in index['lectures'] if r['sub_id'] == sub_id), None)
+        if previous:
+            if store.read(name) != payload:
+                raise ValueError('Existing personal note differs')
+            return
+        store.save(name, payload)
+        index['lectures'].append(_index_entry(payload))
+        store.save('index.enc', index)
+
+
 def _stage(store, db, revision, generation):
     index = {'generation': generation, 'revision': revision, 'lectures': [], 'course_terms': {}}
     with closing(_open(db)) as connection:
@@ -175,11 +206,7 @@ def _stage(store, db, revision, generation):
             payload = _payload(row, titles.get(row['course_id']), terms, meta, 'data', revision)
             sid = payload['sub_id']
             store.save(filename(index, sid), payload)
-            item = {field: payload[field] for field in
-                    ('sub_id', 'course_id', 'course_title', 'date', 'title', 'emailed', 'term', 'term_label')}
-            item.update(id='data:' + sid, figures=len(payload['figures']['figures']),
-                        transcript_chars=len(payload['transcript']), summary_chars=len(payload['summary']))
-            index['lectures'].append(item)
+            index['lectures'].append(_index_entry(payload))
     return index
 
 

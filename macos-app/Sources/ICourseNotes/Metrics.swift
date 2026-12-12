@@ -501,10 +501,13 @@ struct LectureRunCard: View {
 
     /// ASR-only remaining time from the block rate of the last ~10 minutes.
     private var eta: String? {
+        if let seconds = lecture.remaining, !isCurrent || history.count < 2 {
+            return "识别剩余约 \(Labels.duration(seconds))"
+        }
         guard isCurrent, lecture.stage == "asr", let planned = lecture.plannedBlocks, let saved = lecture.savedBlocks, planned > saved else { return nil }
         let pts = history.compactMap { p -> (Double, Double)? in
             guard let t = p.time, let b = p.savedBlocks else { return nil }; return (t, b)
-        }.filter { $0.0 > Date().timeIntervalSince1970 - 900 }
+        }.filter { $0.0 > max(lecture.attemptStarted ?? 0, Date().timeIntervalSince1970 - 900) }
         guard let first = pts.first, let last = pts.last, last.1 > first.1, last.0 > first.0 else { return nil }
         let rate = (last.1 - first.1) / (last.0 - first.0)
         return "识别剩余约 \(Labels.duration((planned - saved) / rate))"

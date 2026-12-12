@@ -14,7 +14,9 @@ from scripts.validate_db import validate_database
 from src.data.database import Database
 
 
-def command(args, *, cwd=None, env=None, input=None, timeout=180):
+def command(args, *, cwd=None, env=None, input=None, timeout=None):
+    if timeout is None:
+        timeout = 600 if list(args[:2]) == ['git', 'push'] else 180
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     return subprocess.run(args, cwd=cwd, env=env, input=input, check=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, **options).stdout

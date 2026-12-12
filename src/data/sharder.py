@@ -30,7 +30,7 @@ LAYOUT under ``output_dir``
     icourse-index.enc                — encrypted JSON manifest and replay status
                                        (cached per revision)
     shards/meta-0000.db.gz.enc       — meta + all_courses catalog
-    shards/shard-hot-NNNN.db.gz.enc  — hot bin (≤10 courses each)
+    shards/shard-hot-NNNN.db.gz.enc  — hot bin (1 course each)
     shards/shard-cold-NNNN.db.gz.enc — cold bin (≤30 courses each)
 
 Trust model: every shard and the index are encrypted with the storage password
@@ -70,16 +70,16 @@ COMPRESSION_RATIO_GUESS = 4
 
 # ── PSA bin capacities ────────────────────────────────────────────────────
 # Different caps per bin reflect their access pattern:
-#   - hot is small (a user's active subscription is ~5-30 courses) but each
-#     course re-emits bytes weekly.  Keeping HOT_MAX_COURSES tight (10)
-#     means a "one course got new data" event re-pulls ~10 courses' worth
-#     of bytes, not a packed shard's worth.
+#   - hot is active subscriptions where each course re-emits bytes weekly.
+#     Keeping HOT_MAX_COURSES = 1 isolates each active course in its own
+#     shard so updating one lecture only re-encrypts and pushes that one
+#     course's bytes instead of bundling all subscribed courses together.
 #   - cold accumulates over years (every course the user ever single-ran
 #     or historically subscribed to).  Each cold course's data is
 #     essentially frozen after first appearance.  Larger COLD_MAX_COURSES
 #     gives fewer total shards (less manifest overhead) with zero cache
 #     cost since cold shards almost never change after writing.
-HOT_MAX_COURSES = 10
+HOT_MAX_COURSES = 1
 COLD_MAX_COURSES = 30
 
 # ── meta-table keys (only this module reads / writes these) ───────────────
@@ -198,11 +198,11 @@ def _assign_psa(
     def _bin_of(cid: str) -> str:
         return "hot" if cid in subscribed else "cold"
 
-    # Pass 1: honor prior slots where bin is unchanged.
+    # Pass 1: honor prior slots where bin is unchanged and slot stays within capacity.
     for cid in course_ids:
         b = _bin_of(cid)
         prev_idx = prev.get(b, {}).get(cid)
-        if prev_idx is not None:
+        if prev_idx is not None and counts.get((b, prev_idx), 0) < pack[b]:
             new_assignment[b][cid] = prev_idx
             counts[(b, prev_idx)] = counts.get((b, prev_idx), 0) + 1
 

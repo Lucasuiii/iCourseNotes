@@ -207,12 +207,16 @@ def publish(request):
    else:final=rev
  result={'notes_commit':commit,'data_commit':final,'email_status':email_status,'summary':str(f.OUT/'summary.md'),'coverage_blocks':len(rows),'summary_review_status':audit['status'],'figures':len(figures.get('figures',[]))}
  f.record('delivery-result.json',result)
- f.atomic(f.OUT/'completion-report.md',('# 本机新课已发布\n\n@@COURSE_TITLE@@，@@DAY@@。\n\n'+str(len(rows))+' 块覆盖核验通过；理论审核 '+audit['status']+'，配图 '+str(result['figures'])+' 张。在本地应用中人工审核后发布，远端回读一致。\n\n邮件：'+{'not_requested':'未选择发送','sent':'SMTP 已接受（不等于已验证收件箱送达）','already_emailed':'data 中已有回执，未重发'}[email_status]+'。\n\n笔记提交：https://github.com/Lucasuiii/iCourseNotes/commit/'+commit+'\n').encode())
+ f.atomic(f.OUT/'completion-report.md',('# 本机新课已发布\n\n@@COURSE_TITLE@@，@@DAY@@。\n\n'+str(len(rows))+' 块覆盖核验通过；理论审核 '+audit['status']+'，配图 '+str(result['figures'])+' 张。在本地应用中人工审核后发布，远端回读一致。\n\n邮件：'+{'not_requested':'未选择发送','sent':'SMTP 已接受（不等于已验证收件箱送达）','already_emailed':'data 中已有回执，未重发'}[email_status]+'。\n\n笔记提交：https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/commit/'+commit+'\n').encode())
  status(status='cleaning',data_commit=final,email_status=email_status)
  freed=cleanup(keep_remote_backup=bool(replaced))
  st=json.loads((R/'execution-status.json').read_text());st.update(status='completed',phase='complete',updated=time.time(),pid=None,worker_pid=None,data_commit=final,email_status=email_status,figures=result['figures'],cleanup_complete=True);f.record('execution-status.json',st)
  status(status='completed',cleanup_complete=True,bytes_freed=freed)
 if __name__=='__main__':
+ source=json.loads((R/'source.json').read_text()) if (R/'source.json').exists() else {}
+ repository=source.get('repository','Lucasuiii/iCourseNotes')
+ if f.URL!='https://github.com/'+repository+'.git' or os.environ.get('GITHUB_REPOSITORY')!=repository:
+  raise RuntimeError('RepositoryMismatch')
  p=argparse.ArgumentParser();p.add_argument('--request',required=True);a=p.parse_args()
  assert a.request in ('app-dry-run-request.json','app-publication-request.json')
  request=json.loads((R/a.request).read_text())
@@ -229,6 +233,8 @@ if __name__=='__main__':
   if isinstance(e,subprocess.CalledProcessError):
    from publication_support import git_failure
    error_type,message=git_failure(e)
+  elif isinstance(e,subprocess.TimeoutExpired):
+   error_type='GitPushTimedOut';message='推送 GitHub 超时，检查点已保留，请检查网络后核对或重试'
   elif isinstance(e,RuntimeError):
    if str(e)=='ConcurrentDataUpdatesExhausted':error_type='ConcurrentDataUpdatesExhausted';message='云端持续更新，本次合并未完成，可稍后重新推送'
    elif 'retain journal for reconciliation' in str(e):error_type='PushOutcomeUnconfirmed';message='推送结果需要核对，发布记录已保留'

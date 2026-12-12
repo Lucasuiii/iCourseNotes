@@ -8,7 +8,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import sqlite3
 import sys
@@ -20,34 +19,24 @@ REPO = Path(__file__).resolve().parents[1]
 
 def load_env(path):
     """Literal env parser; never shell-eval credentials or log their values."""
-    path = Path(path)
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
-        raise ValueError('Environment file must be a private regular file (chmod 600)')
-    for number, raw in enumerate(path.read_text().splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
-        if line.startswith('export '):
-            line = line[7:]
-        name, separator, value = line.partition('=')
-        if not separator or not re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', name):
-            raise ValueError(f'Invalid environment assignment at line {number}')
-        if value.startswith('"'):
-            value = json.loads(value)
-        elif value.startswith("'"):
-            parts = shlex.split(value)
-            if len(parts) != 1:
-                raise ValueError(f'Invalid quoted value at line {number}')
-            value = parts[0]
-        if not isinstance(value, str) or any(c in value for c in ('\0', '\n', '\r')):
-            raise ValueError(f'Invalid environment value at line {number}')
-        os.environ[name] = value
+    from src.runtime.local_setup import read_private_env
+    values = read_private_env(path)
+    # Swift supplies only credentials for this operation. Keep queue options
+    # and all other legacy settings at their usual file precedence.
+    supplied = os.environ.get('ICOURSE_MAC_CREDENTIALS', '').split(',')
+    for name in ('STUID', 'UISPSW', 'UIS_OTP_SECRET', 'DEEPSEEK_API_KEY'):
+        if name in supplied and name in os.environ:
+            values.pop(name, None)
+    os.environ.update(values)
 
 
 def source_identity():
     from scripts.production_db import command
     from scripts.local_history.storage import tree_hash
-    return {'sha': command(['git', 'rev-parse', 'HEAD'], cwd=REPO).decode().strip(),
+    revision = REPO/'revision'
+    sha = (revision.read_text().strip() if os.environ.get('ICOURSE_PERSONAL') == '1' and revision.is_file()
+           else command(['git', 'rev-parse', 'HEAD'], cwd=REPO).decode().strip())
+    return {'sha': sha,
             'tree_hash': tree_hash(REPO, ['src/**/*.py', 'scripts/**/*.py', 'prompts/**/*', 'requirements*.txt', 'local-history.command'])}
 
 
@@ -143,7 +132,14 @@ def make_plan(store, args):
         raise ValueError('This run already has a frozen plan; choose a different --run-dir')
     with tempfile.TemporaryDirectory(prefix='plan-', dir=store.root) as tmp:
         path = Path(tmp)/'baseline.db'
-        revision = load_remote(path)
+        if os.environ.get('ICOURSE_PERSONAL') == '1':
+            if not getattr(args, 'new_lecture', None):
+                raise ValueError('Personal workspaces support new lecture plans only')
+            from src.data.database import Database
+            Database(str(path)).conn.close()
+            revision = 'personal'
+        else:
+            revision = load_remote(path)
         if getattr(args, 'new_lecture', None):
             targets = [new_preview_target(args, config.COURSE_IDS, path)]; skipped = 0
         else:
@@ -342,7 +338,13 @@ def review_new_preview(store, manifest):
             continue
         if status != 'complete':
             raise ValueError('New-lecture preview is incomplete')
-        _, fresh = candidate_files(store, target)
+        candidate, fresh = candidate_files(store, target)
+        if manifest.get('repository') == 'personal':
+            from scripts.local_history.note_cache import save_personal
+            from scripts.local_history.storage import Store
+            library = Path(os.environ['ICOURSE_PROJECT_ROOT'])/'work/local-app/personal-notes'
+            save_personal(Store(library, os.environ['DB_ENCRYPTION_KEY']), candidate,
+                          target['course_id'], target['sub_id'])
         figure_state = json.loads(next((r['value'] for r in fresh['meta'] if r['key'] == PREFIX+target['sub_id']), '{}'))
         from src.pipeline.summary_review import PREFIX as REVIEW_PREFIX, report
         audit = json.loads(next((r['value'] for r in fresh['meta'] if r['key'] == REVIEW_PREFIX+target['sub_id']), '{}'))
@@ -360,32 +362,35 @@ def review_new_preview(store, manifest):
 
 def doctor(args):
     transcript_only = getattr(args, 'transcript_only', False)
-    packages = ['requests', 'Crypto', 'numpy', 'openai', 'PIL', 'markdown', 'psutil', 'rapidocr_onnxruntime',
-                'imagehash', 'cryptography', 'sherpa_onnx', 'mlx', 'mlx_qwen3_asr']
+    from src.runtime.local_setup import LOCAL_RECOGNITION_PACKAGES
+    packages = LOCAL_RECOGNITION_PACKAGES
     missing = [p for p in packages if importlib.util.find_spec(p) is None]
     from src.runtime import config
     from src.ai.agy_provider import find_agy_executable, is_agy_enabled
     agy_available = is_agy_enabled() and bool(find_agy_executable())
-    providers = config.resolve_model_providers() if not transcript_only else []
+    from src.ai import desktop_api
+    custom = not transcript_only and desktop_api.route('summary') is not None
+    providers = config.resolve_model_providers() if not transcript_only and not custom else []
     result = {'python': sys.executable, 'platform': sys.platform, 'missing_packages': missing,
               'ffmpeg': bool(shutil.which('ffmpeg')), 'git': bool(shutil.which('git')), 'gh': bool(shutil.which('gh')),
               'model_exists': args.model.is_dir(), 'vad_exists': args.vad_model.is_file(),
               'campus_credentials': bool(config.STUDENT_ID and config.PASSWORD),
               'database_key': len(os.environ.get('DB_ENCRYPTION_KEY', '')) >= 32,
               'subscribed_courses': len(config.COURSE_IDS),
-              'summary_provider': None if transcript_only else bool(providers or agy_available),
+              'summary_provider': None if transcript_only else bool(custom or providers or agy_available),
               'cloud_review': bool(args.cloud_review and config.DOUBAO_ASR_API_KEY),
               'free_disk_gib': round(shutil.disk_usage(args.run_dir.parent).free/1024**3, 1),
               'review_scope': getattr(args, 'review_scope', 'full'),
               'audio_acquisition': args.audio_mode,
               'campus_logins': 0, 'inference_calls': 0, 'publication': False, 'email': False}
     good = not missing and sys.platform == 'darwin' and all(result[k] for k in
-        ('ffmpeg', 'git', 'gh', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
+        ('ffmpeg', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
+    good = good and (os.environ.get('ICOURSE_PERSONAL') == '1' or (result['git'] and result['gh']))
     good = good and (transcript_only or result['summary_provider'])
     if not transcript_only and result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
         result['alignment_model_exists'] = args.aligner.is_dir() and (args.aligner/'model.safetensors').is_file()
-        result['homework_vision_provider'] = agy_available or any(p['name']=='deepseek' for p in providers)
+        result['homework_vision_provider'] = custom or agy_available or any(p['name']=='deepseek' for p in providers)
         good = good and all(result[k] for k in ('alignment_dependencies',
                                                'alignment_model_exists','homework_vision_provider'))
     result['mlx_batch_size']=getattr(args,'mlx_batch_size',1)
@@ -441,7 +446,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     settings_path = REPO/'.local-history-refresh/settings.json'
-    if settings_path.is_file():
+    personal = os.environ.get('ICOURSE_PERSONAL') == '1'
+    if personal:
+        if args.command == 'apply' or args.key_file:
+            raise ValueError('Personal workspaces cannot publish or use project keys')
+        args.vad_model = REPO/'assets/models/silero_vad.onnx'
+        if os.environ.get('ICOURSE_MAC_MODEL'):
+            args.model = Path(os.environ['ICOURSE_MAC_MODEL'])
+    elif settings_path.is_file():
         if settings_path.is_symlink() or settings_path.stat().st_mode & 0o077:
             raise ValueError('Local settings must be private (chmod 600)')
         settings = json.loads(settings_path.read_text())
@@ -450,8 +462,12 @@ def main(argv=None):
             args.key_file = Path(settings['key_file'])
         if args.vad_model == REPO/'silero_vad.onnx' and settings.get('vad_model'):
             args.vad_model = Path(settings['vad_model'])
+    from src.ai import desktop_api
+    desktop_api.configure(os.environ.pop('ICOURSE_AI_ROUTES', ''))
     for path in args.env_file:
         load_env(path)
+    if 'DEEPSEEK_API_KEY' in os.environ.get('ICOURSE_MAC_CREDENTIALS', '').split(','):
+        os.environ['DEEPSEEK_BASE_URL'] = 'https://api.deepseek.com/v1'
     if args.key_file:
         if args.key_file.is_symlink() or args.key_file.stat().st_mode & 0o077:
             raise ValueError('Key file must be private (chmod 600)')
@@ -464,7 +480,9 @@ def main(argv=None):
                       HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                       AUDIO_ACQUISITION=args.audio_mode,
                       IMAGE_WORKERS='4', OCR_MAX_WORKERS='2', OCR_MAX_TARGET='2', VIDEO_DOWNLOAD_CONCURRENCY='1')
-    if not os.environ.get('GITHUB_REPOSITORY'):
+    if personal:
+        os.environ['GITHUB_REPOSITORY'] = 'personal'
+    elif not os.environ.get('GITHUB_REPOSITORY'):
         from scripts.production_db import command
         origin = command(['git', 'remote', 'get-url', 'origin'], cwd=REPO).decode().strip()
         match = re.fullmatch(r'(?:https://github.com/|git@github.com:)([\w.-]+/[\w.-]+?)(?:\.git)?', origin)

@@ -1,10 +1,13 @@
 """Unified local Antigravity (agy) provider tests across summary, vision, macOS bridge, and fallbacks."""
 import base64
-import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'macos-app/bridge'))
+from bridge_runtime import Workspace
+import bridge_external
 import subprocess
 import tempfile
 import unittest
@@ -238,16 +241,10 @@ class AgyProviderTests(unittest.TestCase):
     def test_macos_bridge_stages_figures_and_verifies_read_before_saving(self):
         from scripts.local_history.storage import Store
 
-        bridge_path = Path(__file__).resolve().parents[1] / 'macos-app' / 'bridge' / 'app_bridge.py'
-        spec = importlib.util.spec_from_file_location('agy_bridge_test', bridge_path)
-        bridge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bridge)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            bridge.WORK = root / 'work'
-            bridge.OUTPUTS = root / 'outputs'
-            bridge.STATE = bridge.WORK / 'local-app'
+            bridge = Workspace(root)
             bridge.store = lambda path: Store(path, 'synthetic-fixture-key-' * 3)
             name = 'local-latest-15-123-2026-12-08-000000'
             control = bridge.WORK / name
@@ -269,8 +266,8 @@ class AgyProviderTests(unittest.TestCase):
             with patch.object(agy, 'find_agy_executable', return_value='/fake/agy'), \
                     patch.object(agy.subprocess, 'Popen', FakeProcess):
                 with self.assertRaises(bridge.Refused):
-                    bridge.cmd_generate_agy_summary(args)
-            self.assertEqual(bridge.external_summary_index(bridge.external_summary_store()), {})
+                    bridge_external.cmd_generate_agy_summary(bridge, args)
+            self.assertEqual(bridge_external.external_summary_index(bridge_external.external_summary_store(bridge)), {})
 
             # Read verified via read_file DONE -> accepted and saved with embedded figure.
             FakeProcess.reply_factory = lambda cwd: _stream(
@@ -281,10 +278,10 @@ class AgyProviderTests(unittest.TestCase):
             with patch.object(agy, 'find_agy_executable', return_value='/fake/agy'), \
                     patch.object(agy.subprocess, 'Popen', FakeProcess), \
                     patch('sys.stdout', buf):
-                bridge.cmd_generate_agy_summary(args)
+                bridge_external.cmd_generate_agy_summary(bridge, args)
             packet = json.loads(buf.getvalue())
             self.assertTrue(packet['ok'])
-            index = bridge.external_summary_index(bridge.external_summary_store())
+            index = bridge_external.external_summary_index(bridge_external.external_summary_store(bridge))
             self.assertEqual(index['123']['figures'], 1)
 
     def test_summarizer_preserves_automatic_glossary_cloud_fallback_and_boundaries(self):

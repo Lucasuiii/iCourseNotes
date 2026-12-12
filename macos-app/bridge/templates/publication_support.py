@@ -1,5 +1,6 @@
 """Scoped application publication with fresh Git workspaces and bounded CAS retries."""
 from contextlib import contextmanager
+import inspect
 import json
 import shutil
 import subprocess
@@ -63,8 +64,18 @@ def publish_snapshot(f, database, before, base, label, *, receipt=False):
         f.command(['git', 'init', '-q', str(checkout)])
         f.command(['git', 'fetch', '-q', '--depth=1', f.URL, base], cwd=checkout, env=f.auth_env())
         f.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
-        shutil.rmtree(checkout/'data')
-        f.shard_database(str(database), str(checkout/'data'), f.key)
+        prev_data = checkout/'data.prev'
+        if prev_data.exists():
+            shutil.rmtree(prev_data)
+        if (checkout/'data').exists() and 'previous_dir' in inspect.signature(f.shard_database).parameters:
+            (checkout/'data').rename(prev_data)
+            try:
+                f.shard_database(str(database), str(checkout/'data'), f.key, previous_dir=str(prev_data))
+            finally:
+                shutil.rmtree(prev_data, ignore_errors=True)
+        else:
+            shutil.rmtree(checkout/'data', ignore_errors=True)
+            f.shard_database(str(database), str(checkout/'data'), f.key)
         restored = f.ROOT/(label+'-roundtrip.db')
         f.reassemble_database(f.load_index(checkout/'data/icourse-index.enc', f.key), checkout/'data/shards', restored, f.key)
         f.verify_equivalent(str(database), str(restored))
@@ -87,17 +98,18 @@ def publish_snapshot(f, database, before, base, label, *, receipt=False):
         f.record(journal.name, record)
         try:
             f.command(['git', 'push', f.URL, 'HEAD:refs/heads/data'], cwd=checkout, env=f.auth_env())
-        except subprocess.CalledProcessError as error:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             head = remote()
             if head != commit:
-                stderr = error.stderr or b''
-                if isinstance(stderr, bytes):
-                    stderr = stderr.decode(errors='replace')
-                if '[rejected]' in stderr and any(s in stderr for s in ('(fetch first)', '(non-fast-forward)')):
-                    record.update(status='rejected', reason='concurrent_data_update')
-                    f.record(journal.name, record)
-                    journal.rename(journal.with_name(label+'-rejected-'+commit+'.json'))
-                    raise DataChanged('Confirmed non-fast-forward rejection') from None
+                if isinstance(error, subprocess.CalledProcessError):
+                    stderr = error.stderr or b''
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode(errors='replace')
+                    if '[rejected]' in stderr and any(s in stderr for s in ('(fetch first)', '(non-fast-forward)')):
+                        record.update(status='rejected', reason='concurrent_data_update')
+                        f.record(journal.name, record)
+                        journal.rename(journal.with_name(label+'-rejected-'+commit+'.json'))
+                        raise DataChanged('Confirmed non-fast-forward rejection') from None
                 raise RuntimeError('Push outcome unconfirmed; retain journal for reconciliation') from None
         assert remote() == commit, 'Remote changed after push; retain journal for reconciliation'
         readback = f.ROOT/(label+'-readback.db')

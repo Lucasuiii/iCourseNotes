@@ -1,0 +1,267 @@
+import XCTest
+@testable import ICourseNotes
+
+final class SettingsTests: XCTestCase {
+    func testScope() throws {
+        let values = ["STUID":"1", "UISPSW":"pass", "DEEPSEEK_API_KEY":"test", "GH_TOKEN":"ignored"]
+        XCTAssertEqual(DesktopCredentials.fields(values, for: "scan"), ["STUID":"1", "UISPSW":"pass", "UIS_OTP_SECRET":""])
+        XCTAssertEqual(DesktopCredentials.fields(values, for: "start")[DesktopCredentials.api], "test")
+        XCTAssertNil(DesktopCredentials.fields(values, for: "resume")["GH_TOKEN"])
+        var env = ["PATH":"/bin"]
+        try DesktopCredentials.apply(to: &env, command: "status", root: URL(fileURLWithPath: "/tmp"))
+        XCTAssertEqual(env, ["PATH":"/bin"])
+    }
+}
+
+extension SettingsTests {
+    func testLegacyProject() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let runtime = root.appending(path: "work/local-runtime")
+        let project = runtime.appending(path: "fixture")
+        let python = root.appending(path: "work/qwen-local-asr-test-env/bin")
+        for path in [python, project.appending(path: ".local-history-refresh"), project.appending(path: "scripts")] {
+            try fm.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let executable = python.appending(path: "python")
+        try Data("#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n".utf8).write(to: executable)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        try fm.createSymbolicLink(at: project.appending(path: "src"), withDestinationURL: repo.appending(path: "src"))
+        try fm.copyItem(at: repo.appending(path: "scripts/mac_credentials.py"), to: project.appending(path: "scripts/mac_credentials.py"))
+        try JSONEncoder().encode(["path":project.path]).write(to: runtime.appending(path: "active-source.json"))
+        let config = project.appending(path: ".local-history-refresh/settings.json")
+        let env = project.appending(path: "fixture.env")
+        let original = Data("StuId=123\nUISPsw='a $ b'\nGH_TOKEN=ignore\nDEEPSEEK_API_KEY=test\n".utf8)
+        try original.write(to: env)
+        try JSONEncoder().encode(["env_files":[env.path]]).write(to: config)
+        for url in [config, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+        XCTAssertTrue(Bridge(projectRoot: root).hasProjectSettings)
+        let store = DesktopCredentials(root: root)
+        let imported = try store.validated([:], importing: true)
+        XCTAssertEqual(imported, ["STUID":"123","UISPSW":"a $ b","DEEPSEEK_API_KEY":"test"])
+        XCTAssertEqual(try store.validated(imported), imported)
+        XCTAssertThrowsError(try store.validated(["STUID":"123"]))
+        XCTAssertThrowsError(try store.validated(["STUID":"123","UISPSW":"p","UIS_OTP_SECRET":"!"]))
+        XCTAssertEqual(try Data(contentsOf: env), original)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: env.path)
+        XCTAssertThrowsError(try store.validated([:], importing: true))
+        try fm.removeItem(at: config)
+        XCTAssertTrue(Bridge.configured(root).personal)
+    }
+
+    func testPersonalOTPImportOnlyForCurrentStudent() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let runtime = root.appending(path: "work/local-runtime")
+        let project = runtime.appending(path: "fixture")
+        let engine = root.appending(path: "bundle")
+        let source = engine.appending(path: "source")
+        for dir in [project.appending(path: ".local-history-refresh"), source.appending(path: "scripts"),
+                    engine.appending(path: "python/bin")] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try fm.createSymbolicLink(at: engine.appending(path: "python/bin/python3"), withDestinationURL: URL(fileURLWithPath: "/usr/bin/python3"))
+        try fm.createSymbolicLink(at: source.appending(path: "src"), withDestinationURL: repo.appending(path: "src"))
+        try fm.copyItem(at: repo.appending(path: "scripts/mac_credentials.py"), to: source.appending(path: "scripts/mac_credentials.py"))
+        try Data("fixture".utf8).write(to: source.appending(path: "revision"))
+        let pointer = runtime.appending(path: "active-source.json")
+        try JSONEncoder().encode(["path": project.path]).write(to: pointer)
+        let settings = project.appending(path: ".local-history-refresh/settings.json")
+        let env = project.appending(path: "fixture.env")
+        try JSONEncoder().encode(["env_files": [env.path]]).write(to: settings)
+        let fixture = "StuId=00123\nUISPsw=fake\nDEEPSEEK_API_KEY=test\nUIS_OTP_SECRET=jbsw-y3dp-ehpk-3pxp\n"
+        try Data(fixture.utf8).write(to: env)
+        for file in [settings, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        let store = DesktopCredentials(root: root, engine: engine)
+        func lookup(_ student: String, reveal: Bool) throws -> DesktopCredentials.Values {
+            try store.projectOTP(at: root, student: student, reveal: reveal)
+        }
+        XCTAssertEqual(try lookup("00123", reveal: false), ["status": "available"])
+        XCTAssertEqual(try lookup("123", reveal: true), [:])
+        XCTAssertEqual(try lookup("00123", reveal: true), ["UIS_OTP_SECRET": "JBSWY3DPEHPK3PXP"])
+        try Data((fixture + "STUID=456\n").utf8).write(to: env)
+        XCTAssertEqual(try lookup("00123", reveal: true), [:])
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: env.path)
+        XCTAssertThrowsError(try lookup("00123", reveal: false))
+        try JSONEncoder().encode(["path": root.path]).write(to: pointer)
+        XCTAssertThrowsError(try lookup("00123", reveal: true))
+    }
+
+    func testTemporaryKeychainRecord() throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else {
+            throw XCTSkip("Opt in for a temporary macOS Keychain write")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let store = DesktopCredentials(root: root)
+        XCTAssertTrue(try store.read().isEmpty)
+        try store.write(["STUID":"123", "UISPSW":"test"])
+        defer { try? store.write([:]) }
+        XCTAssertEqual(try store.read()["STUID"], "123")
+        let custom = AIService(name: "Mock", key: "mock-test", model: "m")
+        let profile = AISettings(services: [custom], primary: custom.id)
+        try store.write([AISettings.storage: try XCTUnwrap(profile.encoded())])
+        for command in ["start", "resume", "scan", "notes-list", "remote"] {
+            var env = DesktopCredentials.Values()
+            try DesktopCredentials.apply(to: &env, command: command, root: root)
+            XCTAssertEqual(env[AISettings.routes] != nil, ["start", "resume"].contains(command))
+            XCTAssertNil(env[AISettings.storage])
+        }
+        try store.write(["DEEPSEEK_API_KEY":"test"])
+        XCTAssertEqual(try store.read(), ["DEEPSEEK_API_KEY":"test"])
+        try store.write([:])
+        XCTAssertTrue(try store.read().isEmpty)
+    }
+}
+
+extension SettingsTests {
+    func testCourseIDs() throws {
+        XCTAssertEqual(try PersonalWorkspace.normalize("12， 34、12\n56"), "12,34,56")
+        XCTAssertThrowsError(try PersonalWorkspace.normalize("12,abc"))
+        XCTAssertThrowsError(try PersonalWorkspace.normalize("１２"))
+    }
+
+    func testPersonalKeySurvivesReset() throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else {
+            throw XCTSkip("Requires temporary Keychain access")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let database = DesktopCredentials(root: root, database: true)
+        let login = DesktopCredentials(root: root)
+        defer {
+            try? database.write([:])
+            try? login.write([:])
+            try? FileManager.default.removeItem(at: root)
+        }
+        let key = try PersonalWorkspace.prepare(at: root)
+        try login.write(["STUID":"fixture"])
+        try login.write([:])
+        XCTAssertTrue(try PersonalWorkspace.prepare(at: root) == key)
+        try database.write([:])
+        XCTAssertThrowsError(try PersonalWorkspace.prepare(at: root))
+    }
+}
+
+extension SettingsTests {
+    func testSemesterBoundaries() {
+        let date = ISO8601DateFormatter()
+        XCTAssertEqual(CampusCourse.termLabel(0, now: date.date(from: "2027-01-20T12:00:00Z")!), "2026 秋")
+        XCTAssertEqual(CampusCourse.termLabel(1, now: date.date(from: "2027-02-10T12:00:00Z")!), "2026 秋")
+    }
+
+    @MainActor func testInstallProgressArrivesBeforeCompletion() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        for dir in ["source/scripts", "python/bin"] {
+            try fm.createDirectory(at: root.appending(path: dir), withIntermediateDirectories: true)
+        }
+        try Data("test".utf8).write(to: root.appending(path: "source/revision"))
+        let helper = root.appending(path: "python/bin/python3")
+        let text = """
+        #!/bin/sh
+        echo '{"status":"downloading","done":500,"total":1000}'
+        i=0
+        while [ ! -e progress-observed ] && [ "$i" -lt 100 ]; do
+            sleep 0.1
+            i=$((i+1))
+        done
+        echo '{"status":"network","done":0,"total":1000}'
+        """
+        try Data(text.utf8).write(to: helper)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let installer = ModelInstaller()
+        installer.inspect(Bridge(projectRoot: root))
+        for _ in 0..<240 where !installer.downloading && installer.running { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertTrue(installer.running)
+        XCTAssertEqual(installer.progress, 0.5)
+        try Data().write(to: root.appending(path: "progress-observed"))
+        for _ in 0..<60 where installer.running { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(installer.ready)
+        XCTAssertFalse(installer.running)
+        XCTAssertTrue(installer.status.contains("继续下载"))
+    }
+}
+
+extension SettingsTests {
+    func testForkURLs() {
+        for input in ["stu/notes", "https://github.com/stu/notes/", "git@github.com:stu/notes.git"] {
+            XCTAssertEqual(RepositoryPicker.slug(input), "stu/notes")
+        }
+        for input in ["../notes", "https://github.com.evil/stu/notes", "a/b?x", "a/b/c", "a/b\nextra"] {
+            XCTAssertNil(RepositoryPicker.slug(input))
+        }
+    }
+
+    func testOfficialRelease() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let asset = MacRelease.Asset(name: "iCourseNotes-macOS-1.10.0-arm64.zip",
+            digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", size: 3)
+        let version = MacRelease(tag_name: "macos-app-v1.10.0", body: nil, assets: [asset], prerelease: false, draft: false)
+        XCTAssertTrue(version.newer(than: "1.9.0"))
+        XCTAssertFalse(version.newer(than: "1.10.0"))
+        try Data("abc".utf8).write(to: file)
+        try version.verify(file)
+        try Data("abd".utf8).write(to: file)
+        XCTAssertThrowsError(try version.verify(file))
+    }
+}
+
+extension SettingsTests {
+    func testProfileRoutingAndKeyIsolation() throws {
+        let a = AIService(name: "A", key: "exampleA", model: "default")
+        let b = AIService(kind: "anthropic", name: "B", base: "https://api.anthropic.com", key: "exampleB", model: "image")
+        var settings = AISettings(services: [a,b], primary: a.id)
+        settings.assignments["vision"] = b.id
+        settings.models["review"] = "review-model"
+        let saved = [AISettings.storage: try XCTUnwrap(settings.encoded())]
+        XCTAssertEqual(try AISettings.read(saved), settings)
+        XCTAssertTrue(DesktopCredentials.fields(saved, for: "scan").isEmpty)
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(try XCTUnwrap(settings.resolved(nil)).utf8))
+        XCTAssertEqual(routes["vision"]?.key, b.key)
+        XCTAssertEqual(routes["summary"]?.key, a.key)
+        XCTAssertEqual(routes["review"]?.model, "review-model")
+        settings.remove(b)
+        XCTAssertTrue(settings.assignments.isEmpty)
+        settings.assignments["vision"] = AISettings.official
+        XCTAssertThrowsError(try settings.resolved(nil))
+        XCTAssertNil(try AISettings().resolved("legacy"))
+    }
+
+    func testAIBaseURLRules() {
+        for invalid in ["http://remote.test/v1","https://key@host/v1","https://host/v1?key=value","https://host/v1/messages"] {
+            XCTAssertFalse(AIService(base: invalid).validEndpoint)
+        }
+        XCTAssertTrue(AIService(base: "http://localhost:8080/v1").validEndpoint)
+    }
+}
+
+import CryptoKit
+extension SettingsTests {
+    func testSignedManifestBindsAssetNameAndHash() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let asset = MacRelease.Asset(name: "iCourseNotes-macOS-1.6.0-arm64.zip", digest: "sha256:" + String(repeating:"a", count:64), size: 400)
+        let release = MacRelease(tag_name: "macos-app-v1.6.0", body: nil, assets: [asset], prerelease: false, draft: false)
+        let sums = Data((String(repeating:"a", count:64) + "  " + asset.name + "\n").utf8)
+        let signature = try key.signature(for: sums)
+        let pub = key.publicKey.rawRepresentation
+        try release.validateSignature(signature, checksums: sums, publicKey: pub)
+        XCTAssertThrowsError(try release.validateSignature(signature, checksums: sums + Data([1]), publicKey: pub))
+        XCTAssertThrowsError(try release.validateSignature(signature, checksums: sums, publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation))
+        let wrong = Data("other.zip".utf8)
+        let otherSignature = try key.signature(for: wrong)
+        XCTAssertThrowsError(try release.validateSignature(otherSignature, checksums: wrong, publicKey: pub))
+    }
+}
+
+final class SidebarAccountTests: XCTestCase {
+    func testGitHubName() {
+        XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: " 林秋 ").displayName, "林秋")
+        XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: "  ").displayName, "demo")
+        XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: nil).displayName, "demo")
+    }
+}

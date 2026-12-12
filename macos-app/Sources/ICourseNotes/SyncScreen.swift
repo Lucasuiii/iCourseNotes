@@ -39,7 +39,12 @@ struct SyncScreen: View {
     private var pullBlock: some View {
         let r = model.remote
         return VStack(alignment: .leading, spacing: 12) {
-            Text("GitHub data").font(.system(size: 19, weight: .semibold, design: .serif))
+            HStack(spacing: 10) {
+                Text("GitHub").font(.system(size: 19, weight: .semibold, design: .serif))
+                Text(r?.repository ?? RepositoryPicker.current(model.bridge))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .help("在「设置 → 工作区」中更改同步仓库")
+            }
             HStack(spacing: 12) {
                 let fresh = r?.upToDate ?? false
                 Image(systemName: fresh ? "checkmark.icloud" : "icloud.and.arrow.down")
@@ -175,7 +180,7 @@ struct SyncScreen: View {
                             Spacer()
                             if item.emailStatus == "sent" { Text("已发邮件").font(.caption).foregroundStyle(.secondary) }
                             if let c = item.notesCommit {
-                                Link(String(c.prefix(7)), destination: URL(string: "https://github.com/Lucasuiii/iCourseNotes/commit/\(c)")!)
+                                Link(String(c.prefix(7)), destination: URL(string: "https://github.com/\(model.remote?.repository ?? RepositoryPicker.current(model.bridge))/commit/\(c)")!)
                                     .font(.caption.monospaced()).foregroundStyle(.secondary)
                                     .help("在 GitHub 查看这次提交")
                             }

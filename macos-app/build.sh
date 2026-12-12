@@ -27,6 +27,9 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ICourseNotes"
+swiftc -O -target arm64-apple-macosx14.0 tools/otp_prompt.swift -o "$APP/Contents/MacOS/ICourseOTP"
+strip -S -x "$APP/Contents/MacOS/ICourseOTP"
+codesign --force --sign - "$APP/Contents/MacOS/ICourseOTP"
 # Drop debug symbols: they record the builder's source paths (including the user name).
 strip -S -x "$APP/Contents/MacOS/ICourseNotes"
 cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
@@ -50,8 +53,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>ICourseNotes</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.3.0</string>
-  <key>CFBundleVersion</key><string>15</string>
+  <key>CFBundleShortVersionString</key><string>1.5.0</string>
+  <key>CFBundleVersion</key><string>20</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -59,5 +62,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+if [[ "${ICOURSE_SIGN_UPDATES:-0}" == 1 ]]; then
+  /usr/bin/plutil -insert UpdatePublicKey -string "$(cat "$HERE/tools/update-public-key.txt")" "$APP/Contents/Info.plist"
+fi
+if [[ "${ICOURSE_THIN_BUILD:-0}" != 1 ]]; then
+  python3 "$HERE/tools/bundle_engine.py" "$APP/Contents/Resources/engine"
+fi
 codesign --force --deep --sign - "$APP" >/dev/null
 echo "Built: $APP"

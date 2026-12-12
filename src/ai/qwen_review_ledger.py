@@ -219,7 +219,8 @@ def review_prepared(material, pages, summarizer, state, checkpoint, *, homework_
             clips = MAX_CLOUD_CLIPS-len(attempts)
             if not state.get('failed') and remaining > 0 and clips > 0 and len(material.get('transcript', '')) >= 200:
                 provider = summarizer.providers[0]
-                suspects = review_quality(summarizer._clients[provider['name']], provider['models'][0],
+                from src.ai.desktop_api import route
+                suspects = review_quality(*(route('transcript') or (summarizer._clients[provider['name']], provider['models'][0])),
                                          report, {'ppt': pages}, max_suspects=clips, input_budget=96000)
                 if suspects:
                     with tempfile.TemporaryDirectory(prefix='icourse-review-') as tmp:

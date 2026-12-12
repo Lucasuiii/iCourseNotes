@@ -146,3 +146,34 @@ Promise.all(process.argv.slice(2).map(blob => window.ICS.crypto.decrypt(Buffer.f
             with closing(Database(str(final_db)).conn) as conn:
                 self.assertEqual(conn.execute("SELECT summary FROM lectures WHERE sub_id='1'").fetchone()[0],
                                  'Legacy summary')
+
+    def test_hot_courses_are_isolated_and_split_legacy_packed_hot_shard(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'SUBSCRIBED_COURSE_IDS': '10,20'}):
+            root = Path(tmp)
+            source = root / 'source.db'
+            db = Database(str(source))
+            with closing(db.conn):
+                for cid, sid in [('10', '1'), ('20', '2')]:
+                    db.upsert_course(cid, 'Course ' + cid, '')
+                    db.insert_lecture(sid, cid, 'Lesson', '2026-10-01')
+                    db.update_summary(sid, 'Initial summary', 'fixture')
+                # Simulate a legacy multi-course hot shard from HOT_MAX_COURSES=10.
+                db.conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    (sharder.META_KEY_PSA, json.dumps({'hot': {'10': 0, '20': 0}, 'cold': {}})),
+                )
+                db.conn.commit()
+            first = root / 'first'
+            initial = sharder.shard_database(source, first, KEY)
+            hot_entries = [e for e in initial['shards'] if e['bin'] == 'hot']
+            self.assertEqual(len(hot_entries), 2)
+            restored = root / 'restored.db'
+            sharder.reassemble_database(initial, first / 'shards', restored, KEY)
+            with closing(Database(str(restored)).conn) as conn:
+                conn.execute("UPDATE lectures SET summary='Updated 10' WHERE sub_id='1'")
+                conn.commit()
+            updated = sharder.replace_shards(restored, first, KEY)
+            old_hot = {tuple(e['course_ids']): e for e in initial['shards'] if e['bin'] == 'hot'}
+            new_hot = {tuple(e['course_ids']): e for e in updated['shards'] if e['bin'] == 'hot'}
+            self.assertEqual(new_hot[('20',)], old_hot[('20',)])
+            self.assertNotEqual(new_hot[('10',)]['sha256'], old_hot[('10',)]['sha256'])

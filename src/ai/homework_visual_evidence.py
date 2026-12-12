@@ -4,7 +4,7 @@ import math
 import re
 
 MIN_CONFIDENCE = .85
-VISION_READERS = frozenset({'deepseek_vision', 'antigravity_vision'})
+VISION_READERS = frozenset({'deepseek_vision', 'antigravity_vision', 'openai_vision', 'anthropic_vision'})
 NUMBER = r'(?:\d{1,3}|[一二三四五六七八九十百零〇两]{1,5})'
 ITEM = NUMBER + r'(?:\s*[（(]\s*' + NUMBER + r'\s*[）)]){0,6}'
 LIST = ITEM + r'(?:\s*[、,，及和至到\-—]\s*' + ITEM + r'){0,12}'

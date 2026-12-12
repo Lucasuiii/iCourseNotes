@@ -116,12 +116,51 @@ final class AppModel {
     @ObservationIgnored private var pollRefresh: (id: UUID, task: Task<Void, Never>)?
     private var cloudTask: Task<Void, Never>?
 
+    let installer = ModelInstaller()
+    var showSetup = false
+    var personal: Bool { bridge?.personal == true }
+
     init() {
-        if let root = Bridge.locateProject() { bridge = Bridge(projectRoot: root) }
+        if let root = Bridge.locateProject() {
+            bridge = Bridge.configured(root)
+        }
+    }
+
+    func stopWorkspace() {
+        pollTask?.cancel()
+        pollRefresh?.task.cancel()
+        cloudTask?.cancel()
+        macmon.stop()
+        bridge = nil
+    }
+
+    private func cleanAudio(_ bridge: Bridge) {
+        guard bridge.personal, let days = UserDefaults.standard.object(forKey: "audioRetention") as? Int, days >= 0 else { return }
+        Task.detached(priority: .utility) {
+            let _: WorkspaceReport? = try? bridge.exchange("mac_health.py", in: bridge.projectRoot,
+                request: ["personal": true, "model": ModelInstaller.location.path, "audioDays": days], timeout: 90)
+        }
     }
 
     func startup() {
-        guard bridge != nil else { return }
+        guard let bridge else { return }
+        if bridge.personal {
+            Task {
+                do {
+                    _ = try await Task.detached { try PersonalWorkspace.prepare() }.value
+                    guard self.bridge?.projectRoot == bridge.projectRoot else { return }
+                    showSetup = !UserDefaults.standard.bool(forKey: "personalSetupComplete")
+                    cleanAudio(bridge)
+                    installer.inspect(bridge)
+                    startPolling()
+                    await loadNotes(syncIfEmpty: false)
+                    await loadInventory()
+                } catch {
+                    show((error as? BridgeError)?.message ?? "无法打开个人工作区，请检查钥匙串与目录权限。", error: true)
+                }
+            }
+            return
+        }
         startPolling()
         startCloudPolling()
         // Launch arguments (e.g. `--args -section notes -noteSub 695615`) open a view directly.
@@ -141,7 +180,7 @@ final class AppModel {
         pollRefresh = nil
         lastPollAt = 0
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
-        bridge = Bridge.locateProject().map(Bridge.init)
+        bridge = Bridge.locateProject().map(Bridge.configured)
         clearNoteCache()
         externalImportAttempts = [:]
         observedGeminiSummaries = [:]
@@ -185,11 +224,13 @@ final class AppModel {
     }
 
     func refreshCloudIfStale(after seconds: Double = 300) {
+        guard !personal else { return }
         let age = cloud.map { Date().timeIntervalSince1970 - $0.checkedAt } ?? .infinity
         if age > seconds { Task { await refreshCloud(); await checkRemote() } }
     }
 
     func refreshCloud() async {
+        guard !personal else { return }
         guard let bridge, !cloudChecking else { return }
         cloudChecking = true
         defer { cloudChecking = false }
@@ -248,6 +289,12 @@ final class AppModel {
         do {
             let fresh = try await bridge.run(args, as: StatusResponse.self, timeout: 40)
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot, selectedQueue == queue else { return }
+            if personal, let previous = status {
+                let done = Set((previous.queues ?? []).flatMap(\.lectures).filter { $0.status == "completed" }.map(\.control))
+                if (fresh.queues ?? []).flatMap(\.lectures).contains(where: { $0.status == "completed" && !done.contains($0.control) }) {
+                    cleanAudio(bridge)
+                }
+            }
             if fresh.hasMeaningfulChange(from: status) {
                 status = fresh
             }
@@ -261,8 +308,8 @@ final class AppModel {
                 macmon.stop()
             }
             // A lecture that just finished recognition must appear in 笔记 for review.
-            let ready = Set((fresh.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" }.map(\.subId))
-            let listed = Set((notes?.local ?? []).map(\.subId))
+            let ready = Set((fresh.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" || (personal && $0.status == "completed") }.map(\.subId))
+            let listed = Set(noteRows.filter { personal || $0.isLocal }.map(\.subId))
             if !ready.isSubset(of: listed) { await loadNotes() }
             let gemini = (fresh.queues ?? []).flatMap(\.lectures).filter {
                 $0.agyModel != nil && $0.status == "completed" && $0.summaryVersion != nil &&
@@ -307,11 +354,23 @@ final class AppModel {
         } catch { show(error.localizedDescription, error: true); return nil }
     }
 
-    func resume(_ queue: QueueInfo, retryFailed: Bool) async {
+    func editQueue(_ queue: QueueInfo, id: String, action: String) async {
+        guard let bridge, busyAction == nil else { return }
+        busyAction = "edit-queue"
+        defer { busyAction = nil }
+        do {
+            let result = try await bridge.run(["edit-queue", "--control", queue.control, "--sub-id", id, "--action", action], as: ActionResponse.self)
+            if !result.ok { show(result.message ?? "无法调整队列", error: true) }
+            await refreshStatus()
+        } catch { show(error.localizedDescription, error: true) }
+    }
+
+    func resume(_ queue: QueueInfo, retryFailed: Bool, only: String? = nil) async {
         guard let bridge else { return }
         busyAction = "resume"
         defer { busyAction = nil }
         var args = ["resume", "--control", queue.control]
+        if let only { args += ["--only", only] }
         if retryFailed { args.append("--retry-failed") }
         do {
             let r = try await bridge.run(args, as: ActionResponse.self)
@@ -327,7 +386,7 @@ final class AppModel {
         guard let bridge else { return }
         if let r = try? await bridge.run(["inventory"], as: InventoryResponse.self), r.ok {
             inventory = r
-            selection = Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
+            selection = personal ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
         }
     }
 
@@ -339,7 +398,7 @@ final class AppModel {
             let r = try await bridge.run(["scan"], as: InventoryResponse.self, timeout: 960)
             if r.ok {
                 inventory = r
-                selection = Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
+                selection = personal ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
                 let n = r.ready?.count ?? 0
                 show(n > 0 ? "发现 \(n) 堂可识别的新回放" : "没有新的可识别回放")
             } else {
@@ -356,6 +415,11 @@ final class AppModel {
     func startRecognition(agyModel: String?) async {
         let selected = recognitionSelection
         guard let bridge, let control = inventory?.control, !selected.isEmpty, !starting else { return }
+        if personal && !installer.ready {
+            show("请先在设置的「本地识别」中下载或校验语音模型。", error: true)
+            showSetup = true
+            return
+        }
         starting = true
         defer { starting = false }
         do {
@@ -364,7 +428,7 @@ final class AppModel {
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
             let r = try await bridge.run(args, as: ActionResponse.self, timeout: timeout)
             if r.ok {
-                show(agyModel == nil ? "已启动 DeepSeek 流程" : "已启动 Gemini 流程")
+                show(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Gemini 流程")
                 selectedQueue = nil
                 await loadInventory()
                 await refreshStatus()
@@ -465,7 +529,7 @@ final class AppModel {
                 notes = fresh
             }
             if previousSync != fresh.syncedAt { clearNoteCache() }
-            if syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
+            if !personal && syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
         } catch {
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             show(error.localizedDescription, error: true)
@@ -473,6 +537,7 @@ final class AppModel {
     }
 
     func syncNotes() async {
+        guard !personal else { return }
         guard let bridge, !syncing else { return }
         syncing = true
         defer { syncing = false }
@@ -607,6 +672,7 @@ final class AppModel {
     }
 
     func checkRemote() async {
+        guard !personal else { return }
         guard let bridge else { return }
         do {
             remote = try await bridge.run(["remote"], as: RemoteInfo.self, timeout: 90)
@@ -640,6 +706,7 @@ final class AppModel {
     }
 
     func refreshPublication() async {
+        guard !personal else { return }
         guard let bridge else { return }
         do {
             let previous = publication

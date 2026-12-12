@@ -240,7 +240,8 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
     try:
         # Campus check is intentionally deferred until actual work, never doctor/plan.
         remaining()
-        active = check_actions(manifest['repository'], allow_active=allow_active_actions)
+        active = [] if manifest['repository'] == 'personal' else check_actions(
+            manifest['repository'], allow_active=allow_active_actions)
         state['campus_preflight'] = {'allow_active_actions': allow_active_actions,
                                      'active_actions': active}
         save()

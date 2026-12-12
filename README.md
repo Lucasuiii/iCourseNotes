@@ -94,7 +94,7 @@ flowchart LR
 | **成稿与安全隔离** | 在空白临时目录以 `--sandbox` 启动 `agy`（禁用写文件/终端/MCP，环境变量白名单隔离凭据），不传入校园账号与数据库密钥 | 调用云端 API 成稿，并支持 DeepSeek 多帧作业看图与课堂智能选图 |
 | **理论审核 / 豆包 / 发信** | 主打零密钥门槛、快速成稿与本地审核推送 | 支持 DeepSeek **一轮理论审核 + 有界修订**、可选豆包 ASR 疑点补救与每日邮件 PDF 投递 |
 
-> 说明：目前 macOS 桌面端已内置「**Gemini（本机 `agy`）**」与「**DeepSeek API**」双方案切换开关；Windows 客户端的 `agy` 免密钥提供方正在通过 PR 跟进中，当前默认走配置好的模型 API。
+> macOS 预览版可在「设置 → AI 服务」配置 DeepSeek、OpenAI 兼容和 Anthropic 兼容接口，按任务分配模型，或使用本机 Antigravity。详见 [macOS 使用说明](macos-app/README.md)。
 
 ### 3. 云地双向协同保护
 
@@ -116,7 +116,7 @@ flowchart LR
 
 ### 方式一：本地桌面端（支持免 API 与 API 方案自由切换）
 
-1. **macOS 用户**：从 [Releases](https://github.com/Lucasuiii/iCourseNotes/releases/latest) 下载 `iCourseNotes-macOS-*-arm64.zip`，按 [本机安装与运行](docs/local-history-refresh.md) 与 [macOS 应用文档](macos-app/README.md) 配好共享 Python/MLX 环境与 `Qwen3-ASR-1.7B` 权重。在「识别」页勾选课次后可直接选择：
+1. **macOS 用户**使用内置环境构建时可直接按 [首次使用](macos-app/README.md#首次使用) 登录、选课、配置 AI 并下载语音模型。如从 [Releases](https://github.com/Lucasuiii/iCourseNotes/releases/latest) 下载的是旧版或精简包，请按 [本机安装与运行](docs/local-history-refresh.md) 与 [macOS 应用文档](macos-app/README.md) 配好共享 Python/MLX 环境与 `Qwen3-ASR-1.7B` 权重。在「识别」页勾选课次后可直接选择：
    - **Gemini（本机 `agy` · 免 API）**：确保本机已安装并登录 Antigravity（`~/.local/bin/agy`），即可零商业 API Key 自动成稿；
    - **DeepSeek API**：按配置密钥走完整配图、作业看图与理论审核流程。
 2. **Windows 用户**：从安装包 `iCourseNotes-Setup.exe` 启动，或在仓库根目录运行 `.\windows_app\install.ps1` 与 `.\windows_app\launch.ps1`，配置校园账号与模型 API Key 即可启动 CUDA 本地识别，详见 [Windows 客户端说明](windows_app/README.md)。

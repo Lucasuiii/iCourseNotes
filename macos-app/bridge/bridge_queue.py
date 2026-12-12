@@ -12,6 +12,12 @@ import subprocess
 import sys
 import time
 
+import bridge_external
+from bridge_runtime import Workspace, render_template
+
+# Stages that only touch local audio/GPU; interrupting a cloud request instead
+# leaves an uncertain call that the backend refuses to replay automatically.
+LOCAL_STAGES = {'starting', 'authentication', 'source_selection', 'acquisition', 'vad', 'gpu_wait', 'asr'}
 ACQUISITION_STEPS = {'waiting_slot', 'playback_url', 'aac_probe', 'aac_decode',
                      'mp4_prepare', 'mp4_fallback', 'mp4_decode', 'audio_decode',
                      'audio_validation'}
@@ -20,12 +26,12 @@ REVIEW_STAGES = ('awaiting_content_review', 'awaiting_review', 'awaiting_publica
 _SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'published', 'not_needed', 'no_content', 'superseded')
 
 
-def queue_dirs(b):
-    rows = [p for p in b.WORK.glob('local-latest-new-*') if p.is_dir() and (p / 'targets.json').exists()]
+def queue_dirs(b: Workspace):
+    rows = [p for p in b.WORK.glob('local-latest-new-*') if p.is_dir() and b.matches_repository(p) and (p / 'targets.json').exists()]
     return sorted(rows, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
-def read_acquisition_progress(b, lecture_dir, phase, execution_started=None):
+def read_acquisition_progress(b: Workspace, lecture_dir, phase, execution_started=None):
     stage = b.read_json(lecture_dir / 'stage.json') or {}
     if stage.get('stage') != phase or phase not in ('authentication', 'source_selection', 'acquisition'):
         return None
@@ -46,7 +52,7 @@ def read_acquisition_progress(b, lecture_dir, phase, execution_started=None):
             'decoded_bytes': b.number(progress.get('decoded_bytes'))}
 
 
-def lecture_status(b, item, crypto, queue_entry=None):
+def lecture_status(b: Workspace, item, crypto, queue_entry=None):
     control = Path(item['control'])
     sid, cid = item['sub_id'], item['course_id']
     status = b.read_json(control / 'execution-status.json') or dict(queue_entry or {}) or {'status': 'pending'}
@@ -94,7 +100,16 @@ def lecture_status(b, item, crypto, queue_entry=None):
         attempt = status.get('resume_attempt')
         marker = f'app-resume-{attempt}-started.json' if type(attempt) is int else 'execution-started.json'
         execution_started = b.number((b.read_json(control / marker) or {}).get('started'))
-        row['acquisition_progress'] = b.read_acquisition_progress(lecture_dir, row.get('stage') or row.get('phase'), execution_started)
+        row['attempt_started'] = execution_started
+        if row['status'] in ('running', 'starting') and not row.get('worker_alive'):
+            row['status'] = 'interrupted'
+        if row.get('stage') == 'asr' and execution_started and row.get('worker_alive'):
+            saved, planned = row.get('saved_blocks'), row.get('planned_blocks')
+            initial = b.number((b.read_json(control / marker) or {}).get('initial_blocks'))
+            elapsed = time.time() - execution_started
+            if initial is not None and saved and planned and planned > saved >= initial + 3 and elapsed > 10:
+                row['remaining'] = elapsed * (planned - saved) / (saved - initial)
+        row['acquisition_progress'] = read_acquisition_progress(b, lecture_dir, row.get('stage') or row.get('phase'), execution_started)
     if (control / 'review-ready.json').exists() and not (control / 'editorial-approval.json').exists() \
             and row['status'] not in ('completed', 'delivered'):
         row['status'] = 'awaiting_content_review'
@@ -106,15 +121,15 @@ def lecture_status(b, item, crypto, queue_entry=None):
     if perf:
         row['performance'] = {k: b.number(perf.get(k)) for k in ('time', 'gpu_active_percent', 'system_watts',
                                                                  'gpu_watts', 'ram_gib', 'swap_gib')}
-    row['safe_to_pause'] = (row.get('stage') or row.get('phase') or 'starting') in b.LOCAL_STAGES
+    row['safe_to_pause'] = (row.get('stage') or row.get('phase') or 'starting') in LOCAL_STAGES
     return row
 
 
-def queue_snapshot(b, root, crypto):
+def queue_snapshot(b: Workspace, root, crypto):
     q = b.read_json(root / 'queue-status.json') or {'status': 'not_started'}
     targets = b.read_json(root / 'targets.json') or []
     pid = q.get('pid')
-    lectures = [b.lecture_status(t, crypto, (q.get('lectures') or {}).get(t['sub_id']) if isinstance(q.get('lectures'), dict) else None) for t in targets]
+    lectures = [lecture_status(b, t, crypto, (q.get('lectures') or {}).get(t['sub_id']) if isinstance(q.get('lectures'), dict) else None) for t in targets]
     result = {'control': str(root), 'name': root.name, 'status': b.safe_code(q.get('status')) or 'not_started',
               'started': b.number(q.get('started')), 'finished': b.number(q.get('finished')),
               'current_sub_id': b.safe_code(q.get('current_sub_id')),
@@ -125,7 +140,7 @@ def queue_snapshot(b, root, crypto):
     if result['status'] == 'running' and not result['coordinator_alive']:
         result['status'] = 'interrupted'
     if not result['coordinator_alive'] and result['status'] in REVIEW_STAGES and lectures:
-        result['status'] = b.after_review_status(lectures, result['status'])
+        result['status'] = after_review_status(lectures, result['status'])
     return result
 
 
@@ -140,7 +155,7 @@ def after_review_status(lectures, current):
     return 'completed' if all(s in _SETTLED for s in states) else current
 
 
-def history(b, root, sub_id, seconds=3600):
+def history(b: Workspace, root, sub_id, seconds=3600):
     control = next((Path(t['control']) for t in b.read_json(root / 'targets.json', []) if t['sub_id'] == sub_id), None)
     if not control or not (control / 'performance.jsonl').exists():
         return []
@@ -162,35 +177,38 @@ def history(b, root, sub_id, seconds=3600):
     return rows
 
 
-def cmd_status(b, args):
+def cmd_status(b: Workspace, args):
     crypto = None
     try:
-        b.store(b.WORK)
+        # The project may alias work/ to its task directory. Probe the private leaf.
+        b.notes_store()
         crypto = b.store
     except Exception as e:
         crypto_error = type(e).__name__
     else:
         crypto_error = None
-    queues = b.queue_dirs()
+    queues = queue_dirs(b)
     launch = b.read_json(b.LAUNCH) or {}
     chosen = Path(args.queue).resolve() if args.queue else None
     if chosen is None and launch.get('control') and Path(launch['control']).is_dir():
         chosen = Path(launch['control'])
+    if chosen:
+        b.require_repository(chosen)
     snapshots = []
     for root in queues[:args.limit]:
-        snapshots.append(b.queue_snapshot(root, crypto if root == chosen or args.decrypt_all else None))
+        snapshots.append(queue_snapshot(b, root, crypto if root == chosen or args.decrypt_all else None))
     if chosen and all(Path(s['control']) != chosen for s in snapshots) and (chosen / 'targets.json').exists():
-        snapshots.insert(0, b.queue_snapshot(chosen, crypto))
+        snapshots.insert(0, queue_snapshot(b, chosen, crypto))
     info = b.read_json(b.RUNTIME / 'active-source.json') or {}
     b.out({'ok': True, 'time': time.time(), 'latest_control': str(chosen) if chosen else None,
            'queues': snapshots, 'worker_active': b.worker_active(), 'crypto_error': crypto_error,
-           'external_summaries_ready': b.external_summary_inbox(),
+           'external_summaries_ready': bridge_external.external_summary_inbox(b),
            'source': {'path': info.get('path'), 'sha': b.safe_code(info.get('sha'))},
            'free_disk_gib': shutil.disk_usage(b.WORK).free / 2**30,
-           'history': b.history(chosen, args.history_sub, 3600) if chosen and args.history_sub else []})
+           'history': history(b, chosen, args.history_sub, 3600) if chosen and args.history_sub else []})
 
 
-def empty_recognition(b, control, cid, sid):
+def empty_recognition(b: Workspace, control, cid, sid):
     """Every saved ASR block of the lecture checkpoint is empty (the material gate stops it)."""
     lecture, tag = Path(control) / ('lecture-' + sid), cid + '-' + sid + '.enc'
     if not (lecture / tag).is_file():
@@ -203,7 +221,7 @@ def empty_recognition(b, control, cid, sid):
     return bool(rows) and all(not str(r.get('text') or '').strip() for r in rows)
 
 
-def supersede_failed(b, control, new_control):
+def supersede_failed(b: Workspace, control, new_control):
     """A failed lecture restarted with current code: keep every file, only retire its status."""
     st = b.read_json(control / 'execution-status.json') or {}
     st.update(status='superseded', previous_status=st.get('status'), superseded_by=str(new_control),
@@ -211,7 +229,7 @@ def supersede_failed(b, control, new_control):
     b.write_json(control / 'execution-status.json', st)
 
 
-def abandoned_preparation(b, row):
+def abandoned_preparation(b: Workspace, row):
     """A lecture directory from a start that stopped before a queue was written."""
     if row['status'] != 'prepared':
         return False
@@ -219,7 +237,7 @@ def abandoned_preparation(b, row):
     if not (control / 'preparation-result.json').exists():
         return True
     resolved = control.resolve()
-    for q in b.queue_dirs():
+    for q in queue_dirs(b):
         for t in b.read_json(q / 'targets.json') or []:
             try:
                 if Path(t.get('control', '')).resolve() == resolved:
@@ -229,15 +247,17 @@ def abandoned_preparation(b, row):
     return True
 
 
-def mark_preparation_failed(b, controls, step):
+def mark_preparation_failed(b: Workspace, controls, step):
     for c in controls:
         b.write_json(c / 'execution-status.json', {'status': 'failed', 'phase': 'preparation', 'error_type': 'PreparationFailed',
                                                    'failed_step': step, 'updated': time.time()})
 
 
-def local_controls(b, cid, sid):
+def local_controls(b: Workspace, cid, sid):
     rows = []
     for p in sorted(b.WORK.glob('local-latest-' + cid + '-' + sid + '-*')):
+        if not b.matches_repository(p):
+            continue
         st = b.read_json(p / 'execution-status.json') or {}
         state = b.safe_code(st.get('status')) or ('prepared' if (p / 'selection.json').exists() else 'unknown')
         if state == 'running' and st.get('phase') == 'agy_summary' and not b.pid_alive(st.get('pid'), 'app_run_once.py'):
@@ -250,7 +270,7 @@ def transcript_finished(row):
     return row['status'] == 'transcript_ready' or (row['status'], row.get('phase')) == ('completed', 'agy_summary')
 
 
-def seed_transcript(b, controls, lecture, cid, sid):
+def seed_transcript(b: Workspace, controls, lecture, cid, sid):
     from cryptography.exceptions import InvalidTag
 
     for row in reversed(controls):
@@ -274,32 +294,38 @@ def seed_transcript(b, controls, lecture, cid, sid):
     return False
 
 
-def blocks_new_run(b, row):
-    return (not transcript_finished(row) and row['status'] not in ('failed', 'superseded')
-            and not b.abandoned_preparation(row))
+def blocks_new_run(b: Workspace, row):
+    return (not transcript_finished(row) and row['status'] not in ('failed', 'superseded', 'cancelled')
+            and not abandoned_preparation(b, row))
 
 
-def summarize_inventory(b, control):
+def matches_subscription(b: Workspace, inventory):
+    return {str(c['course_id']) for c in inventory.get('courses', [])} == set(b.ENV.get('COURSE_IDS', '').split(','))
+
+
+def summarize_inventory(b: Workspace, control):
     inv = b.read_json(control / 'inventory.json')
     if not inv:
         status = b.read_json(control / 'inventory-status.json') or {}
         return {'ok': False, 'control': str(control), 'error_type': b.safe_code(status.get('error_type')) or 'InventoryMissing'}
+    if b.PERSONAL and not matches_subscription(b, inv):
+        return {'ok': False, 'error_type': 'CoursesChanged'}
     started = (control / 'execution-started.json').exists() or (control / 'targets.json').exists()
 
     def lecture(r, **extra):
         row = {k: r.get(k) for k in ('course_id', 'course_title', 'sub_id', 'title', 'date', 'available', 'has_summary',
                                      'deleted', 'session_selected', 'local_not_needed', 'local_pending')}
-        row['local_controls'] = b.local_controls(r['course_id'], r['sub_id'])
+        row['local_controls'] = local_controls(b, r['course_id'], r['sub_id'])
         row.update(extra)
         return row
 
     ready = []
     for r in inv.get('unrecognized_available', []):
-        existing = [x for x in b.local_controls(r['course_id'], r['sub_id']) if x['status'] not in ('unknown',)]
-        blocking = [x for x in existing if b.blocks_new_run(x)]
+        existing = [x for x in local_controls(b, r['course_id'], r['sub_id']) if x['status'] not in ('unknown',)]
+        blocking = [x for x in existing if blocks_new_run(b, x)]
         ready.append(lecture(r, selectable=not blocking and not started, local_existing=bool(blocking),
                              has_local_transcript=any(transcript_finished(x) for x in existing),
-                             local_restart=any(x['status'] == 'failed' or b.abandoned_preparation(x) for x in existing) and not blocking))
+                             local_restart=any(x['status'] == 'failed' or abandoned_preparation(b, x) for x in existing) and not blocking))
     deferred = [lecture(r, resource_error=b.safe_code(r.get('resource_error'))) for r in inv.get('deferred_unavailable', [])]
     courses = []
     for c in inv.get('courses', []):
@@ -312,7 +338,7 @@ def summarize_inventory(b, control):
             'scanned_at': (control / 'inventory.json').stat().st_mtime, 'ready': ready, 'deferred': deferred, 'courses': courses}
 
 
-def cleanup_inventory(b, control):
+def cleanup_inventory(b: Workspace, control):
     """Remove scan scratch data and archive a legacy SQLite baseline if fetched."""
     inventory = b.read_json(control / 'inventory.json')
     if not inventory or inventory.get('status') != 'complete':
@@ -341,8 +367,10 @@ def cleanup_inventory(b, control):
     b.write_json(control / 'inventory-cleanup.json', cleanup)
 
 
-def source_identity(b):
+def source_identity(b: Workspace):
     source = b.active_source()
+    if b.BUNDLED:
+        return source, (source/'revision').read_text().strip()
     sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
     dirty = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=source, text=True).strip()
     if dirty:
@@ -350,15 +378,15 @@ def source_identity(b):
     return source, sha
 
 
-def cmd_scan(b, args):
-    if b.worker_active():
-        pass
-    source, sha = b.source_identity()
+def cmd_scan(b: Workspace, args):
+    if b.PERSONAL and not b.ENV.get('COURSE_IDS'):
+        raise b.Refused('请先在设置的「工作区」中填写课程 ID。')
+    source, sha = source_identity(b)
     stamp = datetime.now().strftime('%Y-%m-%d-%H%M%S')
     control = b.WORK / ('local-latest-new-' + stamp)
     control.mkdir(mode=0o700)
     (control / 'repo').symlink_to(source, target_is_directory=True)
-    b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'reason': 'local app: user checks subscribed new playback'})
+    b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'repository': b.CLOUD_REPOSITORY, 'reason': 'local app: user checks subscribed new playback'})
     shutil.copyfile(b.TEMPLATES / 'inventory.py', control / 'inventory.py')
     try:
         p = subprocess.run([str(b.PY), str(control / 'inventory.py')], cwd=b.BASE,
@@ -375,12 +403,14 @@ def cmd_scan(b, args):
             reply['message'] = '无法确认或下载 GitHub 笔记库，请检查网络后重试。'
         b.out(reply)
         return
-    b.cleanup_inventory(control)
+    cleanup_inventory(b, control)
+    b.STATE.mkdir(mode=0o700, exist_ok=True)
     b.write_json(b.STATE / 'last-scan.json', {'control': str(control), 'time': time.time()})
-    b.out(b.summarize_inventory(control))
+    b.require_repository(control)
+    b.out(summarize_inventory(b, control))
 
 
-def cmd_inventory(b, args):
+def cmd_inventory(b: Workspace, args):
     if args.control:
         control = Path(args.control).resolve()
     else:
@@ -390,18 +420,11 @@ def cmd_inventory(b, args):
             return
         control = Path(last['control'])
     control.relative_to(b.WORK.resolve())
-    b.out(b.summarize_inventory(control))
+    b.require_repository(control)
+    b.out(summarize_inventory(b, control))
 
 
-def render_template(text, row, run_name, mode):
-    substitutions = {'@@RUN_NAME@@': run_name, '@@COURSE_ID@@': row['course_id'], '@@SUB_ID@@': row['sub_id'],
-                     '@@DAY@@': row['date'], '@@COURSE_TITLE@@': row['course_title'].replace('\\', '\\\\').replace("'", "\\'")}
-    for k, v in substitutions.items():
-        text = text.replace(k, v)
-    return text.replace("'--campus-mode','direct'", "'--campus-mode'," + repr(mode))
-
-
-def publish_claims(b, rows):
+def publish_claims(b: Workspace, rows):
     """Tell the daily cloud run that these lectures are being recognised on this Mac."""
     source = b.active_source()
     if not (source / 'src/runtime/local_claims.py').exists():
@@ -430,13 +453,14 @@ def publish_claims(b, rows):
         return {'status': 'failed', 'error_type': type(e).__name__}
 
 
-def launch_claims_async(b, control):
+def launch_claims_async(b: Workspace, control):
     """Publish local claims in a detached subprocess so slow GitHub I/O never blocks queue startup."""
     initial = {'status': 'publishing', 'time': time.time()}
     b.write_json(control / 'local-claim.json', initial)
     try:
         subprocess.Popen([str(b.PY), str(b.HERE / 'app_bridge.py'), 'publish-claims', '--control', str(control)],
-                         cwd=b.BASE, env=dict(b.ENV, ICOURSE_PROJECT_ROOT=str(b.BASE)),
+                         cwd=b.BASE, env=dict({k: v for k, v in b.ENV.items() if k != 'ICOURSE_AI_ROUTES'},
+                                              ICOURSE_PROJECT_ROOT=str(b.BASE)),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return initial
     except Exception as e:
@@ -445,28 +469,42 @@ def launch_claims_async(b, control):
         return failed
 
 
-def cmd_publish_claims(b, args):
-    control = b.queue_control(args.control)
+def cmd_publish_claims(b: Workspace, args):
+    control = queue_control(b, args.control)
     targets = b.read_json(control / 'targets.json') or []
     if any(row.get('transcript_only') for row in targets):
         raise b.Refused('仅转录队列不登记云端识别占用')
-    claim = b.publish_claims(targets)
+    claim = publish_claims(b, targets)
     b.write_json(control / 'local-claim.json', dict(claim, time=time.time()))
     b.out({'ok': True, 'claim': claim})
 
 
-def cmd_start(b, args):
+def route_stamp(env):
+    raw = env.get('ICOURSE_AI_ROUTES')
+    if not raw:
+        return None
+    routes = json.loads(raw)
+    for service in routes.values():
+        service.pop('key', None)
+    return hashlib.sha256(json.dumps(routes, sort_keys=True).encode()).hexdigest()
+
+
+def cmd_start(b: Workspace, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
     if agy_model:
         if not b.AGY_MODEL.fullmatch(agy_model):
             raise b.Refused('请选择支持的 Antigravity 模型和推理档位')
-        b.agy_executable()
+        b.ENV.pop('ICOURSE_AI_ROUTES', None)
+        bridge_external.agy_executable(b)
     control = Path(args.control).resolve()
     control.relative_to(b.WORK.resolve())
+    b.require_repository(control)
     inv = b.read_json(control / 'inventory.json')
     if not inv or inv.get('status') != 'complete':
         raise b.Refused('扫描结果不完整，请重新检查新回放')
+    if b.PERSONAL and not matches_subscription(b, inv):
+        raise b.Refused('订阅已更改，请重新检查回放。')
     if (control / 'execution-started.json').exists() or (control / 'targets.json').exists():
         raise b.Refused('这次扫描已经启动过队列，请重新检查新回放')
     if b.worker_active():
@@ -481,16 +519,19 @@ def cmd_start(b, args):
     retired = {}
     prior_controls = {}
     for sid in wanted:
-        existing = b.local_controls(ready[sid]['course_id'], sid)
-        if any(b.blocks_new_run(row) for row in existing):
+        existing = local_controls(b, ready[sid]['course_id'], sid)
+        if any(blocks_new_run(b, row) for row in existing):
             raise b.Refused('课次 ' + sid + ' 已有本地任务，请在识别进度中续跑，避免重复识别')
         prior_controls[sid] = existing
-        retired[sid] = [Path(row['control']) for row in existing if row['status'] == 'failed' or b.abandoned_preparation(row)]
-    source, sha = b.source_identity()
+        retired[sid] = [Path(row['control']) for row in existing if row['status'] == 'failed' or abandoned_preparation(b, row)]
+    source, sha = source_identity(b)
+    if b.ENV.get('ICOURSE_AI_ROUTES') and not (source / 'src/ai/desktop_api.py').is_file():
+        raise b.Refused('项目后端尚不支持多服务配置。请更新项目后端后再开始，未发送课程内容。')
     if sha != inv['source_sha'] or Path(os.readlink(control / 'repo')).resolve() != source:
         raise b.Refused('扫描后源码已变化，请重新检查新回放')
     stamp = control.name.removeprefix('local-latest-new-')
     selected = sorted((dict(ready[s]) for s in wanted), key=lambda x: (x['date'], int(x['sub_id'])), reverse=True)
+    personal = b.PERSONAL
     prepared = []
     for row in selected:
         cid, sid, day = row['course_id'], row['sub_id'], row['date']
@@ -501,15 +542,20 @@ def cmd_start(b, args):
         (r / 'repo').symlink_to(source, target_is_directory=True)
         runtime_scripts = ['read_progress.py', 'finalize.py', 'deliver_corrected.py', 'cleanup_completed.py']
         app_scripts = ['app_run_once.py', 'app_publish.py', 'publication_support.py']
+        if personal:
+            runtime_scripts = []
+            app_scripts = ['app_run_once.py']
         for name in runtime_scripts:
-            text = b.render_template((b.RUNTIME / 'templates' / name).read_text(), row, r.name, inv['mode'])
+            text = render_template((b.RUNTIME / 'templates' / name).read_text().replace(b.UPSTREAM, b.CLOUD_REPOSITORY), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
         for name in app_scripts:
-            text = b.render_template((b.TEMPLATES / name).read_text(), row, r.name, inv['mode'])
+            text = render_template((b.TEMPLATES / name).read_text(), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
-        queue_env = 'SUMMARY_FIGURES=true\nGITHUB_REPOSITORY=Lucasuiii/iCourseNotes\nCOURSE_IDS=' + cid + '\n'
+        queue_env = 'SUMMARY_FIGURES=true\nCOURSE_IDS=' + cid + '\n'
+        if not personal:
+            queue_env += f'GITHUB_REPOSITORY={b.CLOUD_REPOSITORY}\n'
         queue_env += 'AGY_ENABLED=true\nAGY_MODEL=' + agy_model + '\n' if agy_model else 'AGY_ENABLED=false\n'
         if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
@@ -526,7 +572,7 @@ def cmd_start(b, args):
                 code = subprocess.run(cmd + suffix, cwd=source, env=b.ENV, stdout=log, stderr=subprocess.STDOUT).returncode
             if code:
                 step = name.split('-')[0]
-                b.mark_preparation_failed([Path(x['control']) for x in prepared] + [r], step)
+                mark_preparation_failed(b, [Path(x['control']) for x in prepared] + [r], step)
                 raise b.Refused('课次 ' + sid + ' 准备失败（' + step + '），未启动识别。多为网络暂时不可用，可直接重新开始。')
         seeded = seed_transcript(b, prior_controls[sid], r / ('lecture-' + sid), cid, sid)
         b.write_json(r / 'preparation-result.json', {'doctor_passed': bool(preparation), 'plan_created': bool(preparation), 'inference_calls': 0, 'data_writes': 0,
@@ -535,7 +581,7 @@ def cmd_start(b, args):
                  for n in ['app_run_once.py', 'read_progress.py', 'app_publish.py', 'finalize.py'] if (r / n).is_file()}
         b.write_json(r / 'control-files.json', files)
         for old in retired.get(sid, []):
-            b.supersede_failed(old, r)
+            supersede_failed(b, old, r)
         row.update(control=str(r), output=str(output))
         prepared.append(row)
         start_description = '完整识别包含转录、课件 OCR、作业读图、配图、摘要与理论复核，完成后进入待审核。'
@@ -544,18 +590,21 @@ def cmd_start(b, args):
         if agy_model:
             start_description += '\nAntigravity Gemini 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
+    if digest := route_stamp(b.ENV):
+        b.write_json(control / 'ai-routing.json', {'digest': digest})
     b.write_json(control / 'targets.json', prepared)
     shutil.copyfile(b.TEMPLATES / 'app_queue.py', control / 'app_queue.py')
-    shutil.copyfile(b.RUNTIME / 'templates/read_queue.py', control / 'read_progress.py')
-    pid = b.launch_queue(control, [])
+    if not personal:
+        shutil.copyfile(b.RUNTIME / 'templates/read_queue.py', control / 'read_progress.py')
+    pid = launch_queue(b, control, [])
     b.write_json(b.LAUNCH, {'control': str(control), 'started': time.time(), 'scope': 'local app: user-selected new lectures; newest-first',
                             'ready_lectures': len(prepared), 'deferred_lectures': len(inv.get('deferred_unavailable', []))})
-    claim = b.launch_claims_async(control)
+    claim = {'status': 'skipped'} if personal else launch_claims_async(b, control)
     b.out({'ok': True, 'started': True, 'pid': pid, 'control': str(control), 'claim': claim,
            'lectures': [{'date': x['date'], 'course_title': x['course_title'], 'sub_id': x['sub_id']} for x in prepared]})
 
 
-def launch_queue(b, control, extra):
+def launch_queue(b: Workspace, control, extra):
     with (control / 'coordinator-private.log').open('ab') as log:
         child = subprocess.Popen([str(b.PY), str(control / 'app_queue.py')] + extra, cwd=b.BASE,
                                  env=dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'), ICOURSE_PROJECT_ROOT=str(b.BASE)),
@@ -566,16 +615,17 @@ def launch_queue(b, control, extra):
     return child.pid
 
 
-def queue_control(b, path):
+def queue_control(b: Workspace, path):
     control = Path(path).resolve()
     control.relative_to(b.WORK.resolve())
     if not (control / 'targets.json').exists():
         raise b.Refused('不是识别队列目录')
+    b.require_repository(control)
     return control
 
 
-def cmd_pause(b, args):
-    control = b.queue_control(args.control)
+def cmd_pause(b: Workspace, args):
+    control = queue_control(b, args.control)
     if not (control / 'app_queue.py').exists():
         raise b.Refused('该队列由旧流程启动，应用只能查看，不能暂停')
     q = b.read_json(control / 'queue-status.json') or {}
@@ -587,7 +637,7 @@ def cmd_pause(b, args):
         b.write_json(control / 'app-pause-request.json', {'requested': time.time(), 'mode': 'after_current'})
         b.out({'ok': True, 'pause_requested': True, 'signalled_worker': False, 'after_current': True})
         return
-    snapshots = [(t, b.lecture_status(t, b.store)) for t in active]
+    snapshots = [(t, lecture_status(b, t, b.store)) for t in active]
     if any(s.get('phase') == 'agy_summary' for _, s in snapshots):
         b.write_json(control / 'app-pause-request.json', {'requested': time.time(), 'mode': 'after_current'})
         b.out({'ok': True, 'pause_requested': True, 'signalled_worker': False, 'after_current': True})
@@ -606,15 +656,38 @@ def cmd_pause(b, args):
     for t, _ in (local if not args.force else [(t, s) for t, s in snapshots if s.get('phase') != 'content_validation']):
         worker = (b.read_json(Path(t['control']) / 'execution-status.json') or {}).get('worker_pid')
         if b.pid_alive(worker, 'scripts.local_history_refresh'):
-            b.os.kill(worker, signal.SIGINT)
+            os.kill(worker, signal.SIGINT)
             signalled = True
     b.out({'ok': True, 'pause_requested': True, 'signalled_worker': signalled,
            'stage': (local or snapshots or [(None, {})])[0][1].get('stage'),
            'finishing_cloud_stage': len(cloud) if not args.force else 0})
 
 
-def cmd_resume(b, args):
-    control = b.queue_control(args.control)
+def edit_queue(b: Workspace, args):
+    control = queue_control(b, args.control)
+    q = b.read_json(control / 'queue-status.json') or {}
+    if q.get('status') != 'paused' or b.pid_alive(q.get('pid'), 'app_queue.py') or b.worker_active():
+        raise b.Refused('请先暂停并等待队列停止。')
+    targets = b.read_json(control / 'targets.json', [])
+    target = next((t for t in targets if t['sub_id'] == args.sub_id), None)
+    if not target:
+        raise b.Refused('未找到该课次。')
+    lecture = Path(target['control']).resolve()
+    lecture.relative_to(b.WORK.resolve())
+    b.require_repository(lecture)
+    status = lecture / 'execution-status.json'
+    if status.exists() or (lecture / 'execution-started.json').exists():
+        raise b.Refused('只能调整尚未开始的课次。')
+    if args.action == 'cancel':
+        b.write_json(status, {'status': 'cancelled'})
+    else:
+        targets.remove(target)
+        b.write_json(control / 'targets.json', [target] + targets)
+    b.out({'ok': True})
+
+
+def cmd_resume(b: Workspace, args):
+    control = queue_control(b, args.control)
     if not (control / 'app_queue.py').exists():
         raise b.Refused('该队列由旧流程启动，请使用原有续跑脚本')
     q = b.read_json(control / 'queue-status.json') or {}
@@ -623,18 +696,45 @@ def cmd_resume(b, args):
     if b.worker_active():
         raise b.Refused('已有本地识别进程在运行，不能同时加载第二个模型')
     targets = b.read_json(control / 'targets.json', [])
+    routing = control / 'ai-routing.json'
+    if routing.exists():
+        digest = (b.read_json(routing) or {}).get('digest')
+        if not digest or digest != route_stamp(b.ENV):
+            raise b.Refused('服务、地址或模型已变化。请恢复创建队列时的 AI 设置，或重新扫描课次。')
+    else:
+        b.ENV.pop('ICOURSE_AI_ROUTES', None)
     for t in targets:
         state = b.read_json(Path(t['control']) / 'execution-status.json') or {}
         if state.get('phase') == 'agy_summary' and state.get('status') == 'running' and b.pid_alive(state.get('pid'), 'app_run_once.py'):
             raise b.Refused('Gemini 仍在为该课次成稿，请等待当前请求结束')
+    only = getattr(args, 'only', None)
+    if not only:
+        for target in targets:
+            lecture = Path(target['control'])
+            state = b.read_json(lecture / 'execution-status.json') or {}
+            if state.get('status') not in ('starting', 'running') or state.get('phase') == 'agy_summary':
+                continue
+            row = lecture_status(b, target, b.store)
+            if row['status'] != 'interrupted' or row.get('worker_alive'):
+                raise b.Refused('仍有课次在运行或等待审核，请稍后检查。')
+            stage = b.read_json(lecture / ('lecture-' + target['sub_id']) / 'stage.json') or {}
+            if stage.get('stage') not in LOCAL_STAGES or not row.get('safe_to_pause'):
+                raise b.Refused('中断时可能正在调用云端服务，请核对任务记录后再处理。')
+            b.write_json(lecture / 'execution-status.json', dict(state, status='paused', error_type='Interrupted'))
+    if only:
+        targets = [t for t in targets if t['sub_id'] == only]
+        if not args.retry_failed or len(targets) != 1 or lecture_status(b, targets[0], None)['status'] != 'failed':
+            raise b.Refused('只能单独重试失败的课次。')
+        if '--only' not in (control / 'app_queue.py').read_text():
+            raise b.Refused('此旧队列只支持整批重试。')
     if args.retry_failed:
         for t in targets:
             lecture = Path(t['control'])
             state = b.read_json(lecture / 'execution-status.json') or {}
             if state.get('status') != 'failed' or state.get('phase') == 'agy_summary':
                 continue
-            if b.empty_recognition(lecture, t['course_id'], t['sub_id']):
-                _, current = b.source_identity()
+            if empty_recognition(b, lecture, t['course_id'], t['sub_id']):
+                _, current = source_identity(b)
                 name = (t.get('date') or '') + ' ' + (t.get('course_title') or t['sub_id'])
                 if (b.read_json(lecture / 'source.json') or {}).get('sha') != current:
                     raise b.Refused(name + ' 的识别结果全部为空，而续跑只能沿用当初的旧代码，会原样失败。'
@@ -642,7 +742,9 @@ def cmd_resume(b, args):
                 raise b.Refused(name + ' 的录音里没有识别到语音，重试会得到同样结果，已不再重复运行。')
     (control / 'app-pause-request.json').unlink(missing_ok=True)
     extra = ['--resume'] + (['--retry-failed'] if args.retry_failed else [])
-    pid = b.launch_queue(control, extra)
+    if only:
+        extra += ['--only', only]
+    pid = launch_queue(b, control, extra)
     if b.WORK.is_dir():
         b.write_json(b.LAUNCH, {'control': str(control), 'started': time.time(), 'scope': 'local app: resumed queue'})
     b.out({'ok': True, 'resumed': True, 'pid': pid, 'retry_failed': args.retry_failed})

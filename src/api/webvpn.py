@@ -26,9 +26,10 @@ from src.runtime import config
 
 class AuthenticationError(RuntimeError):
     """Fixed reason code; no credential, response body or ticket in diagnostics."""
-    def __init__(self, reason):
+    def __init__(self, reason, *, otp_offered=None):
         super().__init__(reason)
         self.reason = reason
+        self.otp_offered = otp_offered
 
 
 AUTH_PHASES = frozenset(('login_service_probe', 'credentials', 'webvpn_context',
@@ -48,7 +49,7 @@ AUTH_FAILURE_CODES = frozenset(('service_unavailable', 'cold_session',
     'ticket_destination_untrusted', 'media_auth_cancelled', 'auth_read_timeout',
     'auth_connect_timeout', 'auth_timeout', 'auth_tls_error', 'auth_connection_error',
     'auth_invalid_response', 'auth_invalid_value', 'auth_internal_error',
-    'second_factor_required', 'second_factor_rejected', 'otp_secret_invalid'))
+    'second_factor_required', 'second_factor_rejected', 'otp_secret_invalid', 'otp_cancelled'))
 AUTH_ERROR_TYPES = frozenset(('AuthenticationError', 'ReadTimeout', 'ConnectTimeout',
     'Timeout', 'SSLError', 'ConnectionError', 'JSONDecodeError', 'ValueError',
     'TypeError', 'RuntimeError', 'Exception'))
@@ -198,6 +199,23 @@ def _reserve_otp_window(window):
     except OSError:
         # The in-process guard still covers retries when shared storage is unavailable.
         return True
+
+
+def _prompt_otp():
+    """Only a Mac app launch supplies a prompt. Keep the code on a private pipe."""
+    import subprocess
+    import sys
+    helper = os.environ.get('ICOURSE_MAC_OTP_HELPER', '')
+    if sys.platform != 'darwin' or not os.path.isabs(helper) or not helper.endswith('/Contents/MacOS/ICourseOTP'):
+        raise AuthenticationError('second_factor_required', otp_offered=True)
+    try:
+        result = subprocess.run([helper], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=95, env={'HOME': os.path.expanduser('~')})
+    except (OSError, subprocess.TimeoutExpired):
+        raise AuthenticationError('otp_cancelled') from None
+    if result.returncode or not re.fullmatch(rb'[0-9]{6}', result.stdout):
+        raise AuthenticationError('otp_cancelled')
+    return result.stdout.decode('ascii')
 
 
 def next_totp(secret_b32, *, step=30):
@@ -1033,10 +1051,11 @@ class WebVPNSession:
             offered = 'userAndOtp' in modules
             self._record_icourse_auth(label+'_second', _NoResponse(), level,
                                       second_factor=True, otp_offered=offered)
-            if not offered or not config.UIS_OTP_SECRET:
-                raise AuthenticationError('second_factor_required')
+            if not offered:
+                raise AuthenticationError('second_factor_required', otp_offered=offered)
             self.auth_phase = phase
             page = level
+            manual = not config.UIS_OTP_SECRET
             for submit in range(2):
                 print("    Second factor: submitting authenticator code")
                 # Mirrors the IDP second page: requestNumber and userName come from the
@@ -1049,7 +1068,7 @@ class WebVPNSession:
                     "requestType": request_type,
                     "lck": lck,
                     "authPara": {"loginName": page.get("userName") or student_id,
-                                 "otpCode": next_totp(config.UIS_OTP_SECRET)},
+                                 "otpCode": _prompt_otp() if manual else next_totp(config.UIS_OTP_SECRET)},
                 }
                 resp = self.session.post(url, json=payload, headers=headers, timeout=60)
                 level = self._auth_json(resp)
@@ -1059,7 +1078,7 @@ class WebVPNSession:
                     break
                 # A code can already be spent by another login in the same window. One more
                 # try with the next window's code, as a person would; never a third.
-                if submit == 1:
+                if manual or submit == 1:
                     raise AuthenticationError('second_factor_rejected')
                 print("    Second factor: code not accepted; retrying once with the next code")
             if level.get("loginToken"):

@@ -8,6 +8,7 @@ let package = Package(
         .executableTarget(
             name: "ICourseNotes",
             path: "Sources/ICourseNotes"
-        )
+        ),
+        .testTarget(name: "SettingsTests", dependencies: ["ICourseNotes"], path: "Tests")
     ]
 )

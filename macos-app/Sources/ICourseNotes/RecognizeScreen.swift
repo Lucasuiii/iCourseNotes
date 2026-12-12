@@ -17,6 +17,10 @@ struct RecognizeScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                if let bridge = model.bridge, bridge.personal, !model.installer.ready {
+                    ModelSetup(installer: model.installer, bridge: bridge)
+                        .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
+                }
                 if let q = model.currentQueue, q.coordinatorAlive {
                     queueBlock(q)
                     scanBlock
@@ -48,9 +52,9 @@ struct RecognizeScreen: View {
             Button("取消", role: .cancel) {}
         } message: {
             if summaryProvider == .gemini {
-                Text("由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
+                Text(model.personal ? "由 Antigravity Gemini 生成笔记，完成后保存在个人工作区。" : "由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
-                Text("按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
+                Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
             }
         }
         .confirmationDialog("现在暂停不太安全", isPresented: Binding(get: { pauseConfirm != nil }, set: { if !$0 { pauseConfirm = nil } }),
@@ -81,7 +85,7 @@ struct RecognizeScreen: View {
                                 if model.inventory != nil && ready.isEmpty { Text("· 没有新的可识别回放") }
                             }
                         } else {
-                            Text("检查订阅课程是否有新的课堂回放")
+                            Text(model.personal ? "在设置中填写课程 ID，检查回放后勾选要识别的课次" : "检查订阅课程是否有新的课堂回放")
                         }
                     }
                     .font(.callout).foregroundStyle(.secondary)
@@ -133,7 +137,7 @@ struct RecognizeScreen: View {
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(selectedCount == 0 || model.starting || model.status?.workerActive == true ||
+                .disabled((model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
                           model.currentQueue?.coordinatorAlive == true)
             }
             Divider()
@@ -142,7 +146,7 @@ struct RecognizeScreen: View {
                     .fill(AppTheme.accent(for: model.accent))
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
-                Text(summaryProvider == .gemini
+                Text(model.personal ? "识别完成后保存在个人工作区" : summaryProvider == .gemini
                      ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。Gemini 4 \(geminiModel.title) 写初稿，完成后进入待审核"
                      : "单 bf16 模型双块识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)
@@ -158,7 +162,7 @@ struct RecognizeScreen: View {
     private var providerControls: some View {
         HStack(spacing: 8) {
             Picker("成稿方式", selection: $summaryProvider) {
-                ForEach(SummaryProvider.allCases) { provider in Text(provider.rawValue).tag(provider) }
+                ForEach(SummaryProvider.allCases) { provider in Text(provider == .deepSeek ? "API 服务" : "Antigravity").tag(provider) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -287,6 +291,22 @@ struct RecognizeScreen: View {
             let finished = q.lectures.filter { !isCurrent($0) && LectureRunCard.settled.contains($0.status) }
             // Lectures that still need attention or are running keep their own card, on top.
             ForEach(q.lectures.filter { l in !finished.contains { $0.subId == l.subId } }) { lecture in
+                HStack {
+                    if let start = lecture.attemptStarted, lecture.workerAlive == true {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text("本次已用 " + Labels.duration(max(0, context.date.timeIntervalSince1970 - start)))
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                    if q.appManaged && !q.coordinatorAlive {
+                        if lecture.status == "pending" && q.status == "paused" {
+                            Button("优先处理") { Task { await model.editQueue(q, id: lecture.subId, action: "first") } }
+                            Button("取消此课次") { Task { await model.editQueue(q, id: lecture.subId, action: "cancel") } }
+                        } else if lecture.status == "failed" {
+                            Button("仅重试本课次") { Task { await model.resume(q, retryFailed: true, only: lecture.subId) } }
+                        }
+                    }
+                }.font(.caption).controlSize(.small).disabled(model.busyAction != nil || model.status?.workerActive == true)
                 LectureRunCard(lecture: lecture, isCurrent: isCurrent(lecture),
                                history: lecture.subId == q.currentSubId ? (model.status?.history ?? []) : [])
             }

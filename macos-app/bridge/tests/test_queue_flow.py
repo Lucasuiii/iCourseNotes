@@ -19,7 +19,7 @@ p = argparse.ArgumentParser(); p.add_argument('--env-file'); p.add_argument('--r
 p.add_argument('--automatic-terms', action='store_true'); p.add_argument('--mlx-batch-size'); p.add_argument('--review-scope')
 p.add_argument('--transcript-only', action='store_true')
 p.add_argument('command'); p.add_argument('rest', nargs='*'); a, _ = p.parse_known_args()
-key = Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
+key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') == '1' else Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
 Path(a.env_file).read_text()
 if a.command != 'run': sys.exit(0)
@@ -27,6 +27,9 @@ progress = s.read('progress.enc') if s.exists('progress.enc') else {'lectures': 
 state = s.read(tag+'.enc') if s.exists(tag+'.enc') else {'stage': 'asr', 'rows': [], 'spec': {'plan': {'blocks': list(range(12))}, 'audio_seconds': 600}}
 try:
     while len(state['rows']) < 12:
+        # Deterministic pause point even while the test host is compiling Swift.
+        if tag == '1-11' and len(state['rows']) == 4 and not progress['lectures']:
+            time.sleep(30)
         time.sleep(0.3); state['rows'].append({'chunk_id': len(state['rows']), 'start': 0.0, 'end': 1.0, 'text': 'x'}); s.save(tag+'.enc', state)
     state['stage'] = 'transcript_ready' if a.transcript_only else 'complete'
     if a.transcript_only:
@@ -70,6 +73,13 @@ def main():
         (src/'.local-history-refresh').mkdir(); (root/'key').write_text('test-key-not-secret-'+'0'*32)
         (src/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(root/'key'), 'env_files': []}))
         (rt/'active-source.json').write_text(json.dumps({'path': str(src), 'sha': 'test'}))
+        os.environ['ICOURSE_QUEUE_POLL'] = '0.25'
+        personal = '--personal' in sys.argv
+        if personal:
+            os.environ.update(ICOURSE_PERSONAL='1', ICOURSE_ENGINE_ROOT=str(root),
+                              DB_ENCRYPTION_KEY='test-key-not-secret-'+'0'*32, COURSE_IDS='3')
+            (src/'.local-history-refresh/settings.json').unlink()
+        finished = 'completed' if personal else 'awaiting_content_review'
         # Two prepared lectures in one queue, built the way cmd_start renders templates.
         sys.path.insert(0, str(root/'local-app/bridge')); os.environ['FAKE_TAG'] = 'x'
         q = work/'local-latest-new-test'; q.mkdir()
@@ -100,14 +110,14 @@ def main():
         assert s['lectures'][1]['status'] == 'pending', s['lectures'][1]
         print('paused at', first['saved_blocks'], 'blocks; second lecture untouched')
         r = bridge(root, 'resume', '--control', str(q)); assert r['ok'], r
-        s = wait(lambda: (lambda x: x if x['status'] == 'awaiting_content_review' and not x['coordinator_alive'] else None)(snap()), 60)
-        assert all(l['status'] == 'awaiting_content_review' and l['saved_blocks'] == 12 for l in s['lectures']), s
+        s = wait(lambda: (lambda x: x if x['status'] == finished and not x['coordinator_alive'] else None)(snap()), 60)
+        assert all(l['status'] == finished and l['saved_blocks'] == 12 for l in s['lectures']), s
         st = json.loads((Path(targets[0]['control'])/'execution-status.json').read_text())
         assert st['authorized_resume'] and st['resume_attempt'] == 1, st
         assert (Path(targets[0]['control'])/'app-resume-1-started.json').exists()
         # finished lectures are never rerun
         r = bridge(root, 'resume', '--control', str(q)); assert r['ok'], r
-        time.sleep(3); s = snap(); assert s['status'] == 'awaiting_content_review', s
+        time.sleep(3); s = snap(); assert s['status'] == finished, s
         assert not (Path(targets[0]['control'])/'app-resume-2-started.json').exists()
         assert not (Path(targets[1]['control'])/'app-resume-1-started.json').exists()
         print('resumed from checkpoint, both lectures complete (12/12), no rerun of finished lectures')
@@ -135,10 +145,16 @@ def main():
         q = work/'local-latest-new-gemini-test'
         q.mkdir()
         (q/'repo').symlink_to(src)
-        (q/'source.json').write_text(json.dumps({'sha': sha}))
+        source = {'sha': sha}
+        if not personal:
+            source['repository'] = 'fixture/notes'
+            (work/'local-app').mkdir(exist_ok=True)
+            (work/'local-app/github-repository').write_text('fixture/notes')
+            (rt/'templates/finalize.py').write_text("URL='https://github.com/Lucasuiii/iCourseNotes.git'")
+        (q/'source.json').write_text(json.dumps(source))
         lecture = {'course_id': '3', 'sub_id': '33', 'date': '2026-12-05', 'course_title': '模拟课程'}
         (q/'inventory.json').write_text(json.dumps({'status': 'complete', 'source_sha': sha, 'mode': 'direct',
-                                                   'unrecognized_available': [lecture]}))
+                                                   'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
         r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33',
                    '--agy-model', 'gemini-4-hydrogen-high')
         assert r['ok'] and r['claim'] is not None, r
@@ -146,13 +162,20 @@ def main():
         control = Path(target['control'])
         env = (control/'queue.env').read_text()
         assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=gemini-4-hydrogen-high' in env
-        assert 'SUMMARY_FIGURES=true' in env and (control/'app_publish.py').exists()
+        assert 'SUMMARY_FIGURES=true' in env
+        if personal:
+            assert r['claim']['status'] == 'skipped'
+            assert 'GITHUB_REPOSITORY' not in env and not (control/'app_publish.py').exists()
+        else:
+            assert (control/'app_publish.py').exists()
+            assert 'GITHUB_REPOSITORY=fixture/notes' in env
+            assert 'https://github.com/fixture/notes.git' in (control/'finalize.py').read_text()
         selected = json.loads((control/'selection.json').read_text())
         assert 'transcript_only' not in selected and 'agy_model' not in selected
-        ready = wait(lambda: (lambda x: x if x['status'] == 'awaiting_content_review' else None)(snap()))
+        ready = wait(lambda: (lambda x: x if x['status'] == finished else None)(snap()))
         row = ready['lectures'][0]
-        assert row['status'] == 'awaiting_content_review' and row['phase'] == 'independent_review', row
-        print('Gemini reached the complete pipeline review gate')
+        assert row['status'] == finished and row['phase'] == ('complete' if personal else 'independent_review'), row
+        print('Gemini pipeline reached', finished)
 
     finally:
         if os.environ.get("KEEP"): print("kept", root)

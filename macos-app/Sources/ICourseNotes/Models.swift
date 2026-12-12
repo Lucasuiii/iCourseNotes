@@ -65,7 +65,7 @@ struct QueueInfo: Decodable, Identifiable, Hashable {
     var isRunning: Bool { coordinatorAlive && status == "running" }
     var canResume: Bool {
         appManaged && !coordinatorAlive && (
-            lectures.contains { $0.status == "paused" } ||
+            lectures.contains { $0.status == "paused" || $0.status == "interrupted" } ||
             (["not_started", "interrupted", "paused"].contains(status) && lectures.contains {
                 $0.status == "pending" || ($0.agyModel != nil && $0.status == "transcript_ready")
             })
@@ -108,6 +108,8 @@ struct LectureRun: Decodable, Identifiable, Hashable {
     let safeToPause: Bool?
     let performance: PerfPoint?
     let publication: PublicationInfo?
+    let remaining: Double?
+    let attemptStarted: Double?
     let acquisitionProgress: AcquisitionProgress?
 
     var fraction: Double? {
@@ -120,12 +122,23 @@ struct LectureRun: Decodable, Identifiable, Hashable {
         if status == "superseded" {
             return "这次失败的识别已由新任务用当前代码重新识别；原检查点和音频保留在原目录。"
         }
+        if status == "interrupted" {
+            return "识别进程已退出。点「继续」检查断点，可能已发出的云端请求不会自动重放。"
+        }
         guard ["failed", "paused"].contains(status) else { return nil }
         if let summaryError { return summaryError }
         switch failureReason {
         case "no_speech_old_downmix": return "所有识别块都是空的：旧版本把双声道混成单声道时，反相录音会互相抵消。续跑只能沿用旧代码，请点“检查新回放”重新选择这堂课，用当前代码从头识别。"
         case "no_speech": return "所有识别块都是空的：录音里没有识别到语音。"
-        default: return nil
+        default:
+            guard status == "failed" else { return nil }
+            switch stage ?? phase {
+            case "authentication": return "请在设置中验证校园登录后重试。"
+            case "acquisition", "source_selection": return "请确认回放可播放并检查网络，然后重试本课次。"
+            case "asr", "vad", "gpu_wait": return "请检查模型、可用内存和剩余空间，再从检查点重试。"
+            case "summary", "agy_summary": return "请检查 AI 服务与额度。转录已保留，重试前请核对上一次请求状态。"
+            default: return "请先打开设置中的「存储与诊断」检查运行环境，再重试本课次。"
+            }
         }
     }
 }
@@ -427,6 +440,7 @@ enum Labels {
         case "blocked_resource": return "资源不可用"
         case "finished_with_failures": return "部分失败"
         case "coordinator_failed": return "协调器失败"
+        case "cancelled": return "已取消"
         case "interrupted": return "意外中断"
         case "awaiting_resources", "no_new_available_lectures": return "无可用回放"
         case "not_started": return "未启动"

@@ -7,9 +7,13 @@ frozen plan with the identical command line the backend requires.
 import os,sys,json,subprocess,time,threading,sqlite3,contextlib,shutil
 from pathlib import Path
 os.umask(0o077);ROOT=Path(__file__).resolve().parent;REPO=ROOT/'repo';BASE=ROOT.parents[1]
-PY=ROOT.parent/'qwen-local-asr-test-env/bin/python';sys.path.insert(0,str(REPO))
+personal=os.environ.get('ICOURSE_PERSONAL')=='1'
+PY=Path(sys.executable) if personal else ROOT.parent/'qwen-local-asr-test-env/bin/python'
+sys.path.insert(0,str(REPO))
 from scripts.local_history.storage import Store,atomic
-cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text());key=Path(cfg['key_file']).read_text().strip()
+if personal:key=os.environ['DB_ENCRYPTION_KEY']
+else:
+ cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text());key=Path(cfg['key_file']).read_text().strip()
 STORE=Store(ROOT/'lecture-@@SUB_ID@@',key);OUT=BASE/'outputs/@@RUN_NAME@@';OUT.mkdir(parents=True,exist_ok=True,mode=0o700)
 TAG='@@COURSE_ID@@-@@SUB_ID@@'
 RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv
@@ -57,11 +61,13 @@ def run_agy_summary():
 if SUMMARY_ONLY:
  sys.exit(run_agy_summary())
 
-with marker.open('x') as f:json.dump({'pid':os.getpid(),'started':time.time(),'single_attempt':True,'resume':RESUME,'retry_failed':RETRY},f)
+initial_blocks=len(STORE.read(TAG+'.enc').get('rows',[])) if STORE.exists(TAG+'.enc') else 0
+with marker.open('x') as f:json.dump({'initial_blocks':initial_blocks,'pid':os.getpid(),'started':time.time(),'single_attempt':True,'resume':RESUME,'retry_failed':RETRY},f)
 env=dict(os.environ,DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib',PYTHONUNBUFFERED='1',OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='4')
 cmd=[str(PY),'-m','scripts.local_history_refresh','--env-file',str(ROOT/'queue.env'),'--run-dir',str(STORE.root),'--campus-mode','direct','--automatic-terms','--mlx-batch-size','2','--review-scope','theory']
 if TRANSCRIPT_ONLY:cmd.append('--transcript-only')
 stop=threading.Event()
+os.environ.pop('ICOURSE_AI_ROUTES',None)
 def monitor():
  with (ROOT/'performance.jsonl').open('a') as log:
   while not stop.is_set():
@@ -128,7 +134,7 @@ try:
  else:
   save(phase='content_validation')
   if invoke(cmd+['review'],'review-private.log'):raise RuntimeError('LocalReviewExportFailed')
-  save(status='awaiting_content_review',phase='independent_review',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
+  save(status='completed' if personal else 'awaiting_content_review',phase='complete' if personal else 'independent_review',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
 except SystemExit:raise
 except BaseException as e:
  if state['status'] not in ('failed','paused'):save(status='paused' if isinstance(e,KeyboardInterrupt) else 'failed',error_type=None if isinstance(e,KeyboardInterrupt) else type(e).__name__)

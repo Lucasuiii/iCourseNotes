@@ -6,12 +6,15 @@
   `superseded` (files kept) so its old queue no longer runs it.
 Run:  <python> macos-app/bridge/tests/test_retry_rules.py
 """
-import importlib.util, json, os, shutil, sys, tempfile, unittest
+import json, os, shutil, tempfile, unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bridge_runtime import Workspace
+import bridge_queue
 from types import SimpleNamespace
 from unittest import mock
 
-BRIDGE = Path(__file__).resolve().parents[1]/'app_bridge.py'
 REPO = Path(__file__).resolve().parents[3]
 
 
@@ -26,14 +29,11 @@ class RetryRuleTests(unittest.TestCase):
         keyfile = self.root/'key'; keyfile.write_text('k'*40)
         (source/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(keyfile), 'env_files': []}))
         (runtime/'active-source.json').write_text(json.dumps({'path': str(source)}))
-        os.environ['ICOURSE_PROJECT_ROOT'] = str(self.root)
-        spec = importlib.util.spec_from_file_location('app_bridge_under_test', BRIDGE)
-        self.b = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.b)
+        self.b = Workspace(self.root)
         self.queue = self.root/'work/local-latest-new-2026-11-06-000000'; self.queue.mkdir()
         (self.queue/'app_queue.py').write_text('')
 
     def tearDown(self):
-        os.environ.pop('ICOURSE_PROJECT_ROOT', None)
         shutil.rmtree(self.root, ignore_errors=True)
 
     def lecture(self, sid, *, texts, status='failed', sha='old', diagnostics=None):
@@ -45,19 +45,133 @@ class RetryRuleTests(unittest.TestCase):
         self.b.store(control/f'lecture-{sid}').save(f'1-{sid}.enc', state)
         return {'course_id': '1', 'sub_id': sid, 'course_title': '课程', 'date': '2026-11-04', 'control': str(control)}
 
+    def test_status_with_aliased_work_directory(self):
+        b = self.b
+        b.WORK.rename(self.root/'tasks')
+        b.WORK.symlink_to(self.root/'tasks')
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out') as out:
+            bridge_queue.cmd_status(b, SimpleNamespace(queue=None, limit=1, decrypt_all=False, history_sub=None))
+            self.assertIsNone(out.call_args.args[0]['crypto_error'])
+
+    def test_workspace_isolation(self):
+        with tempfile.TemporaryDirectory() as other, mock.patch.dict(os.environ, {'ICOURSE_AI_ROUTES': 'private'}):
+            root = Path(other)
+            (root/'work/local-app').mkdir(parents=True)
+            (root/'work/local-app/github-repository').write_text('example/notes')
+            second = Workspace(root)
+            self.assertNotIn('ICOURSE_AI_ROUTES', second.ENV)
+            self.assertEqual(second.CLOUD_REPOSITORY, 'example/notes')
+            self.assertEqual(self.b.CLOUD_REPOSITORY, self.b.UPSTREAM)
+            self.assertNotEqual(second.LAUNCH, self.b.LAUNCH)
+            self.assertEqual(self.b.ENV['ICOURSE_STATE'], str(self.b.STATE))
+
+    def test_fork_scope(self):
+        b = self.b
+        b.STATE.mkdir()
+        setting = b.STATE/'github-repository'
+        setting.write_text('example/notes')
+        b.configure_repository()
+        self.assertEqual(b.CLOUD_REPOSITORY, 'example/notes')
+        self.assertEqual(b.STATE, setting.parent/'repositories/example/notes')
+        self.assertFalse(b.matches_repository(self.queue))
+        b.write_json(self.queue/'source.json', {'repository':'Example/Notes'})
+        self.assertTrue(b.matches_repository(self.queue))
+        with mock.patch.dict(os.environ):
+            old = Path.cwd()
+            try:
+                b.provider_env()
+                self.assertEqual(os.environ['GITHUB_REPOSITORY'], 'example/notes')
+            finally:
+                os.chdir(old)
+        setting.write_text('other/notes')
+        b.configure_repository()
+        with self.assertRaises(b.Refused):
+            b.require_repository(self.queue)
+        setting.write_text('x/../evil')
+        with self.assertRaises(b.Refused):
+            b.configure_repository()
+
+    def test_paused_queue_edits(self):
+        b = self.b
+        targets = [self.lecture(i, texts=['ok']) for i in ('101','102')]
+        for t in targets:
+            (Path(t['control'])/'execution-status.json').unlink()
+        b.write_json(self.queue/'targets.json', targets)
+        b.write_json(self.queue/'queue-status.json', {'status':'paused'})
+        args = SimpleNamespace(control=str(self.queue), sub_id='102', action='first')
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'):
+            edit = bridge_queue.edit_queue
+            edit(b, args)
+            self.assertEqual(b.read_json(self.queue/'targets.json')[0]['sub_id'], '102')
+            args.action = 'cancel'
+            self.assertFalse(bridge_queue.blocks_new_run(b, {'status':'cancelled'}))
+            edit(b, args)
+            self.assertEqual(bridge_queue.lecture_status(b, targets[1], None)['status'], 'cancelled')
+            with self.assertRaises(b.Refused):
+                edit(b, args)
+
+    def test_interrupted_stage(self):
+        b = self.b
+        target = self.lecture('103', texts=['ok'], status='running')
+        lecture = Path(target['control'])
+        b.write_json(self.queue/'targets.json', [target])
+        b.write_json(lecture/'execution-status.json', {'status':'running', 'phase':'asr'})
+        checkpoint = b.store(lecture/'lecture-103')
+        checkpoint.save('1-103.enc', dict(checkpoint.read('1-103.enc'), stage='asr'))
+        stage = lecture/'lecture-103/stage.json'
+        args = SimpleNamespace(control=str(self.queue), retry_failed=False, only=None)
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'), mock.patch.object(bridge_queue, 'launch_queue', return_value=1) as launch:
+            b.write_json(stage, {'stage':'summary'})
+            with self.assertRaises(b.Refused):
+                bridge_queue.cmd_resume(b, args)
+            launch.assert_not_called()
+            b.write_json(stage, {'stage':'asr'})
+            bridge_queue.cmd_resume(b, args)
+            self.assertEqual(b.read_json(lecture/'execution-status.json')['status'], 'paused')
+
+    def test_custom_routes_resume_requires_same_destination_but_allows_key_rotation(self):
+        b = self.b
+        helper = bridge_queue
+        target = self.lecture('17', texts=['ok'])
+        b.write_json(self.queue/'targets.json', [target])
+        def route(key, base='https://service.example/v1'):
+            return json.dumps({'summary': dict(kind='openai', base=base, model='note', key=key)})
+        b.ENV['ICOURSE_AI_ROUTES'] = route('sensitive')
+        marker = self.queue/'ai-routing.json'
+        b.write_json(marker, {'digest': helper.route_stamp(b.ENV)})
+        self.assertNotIn('sensitive', marker.read_text())
+        args = SimpleNamespace(control=str(self.queue), retry_failed=True, only=None)
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'), mock.patch.object(bridge_queue, 'launch_queue', return_value=1) as launch:
+            b.ENV['ICOURSE_AI_ROUTES'] = route('new', 'https://other.example/')
+            with self.assertRaises(b.Refused):
+                bridge_queue.cmd_resume(b, args)
+            launch.assert_not_called()
+            b.ENV['ICOURSE_AI_ROUTES'] = route('new')
+            bridge_queue.cmd_resume(b, args)
+            launch.assert_called_once()
+
+    def test_retry_only(self):
+        b = self.b
+        targets = [self.lecture('101', texts=['ok']), self.lecture('102', texts=[''])]
+        b.write_json(self.queue/'targets.json', targets)
+        shutil.copyfile(b.TEMPLATES/'app_queue.py', self.queue/'app_queue.py')
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'), mock.patch.object(bridge_queue, 'launch_queue', return_value=1) as launch:
+            bridge_queue.cmd_resume(b, SimpleNamespace(control=str(self.queue), retry_failed=True, only='101'))
+            launch.assert_called_once_with(b, self.queue.resolve(), ['--resume','--retry-failed','--only','101'])
+
     def resume(self, targets, sha='new'):
         self.b.write_json(self.queue/'targets.json', targets)
         launched = []
-        with mock.patch.object(self.b, 'source_identity', return_value=(None, sha)), \
+        with mock.patch.object(bridge_queue, 'source_identity', return_value=(None, sha)), \
              mock.patch.object(self.b, 'worker_active', return_value=False), \
-             mock.patch.object(self.b, 'launch_queue', side_effect=lambda c, e: launched.append(e) or 1), \
+             mock.patch.object(bridge_queue, 'launch_queue', side_effect=lambda ctx, c, e: launched.append(e) or 1), \
              mock.patch.object(self.b, 'out'):
-            self.b.cmd_resume(mock.Mock(control=str(self.queue), retry_failed=True))
+            bridge_queue.cmd_resume(self.b, mock.Mock(control=str(self.queue), retry_failed=True, only=None))
         return launched
 
     def test_empty_recognition_from_old_code_points_to_a_fresh_run(self):
         t = self.lecture('11', texts=['', ' '])
-        self.assertTrue(self.b.empty_recognition(Path(t['control']), '1', '11'))
+        self.assertTrue(bridge_queue.empty_recognition(self.b, Path(t['control']), '1', '11'))
         with self.assertRaises(self.b.Refused) as caught:
             self.resume([t])
         self.assertIn('检查新回放', str(caught.exception))
@@ -70,18 +184,18 @@ class RetryRuleTests(unittest.TestCase):
 
     def test_other_failures_still_resume(self):
         t = self.lecture('13', texts=['讲课内容', ''])
-        self.assertFalse(self.b.empty_recognition(Path(t['control']), '1', '13'))
+        self.assertFalse(bridge_queue.empty_recognition(self.b, Path(t['control']), '1', '13'))
         self.assertEqual(self.resume([t]), [['--resume', '--retry-failed']])
 
     def test_superseded_lecture_is_retired_but_kept(self):
         t = self.lecture('14', texts=[''])
         control = Path(t['control']); before = sorted(p.name for p in control.rglob('*'))
-        self.b.supersede_failed(control, self.root/'work/local-latest-1-14-2026-11-07-000000')
+        bridge_queue.supersede_failed(self.b, control, self.root/'work/local-latest-1-14-2026-11-07-000000')
         status = self.b.read_json(control/'execution-status.json')
         self.assertEqual((status['status'], status['previous_status']), ('superseded', 'failed'))
         self.assertEqual(sorted(p.name for p in control.rglob('*')), before)
-        self.assertEqual([r['status'] for r in self.b.local_controls('1', '14')], ['superseded'])
-        row = self.b.lecture_status(t, self.b.store)
+        self.assertEqual([r['status'] for r in bridge_queue.local_controls(self.b, '1', '14')], ['superseded'])
+        row = bridge_queue.lecture_status(self.b, t, self.b.store)
         self.assertEqual((row['status'], row['superseded_by']), ('superseded', 'local-latest-1-14-2026-11-07-000000'))
         self.assertEqual(row['failure_reason'], 'no_speech_old_downmix')
         # A superseded lecture is neither retried by its old queue nor blocks the retry of others.
@@ -95,7 +209,7 @@ class RetryRuleTests(unittest.TestCase):
         log = scan/'inventory-private.log'
         log.write_text('private')
         self.b.write_json(scan/'inventory.json', {'status': 'complete'})
-        self.b.cleanup_inventory(scan)
+        bridge_queue.cleanup_inventory(self.b, scan)
         self.assertFalse(log.exists())
         self.assertFalse(scratch.exists())
         self.assertEqual(self.b.read_json(scan/'inventory-cleanup.json')['status'], 'complete')
@@ -106,7 +220,7 @@ class RetryRuleTests(unittest.TestCase):
         self.b.write_json(scan/'inventory.json', {'status': 'complete', 'unrecognized_available': rows})
         self.lecture('21', texts=[''])                        # failed: may restart
         self.lecture('22', texts=['讲课'], status='paused')    # paused: must resume instead
-        ready = {r['sub_id']: r for r in self.b.summarize_inventory(scan)['ready']}
+        ready = {r['sub_id']: r for r in bridge_queue.summarize_inventory(self.b, scan)['ready']}
         self.assertEqual((ready['21']['selectable'], ready['21']['local_restart'], ready['21']['local_existing']), (True, True, False))
         self.assertEqual((ready['22']['selectable'], ready['22']['local_existing']), (False, True))
         self.assertEqual((ready['23']['selectable'], ready['23']['local_restart']), (True, False))
@@ -116,12 +230,12 @@ class RetryRuleTests(unittest.TestCase):
         scan.mkdir()
         row = self.lecture('24', texts=['讲课内容'], status='transcript_ready')
         self.b.write_json(scan/'inventory.json', {'status': 'complete', 'unrecognized_available': [row]})
-        ready = self.b.summarize_inventory(scan)['ready'][0]
+        ready = bridge_queue.summarize_inventory(self.b, scan)['ready'][0]
         self.assertTrue(ready['selectable'])
         self.assertTrue(ready['has_local_transcript'])
-        self.assertFalse(self.b.blocks_new_run({'status': 'transcript_ready'}))
-        self.assertFalse(self.b.blocks_new_run({'status': 'completed', 'phase': 'agy_summary'}))
-        self.assertTrue(self.b.blocks_new_run({'status': 'completed', 'phase': 'independent_review'}))
+        self.assertFalse(bridge_queue.blocks_new_run(self.b, {'status': 'transcript_ready'}))
+        self.assertFalse(bridge_queue.blocks_new_run(self.b, {'status': 'completed', 'phase': 'agy_summary'}))
+        self.assertTrue(bridge_queue.blocks_new_run(self.b, {'status': 'completed', 'phase': 'independent_review'}))
 
 
 if __name__ == '__main__':

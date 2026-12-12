@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bridge_runtime import Workspace
+import bridge_mcp
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,7 +20,6 @@ from scripts.local_history.storage import Store
 
 
 BRIDGE_DIR = Path(__file__).resolve().parents[1]
-BRIDGE_PATH = BRIDGE_DIR / 'app_bridge.py'
 MCP_PATH = BRIDGE_DIR / 'notes_mcp.py'
 
 
@@ -41,13 +43,9 @@ class NotesMCPTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
 
-        self.bridge = _load_module('mcp_test_bridge', BRIDGE_PATH)
+        self.bridge = Workspace(self.root)
         self.notes_mcp = _load_module('mcp_test_server', MCP_PATH)
 
-        self.bridge.BASE = self.root
-        self.bridge.WORK = self.root / 'work'
-        self.bridge.OUTPUTS = self.root / 'outputs'
-        self.bridge.STATE = self.bridge.WORK / 'local-app'
         self.bridge.WORK.mkdir(parents=True)
         self.bridge.OUTPUTS.mkdir(parents=True)
 
@@ -261,14 +259,14 @@ class NotesMCPTests(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), patch.dict(os.environ, {'ICOURSE_MCP_CONFIG': str(cfg_file)}), \
                  patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
-                fn(None)
+                fn(self.bridge, None)
             return json.loads(buf.getvalue())
 
-        st0 = run_cmd(self.bridge.cmd_mcp_status)
+        st0 = run_cmd(bridge_mcp.cmd_mcp_status)
         self.assertFalse(st0['configured'])
         self.assertEqual(st0['notes_count'], 3)
 
-        st1 = run_cmd(self.bridge.cmd_mcp_install)
+        st1 = run_cmd(bridge_mcp.cmd_mcp_install)
         self.assertTrue(st1['configured'])
         self.assertTrue(st1['up_to_date'])
         saved = json.loads(cfg_file.read_text())
@@ -277,7 +275,7 @@ class NotesMCPTests(unittest.TestCase):
         self.assertIn('icoursenotes', saved['mcpServers'])
         self.assertEqual(saved['mcpServers']['icoursenotes']['env']['ICOURSE_PROJECT_ROOT'], str(self.root))
 
-        st2 = run_cmd(self.bridge.cmd_mcp_uninstall)
+        st2 = run_cmd(bridge_mcp.cmd_mcp_uninstall)
         self.assertFalse(st2['configured'])
         after_rm = json.loads(cfg_file.read_text())
         self.assertIn('other-server', after_rm['mcpServers'])
@@ -286,7 +284,7 @@ class NotesMCPTests(unittest.TestCase):
         # Broken JSON must fail closed instead of clobbering user config
         cfg_file.write_text('{broken json')
         with self.assertRaises(self.bridge.Refused):
-            run_cmd(self.bridge.cmd_mcp_install)
+            run_cmd(bridge_mcp.cmd_mcp_install)
         self.assertEqual(cfg_file.read_text(), '{broken json')
 
     def test_multi_agent_mcp_install_json_and_toml_preservation(self):
@@ -323,10 +321,10 @@ class NotesMCPTests(unittest.TestCase):
             args = types.SimpleNamespace(agent=agent) if agent else None
             with contextlib.redirect_stdout(buf), patch.dict(os.environ, {'ICOURSE_MCP_HOME': str(fake_home)}), \
                  patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
-                fn(args)
+                fn(self.bridge, args)
             return json.loads(buf.getvalue())
 
-        st0 = run_cmd(self.bridge.cmd_mcp_status)
+        st0 = run_cmd(bridge_mcp.cmd_mcp_status)
         self.assertEqual(st0['detected_count'], 4)
         self.assertEqual(st0['connected_count'], 0)
         by_id0 = {a['id']: a for a in st0['agents']}
@@ -337,7 +335,7 @@ class NotesMCPTests(unittest.TestCase):
         self.assertFalse(by_id0['cursor']['detected'])
 
         # Install single agent (codex) cleanly
-        st1 = run_cmd(self.bridge.cmd_mcp_install, agent='codex')
+        st1 = run_cmd(bridge_mcp.cmd_mcp_install, agent='codex')
         self.assertEqual(st1['connected_count'], 1)
         import tomllib
         parsed_toml = tomllib.loads(codex_toml.read_text())
@@ -348,7 +346,7 @@ class NotesMCPTests(unittest.TestCase):
         self.assertIn('# Codex settings', codex_toml.read_text())
 
         # Install all detected agents
-        st2 = run_cmd(self.bridge.cmd_mcp_install, agent='all')
+        st2 = run_cmd(bridge_mcp.cmd_mcp_install, agent='all')
         self.assertEqual(st2['connected_count'], 4)
         self.assertEqual(st2['up_to_date_count'], 4)
         self.assertTrue(st2['up_to_date'])
@@ -360,14 +358,14 @@ class NotesMCPTests(unittest.TestCase):
         self.assertIn('icoursenotes', desktop_data['mcpServers'])
 
         # Uninstall just claude_code
-        st3 = run_cmd(self.bridge.cmd_mcp_uninstall, agent='claude_code')
+        st3 = run_cmd(bridge_mcp.cmd_mcp_uninstall, agent='claude_code')
         self.assertEqual(st3['connected_count'], 3)
         claude_after = json.loads((fake_home / '.claude.json').read_text())
         self.assertNotIn('icoursenotes', claude_after['mcpServers'])
         self.assertEqual(claude_after['projects'], {'/tmp/demo': {'allowedTools': []}})
 
         # Uninstall all
-        st4 = run_cmd(self.bridge.cmd_mcp_uninstall, agent='all')
+        st4 = run_cmd(bridge_mcp.cmd_mcp_uninstall, agent='all')
         self.assertEqual(st4['connected_count'], 0)
         parsed_after = tomllib.loads(codex_toml.read_text())
         self.assertIn('other', parsed_after['mcp_servers'])
@@ -377,7 +375,7 @@ class NotesMCPTests(unittest.TestCase):
         # Malformed TOML fails closed without overwriting
         codex_toml.write_text('[unclosed')
         with self.assertRaises(self.bridge.Refused):
-            run_cmd(self.bridge.cmd_mcp_install, agent='codex')
+            run_cmd(bridge_mcp.cmd_mcp_install, agent='codex')
         self.assertEqual(codex_toml.read_text(), '[unclosed')
 
     def test_imported_archive_notes_and_figures_accessible(self):
@@ -449,4 +447,4 @@ class NotesMCPTests(unittest.TestCase):
             })
             self.assertEqual(fig['result']['content'][1]['data'], self.fig1_b64)
 
-            self.assertEqual(self.bridge.mcp_status_payload()['notes_count'], 4)
+            self.assertEqual(bridge_mcp.mcp_status_payload(self.bridge)['notes_count'], 4)

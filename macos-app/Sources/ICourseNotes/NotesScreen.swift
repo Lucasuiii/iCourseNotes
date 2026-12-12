@@ -52,11 +52,12 @@ struct NotesScreen: View {
     let isActive: Bool
     @AppStorage("readerScale") private var scale = 1.0
     @AppStorage("notesSidebarVisible") private var sidebarVisible = true
-    @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
+    @AppStorage("notesSidebarWidth") private var sidebarWidth = 262.0
     @State private var liveSidebarWidth: Double?
     @State private var dragStartWidth: Double?
     @State private var hoveringDivider = false
     @State private var tocToggleSignal = 0
+    @State private var showingSearch = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var searchInCourse = false
@@ -141,12 +142,9 @@ struct NotesScreen: View {
         toolbarBridge.onReturnToReading = { returnToReading() }
         toolbarBridge.onToggleToc = { tocToggleSignal += 1 }
         focusSearchTarget.action = {
-            if !sidebarVisible {
-                sidebarVisible = true
-                Task { @MainActor in searchFocused = true }
-            } else {
-                searchFocused = true
-            }
+            sidebarVisible = true
+            showingSearch = true
+            Task { @MainActor in searchFocused = true }
         }
     }
 
@@ -198,6 +196,7 @@ struct NotesScreen: View {
                 VStack(spacing: 0) {
                     sidebarHeader
                     list.clipped()
+                    StudyFooter()
                 }
                 .frame(width: min(280, max(200, liveSidebarWidth ?? sidebarWidth)))
                 .background(AppTheme.sidebarBackground)
@@ -232,6 +231,9 @@ struct NotesScreen: View {
             toolbarBridge.onExportMarkdown = nil
             toolbarBridge.onReturnToReading = nil
             toolbarBridge.onToggleToc = nil
+        }
+        .sheet(isPresented: $model.newRecognition) {
+            RecognitionChooser()
         }
         .sheet(isPresented: $model.showBatchExport) { BatchExportSheet() }
         .sheet(isPresented: $model.showBatchMarkdownExport) { BatchMarkdownExportSheet() }
@@ -350,7 +352,7 @@ struct NotesScreen: View {
         }
         ForEach(Array(courseGroups.enumerated()), id: \.element.id) { index, group in
             VStack(alignment: .leading, spacing: 2) {
-                SidebarCourseHeading(title: group.title, courseID: group.courseID,
+                SidebarCourseHeading(title: group.title, latest: group.notes.first,
                                      count: group.count, expanded: group.expanded) {
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
@@ -364,30 +366,37 @@ struct NotesScreen: View {
                             }
                         }
                     }
-                    .padding(.leading, 16)
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(AppTheme.guideLine)
-                            .frame(width: 1)
-                            .padding(.leading, 12)
-                            .padding(.vertical, 4)
-                    }
+                    .padding(.leading, 6)
                 }
             }
-            .padding(.top, index == 0 ? 0 : 10)
+            .padding(.top, index == 0 ? 0 : 3)
         }
     }
 
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if searchKey.query.isEmpty { termMenu }
+            StudyHeader {
+                showingSearch.toggle()
+                if showingSearch { Task { @MainActor in searchFocused = true } }
+                else { query = ""; searchInCourse = false }
+            }
+            if showingSearch {
+                searchField
+            }
+            if searchKey.query.isEmpty { termMenu.padding(.leading, 6).padding(.top, 6) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 12)
+    }
+
+    private var searchField: some View {
+        VStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("搜索笔记、课程或日期", text: $query)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
                     .onExitCommand {
-                        if query.isEmpty { searchFocused = false } else { query = "" }
+                        if query.isEmpty { searchFocused = false; showingSearch = false; searchInCourse = false } else { query = "" }
                     }
                 if !query.isEmpty {
                     Button {
@@ -426,7 +435,6 @@ struct NotesScreen: View {
                 .pickerStyle(.segmented).labelsHidden()
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
     }
 
     private var termMenu: some View {
@@ -633,38 +641,6 @@ struct NotesScreen: View {
     }
 }
 
-private struct SidebarCourseHeading: View {
-    let title: String
-    let courseID: String
-    let count: Int
-    let expanded: Bool
-    let toggle: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: 6) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 12).accessibilityHidden(true)
-                Circle().fill(courseTint(courseID)).frame(width: 6, height: 6).accessibilityHidden(true)
-                Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 0)
-                Text("\(count)").font(.caption).foregroundStyle(.tertiary).monospacedDigit()
-            }
-            .padding(.horizontal, 6).padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovered ? AppTheme.hoverFill : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .accessibilityLabel("\(title)，\(count) 堂笔记")
-        .accessibilityValue(expanded ? "已展开" : "已收起")
-    }
-}
-
 private struct SidebarNoteButton: View {
     let row: NoteRow
     var showCourse = false
@@ -680,17 +656,8 @@ private struct SidebarNoteButton: View {
                 .padding(.trailing, 8)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(selected ? AppTheme.accentSoft(for: accent) : (hovered ? AppTheme.hoverFill : Color.clear),
+                .background(selected ? Color.primary.opacity(0.085) : (hovered ? AppTheme.hoverFill : Color.clear),
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(alignment: .leading) {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(AppTheme.accent(for: accent))
-                            .frame(width: 2.5)
-                            .padding(.vertical, 5)
-                            .padding(.leading, 2)
-                    }
-                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -721,7 +688,7 @@ private struct SidebarSearchRow: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? AppTheme.accentSoft(for: accent) : (hovered ? AppTheme.hoverFill : Color.clear),
+            .background(selected ? Color.primary.opacity(0.085) : (hovered ? AppTheme.hoverFill : Color.clear),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -774,16 +741,19 @@ struct NoteListRow: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: 62, alignment: .leading)
-                Text(weekday(row.date))
-                    .font(.system(size: 11))
-                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
+                let session = sessionLabel(row.title, date: row.date)
+                let scheduled = session.isEmpty || (session.hasPrefix("第") && session.hasSuffix("节"))
+                if scheduled {
+                    Text(weekday(row.date))
+                        .font(.system(size: 11))
+                        .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
+                        .fixedSize()
+                }
+                Text(session)
+                    .font(.system(size: scheduled ? 11 : 12))
+                    .foregroundStyle(selected ? accentColor : Color.primary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 26, alignment: .leading)
-                Text(sessionLabel(row.title, date: row.date))
-                    .font(.system(size: 11))
-                    .foregroundStyle(selected ? accentColor.opacity(0.78) : Color.secondary)
-                    .lineLimit(1)
+                    .help(session)
                 Spacer(minLength: 0)
                 badge
             }

@@ -1,8 +1,12 @@
-import base64,copy,hashlib,importlib.util,io,json,unittest
+import base64,copy,hashlib,io,json,unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bridge_runtime import Workspace
+import bridge_notes
 from PIL import Image
 from unittest.mock import patch
-spec=importlib.util.spec_from_file_location('bridge',Path(__file__).parents[1]/'app_bridge.py');bridge=importlib.util.module_from_spec(spec);spec.loader.exec_module(bridge)
+bridge = Workspace()
 sha=lambda s:hashlib.sha256(s.encode()).hexdigest()
 digest=lambda v:sha(json.dumps(v,sort_keys=True,ensure_ascii=False,separators=(',',':')))
 class EditorialTests(unittest.TestCase):
@@ -15,7 +19,7 @@ class EditorialTests(unittest.TestCase):
   new=copy.deepcopy(self.fig);new['editorial_summary_sha256']=sha(final)
   self.a={'schema':1,'kind':'independent_editorial_revision','course_id':'1','sub_id':'2','date':'2026-10-30','review_status':'reviewed_locally','model_calls':0,'checks':['a','b','c','d'],'blocking_issues':[],'base_summary':self.base,'base_summary_sha256':sha(self.base),'base_figures_sha256':digest(bridge.figure_payload(json.dumps(self.fig))['figures']),'summary':final,'summary_sha256':sha(final),'figure_state':new,'image_evidence':[]}
  def apply(self,a=None,text=None,fig=None,sub='2'):
-  return bridge.apply_editorial_revision(text or self.base,fig or self.fig,a or self.a,'1',sub,'2026-10-30')
+  return bridge_notes.apply_editorial_revision(bridge, text or self.base,fig or self.fig,a or self.a,'1',sub,'2026-10-30')
  def test_exact_reviewed_edit_and_original_pixels(self):
   text,fig=self.apply();self.assertEqual(text,self.a['summary']);self.assertEqual(fig['figures'],self.fig['figures'])
  def test_stale_text_rejected(self):

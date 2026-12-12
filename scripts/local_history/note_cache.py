@@ -53,6 +53,11 @@ def figure_payload(raw):
             'figures': figures}
 
 
+def lecture_title(raw, fallback):
+    topic = _json(raw).get('lecture_title')
+    return topic if isinstance(topic, str) and 2 <= len(topic) <= 20 and topic.isprintable() else fallback
+
+
 def review_payload(raw):
     review = _json(raw)
     if not review:
@@ -90,7 +95,8 @@ def _payload(row, title, terms, meta, source, revision=None):
     coverage = coverage if isinstance(coverage, dict) else {}
     term = term_for(cid, row['date'], terms)
     return {'sub_id': sid, 'course_id': cid, 'course_title': title or cid,
-            'date': row['date'], 'term': term, 'term_label': term_label(term), 'title': row['sub_title'],
+            'date': row['date'], 'term': term, 'term_label': term_label(term),
+            'title': lecture_title(meta.get('summary_review:' + sid), row['sub_title']),
             'summary': row['summary'] or '', 'transcript': row['transcript'] or '',
             'summary_model': row['summary_model'], 'emailed': bool(row['emailed_at']),
             'figures': figure_payload(meta.get('summary_figures:' + sid)),

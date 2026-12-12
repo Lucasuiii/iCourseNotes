@@ -32,7 +32,7 @@ class PreparedLectureTests(unittest.TestCase):
         material=assemble_material(plan,results,media_seconds=600)
         with tempfile.TemporaryDirectory() as tmp:
             db=database(Path(tmp)/'course.db')
-            summarizer=MagicMock();summarizer.summarize.return_value=('完整摘要','test')
+            summarizer=MagicMock();summarizer.summarize.return_value=('<lecture_title>母函数与特征函数</lecture_title>\n\n完整摘要','test')
             transcriber=MagicMock();scheduler=MagicMock()
             runner=Runner(None,db,scheduler,transcriber,summarizer,MagicMock())
             with patch('src.runtime.config.DOUBAO_ASR_API_KEY',''):
@@ -41,6 +41,14 @@ class PreparedLectureTests(unittest.TestCase):
             self.assertEqual(result,'完整摘要');self.assertEqual(row['transcript'],material['transcript'])
             self.assertEqual(row['summary'],'完整摘要');self.assertIsNotNone(row['processed_at'])
             self.assertIsNone(row['emailed_at']);transcriber.transcribe_tail.assert_not_called()
+            from scripts.local_history import note_cache
+            note = note_cache.note_payload(Path(tmp)/'course.db', '10', '1')
+            self.assertEqual(note['title'], '母函数与特征函数')
+            self.assertEqual(note['summary'], '完整摘要')
+            self.assertNotEqual(row['sub_title'], note['title'])
+            index = note_cache._stage(MagicMock(), Path(tmp)/'course.db', 'revision', 'a'*32)
+            self.assertEqual(index['lectures'][0]['title'], note['title'])
+            summarizer.summarize.assert_called_once()
             scheduler.prefetch_lecture.assert_not_called();db.conn.close()
 
     def test_missing_or_duplicate_shard_cannot_bypass_quality_boundary(self):

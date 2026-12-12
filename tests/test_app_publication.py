@@ -4,9 +4,14 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'macos-app/bridge'))
+from bridge_runtime import Workspace
+import bridge_notes
+import bridge_publish
+import bridge_queue
 import shutil
 import subprocess
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -22,7 +27,7 @@ def module(name, path):
     return result
 
 
-bridge = module('publication_bridge', ROOT/'macos-app/bridge/app_bridge.py')
+bridge = Workspace()
 support = module('publication_support_test', ROOT/'macos-app/bridge/templates/publication_support.py')
 queue = module('push_queue_test', ROOT/'macos-app/bridge/templates/app_push_queue.py')
 
@@ -80,7 +85,7 @@ class CoverageTests(unittest.TestCase):
                                      result={'verdict': 'pass', 'issues': []})
                         fresh = {'lecture': {'summary': summary},
                                  'meta': [{'key': 'summary_review:1', 'value': json.dumps(audit)}]}
-                        note = bridge.local_note(str(run))
+                        note = bridge_notes.local_note(bridge, str(run))
                         self.assertEqual(note['publishable'], eligible)
                         with patch('scripts.local_history.runtime.candidate_files', return_value=(candidate, fresh)):
                             if eligible:
@@ -109,8 +114,8 @@ class ApprovalTests(unittest.TestCase):
 
     def test_single_confirmation_binds_the_current_text(self):
         args = argparse.Namespace(control=str(self.control), summary_sha256='a'*64, confirm=True, checks=None, notes='')
-        with patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge, 'local_note', return_value=self.note), patch.object(bridge, 'out'):
-            bridge.cmd_approve(args)
+        with patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge_notes, 'local_note', return_value=self.note), patch.object(bridge, 'out'):
+            bridge_publish.cmd_approve(bridge, args)
         saved = bridge.read_json(self.control/'app-approval.json')
         self.assertEqual(saved['approval_mode'], 'single_confirmation')
         self.assertEqual(len(saved['checks']), 1)
@@ -118,24 +123,24 @@ class ApprovalTests(unittest.TestCase):
 
     def test_changed_text_still_requires_review(self):
         args = argparse.Namespace(control=str(self.control), summary_sha256='b'*64, confirm=True, checks=None, notes='')
-        with patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge, 'local_note', return_value=self.note):
+        with patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge_notes, 'local_note', return_value=self.note):
             with self.assertRaises(bridge.Refused):
-                bridge.cmd_approve(args)
+                bridge_publish.cmd_approve(bridge, args)
 
     def test_batch_rejects_duplicate_or_unapproved_lessons(self):
         item = {'control': str(self.control), 'summary_sha256': 'a'*64}
-        with patch.object(bridge, 'STATE', self.root/'state'), patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge, 'local_note', return_value=self.note):
+        with patch.object(bridge, 'STATE', self.root/'state'), patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge_notes, 'local_note', return_value=self.note):
             with self.assertRaisesRegex(bridge.Refused, '重复'):
-                bridge.cmd_push_many(argparse.Namespace(items=json.dumps([item, item]), email=False))
+                bridge_publish.cmd_push_many(bridge, argparse.Namespace(items=json.dumps([item, item]), email=False))
             self.note['approved'] = False
             with self.assertRaisesRegex(bridge.Refused, '审核内容'):
-                bridge.cmd_push_many(argparse.Namespace(items=json.dumps([item]), email=False))
+                bridge_publish.cmd_push_many(bridge, argparse.Namespace(items=json.dumps([item]), email=False))
 
     def test_old_approval_stays_supported(self):
         args = argparse.Namespace(control=str(self.control), summary_sha256='a'*64, confirm=False,
                                   checks=json.dumps(['one', 'two', 'three', 'four']), notes='')
-        with patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge, 'local_note', return_value=self.note), patch.object(bridge, 'out'):
-            bridge.cmd_approve(args)
+        with patch.object(bridge, 'lecture_control', return_value=self.control), patch.object(bridge_notes, 'local_note', return_value=self.note), patch.object(bridge, 'out'):
+            bridge_publish.cmd_approve(bridge, args)
         self.assertEqual(bridge.read_json(self.control/'app-approval.json')['approval_mode'], 'checklist')
 
     def test_failed_push_with_a_journal_or_mail_reservation_is_not_reset(self):
@@ -146,7 +151,7 @@ class ApprovalTests(unittest.TestCase):
                     (self.control/'notes-publication.json').write_text('{}')
                 bridge.write_json(self.control/'app-publication-status.json', {'status': 'failed', 'mail_reserved': mail})
                 with self.assertRaises(bridge.Refused):
-                    bridge.reset_failed_attempt(self.control)
+                    bridge_publish.reset_failed_attempt(bridge, self.control)
 
     def test_batch_runs_each_selected_lesson_once_and_keeps_partial_failure(self):
         fake = self.root/'fake_bridge.py'
@@ -282,11 +287,11 @@ class PublicationTests(unittest.TestCase):
 class QueueStatusTests(unittest.TestCase):
     def snapshot(self, queue_status, lectures):
         with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(bridge, 'lecture_status', side_effect=lambda t, *a: dict(lectures[t['sub_id']], sub_id=t['sub_id'])):
+                patch.object(bridge_queue, 'lecture_status', side_effect=lambda ctx, t, *a: dict(lectures[t['sub_id']], sub_id=t['sub_id'])):
             root = Path(tmp)
             (root/'queue-status.json').write_text(json.dumps({'status': queue_status, 'pid': None}))
             (root/'targets.json').write_text(json.dumps([{'sub_id': s, 'control': tmp} for s in lectures]))
-            return bridge.queue_snapshot(root, None)['status']
+            return bridge_queue.queue_snapshot(bridge, root, None)['status']
 
     def test_finished_queue_follows_lecture_review_and_publication(self):
         done = {'status': 'completed', 'publication': {'status': 'completed'}}

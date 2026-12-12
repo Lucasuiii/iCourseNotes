@@ -22,6 +22,11 @@ import unicodedata
 # Avoid writing Python caches into the sealed app when started by an external client.
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
+    os.umask(0o077)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import bridge_notes
+import bridge_external
 
 SUPPORTED_PROTOCOL_VERSIONS = (
     '2025-06-18',
@@ -52,20 +57,8 @@ def resolve_project_root(explicit: str | None = None) -> Path:
 
 def bootstrap_bridge(project_root: str | None = None):
     root = resolve_project_root(project_root)
-    os.environ['ICOURSE_PROJECT_ROOT'] = str(root)
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    with contextlib.redirect_stdout(sys.stderr):
-        import app_bridge
-        if app_bridge.BASE != root:
-            app_bridge.BASE = root
-            app_bridge.WORK = root / 'work'
-            app_bridge.OUTPUTS = root / 'outputs'
-            app_bridge.RUNTIME = app_bridge.WORK / 'local-runtime'
-            app_bridge.PY = app_bridge.WORK / 'qwen-local-asr-test-env/bin/python'
-            app_bridge.configure_repository()
-    return app_bridge
+    from bridge_runtime import Workspace
+    return Workspace(root)
 
 
 def _normalize(text: str | None) -> str:
@@ -178,8 +171,8 @@ class NotesRepository:
 
         storage = self.bridge.notes_store()
         with self.bridge.note_cache_module().snapshot(storage) as index:
-            editions = self.bridge.local_note_editions()
-            published_rows = self.bridge.list_with_local_editions(storage, index)
+            editions = bridge_notes.local_note_editions(self.bridge)
+            published_rows = bridge_notes.list_with_local_editions(self.bridge, storage, index)
             published_ids = {r['sub_id'] for r in index['lectures']}
 
         items: list[dict] = []
@@ -227,8 +220,8 @@ class NotesRepository:
                     })
 
         # External summaries
-        ext_store = self.bridge.external_summary_store()
-        for sid, row in self.bridge.external_summary_index(ext_store).items():
+        ext_store = bridge_external.external_summary_store(self.bridge)
+        for sid, row in bridge_external.external_summary_index(ext_store).items():
             items.append({
                 'note_id': f'external:{sid}',
                 'sub_id': sid,
@@ -248,7 +241,7 @@ class NotesRepository:
             })
 
         # Local unpushed/in-review lectures
-        for row in self.bridge.local_lectures():
+        for row in bridge_notes.local_lectures(self.bridge):
             if row['sub_id'] in published_ids and row.get('status') in ('completed', 'delivered'):
                 continue
             ctrl_name = Path(row['control']).name
@@ -393,7 +386,7 @@ class NotesRepository:
                     return self._note_cache[nid][1]
                 if not storage.exists(filename):
                     raise self.bridge.Refused(f'本地缓存中未找到笔记 {sid}，请先在应用内同步。')
-                note = self.bridge.note_with_local_edition(storage.read(filename), self.bridge.local_note_editions())
+                note = bridge_notes.note_with_local_edition(storage.read(filename), bridge_notes.local_note_editions(self.bridge))
             asr = sorted(self.bridge.OUTPUTS.glob(f"local-latest-{note['course_id']}-{sid}-*/asr-transcript.md"))
             if asr:
                 note = dict(note, asr_transcript=asr[-1].read_text())
@@ -408,8 +401,8 @@ class NotesRepository:
             note = read_archive_note(archive, sid)
             stamp = col_stamp
         elif source == 'external':
-            ext_store = self.bridge.external_summary_store()
-            row = self.bridge.external_summary_index(ext_store).get(sid)
+            ext_store = bridge_external.external_summary_store(self.bridge)
+            row = bridge_external.external_summary_index(ext_store).get(sid)
             if not row:
                 raise self.bridge.Refused(f'未找到外部成稿 {sid}')
             path = self.bridge.STATE / 'external-summaries' / row['artifact']
@@ -425,7 +418,7 @@ class NotesRepository:
             if nid in self._note_cache and self._note_cache[nid][0] == stamp:
                 self._note_cache.move_to_end(nid)
                 return self._note_cache[nid][1]
-            note = self.bridge.local_note(str(control))
+            note = bridge_notes.local_note(self.bridge, str(control))
             # Redact local filesystem path before caching/returning.
             note = {k: v for k, v in note.items() if k != 'control'}
         else:

@@ -1,15 +1,17 @@
 """A failed local start must not leave lectures unstartable; data reads survive a brief outage."""
-import importlib.util
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'macos-app/bridge'))
+from bridge_runtime import Workspace
+import bridge_queue
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('start_bridge', ROOT/'macos-app/bridge/app_bridge.py')
-bridge = importlib.util.module_from_spec(spec); spec.loader.exec_module(bridge)
+bridge = Workspace()
 from scripts import production_db
 
 
@@ -19,7 +21,7 @@ class PreparationFailureTests(unittest.TestCase):
             work = Path(tmp)
             done, failed = work/'a', work/'b'
             done.mkdir(); failed.mkdir()
-            bridge.mark_preparation_failed([done, failed], 'plan')
+            bridge_queue.mark_preparation_failed(bridge, [done, failed], 'plan')
             for c in (done, failed):
                 status = json.loads((c/'execution-status.json').read_text())
                 self.assertEqual((status['status'], status['phase'], status['failed_step']), ('failed', 'preparation', 'plan'))
@@ -27,13 +29,13 @@ class PreparationFailureTests(unittest.TestCase):
             left = work/'c'; left.mkdir()
             row = {'control': str(left), 'status': 'prepared'}
             with patch.object(bridge, 'WORK', work):
-                self.assertTrue(bridge.abandoned_preparation(row))
+                self.assertTrue(bridge_queue.abandoned_preparation(bridge, row))
                 (left/'preparation-result.json').write_text('{}')
-                self.assertTrue(bridge.abandoned_preparation(row))
+                self.assertTrue(bridge_queue.abandoned_preparation(bridge, row))
                 queue = work/'local-latest-new-test'; queue.mkdir()
                 (queue/'targets.json').write_text(json.dumps([{'control': str(left)}]))
-                self.assertFalse(bridge.abandoned_preparation(row))
-                self.assertFalse(bridge.abandoned_preparation(dict(row, status='running')))
+                self.assertFalse(bridge_queue.abandoned_preparation(bridge, row))
+                self.assertFalse(bridge_queue.abandoned_preparation(bridge, dict(row, status='running')))
 
 
 class InventoryTests(unittest.TestCase):
@@ -47,13 +49,13 @@ class InventoryTests(unittest.TestCase):
             left = work/'left'; left.mkdir()
             controls = [{'control': str(left), 'status': 'prepared'}]
             with (patch.object(bridge, 'WORK', work),
-                  patch.object(bridge, 'local_controls', return_value=controls)):
-                ready = bridge.summarize_inventory(control)['ready'][0]
+                  patch.object(bridge_queue, 'local_controls', return_value=controls)):
+                ready = bridge_queue.summarize_inventory(bridge, control)['ready'][0]
                 self.assertEqual((ready['selectable'], ready['local_existing'], ready['local_restart']), (True, False, True))
                 (left/'preparation-result.json').write_text('{}')
                 queue = work/'local-latest-new-test'; queue.mkdir()
                 (queue/'targets.json').write_text(json.dumps([{'control': str(left)}]))
-                ready = bridge.summarize_inventory(control)['ready'][0]
+                ready = bridge_queue.summarize_inventory(bridge, control)['ready'][0]
                 self.assertEqual((ready['selectable'], ready['local_existing']), (False, True))
 
 

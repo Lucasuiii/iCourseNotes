@@ -40,6 +40,24 @@ class SummaryReviewTests(unittest.TestCase):
         text, _, _, state = audit.draft(self.db, '1', '2', self.material, self.generate)
         return audit.review(self.db, self.summarizer, '1', '2', '概率论', self.material, text, state=state)
 
+    def test_optional_topic_preserves_old_notes_and_draft_retries(self):
+        from scripts.local_history import note_cache
+        self.assertEqual(note_cache.lecture_title('{}', '第6-8节'), '第6-8节')
+        self.assertEqual(audit.split_lecture_title(self.text), (self.text, None))
+        self.assertEqual(audit.split_lecture_title('<lecture_title>示性函数</lecture_title>' + self.text),
+                         (self.text, '示性函数'))
+        for topic in ('12月11日 母函数', '本讲主题', '太长' * 11, '**标题**'):
+            text = f'<lecture_title>{topic}</lecture_title>\n{self.text}'
+            self.assertEqual(audit.split_lecture_title(text), (self.text, None))
+        self.generate.return_value = ('<lecture_title>示性函数</lecture_title>\n' + self.text,
+                                      'test', [], [{'start': 10}])
+        for _ in range(2):
+            text, _, _, state = audit.draft(self.db, '1', '2', self.material, self.generate)
+            self.assertEqual(text, self.text)
+            self.assertEqual(state['lecture_title'], '示性函数')
+            self.assertEqual(state['figure_windows'], [{'start': 10}])
+        self.generate.assert_called_once()
+
     def test_model_json_keeps_latex_backslashes_and_real_escapes(self):
         # The 10001/20002 review reply: \( is not a JSON escape and failed strict parsing.
         raw = ('{"verdict":"needs_revision","issues":[{"quote":"q","reason":"可得 \\(A^k=A\\) 对 \\(k\\\\ge1\\) 成立",'

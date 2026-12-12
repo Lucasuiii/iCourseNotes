@@ -76,7 +76,24 @@ final class AppModel {
     @ObservationIgnored private var observedGeminiSummaries: [String: String] = [:]
     private var importingExternalSummary = false
     var syncing = false
-    var selectedNote: NoteRow?
+    private(set) var history = ReadingHistory()
+    var selectedNote: NoteRow? {
+        didSet {
+            if let selectedNote { history.visit(selectedNote.id) }
+            else { history = ReadingHistory() }
+        }
+    }
+    var settingsPage: SettingsPage?
+    var newRecognition = false
+
+    func moveReading(back: Bool) {
+        while let id = history.move(back: back) {
+            if let row = noteRows.first(where: { $0.id == id }) {
+                selectedNote = row
+                return
+            }
+        }
+    }
     var remote: RemoteInfo?
     var remoteError: String?
     var publication: PublicationState?
@@ -432,7 +449,8 @@ final class AppModel {
                 selectedQueue = nil
                 await loadInventory()
                 await refreshStatus()
-                section = .recognize
+                if newRecognition { newRecognition = false }
+                else { section = .recognize }
             } else {
                 show(r.message ?? r.errorType ?? "启动失败", error: true)
             }

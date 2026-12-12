@@ -20,6 +20,20 @@ class SetupTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.settings = Settings(self.root/'workspace')
 
+    def test_separate_cloud_and_local(self):
+        self.settings.save({'GITHUB_REPOSITORY': 'demo/fork', 'local_course_mode': 'custom', 'COURSE_IDS': '123'})
+        with patch('windows_app.settings.subprocess.run') as run:
+            self.settings.update_cloud('demo/fork', '345,123')
+            self.assertEqual(run.call_args.kwargs['input'], b'345,123')
+            self.assertEqual(run.call_args.args[0][-1], 'demo/fork')
+            with self.assertRaises(ClientError):
+                self.settings.update_cloud('demo/other', '123')
+            run.assert_called_once()
+        self.assertEqual(self.settings.load()['values']['COURSE_IDS'], '123')
+        self.settings.save({'local_course_mode': 'custom', 'COURSE_IDS': ''})
+        self.assertNotIn('COURSE_IDS', self.settings.load()['values'])
+        self.assertEqual(self.settings.load()['cloud_courses']['demo/fork'], '345,123')
+
     def _save_and_diagnose(self, changes):
         self.settings.save(changes)
         return diagnostic(self.settings.load()['values'], check_gpu=False)

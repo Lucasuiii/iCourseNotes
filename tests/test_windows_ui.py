@@ -66,6 +66,12 @@ class WindowsUiTests(unittest.TestCase):
         self.assertEqual(saved.selected(), ['9', '8'])
         saved._mark(Qt.CheckState.Unchecked)
         self.assertEqual(saved.selected(), ['9'])
+        saved.cloud['3'].setChecked(True)
+        self.assertEqual(saved.selected_cloud(), ['3'])
+        self.assertEqual(saved.selected(), ['9'])
+        saved.local['3'].setChecked(True)
+        self.assertEqual(saved.selected(), ['9', '3'])
+        self.assertEqual(saved.selected_cloud(), ['3'])
 
     def test_main_window_compose_and_reader_load(self):
         from PySide6.QtWidgets import QMessageBox

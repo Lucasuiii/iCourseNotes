@@ -118,7 +118,15 @@ class Controller:
                 self._idle.notify_all()
 
     def settings(self):
-        return self._request('doctor')
+        status = self._request('doctor')
+        current = self.work.load()
+        status['local_course_mode'] = current.get('local_course_mode', 'follow')
+        status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
+        return status
+
+    def update_cloud(self, repo, ids):
+        with self._idle_operation('settings'):
+            self.work.update_cloud(repo, ids)
 
     def prepare_model(self):
         with self._idle_operation('model_download'):
@@ -146,6 +154,7 @@ class Controller:
                     changes[name] = value
         with self._idle_operation('settings'):
             self.work.save(changes)
+            self._found = {}
             return self.settings()
 
     def status(self):

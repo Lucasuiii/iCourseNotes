@@ -137,6 +137,10 @@ def scan(root, settings, course_ids=None):
     from src.runtime import config
     from src.runtime.session_rules import lecture_is_selected
 
+    if course_ids is None and settings.get('local_course_mode') == 'custom':
+        course_ids = list(filter(None, settings['values'].get('COURSE_IDS', '').split(',')))
+        if not course_ids:
+            raise ClientError('请先选择本地课程，或使用本学期选课。')
     require_remote(settings)
     if not (config.STUDENT_ID and config.PASSWORD):
         raise ClientError('请先填写校园账号。')

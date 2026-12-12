@@ -47,9 +47,9 @@ $$G_{X_1+\cdots+X_n}(s)=(1-p+ps)^n$$
         return dict(running=False, jobs=[], busy=False)
 
     def settings(self):
-        return dict(configured=['DB_ENCRYPTION_KEY'])
+        return dict(configured=['DB_ENCRYPTION_KEY'], course_ids='1,2', cloud_courses='2,3', local_course_mode='custom')
 
-    def courses(self):
+    def courses(self, campus=None):
         return [dict(id=str(i), title=title, teacher='示例教师')
                 for i, title in enumerate(dict.fromkeys(r['course_title'] for r in self.rows), 1)]
 
@@ -97,6 +97,9 @@ class Preview(MainWindow):
         for button in dialog.findChildren(QPushButton):
             if button not in dialog.nav.buttons() and button != dialog.close_button:
                 button.setEnabled(False)
+        for button in dialog.findChildren(QPushButton):
+            if button.text() == '从本学期课表选择…':
+                button.setEnabled(True)
         dialog.exec()
         dialog.deleteLater()
 

@@ -1,0 +1,44 @@
+"""Validate settings or import a legacy project over the Mac app's private pipes."""
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+
+from src.runtime.local_setup import read_private_env, read_private_text, validate_input
+
+
+def credentials(draft, project=None):
+    if project is not None:
+        cfg = json.loads(read_private_text(project/'.local-history-refresh/settings.json'))
+        env = {}
+        for path in cfg['env_files']:
+            env.update(read_private_env(path))
+        draft = {'STUID': env.get('STUID', env.get('StuId', '')),
+                 'UISPSW': env.get('UISPSW', env.get('UISPsw', '')),
+                 'UIS_OTP_SECRET': env.get('UIS_OTP_SECRET', ''),
+                 'DEEPSEEK_API_KEY': env.get('DEEPSEEK_API_KEY', '')}
+    if draft.keys() - {'STUID', 'UISPSW', 'UIS_OTP_SECRET', 'DEEPSEEK_API_KEY'}:
+        raise ValueError('invalid_fields')
+    result = validate_input(draft)
+    if bool(result.get('STUID')) != bool(result.get('UISPSW')) or ('UIS_OTP_SECRET' in result and 'STUID' not in result):
+        raise ValueError('incomplete_login')
+    return result
+
+
+if __name__ == '__main__':
+    import os
+    import stat
+    if not all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0, 1)):
+        sys.exit(1)
+    request = {}
+    try:
+        request = json.load(sys.stdin)
+        result = credentials(request['values'], ROOT if request['import'] else None)
+    except ValueError:
+        sys.exit(1 if request.get('import', True) else 2)
+    except Exception:
+        sys.exit(1)
+    json.dump(result, sys.stdout)

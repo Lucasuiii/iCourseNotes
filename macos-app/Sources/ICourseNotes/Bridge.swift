@@ -65,6 +65,12 @@ struct Bridge: Sendable {
                 env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
                 env["ICOURSE_PROJECT_ROOT"] = root.path
+                do {
+                    try DesktopCredentials.apply(to: &env, command: args.first, root: root)
+                } catch {
+                    cont.resume(throwing: BridgeError(message: "无法读取钥匙串，请在设置中检查凭据。"))
+                    return
+                }
                 p.environment = env
                 let out = Pipe(), err = Pipe()
                 p.standardOutput = out

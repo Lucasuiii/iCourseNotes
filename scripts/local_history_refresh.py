@@ -8,7 +8,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import sqlite3
 import sys
@@ -20,28 +19,15 @@ REPO = Path(__file__).resolve().parents[1]
 
 def load_env(path):
     """Literal env parser; never shell-eval credentials or log their values."""
-    path = Path(path)
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
-        raise ValueError('Environment file must be a private regular file (chmod 600)')
-    for number, raw in enumerate(path.read_text().splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
-        if line.startswith('export '):
-            line = line[7:]
-        name, separator, value = line.partition('=')
-        if not separator or not re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', name):
-            raise ValueError(f'Invalid environment assignment at line {number}')
-        if value.startswith('"'):
-            value = json.loads(value)
-        elif value.startswith("'"):
-            parts = shlex.split(value)
-            if len(parts) != 1:
-                raise ValueError(f'Invalid quoted value at line {number}')
-            value = parts[0]
-        if not isinstance(value, str) or any(c in value for c in ('\0', '\n', '\r')):
-            raise ValueError(f'Invalid environment value at line {number}')
-        os.environ[name] = value
+    from src.runtime.local_setup import read_private_env
+    values = read_private_env(path)
+    # Swift supplies only credentials for this operation. Keep queue options
+    # and all other legacy settings at their usual file precedence.
+    supplied = os.environ.get('ICOURSE_MAC_CREDENTIALS', '').split(',')
+    for name in ('STUID', 'UISPSW', 'UIS_OTP_SECRET', 'DEEPSEEK_API_KEY'):
+        if name in supplied and name in os.environ:
+            values.pop(name, None)
+    os.environ.update(values)
 
 
 def source_identity():

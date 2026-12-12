@@ -1,0 +1,66 @@
+import XCTest
+@testable import ICourseNotes
+
+final class SettingsTests: XCTestCase {
+    func testScope() throws {
+        let values = ["STUID":"1", "UISPSW":"pass", "DEEPSEEK_API_KEY":"test", "GH_TOKEN":"ignored"]
+        XCTAssertEqual(DesktopCredentials.fields(values, for: "scan"), ["STUID":"1", "UISPSW":"pass", "UIS_OTP_SECRET":""])
+        XCTAssertEqual(DesktopCredentials.fields(values, for: "start")[DesktopCredentials.api], "test")
+        XCTAssertNil(DesktopCredentials.fields(values, for: "resume")["GH_TOKEN"])
+        var env = ["PATH":"/bin"]
+        try DesktopCredentials.apply(to: &env, command: "status", root: URL(fileURLWithPath: "/tmp"))
+        XCTAssertEqual(env, ["PATH":"/bin"])
+    }
+}
+
+extension SettingsTests {
+    func testLegacyProject() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let runtime = root.appending(path: "work/local-runtime")
+        let project = runtime.appending(path: "fixture")
+        let python = root.appending(path: "work/qwen-local-asr-test-env/bin")
+        for path in [python, project.appending(path: ".local-history-refresh"), project.appending(path: "scripts")] {
+            try fm.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let executable = python.appending(path: "python")
+        try Data("#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n".utf8).write(to: executable)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        try fm.createSymbolicLink(at: project.appending(path: "src"), withDestinationURL: repo.appending(path: "src"))
+        try fm.copyItem(at: repo.appending(path: "scripts/mac_credentials.py"), to: project.appending(path: "scripts/mac_credentials.py"))
+        try JSONEncoder().encode(["path":project.path]).write(to: runtime.appending(path: "active-source.json"))
+        let config = project.appending(path: ".local-history-refresh/settings.json")
+        let env = project.appending(path: "fixture.env")
+        let original = Data("StuId=123\nUISPsw='a $ b'\nGH_TOKEN=ignore\nDEEPSEEK_API_KEY=test\n".utf8)
+        try original.write(to: env)
+        try JSONEncoder().encode(["env_files":[env.path]]).write(to: config)
+        for url in [config, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+        let store = DesktopCredentials(root: root)
+        let imported = try store.validated([:], importing: true)
+        XCTAssertEqual(imported, ["STUID":"123","UISPSW":"a $ b","DEEPSEEK_API_KEY":"test"])
+        XCTAssertEqual(try store.validated(imported), imported)
+        XCTAssertThrowsError(try store.validated(["STUID":"123"]))
+        XCTAssertThrowsError(try store.validated(["STUID":"123","UISPSW":"p","UIS_OTP_SECRET":"!"]))
+        XCTAssertEqual(try Data(contentsOf: env), original)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: env.path)
+        XCTAssertThrowsError(try store.validated([:], importing: true))
+    }
+
+    func testTemporaryKeychainRecord() throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else {
+            throw XCTSkip("Opt in for a temporary macOS Keychain write")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let store = DesktopCredentials(root: root)
+        XCTAssertTrue(try store.read().isEmpty)
+        try store.write(["STUID":"123", "UISPSW":"test"])
+        defer { try? store.write([:]) }
+        XCTAssertEqual(try store.read()["STUID"], "123")
+        try store.write(["DEEPSEEK_API_KEY":"test"])
+        XCTAssertEqual(try store.read(), ["DEEPSEEK_API_KEY":"test"])
+        try store.write([:])
+        XCTAssertTrue(try store.read().isEmpty)
+    }
+}

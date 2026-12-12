@@ -63,6 +63,11 @@ struct ICourseLocalApp: App {
                 }
             }
         }
+        Settings {
+            AccountSettings(bridge: model.bridge)
+                .id(model.bridge?.projectRoot)
+                .tint(AppTheme.accent(for: model.accent))
+        }
     }
 }
 
@@ -152,6 +157,8 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                SettingsLink { Label("设置", systemImage: "gearshape") }
+                    .help("设置（⌘,）")
                 if model.currentQueue?.coordinatorAlive == true { RunningChip() }
                 if model.bridge != nil, model.section == .recognize,
                    let qs = model.status?.queues, qs.count > 1 {

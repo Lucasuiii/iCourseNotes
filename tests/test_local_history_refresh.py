@@ -82,6 +82,23 @@ class LocalHistoryTests(unittest.TestCase):
              patch.dict(os.environ, DB_ENCRYPTION_KEY='k'*64, GITHUB_REPOSITORY=self.manifest['repository']):
             self.assertEqual(entry.main(['--run-dir',str(self.store.root),'status']),0)
 
+    def test_mac_credentials_are_scoped_and_override_legacy_files(self):
+        path = self.root/'secrets.env'
+        atomic(path, b'STUID=old\nUISPSW=old\nUIS_OTP_SECRET=old\nDEEPSEEK_API_KEY=file\nCOURSE_IDS=42\n')
+        with patch.dict(os.environ, STUID='new', UISPSW='new', UIS_OTP_SECRET='',
+                        ICOURSE_MAC_CREDENTIALS='STUID,UISPSW,UIS_OTP_SECRET,COURSE_IDS',
+                        COURSE_IDS='other', DEEPSEEK_API_KEY='unrelated'):
+            entry.load_env(path)
+            self.assertEqual(os.environ['STUID'], 'new')
+            self.assertEqual(os.environ['UISPSW'], 'new')
+            self.assertEqual(os.environ['UIS_OTP_SECRET'], '')
+            self.assertEqual(os.environ['COURSE_IDS'], '42')
+            self.assertEqual(os.environ['DEEPSEEK_API_KEY'], 'file')
+            os.environ.update(ICOURSE_MAC_CREDENTIALS='DEEPSEEK_API_KEY', DEEPSEEK_API_KEY='new')
+            entry.load_env(path)
+            self.assertEqual(os.environ['STUID'], 'old')
+            self.assertEqual(os.environ['DEEPSEEK_API_KEY'], 'new')
+
     def test_literal_env_never_executes_shell(self):
         path = self.root/'secrets.env'
         atomic(path, b'LOCAL_TEST_VALUE=$(touch /tmp/do-not-run-local-test)\n')

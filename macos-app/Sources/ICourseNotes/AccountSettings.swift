@@ -8,11 +8,11 @@ struct AccountSettings: View {
         case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
         var icon: String {
             switch self {
-            case .welcome: "sun.horizon.fill"
-            case .ready: "checkmark.seal.fill"
-            case .workspace: "folder.fill"
-            case .campus: "graduationcap.fill"
-            case .courses: "books.vertical.fill"
+            case .welcome: "sun.horizon"
+            case .ready: "checkmark.seal"
+            case .workspace: "folder"
+            case .campus: "graduationcap"
+            case .courses: "books.vertical"
             case .resources: "waveform"
             case .health: "internaldrive"
             case .api: "sparkles"
@@ -65,7 +65,12 @@ struct AccountSettings: View {
     @State private var confirmCampusReload = false
     @State private var confirmSwitch = false
     private var changed: Bool { draft != saved || courses != savedCourses || provider != savedProvider }
-    private var accent: Color { AppTheme.accent(for: model.accent) }
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color {
+        guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
+        return scheme == .dark ? Color(red: 0.79, green: 0.71, blue: 0.60) :
+            Color(red: 0.48, green: 0.39, blue: 0.31)
+    }
     private var personal: Bool { model.personal }
 
     private func field(_ key: String) -> Binding<String> {
@@ -86,27 +91,30 @@ struct AccountSettings: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 9) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
+                    Image(systemName: "book.pages").font(.system(size: 21, weight: .light)).foregroundStyle(accent).frame(width: 28, height: 32)
                     Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
-                }.padding(.bottom, 22)
+                }.padding(.leading, 8).padding(.bottom, 22)
                 if onboarding {
                     HStack { Text("首次设置"); Spacer(); Text("\(step + 1) / \(pages.count)").monospacedDigit() }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    ProgressView(value: Double(step + 1), total: Double(pages.count)).padding(.bottom, 15)
+                    HStack(spacing: 4) {
+                        ForEach(pages.indices, id: \.self) { index in
+                            Capsule().fill(index <= step ? accent.opacity(0.6) : AppTheme.guideLine).frame(height: 2)
+                        }
+                    }.padding(.top, 4).padding(.bottom, 15)
                 }
                 ForEach(pages, id: \.self) { item in
                     Button { page = item; message = "" } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: item.icon).font(.system(size: 13, weight: .medium))
-                                .frame(width: 27, height: 27)
-                                .foregroundStyle(page == item ? Color.white : accent)
-                                .background(page == item ? accent : accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-                            Text(item.rawValue).fontWeight(.medium)
+                            Image(systemName: item.icon).font(.system(size: 15, weight: .regular))
+                                .frame(width: 24, height: 26)
+                                .foregroundStyle(page == item ? accent : Color.secondary)
+                            Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
                             Spacer()
-                            if isVerified(item) { Image(systemName: "checkmark.circle.fill") }
+                            if isVerified(item) { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
                         }
                         .padding(.horizontal, 10).frame(height: 44)
-                        .background(page == item ? accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                        .foregroundStyle(page == item ? accent : .primary)
+                        .background(page == item ? accent.opacity(0.085) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(page == item ? Color.primary : .secondary)
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
@@ -130,7 +138,7 @@ struct AccountSettings: View {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 6) {
                             if page != .welcome {
-                                Text(page.rawValue).font(.system(size: 25, weight: .bold))
+                                Text(page.rawValue).font(.system(size: 24, weight: .semibold, design: .serif))
                                 Text(page.hint).foregroundStyle(.secondary)
                             }
                         }
@@ -249,16 +257,16 @@ struct AccountSettings: View {
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 19) {
             CampusBanner()
-            Text("欢迎使用 iCourseNotes").font(.system(size: 29, weight: .bold, design: .serif))
+            Text("欢迎使用 iCourseNotes").font(.system(size: 27, weight: .semibold, design: .serif))
             Text("从个人课表选择课程，把课堂回放整理成可搜索的笔记。")
                 .font(.title3).foregroundStyle(.secondary)
             Divider()
             ForEach([Page.campus, .courses, .api, .resources], id: \.self) { item in
                 HStack(spacing: 12) {
-                    Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent)
-                    Text(item.rawValue).fontWeight(.semibold)
+                    Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent.opacity(0.8))
+                    Text(item.rawValue).fontWeight(.medium).frame(width: 70, alignment: .leading)
                     Text(item == .campus ? "使用复旦统一身份认证" : item == .courses ? "按学期勾选，随时调整" :
                          item == .api ? "用 DeepSeek 或 Antigravity 整理笔记" : "下载 4.08 GB 模型，或复用已有文件")
                         .foregroundStyle(.secondary)
@@ -273,12 +281,12 @@ struct AccountSettings: View {
             message = ""
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent)
-                Text(item.rawValue).fontWeight(.medium)
+                Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent.opacity(0.8))
+                Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
                 Spacer()
                 Text(detail).font(.callout).foregroundStyle(.secondary)
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(ok ? Color.green : .secondary)
+                    .foregroundStyle(ok ? Color(red: 0.38, green: 0.53, blue: 0.45) : .secondary)
                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)
             }.padding(.vertical, 6).contentShape(Rectangle())
         }.buttonStyle(.plain)

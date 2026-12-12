@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import time
+import re
 import sys
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -70,7 +72,42 @@ def partials(folder, *, clear=False):
         os.close(directory)
 
 
-def inspect(root, personal, model):
+def course_usage(work, days=None):
+    """Only completed, checkpointed runs own disposable decoded audio."""
+    totals = {}
+    cutoff = time.time() - days * 86400 if type(days) is int and days in (0, 7, 30) else None
+    for folder in work.glob('local-latest-*'):
+        match = re.fullmatch(r'local-latest-([0-9]+)-([0-9]+)-.+', folder.name)
+        if not match or folder.is_symlink() or not folder.is_dir():
+            continue
+        cid, sid = match.groups()
+        try:
+            selection = json.loads((folder/'selection.json').read_text())
+            if selection.get('course_id') != cid or selection.get('sub_id') != sid:
+                continue
+            entry = totals.setdefault(cid, dict(title=selection.get('course_title') or cid, size=0, audio=0))
+            status = folder/'execution-status.json'
+            tag = cid + '-' + sid
+            lecture = folder/('lecture-' + sid)
+            data = lecture/tag
+            checkpoint = lecture/(tag + '.enc')
+            audio = data/'audio.raw'
+            if (not lecture.is_symlink() and not data.is_symlink() and not checkpoint.is_symlink()
+                    and checkpoint.is_file() and checkpoint.stat().st_size and not status.is_symlink()
+                    and status.is_file() and json.loads(status.read_text()).get('status') in ('completed', 'delivered')
+                    and audio.exists() and stat.S_ISREG(audio.lstat().st_mode)):
+                if cutoff is not None and max(status.stat().st_mtime, audio.stat().st_mtime) <= cutoff:
+                    audio.unlink()
+                else:
+                    entry['audio'] += audio.stat().st_size
+        except (OSError, ValueError, AttributeError):
+            pass
+        if cid in totals:
+            totals[cid]['size'] += max(0, usage(folder))
+    return totals
+
+
+def inspect(root, personal, model, days=None):
     work = root/'work'
     vad = SOURCE/'assets/models/silero_vad.onnx'
     if not personal:
@@ -84,7 +121,8 @@ def inspect(root, personal, model):
         except (OSError, ValueError, TypeError, AttributeError):
             model = vad = None
     destination = root/'models/qwen3-asr-1.7b-bf16'
-    result = dict(free=shutil.disk_usage(root).free, notes=usage(work/'local-app'),
+    courses = course_usage(work, days if personal else None)
+    result = dict(courses=courses, free=shutil.disk_usage(root).free, notes=usage(work/'local-app'),
                   tasks=usage(work, skip=('local-app', 'local-runtime', 'qwen-local-asr-test-env')),
                   exports=usage(root/'outputs'), model=usage(model) if model else -1,
                   partial=partials(destination) if personal else 0,
@@ -105,4 +143,8 @@ if __name__ == '__main__':
         if not personal or root != (Path.home()/'Library/Application Support/iCourseNotes/Personal').resolve():
             raise ValueError('invalid_workspace')
         partials(root/'models/qwen3-asr-1.7b-bf16', clear=True)
-    json.dump(inspect(root, personal, Path(request['model'])), sys.stdout)
+    days = request.get('audioDays')
+    if days is not None and (not personal or root != (Path.home()/'Library/Application Support/iCourseNotes/Personal').resolve()
+                             or (root/'work').is_symlink()):
+        raise ValueError('invalid_workspace')
+    json.dump(inspect(root, personal, Path(request['model']), days), sys.stdout)

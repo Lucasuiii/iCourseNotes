@@ -291,6 +291,22 @@ struct RecognizeScreen: View {
             let finished = q.lectures.filter { !isCurrent($0) && LectureRunCard.settled.contains($0.status) }
             // Lectures that still need attention or are running keep their own card, on top.
             ForEach(q.lectures.filter { l in !finished.contains { $0.subId == l.subId } }) { lecture in
+                HStack {
+                    if let start = lecture.attemptStarted, lecture.workerAlive == true {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text("本次已用 " + Labels.duration(max(0, context.date.timeIntervalSince1970 - start)))
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                    if q.appManaged && !q.coordinatorAlive {
+                        if lecture.status == "pending" && q.status == "paused" {
+                            Button("优先处理") { Task { await model.editQueue(q, id: lecture.subId, action: "first") } }
+                            Button("取消此课次") { Task { await model.editQueue(q, id: lecture.subId, action: "cancel") } }
+                        } else if lecture.status == "failed" {
+                            Button("仅重试本课次") { Task { await model.resume(q, retryFailed: true, only: lecture.subId) } }
+                        }
+                    }
+                }.font(.caption).controlSize(.small).disabled(model.busyAction != nil || model.status?.workerActive == true)
                 LectureRunCard(lecture: lecture, isCurrent: isCurrent(lecture),
                                history: lecture.subId == q.currentSubId ? (model.status?.history ?? []) : [])
             }

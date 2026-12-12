@@ -142,3 +142,29 @@ class HealthTests(unittest.TestCase):
         alias.symlink_to(self.folder)
         self.assertEqual(partials(alias, clear=True), 0)
         self.assertEqual(part.read_bytes(), b'test')
+
+class StoragePolicyTests(unittest.TestCase):
+    def test_audio_retention(self):
+        from scripts.mac_health import course_usage
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            task = work/'local-latest-1-2-date'
+            data = task/'lecture-2/1-2'
+            data.mkdir(parents=True)
+            (task/'selection.json').write_text('{"course_id":"1","sub_id":"2"}')
+            status = task/'execution-status.json'
+            status.write_text('{"status":"failed"}')
+            checkpoint = data.parent/'1-2.enc'
+            checkpoint.write_bytes(b'checkpoint')
+            audio = data/'audio.raw'
+            audio.write_bytes(b'raw')
+            course_usage(work, 0)
+            self.assertTrue(audio.exists())
+            status.write_text('{"status":"completed"}')
+            self.assertEqual(course_usage(work, 7)['1']['audio'], 3)
+            self.assertEqual(course_usage(work, 0)['1']['audio'], 0)
+            self.assertFalse(audio.exists())
+            audio.symlink_to(checkpoint)
+            course_usage(work, 0)
+            self.assertTrue(audio.is_symlink())
+            self.assertEqual(checkpoint.read_bytes(), b'checkpoint')

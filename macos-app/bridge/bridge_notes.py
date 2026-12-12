@@ -111,7 +111,7 @@ def provider_env(b):
     with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
         for path in cfg['env_files']:
             load_env(path)
-    os.environ.update(GITHUB_REPOSITORY='Lucasuiii/iCourseNotes', DB_ENCRYPTION_KEY=b.key())
+    os.environ.update(GITHUB_REPOSITORY=b.CLOUD_REPOSITORY, DB_ENCRYPTION_KEY=b.key())
 
 
 def remote_lecture(b, cid, sid):
@@ -164,6 +164,8 @@ def local_lectures(b):
     rows = []
     terms = b.known_terms()
     for p in sorted(b.WORK.glob('local-latest-[0-9]*-[0-9]*-*')):
+        if not b.matches_repository(p):
+            continue
         sel = b.read_json(p / 'selection.json')
         st = b.read_json(p / 'execution-status.json')
         if not sel or not st:
@@ -425,5 +427,6 @@ def cmd_note(b, args):
         raise b.Refused('本地缓存中没有这堂笔记，请先同步') from None
     note = b.note_with_local_edition(payload, b.local_note_editions())
     asr = sorted(b.OUTPUTS.glob('local-latest-' + note['course_id'] + '-' + args.sub_id + '-*/asr-transcript.md'))
+    asr = [p for p in asr if b.matches_repository(b.WORK / p.parent.name)]
     note['asr_transcript'] = asr[-1].read_text() if asr else ''
     b.out({'ok': True, 'note': note})

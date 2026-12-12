@@ -11,6 +11,7 @@ import os,sys,json,time,subprocess
 from pathlib import Path
 os.umask(0o077);R=Path(__file__).resolve().parent;PY=Path(sys.executable) if os.environ.get('ICOURSE_PERSONAL')=='1' else R.parent/'qwen-local-asr-test-env/bin/python'
 RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv
+ONLY=sys.argv[sys.argv.index('--only')+1] if '--only' in sys.argv else None
 targets=json.loads((R/'targets.json').read_text())
 if not RESUME:
  with (R/'execution-started.json').open('x') as f:json.dump({'pid':os.getpid(),'started':time.time(),'single_attempt':True,'launched_by':'local-app'},f)
@@ -33,6 +34,7 @@ def stage_of(item,since):
   return v.get('stage') if v.get('time',0)>=since else None
  except (OSError,ValueError):return None
 def plan(item):
+ if ONLY and item['sub_id']!=ONLY:return None
  current=lecture_state(Path(item['control']))
  if not current:return []
  if item.get('agy_model'):
@@ -78,8 +80,9 @@ try:
  if pause_hit and (pending or any(v.get('status')=='paused' for v in state['lectures'].values())):state['status']='paused'
  else:
   finals=[lecture_state(Path(x['control'])).get('status') for x in targets]
-  if all(s=='transcript_ready' for s in finals):state['status']='transcript_ready'
-  elif all(s in ('awaiting_content_review','completed','delivered','no_content') for s in finals):
+  if any(s in (None,'paused') for s in finals):state['status']='paused'
+  elif all(s=='transcript_ready' for s in finals):state['status']='transcript_ready'
+  elif all(s in ('awaiting_content_review','completed','delivered','no_content','cancelled') for s in finals):
    state['status']='awaiting_content_review' if 'awaiting_content_review' in finals else 'completed'
   else:state['status']='finished_with_failures'
  state.update(finished=time.time(),worker_pid=None,active_sub_ids=[],active_worker_pids=[]);save(state)

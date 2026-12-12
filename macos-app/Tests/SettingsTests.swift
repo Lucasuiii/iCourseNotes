@@ -176,3 +176,28 @@ extension SettingsTests {
         XCTAssertTrue(installer.status.contains("继续下载"))
     }
 }
+
+extension SettingsTests {
+    func testForkURLs() {
+        for input in ["stu/notes", "https://github.com/stu/notes/", "git@github.com:stu/notes.git"] {
+            XCTAssertEqual(RepositoryPicker.slug(input), "stu/notes")
+        }
+        for input in ["../notes", "https://github.com.evil/stu/notes", "a/b?x", "a/b/c", "a/b\nextra"] {
+            XCTAssertNil(RepositoryPicker.slug(input))
+        }
+    }
+
+    func testOfficialRelease() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let asset = MacRelease.Asset(name: "iCourseNotes-macOS-1.10.0-arm64.zip",
+            digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", size: 3)
+        let version = MacRelease(tag_name: "macos-app-v1.10.0", body: nil, assets: [asset], prerelease: false, draft: false)
+        XCTAssertTrue(version.newer(than: "1.9.0"))
+        XCTAssertFalse(version.newer(than: "1.10.0"))
+        try Data("abc".utf8).write(to: file)
+        try version.verify(file)
+        try Data("abd".utf8).write(to: file)
+        XCTAssertThrowsError(try version.verify(file))
+    }
+}

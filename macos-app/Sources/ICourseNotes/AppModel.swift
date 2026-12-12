@@ -134,6 +134,14 @@ final class AppModel {
         bridge = nil
     }
 
+    private func cleanAudio(_ bridge: Bridge) {
+        guard bridge.personal, let days = UserDefaults.standard.object(forKey: "audioRetention") as? Int, days >= 0 else { return }
+        Task.detached(priority: .utility) {
+            let _: WorkspaceReport? = try? bridge.exchange("mac_health.py", in: bridge.projectRoot,
+                request: ["personal": true, "model": ModelInstaller.location.path, "audioDays": days], timeout: 90)
+        }
+    }
+
     func startup() {
         guard let bridge else { return }
         if bridge.personal {
@@ -142,6 +150,7 @@ final class AppModel {
                     _ = try await Task.detached { try PersonalWorkspace.prepare() }.value
                     guard self.bridge?.projectRoot == bridge.projectRoot else { return }
                     showSetup = !UserDefaults.standard.bool(forKey: "personalSetupComplete")
+                    cleanAudio(bridge)
                     installer.inspect(bridge)
                     startPolling()
                     await loadNotes(syncIfEmpty: false)
@@ -280,6 +289,12 @@ final class AppModel {
         do {
             let fresh = try await bridge.run(args, as: StatusResponse.self, timeout: 40)
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot, selectedQueue == queue else { return }
+            if personal, let previous = status {
+                let done = Set((previous.queues ?? []).flatMap(\.lectures).filter { $0.status == "completed" }.map(\.control))
+                if (fresh.queues ?? []).flatMap(\.lectures).contains(where: { $0.status == "completed" && !done.contains($0.control) }) {
+                    cleanAudio(bridge)
+                }
+            }
             if fresh.hasMeaningfulChange(from: status) {
                 status = fresh
             }
@@ -339,11 +354,23 @@ final class AppModel {
         } catch { show(error.localizedDescription, error: true); return nil }
     }
 
-    func resume(_ queue: QueueInfo, retryFailed: Bool) async {
+    func editQueue(_ queue: QueueInfo, id: String, action: String) async {
+        guard let bridge, busyAction == nil else { return }
+        busyAction = "edit-queue"
+        defer { busyAction = nil }
+        do {
+            let result = try await bridge.run(["edit-queue", "--control", queue.control, "--sub-id", id, "--action", action], as: ActionResponse.self)
+            if !result.ok { show(result.message ?? "无法调整队列", error: true) }
+            await refreshStatus()
+        } catch { show(error.localizedDescription, error: true) }
+    }
+
+    func resume(_ queue: QueueInfo, retryFailed: Bool, only: String? = nil) async {
         guard let bridge else { return }
         busyAction = "resume"
         defer { busyAction = nil }
         var args = ["resume", "--control", queue.control]
+        if let only { args += ["--only", only] }
         if retryFailed { args.append("--retry-failed") }
         do {
             let r = try await bridge.run(args, as: ActionResponse.self)

@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct WorkspaceReport: Decodable, Sendable {
+    struct Course: Decodable, Sendable {
+        let title: String
+        let size, audio: Int64
+    }
+    let courses: [String: Course]?
     let free, notes, tasks, exports, model, partial: Int64
     let writable, media, sync, vad, weights: Bool
     let python: String
@@ -36,6 +41,8 @@ struct WorkspaceHealth: View {
     @State private var running = false
     @State private var feedback = ""
     @State private var confirm = false
+    @AppStorage("audioRetention") private var retention = -1
+    @State private var proposed: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -62,6 +69,36 @@ struct WorkspaceHealth: View {
                         if bridge.personal && r.partial > 0 {
                             Button("清除未完成下载（" + WorkspaceReport.size(r.partial) + "）…") { confirm = true }
                                 .disabled(running || model.installer.running)
+                        }
+                        if let courses = r.courses, !courses.isEmpty {
+                            DisclosureGroup("各课程任务占用") {
+                                ForEach(courses.keys.sorted(), id: \.self) { id in
+                                    if let item = courses[id] {
+                                        LabeledContent(item.title + " · " + id, value: WorkspaceReport.size(item.size))
+                                    }
+                                }
+                            }
+                        }
+                        if bridge.personal {
+                            Picker("已完成任务的临时音频", selection: Binding(get: { retention }, set: {
+                                if $0 < 0 { retention = -1 } else { proposed = $0 }
+                            })) {
+                                Text("保留").tag(-1)
+                                Text("完成后清理").tag(0)
+                                Text("保留 7 天").tag(7)
+                                Text("保留 30 天").tag(30)
+                            }
+                            Text("可清理 " + WorkspaceReport.size(r.courses?.values.reduce(0) { $0 + $1.audio } ?? 0)
+                                 + "。保留笔记、转录、原视频和恢复检查点。")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .alert("启用自动清理？", isPresented: Binding(get: { proposed != nil }, set: { if !$0 { proposed = nil } })) {
+                                    Button("取消", role: .cancel) {}
+                                    Button("启用", role: .destructive) {
+                                        guard let days = proposed else { return }
+                                        retention = days
+                                        Task { await refresh(days: days) }
+                                    }
+                                } message: { Text("现在、启动时和任务完成后检查。达到所选期限的临时解码音频将永久移除。") }
                         }
                         Text("按文件大小估算。模型目录可能由多个工作区共用，未完成的下载可能计入其中。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -113,15 +150,16 @@ struct WorkspaceHealth: View {
         }
     }
 
-    @MainActor private func refresh(clear: Bool = false) async {
+    @MainActor private func refresh(clear: Bool = false, days: Int? = nil) async {
         guard !running, !clear || (bridge.personal && !model.installer.running) else { return }
         running = true
         feedback = ""
         defer { running = false }
         do {
             let result: WorkspaceReport = try await Task.detached {
-                try bridge.exchange("mac_health.py", in: bridge.projectRoot,
-                                    request: ["personal": bridge.personal, "model": ModelInstaller.location.path, "clear": clear],
+                var request: [String: Any] = ["personal": bridge.personal, "model": ModelInstaller.location.path, "clear": clear]
+                request["audioDays"] = days
+                return try bridge.exchange("mac_health.py", in: bridge.projectRoot, request: request,
                                     timeout: 60)
             }.value
             report = result

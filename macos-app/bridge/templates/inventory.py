@@ -17,7 +17,7 @@ try:
    cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text())
    for path in cfg['env_files']:load_env(path)
    key=Path(cfg['key_file']).read_text().strip()
-   os.environ['GITHUB_REPOSITORY']='Lucasuiii/iCourseNotes'
+   os.environ['GITHUB_REPOSITORY']=os.environ['ICOURSE_REPOSITORY']
   os.environ.update(DB_ENCRYPTION_KEY=key,DATA_DIR=str(ROOT/'inventory-scratch'),PUBLISH_RESULTS='false',SEND_EMAIL='false')
   for old,new in [('STUID','StuId'),('UISPSW','UISPsw')]:
    if old in os.environ:os.environ[new]=os.environ[old]
@@ -30,7 +30,7 @@ try:
    from scripts.local_history.note_cache import snapshot
    with snapshot(Store(ROOT.parent/'local-app/personal-notes',key)) as index:
     revision,catalog='personal',ReplayCatalog({}, {r['sub_id']:ReplayState(r['course_id'], True, False) for r in index['lectures']})
-  else:revision,catalog=load_scan_catalog(baseline, ROOT.parent/'local-app'/'scan-baseline')
+  else:revision,catalog=load_scan_catalog(baseline, Path(os.environ['ICOURSE_STATE'])/'scan-baseline')
   meta=catalog.subscriptions
   raw=meta.get('subscribed_course_ids',meta.get('course_ids',os.environ.get('COURSE_IDS','')))
   ids=parse_course_ids(raw)

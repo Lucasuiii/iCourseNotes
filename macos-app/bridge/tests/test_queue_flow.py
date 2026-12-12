@@ -27,6 +27,9 @@ progress = s.read('progress.enc') if s.exists('progress.enc') else {'lectures': 
 state = s.read(tag+'.enc') if s.exists(tag+'.enc') else {'stage': 'asr', 'rows': [], 'spec': {'plan': {'blocks': list(range(12))}, 'audio_seconds': 600}}
 try:
     while len(state['rows']) < 12:
+        # Deterministic pause point even while the test host is compiling Swift.
+        if tag == '1-11' and len(state['rows']) == 4 and not progress['lectures']:
+            time.sleep(30)
         time.sleep(0.3); state['rows'].append({'chunk_id': len(state['rows']), 'start': 0.0, 'end': 1.0, 'text': 'x'}); s.save(tag+'.enc', state)
     state['stage'] = 'transcript_ready' if a.transcript_only else 'complete'
     if a.transcript_only:
@@ -70,6 +73,7 @@ def main():
         (src/'.local-history-refresh').mkdir(); (root/'key').write_text('test-key-not-secret-'+'0'*32)
         (src/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(root/'key'), 'env_files': []}))
         (rt/'active-source.json').write_text(json.dumps({'path': str(src), 'sha': 'test'}))
+        os.environ['ICOURSE_QUEUE_POLL'] = '0.25'
         personal = '--personal' in sys.argv
         if personal:
             os.environ.update(ICOURSE_PERSONAL='1', ICOURSE_ENGINE_ROOT=str(root),
@@ -141,7 +145,13 @@ def main():
         q = work/'local-latest-new-gemini-test'
         q.mkdir()
         (q/'repo').symlink_to(src)
-        (q/'source.json').write_text(json.dumps({'sha': sha}))
+        source = {'sha': sha}
+        if not personal:
+            source['repository'] = 'fixture/notes'
+            (work/'local-app').mkdir(exist_ok=True)
+            (work/'local-app/github-repository').write_text('fixture/notes')
+            (rt/'templates/finalize.py').write_text("URL='https://github.com/Lucasuiii/iCourseNotes.git'")
+        (q/'source.json').write_text(json.dumps(source))
         lecture = {'course_id': '3', 'sub_id': '33', 'date': '2026-12-05', 'course_title': '模拟课程'}
         (q/'inventory.json').write_text(json.dumps({'status': 'complete', 'source_sha': sha, 'mode': 'direct',
                                                    'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
@@ -158,6 +168,8 @@ def main():
             assert 'GITHUB_REPOSITORY' not in env and not (control/'app_publish.py').exists()
         else:
             assert (control/'app_publish.py').exists()
+            assert 'GITHUB_REPOSITORY=fixture/notes' in env
+            assert 'https://github.com/fixture/notes.git' in (control/'finalize.py').read_text()
         selected = json.loads((control/'selection.json').read_text())
         assert 'transcript_only' not in selected and 'agy_model' not in selected
         ready = wait(lambda: (lambda x: x if x['status'] == finished else None)(snap()))

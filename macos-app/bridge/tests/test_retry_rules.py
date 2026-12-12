@@ -45,6 +45,79 @@ class RetryRuleTests(unittest.TestCase):
         self.b.store(control/f'lecture-{sid}').save(f'1-{sid}.enc', state)
         return {'course_id': '1', 'sub_id': sid, 'course_title': '课程', 'date': '2026-11-04', 'control': str(control)}
 
+    def test_fork_scope(self):
+        b = self.b
+        b.STATE.mkdir()
+        setting = b.STATE/'github-repository'
+        setting.write_text('example/notes')
+        b.configure_repository()
+        self.assertEqual(b.CLOUD_REPOSITORY, 'example/notes')
+        self.assertEqual(b.STATE, setting.parent/'repositories/example/notes')
+        self.assertFalse(b.matches_repository(self.queue))
+        b.write_json(self.queue/'source.json', {'repository':'Example/Notes'})
+        self.assertTrue(b.matches_repository(self.queue))
+        with mock.patch.dict(os.environ):
+            old = Path.cwd()
+            try:
+                b.provider_env()
+                self.assertEqual(os.environ['GITHUB_REPOSITORY'], 'example/notes')
+            finally:
+                os.chdir(old)
+        setting.write_text('other/notes')
+        b.configure_repository()
+        with self.assertRaises(b.Refused):
+            b.require_repository(self.queue)
+        setting.write_text('x/../evil')
+        with self.assertRaises(b.Refused):
+            b.configure_repository()
+
+    def test_paused_queue_edits(self):
+        b = self.b
+        targets = [self.lecture(i, texts=['ok']) for i in ('101','102')]
+        for t in targets:
+            (Path(t['control'])/'execution-status.json').unlink()
+        b.write_json(self.queue/'targets.json', targets)
+        b.write_json(self.queue/'queue-status.json', {'status':'paused'})
+        args = SimpleNamespace(control=str(self.queue), sub_id='102', action='first')
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'):
+            edit = b._sibling('bridge_queue').edit_queue
+            edit(b, args)
+            self.assertEqual(b.read_json(self.queue/'targets.json')[0]['sub_id'], '102')
+            args.action = 'cancel'
+            self.assertFalse(b.blocks_new_run({'status':'cancelled'}))
+            edit(b, args)
+            self.assertEqual(b.lecture_status(targets[1], None)['status'], 'cancelled')
+            with self.assertRaises(b.Refused):
+                edit(b, args)
+
+    def test_interrupted_stage(self):
+        b = self.b
+        target = self.lecture('103', texts=['ok'], status='running')
+        lecture = Path(target['control'])
+        b.write_json(self.queue/'targets.json', [target])
+        b.write_json(lecture/'execution-status.json', {'status':'running', 'phase':'asr'})
+        checkpoint = b.store(lecture/'lecture-103')
+        checkpoint.save('1-103.enc', dict(checkpoint.read('1-103.enc'), stage='asr'))
+        stage = lecture/'lecture-103/stage.json'
+        args = SimpleNamespace(control=str(self.queue), retry_failed=False, only=None)
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'), mock.patch.object(b, 'launch_queue', return_value=1) as launch:
+            b.write_json(stage, {'stage':'summary'})
+            with self.assertRaises(b.Refused):
+                b.cmd_resume(args)
+            launch.assert_not_called()
+            b.write_json(stage, {'stage':'asr'})
+            b.cmd_resume(args)
+            self.assertEqual(b.read_json(lecture/'execution-status.json')['status'], 'paused')
+
+    def test_retry_only(self):
+        b = self.b
+        targets = [self.lecture('101', texts=['ok']), self.lecture('102', texts=[''])]
+        b.write_json(self.queue/'targets.json', targets)
+        shutil.copyfile(b.TEMPLATES/'app_queue.py', self.queue/'app_queue.py')
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'), mock.patch.object(b, 'launch_queue', return_value=1) as launch:
+            b.cmd_resume(SimpleNamespace(control=str(self.queue), retry_failed=True, only='101'))
+            launch.assert_called_once_with(self.queue.resolve(), ['--resume','--retry-failed','--only','101'])
+
     def resume(self, targets, sha='new'):
         self.b.write_json(self.queue/'targets.json', targets)
         launched = []
@@ -52,7 +125,7 @@ class RetryRuleTests(unittest.TestCase):
              mock.patch.object(self.b, 'worker_active', return_value=False), \
              mock.patch.object(self.b, 'launch_queue', side_effect=lambda c, e: launched.append(e) or 1), \
              mock.patch.object(self.b, 'out'):
-            self.b.cmd_resume(mock.Mock(control=str(self.queue), retry_failed=True))
+            self.b.cmd_resume(mock.Mock(control=str(self.queue), retry_failed=True, only=None))
         return launched
 
     def test_empty_recognition_from_old_code_points_to_a_fresh_run(self):

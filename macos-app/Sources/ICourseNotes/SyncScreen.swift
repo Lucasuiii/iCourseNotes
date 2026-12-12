@@ -15,6 +15,7 @@ struct SyncScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                RepositoryPicker(model: model)
                 pullBlock
                 pushBlock
                 historyBlock
@@ -175,7 +176,7 @@ struct SyncScreen: View {
                             Spacer()
                             if item.emailStatus == "sent" { Text("已发邮件").font(.caption).foregroundStyle(.secondary) }
                             if let c = item.notesCommit {
-                                Link(String(c.prefix(7)), destination: URL(string: "https://github.com/Lucasuiii/iCourseNotes/commit/\(c)")!)
+                                Link(String(c.prefix(7)), destination: URL(string: "https://github.com/\(model.remote?.repository ?? RepositoryPicker.current(model.bridge))/commit/\(c)")!)
                                     .font(.caption.monospaced()).foregroundStyle(.secondary)
                                     .help("在 GitHub 查看这次提交")
                             }

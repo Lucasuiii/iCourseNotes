@@ -64,8 +64,7 @@ def bootstrap_bridge(project_root: str | None = None):
             app_bridge.OUTPUTS = root / 'outputs'
             app_bridge.RUNTIME = app_bridge.WORK / 'local-runtime'
             app_bridge.PY = app_bridge.WORK / 'qwen-local-asr-test-env/bin/python'
-            app_bridge.STATE = app_bridge.WORK / 'local-app'
-            app_bridge.LAUNCH = app_bridge.WORK / 'local-latest-launch.json'
+            app_bridge.configure_repository()
     return app_bridge
 
 

@@ -468,7 +468,44 @@ def cmd_remote(args):
 
 # ------------------------------------------------------------------- cloud
 
-CLOUD_REPOSITORY = 'Lucasuiii/iCourseNotes'
+UPSTREAM = 'Lucasuiii/iCourseNotes'
+
+
+def configure_repository():
+    global CLOUD_REPOSITORY, STATE, LAUNCH
+    base = WORK / 'local-app'
+    path = base / 'github-repository'
+    try:
+        repo = UPSTREAM if PERSONAL else path.read_text().strip()
+    except FileNotFoundError:
+        repo = UPSTREAM
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}', repo) or repo.lower().endswith('.git'):
+        raise Refused('GitHub 仓库格式应为 owner/repo')
+    CLOUD_REPOSITORY = UPSTREAM if repo.lower() == UPSTREAM.lower() else repo
+    STATE = base
+    LAUNCH = WORK / 'local-latest-launch.json'
+    if CLOUD_REPOSITORY != UPSTREAM:
+        STATE = base / 'repositories' / repo.lower()
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        LAUNCH = STATE / 'launch.json'
+    ENV['ICOURSE_REPOSITORY'] = CLOUD_REPOSITORY
+    ENV['ICOURSE_STATE'] = str(STATE)
+
+
+def matches_repository(control):
+    if PERSONAL:
+        return True
+    path = control / 'source.json'
+    source = read_json(path) if path.exists() else {}
+    return isinstance(source, dict) and str(source.get('repository', UPSTREAM)).lower() == CLOUD_REPOSITORY.lower()
+
+
+def require_repository(control):
+    if not matches_repository(control):
+        raise Refused('该任务属于其他仓库，请切回原仓库或重新扫描。')
+
+
+configure_repository()
 CLOUD_WORKFLOW = 'check.yml'
 CLOUD_STALE_SECONDS = 26*3600
 
@@ -539,7 +576,11 @@ def main():
     provider.add_argument('--agy-model')
     s = sub.add_parser('pause'); s.add_argument('--control', required=True); s.add_argument('--force', action='store_true')
     s.add_argument('--after-current', action='store_true')
-    s = sub.add_parser('resume'); s.add_argument('--control', required=True); s.add_argument('--retry-failed', action='store_true')
+    s = sub.add_parser('edit-queue')
+    s.add_argument('--control', required=True)
+    s.add_argument('--sub-id', required=True)
+    s.add_argument('--action', choices=['first','cancel'], required=True)
+    s = sub.add_parser('resume'); s.add_argument('--only'); s.add_argument('--control', required=True); s.add_argument('--retry-failed', action='store_true')
     s = sub.add_parser('publish-claims'); s.add_argument('--control', required=True)
     sub.add_parser('notes-sync'); sub.add_parser('notes-list'); sub.add_parser('notes-search-corpus')
     s = sub.add_parser('notes-import'); s.add_argument('--manifest', required=True)
@@ -565,11 +606,12 @@ def main():
     args = p.parse_args()
     try:
         if PERSONAL and args.command not in {
-            'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'notes-list', 'note',
+            'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'edit-queue', 'notes-list', 'note',
             'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary'
         }:
             raise Refused('个人工作区不连接 GitHub，也不发布笔记。')
         {'status': cmd_status, 'scan': cmd_scan, 'inventory': cmd_inventory, 'start': cmd_start, 'pause': cmd_pause,
+         'edit-queue': lambda args: _sibling('bridge_queue').edit_queue(_SELF, args),
          'resume': cmd_resume, 'publish-claims': cmd_publish_claims, 'notes-sync': cmd_notes_sync, 'notes-list': cmd_notes_list, 'note': cmd_note,
          'notes-import': cmd_notes_import, 'notes-search-corpus': cmd_notes_search_corpus,
          'import-external-summary': cmd_import_external_summary,

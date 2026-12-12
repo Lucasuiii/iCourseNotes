@@ -15,6 +15,7 @@ def lecture_control(b, path):
     control.relative_to(b.WORK.resolve())
     if not (control / 'selection.json').exists():
         raise b.Refused('不是本地课次目录')
+    b.require_repository(control)
     return control
 
 
@@ -244,6 +245,8 @@ def cmd_remote(b, args):
     if refs.returncode:
         raise b.Refused('无法连接 GitHub（git ls-remote 失败）')
     head = refs.stdout.split()[0] if refs.stdout.strip() else None
+    if not head:
+        raise b.Refused('该仓库缺少 data 分支，请先在自己的 fork 准备笔记库。')
     s = b.notes_store()
     index = s.read('index.enc') if s.exists('index.enc') else {}
     b.out({'ok': True, 'repository': os.environ['GITHUB_REPOSITORY'], 'remote_head': b.safe_code(head),

@@ -22,6 +22,8 @@ def external_summary_inbox(b):
     ready = []
     for marker in sorted(b.OUTPUTS.glob('local-latest-[0-9]*-[0-9]*-*/summary.ready')):
         control = b.WORK / marker.parent.name
+        if not b.matches_repository(control):
+            continue
         status = b.read_json(control / 'execution-status.json') or {}
         if status.get('status') != 'transcript_ready' or not marker.is_file() or marker.is_symlink():
             continue

@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import urllib.request
 
-CLOUD_REPOSITORY = 'Lucasuiii/iCourseNotes'
 CLOUD_WORKFLOW = 'check.yml'
 CLOUD_STALE_SECONDS = 26 * 3600  # A daily schedule that has not succeeded for longer is silently broken.
 

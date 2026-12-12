@@ -33,6 +33,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 @main
 struct ICourseLocalApp: App {
     @State private var model = AppModel()
+    @State private var updates = AppUpdates()
     @AppStorage("appAppearance") private var appearance = AppAppearance.system
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
@@ -43,6 +44,13 @@ struct ICourseLocalApp: App {
                 .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)
                 .onAppear { model.startup() }
+                .task { await updates.check(automatic: true) }
+                .sheet(isPresented: $updates.visible) { UpdatePanel(updates: updates, model: model) }
+                .onReceive(NotificationCenter.default.publisher(for: .repositoryChanged)) { _ in
+                    model.stopWorkspace()
+                    model = AppModel()
+                    model.section = .sync
+                }
                 .id(ObjectIdentifier(model))
                 .onChange(of: appearance, initial: true) { _, newAppearance in
                     // Native views and the reader inherit the same AppKit appearance.
@@ -52,6 +60,9 @@ struct ICourseLocalApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { Task { await updates.check(automatic: false) } }
+            }
             NoteSearchCommands()
             CommandMenu("识别") {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
@@ -72,7 +83,7 @@ struct ICourseLocalApp: App {
                 UserDefaults.standard.set(personal, forKey: PersonalWorkspace.preference)
                 model = AppModel()
             }
-                .id(model.bridge?.projectRoot)
+                .id(ObjectIdentifier(model))
                 .tint(AppTheme.accent(for: model.accent))
         }
     }

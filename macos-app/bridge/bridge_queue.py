@@ -21,7 +21,7 @@ _SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'publis
 
 
 def queue_dirs(b):
-    rows = [p for p in b.WORK.glob('local-latest-new-*') if p.is_dir() and (p / 'targets.json').exists()]
+    rows = [p for p in b.WORK.glob('local-latest-new-*') if p.is_dir() and b.matches_repository(p) and (p / 'targets.json').exists()]
     return sorted(rows, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
@@ -94,6 +94,15 @@ def lecture_status(b, item, crypto, queue_entry=None):
         attempt = status.get('resume_attempt')
         marker = f'app-resume-{attempt}-started.json' if type(attempt) is int else 'execution-started.json'
         execution_started = b.number((b.read_json(control / marker) or {}).get('started'))
+        row['attempt_started'] = execution_started
+        if row['status'] in ('running', 'starting') and not row.get('worker_alive'):
+            row['status'] = 'interrupted'
+        if row.get('stage') == 'asr' and execution_started and row.get('worker_alive'):
+            saved, planned = row.get('saved_blocks'), row.get('planned_blocks')
+            initial = b.number((b.read_json(control / marker) or {}).get('initial_blocks'))
+            elapsed = time.time() - execution_started
+            if initial is not None and saved and planned and planned > saved >= initial + 3 and elapsed > 10:
+                row['remaining'] = elapsed * (planned - saved) / (saved - initial)
         row['acquisition_progress'] = b.read_acquisition_progress(lecture_dir, row.get('stage') or row.get('phase'), execution_started)
     if (control / 'review-ready.json').exists() and not (control / 'editorial-approval.json').exists() \
             and row['status'] not in ('completed', 'delivered'):
@@ -176,6 +185,8 @@ def cmd_status(b, args):
     chosen = Path(args.queue).resolve() if args.queue else None
     if chosen is None and launch.get('control') and Path(launch['control']).is_dir():
         chosen = Path(launch['control'])
+    if chosen:
+        b.require_repository(chosen)
     snapshots = []
     for root in queues[:args.limit]:
         snapshots.append(b.queue_snapshot(root, crypto if root == chosen or args.decrypt_all else None))
@@ -238,6 +249,8 @@ def mark_preparation_failed(b, controls, step):
 def local_controls(b, cid, sid):
     rows = []
     for p in sorted(b.WORK.glob('local-latest-' + cid + '-' + sid + '-*')):
+        if not b.matches_repository(p):
+            continue
         st = b.read_json(p / 'execution-status.json') or {}
         state = b.safe_code(st.get('status')) or ('prepared' if (p / 'selection.json').exists() else 'unknown')
         if state == 'running' and st.get('phase') == 'agy_summary' and not b.pid_alive(st.get('pid'), 'app_run_once.py'):
@@ -275,7 +288,7 @@ def seed_transcript(b, controls, lecture, cid, sid):
 
 
 def blocks_new_run(b, row):
-    return (not transcript_finished(row) and row['status'] not in ('failed', 'superseded')
+    return (not transcript_finished(row) and row['status'] not in ('failed', 'superseded', 'cancelled')
             and not b.abandoned_preparation(row))
 
 
@@ -366,7 +379,7 @@ def cmd_scan(b, args):
     control = b.WORK / ('local-latest-new-' + stamp)
     control.mkdir(mode=0o700)
     (control / 'repo').symlink_to(source, target_is_directory=True)
-    b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'reason': 'local app: user checks subscribed new playback'})
+    b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'repository': b.CLOUD_REPOSITORY, 'reason': 'local app: user checks subscribed new playback'})
     shutil.copyfile(b.TEMPLATES / 'inventory.py', control / 'inventory.py')
     try:
         p = subprocess.run([str(b.PY), str(control / 'inventory.py')], cwd=b.BASE,
@@ -386,6 +399,7 @@ def cmd_scan(b, args):
     b.cleanup_inventory(control)
     b.STATE.mkdir(mode=0o700, exist_ok=True)
     b.write_json(b.STATE / 'last-scan.json', {'control': str(control), 'time': time.time()})
+    b.require_repository(control)
     b.out(b.summarize_inventory(control))
 
 
@@ -399,6 +413,7 @@ def cmd_inventory(b, args):
             return
         control = Path(last['control'])
     control.relative_to(b.WORK.resolve())
+    b.require_repository(control)
     b.out(b.summarize_inventory(control))
 
 
@@ -473,6 +488,7 @@ def cmd_start(b, args):
         b.agy_executable()
     control = Path(args.control).resolve()
     control.relative_to(b.WORK.resolve())
+    b.require_repository(control)
     inv = b.read_json(control / 'inventory.json')
     if not inv or inv.get('status') != 'complete':
         raise b.Refused('扫描结果不完整，请重新检查新回放')
@@ -517,7 +533,7 @@ def cmd_start(b, args):
             runtime_scripts = []
             app_scripts = ['app_run_once.py']
         for name in runtime_scripts:
-            text = b.render_template((b.RUNTIME / 'templates' / name).read_text(), row, r.name, inv['mode'])
+            text = b.render_template((b.RUNTIME / 'templates' / name).read_text().replace(b.UPSTREAM, b.CLOUD_REPOSITORY), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
         for name in app_scripts:
@@ -526,7 +542,7 @@ def cmd_start(b, args):
             (r / name).write_text(text)
         queue_env = 'SUMMARY_FIGURES=true\nCOURSE_IDS=' + cid + '\n'
         if not personal:
-            queue_env += 'GITHUB_REPOSITORY=Lucasuiii/iCourseNotes\n'
+            queue_env += f'GITHUB_REPOSITORY={b.CLOUD_REPOSITORY}\n'
         queue_env += 'AGY_ENABLED=true\nAGY_MODEL=' + agy_model + '\n' if agy_model else 'AGY_ENABLED=false\n'
         if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
@@ -589,6 +605,7 @@ def queue_control(b, path):
     control.relative_to(b.WORK.resolve())
     if not (control / 'targets.json').exists():
         raise b.Refused('不是识别队列目录')
+    b.require_repository(control)
     return control
 
 
@@ -631,6 +648,29 @@ def cmd_pause(b, args):
            'finishing_cloud_stage': len(cloud) if not args.force else 0})
 
 
+def edit_queue(b, args):
+    control = b.queue_control(args.control)
+    q = b.read_json(control / 'queue-status.json') or {}
+    if q.get('status') != 'paused' or b.pid_alive(q.get('pid'), 'app_queue.py') or b.worker_active():
+        raise b.Refused('请先暂停并等待队列停止。')
+    targets = b.read_json(control / 'targets.json', [])
+    target = next((t for t in targets if t['sub_id'] == args.sub_id), None)
+    if not target:
+        raise b.Refused('未找到该课次。')
+    lecture = Path(target['control']).resolve()
+    lecture.relative_to(b.WORK.resolve())
+    b.require_repository(lecture)
+    status = lecture / 'execution-status.json'
+    if status.exists() or (lecture / 'execution-started.json').exists():
+        raise b.Refused('只能调整尚未开始的课次。')
+    if args.action == 'cancel':
+        b.write_json(status, {'status': 'cancelled'})
+    else:
+        targets.remove(target)
+        b.write_json(control / 'targets.json', [target] + targets)
+    b.out({'ok': True})
+
+
 def cmd_resume(b, args):
     control = b.queue_control(args.control)
     if not (control / 'app_queue.py').exists():
@@ -645,6 +685,26 @@ def cmd_resume(b, args):
         state = b.read_json(Path(t['control']) / 'execution-status.json') or {}
         if state.get('phase') == 'agy_summary' and state.get('status') == 'running' and b.pid_alive(state.get('pid'), 'app_run_once.py'):
             raise b.Refused('Gemini 仍在为该课次成稿，请等待当前请求结束')
+    only = getattr(args, 'only', None)
+    if not only:
+        for target in targets:
+            lecture = Path(target['control'])
+            state = b.read_json(lecture / 'execution-status.json') or {}
+            if state.get('status') not in ('starting', 'running') or state.get('phase') == 'agy_summary':
+                continue
+            row = b.lecture_status(target, b.store)
+            if row['status'] != 'interrupted' or row.get('worker_alive'):
+                raise b.Refused('仍有课次在运行或等待审核，请稍后检查。')
+            stage = b.read_json(lecture / ('lecture-' + target['sub_id']) / 'stage.json') or {}
+            if stage.get('stage') not in b.LOCAL_STAGES or not row.get('safe_to_pause'):
+                raise b.Refused('中断时可能正在调用云端服务，请核对任务记录后再处理。')
+            b.write_json(lecture / 'execution-status.json', dict(state, status='paused', error_type='Interrupted'))
+    if only:
+        targets = [t for t in targets if t['sub_id'] == only]
+        if not args.retry_failed or len(targets) != 1 or b.lecture_status(targets[0], None)['status'] != 'failed':
+            raise b.Refused('只能单独重试失败的课次。')
+        if '--only' not in (control / 'app_queue.py').read_text():
+            raise b.Refused('此旧队列只支持整批重试。')
     if args.retry_failed:
         for t in targets:
             lecture = Path(t['control'])
@@ -660,6 +720,8 @@ def cmd_resume(b, args):
                 raise b.Refused(name + ' 的录音里没有识别到语音，重试会得到同样结果，已不再重复运行。')
     (control / 'app-pause-request.json').unlink(missing_ok=True)
     extra = ['--resume'] + (['--retry-failed'] if args.retry_failed else [])
+    if only:
+        extra += ['--only', only]
     pid = b.launch_queue(control, extra)
     if b.WORK.is_dir():
         b.write_json(b.LAUNCH, {'control': str(control), 'started': time.time(), 'scope': 'local app: resumed queue'})

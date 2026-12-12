@@ -11,6 +11,10 @@ import os,sys,json,sqlite3,contextlib,shutil,hashlib,base64,io,time,importlib.ut
 from pathlib import Path
 os.umask(0o077);R=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('guarded_finalize',R/'finalize.py');f=importlib.util.module_from_spec(spec);spec.loader.exec_module(f)
+source=json.loads((R/'source.json').read_text())
+repository=source.get('repository','Lucasuiii/iCourseNotes')
+if f.URL!='https://github.com/'+repository+'.git' or os.environ.get('GITHUB_REPOSITORY')!=repository:
+ raise RuntimeError('RepositoryMismatch')
 CID,SID,DAY=f.CID,f.SID,f.DAY
 def status(**v):
  p=R/'app-publication-status.json';old=json.loads(p.read_text()) if p.exists() else {}
@@ -207,7 +211,7 @@ def publish(request):
    else:final=rev
  result={'notes_commit':commit,'data_commit':final,'email_status':email_status,'summary':str(f.OUT/'summary.md'),'coverage_blocks':len(rows),'summary_review_status':audit['status'],'figures':len(figures.get('figures',[]))}
  f.record('delivery-result.json',result)
- f.atomic(f.OUT/'completion-report.md',('# 本机新课已发布\n\n@@COURSE_TITLE@@，@@DAY@@。\n\n'+str(len(rows))+' 块覆盖核验通过；理论审核 '+audit['status']+'，配图 '+str(result['figures'])+' 张。在本地应用中人工审核后发布，远端回读一致。\n\n邮件：'+{'not_requested':'未选择发送','sent':'SMTP 已接受（不等于已验证收件箱送达）','already_emailed':'data 中已有回执，未重发'}[email_status]+'。\n\n笔记提交：https://github.com/Lucasuiii/iCourseNotes/commit/'+commit+'\n').encode())
+ f.atomic(f.OUT/'completion-report.md',('# 本机新课已发布\n\n@@COURSE_TITLE@@，@@DAY@@。\n\n'+str(len(rows))+' 块覆盖核验通过；理论审核 '+audit['status']+'，配图 '+str(result['figures'])+' 张。在本地应用中人工审核后发布，远端回读一致。\n\n邮件：'+{'not_requested':'未选择发送','sent':'SMTP 已接受（不等于已验证收件箱送达）','already_emailed':'data 中已有回执，未重发'}[email_status]+'。\n\n笔记提交：https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/commit/'+commit+'\n').encode())
  status(status='cleaning',data_commit=final,email_status=email_status)
  freed=cleanup(keep_remote_backup=bool(replaced))
  st=json.loads((R/'execution-status.json').read_text());st.update(status='completed',phase='complete',updated=time.time(),pid=None,worker_pid=None,data_commit=final,email_status=email_status,figures=result['figures'],cleanup_complete=True);f.record('execution-status.json',st)

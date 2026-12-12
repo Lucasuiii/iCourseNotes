@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from windows_app.note_features import search_notes, unique_path
+from windows_app.note_features import lecture_label, search_notes, unique_path
 
 
 class Fixture:
@@ -13,6 +13,14 @@ class Fixture:
 
 
 class NotesFeatureTests(unittest.TestCase):
+    def test_lecture_label_and_date_search(self):
+        row = {'id': 'ok', 'date': '2026-12-04', 'title': '母函数与特征函数'}
+        self.assertEqual(lecture_label(row), '12月4日  母函数与特征函数')
+        self.assertEqual(search_notes(Fixture(), [row], '12月4日')[0], [('ok', '')])
+        self.assertEqual(lecture_label(dict(row, title='2026-12-04 第2-5节')), '12月4日  第2-5节')
+        self.assertEqual(lecture_label(dict(row, title=None)), '12月4日')
+        self.assertEqual(lecture_label({'title': '本机录音'}), '本机录音')
+
     def test_searches_summary_transcript_metadata_and_reports_unreadable(self):
         rows = [{'id': 'ok', 'title': '第一讲'}, {'id': 'bad', 'title': '坏课'}]
         self.assertEqual(search_notes(Fixture(), rows, 'fourier')[0][0][0], 'ok')

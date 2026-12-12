@@ -17,7 +17,8 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineScript
 
 from windows_app.hardware_ui import HardwarePanel
-from windows_app.note_features import search_notes, unique_path
+from windows_app.note_features import lecture_label, search_notes, unique_path
+from windows_app.sidebar import AccountFooter, github_profile
 from windows_app.progress_ui import ProgressCard
 from windows_app.setup_ui import SetupDialog
 from windows_app.sync_ui import AttentionButton, SyncPanel
@@ -142,8 +143,8 @@ class MainWindow(QMainWindow):
         self._prefs_path = Path(controller.workspace) / 'ui-preferences.json'
         prefs = self._load_ui_preferences()
         self._appearance = normalize_appearance(prefs.get('appearance'))
-        self._surface = normalize_surface(prefs.get('surface'))
-        self._accent = normalize_accent(prefs.get('accent'))
+        self._surface = normalize_surface(prefs.get('surface', 'paper'))
+        self._accent = normalize_accent(prefs.get('accent', 'clay'))
         try:
             scale = float(prefs.get('reader_scale', 1.0))
         except (TypeError, ValueError):
@@ -235,8 +236,8 @@ class MainWindow(QMainWindow):
                 pass
         return {
             'appearance': self._reader_positions.value('ui/appearance', 'system', type=str),
-            'surface': self._reader_positions.value('ui/surface', 'clean', type=str),
-            'accent': self._reader_positions.value('ui/accent', 'things', type=str),
+            'surface': self._reader_positions.value('ui/surface', 'paper', type=str),
+            'accent': self._reader_positions.value('ui/accent', 'clay', type=str),
             'reader_scale': self._reader_positions.value('ui/reader_scale', 1.0),
         }
 
@@ -408,7 +409,8 @@ class MainWindow(QMainWindow):
         self.theme_button.setToolTip('切换浅/深外观、画布风格与 6 套强调色（同步联动阅读器）')
         self.theme_button.setMenu(self._build_theme_menu())
         right_slot.addWidget(self.theme_button)
-        right_slot.addWidget(_button('设置', self.open_settings, object_name='ghostButton', tooltip='打开工作区、校园账号与本机环境设置'))
+        self.toolbar_settings = _button('设置', self.open_settings, object_name='ghostButton')
+        right_slot.addWidget(self.toolbar_settings)
         bar.addLayout(right_slot, 1)
 
         outer.addWidget(toolbar)
@@ -424,6 +426,7 @@ class MainWindow(QMainWindow):
 
     def _switch(self, index):
         self.stack.setCurrentIndex(index)
+        self.toolbar_settings.setVisible(index != 1 or not self._sidebar_visible)
         for i, button in enumerate(self.tabs):
             button.setChecked(i == index)
         if index == 0:
@@ -556,11 +559,12 @@ class MainWindow(QMainWindow):
         panel = QVBoxLayout(self.notes_sidebar)
         panel.setContentsMargins(14, 14, 14, 14)
         panel.setSpacing(10)
+        panel.addWidget(_label('iCourseNotes', 'section'))
         self.terms = QComboBox()
         self.terms.currentTextChanged.connect(self._fill_notes)
         panel.addWidget(self.terms)
         self.search = QLineEdit()
-        self.search.setPlaceholderText('搜索课程或笔记 (Ctrl+F)')
+        self.search.setPlaceholderText('搜索笔记、课程或日期')
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._queue_search)
         panel.addWidget(self.search)
@@ -568,8 +572,12 @@ class MainWindow(QMainWindow):
         self.note_tree.setHeaderHidden(True)
         self.note_tree.setIndentation(14)
         self.note_tree.setAnimated(True)
+        self.note_tree.setExpandsOnDoubleClick(False)
+        self.note_tree.itemClicked.connect(self._toggle_course)
         self.note_tree.itemSelectionChanged.connect(self._select_note)
         panel.addWidget(self.note_tree, 1)
+        self.account = AccountFooter(self.open_settings)
+        panel.addWidget(self.account)
         self.notes_splitter.addWidget(self.notes_sidebar)
 
         reader_area = QWidget()
@@ -623,6 +631,10 @@ class MainWindow(QMainWindow):
         self.pdf_button.setEnabled(False)
         return self.notes_splitter
 
+    def _toggle_course(self, item, column):
+        if item.childCount():
+            item.setExpanded(not item.isExpanded())
+
     def _toggle_sidebar(self):
         if self._sidebar_visible:
             sizes = self.notes_splitter.sizes()
@@ -636,6 +648,8 @@ class MainWindow(QMainWindow):
             self.notes_splitter.setSizes([self._sidebar_width, max(600, self.width() - self._sidebar_width)])
             self._sidebar_visible = True
             self.sidebar_button.setText('收起列表')
+
+        self.toolbar_settings.setVisible(self.stack.currentIndex() != 1 or not self._sidebar_visible)
 
     def _focus_search(self):
         self._switch(1)
@@ -775,7 +789,7 @@ class MainWindow(QMainWindow):
         group_counts = {}
         for note in self._notes:
             course = str(note.get('course_title') or '其他课程')
-            title = str(note.get('title') or note.get('date') or '未命名笔记')
+            title = lecture_label(note)
             if query and (self._search_matches is None or note.get('id') not in self._search_matches):
                 continue
             local = note.get('source') == 'local' or bool(note.get('control'))
@@ -784,6 +798,8 @@ class MainWindow(QMainWindow):
             group = f'本机新结果 · {course}' if local else course
             if group not in groups:
                 header_item = QTreeWidgetItem(self.note_tree, [group])
+                colors = ('#ce7084', '#598be0', '#a181d1', '#dc9058', '#83a263')
+                header_item.setIcon(0, _swatch_icon(colors[sum(map(ord, course)) % len(colors)]))
                 header_item.setData(0, Qt.ItemDataRole.UserRole + 1, group)
                 header_item.setExpanded(group not in collapsed_groups)
                 font = header_item.font(0)
@@ -1329,6 +1345,7 @@ class MainWindow(QMainWindow):
 
     def _show_settings(self, settings):
         self._settings_data = settings or {}
+        self._refresh_account()
         if not self._settings_prompted:
             self._settings_prompted = True
             first_run_key = self._position_prefix + '/setup_seen'
@@ -1336,10 +1353,20 @@ class MainWindow(QMainWindow):
                     and not self._reader_positions.value(first_run_key, False, type=bool)):
                 QTimer.singleShot(0, lambda: self.open_settings(first_launch=True))
 
+    def _refresh_account(self):
+        self._profile_request = request = object()
+        self.account.show_profile(None)
+        if self._settings_data.get('repository') and 'DB_ENCRYPTION_KEY' in self._settings_data.get('configured', []):
+            def loaded(profile):
+                if request is self._profile_request:
+                    self.account.show_profile(profile)
+            self._call(github_profile, loaded, error=False)
+
     def open_settings(self, *, first_launch=False):
         dialog = SetupDialog(self.controller, self._call, self._settings_data, first_launch=first_launch, parent=self)
         dialog.exec()
         self._settings_data = dialog.status
+        self._refresh_account()
         if first_launch:
             self._reader_positions.setValue(self._position_prefix + '/setup_seen', True)
         dialog.deleteLater()

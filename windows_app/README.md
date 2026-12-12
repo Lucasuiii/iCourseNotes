@@ -2,6 +2,10 @@
 
 Windows 客户端使用 NVIDIA CUDA 本地执行 Qwen3-ASR。识别需要 Windows x64、NVIDIA 显卡及兼容驱动，音视频解码需要 PATH 中的 FFmpeg。同步需要 Git，检查新回放还需要能通过 GitHub CLI 读取 Actions 的账号。没有可用 CUDA 时，笔记阅读仍可使用。
 
+## 离线界面预览
+
+装好 Qt 依赖后，在仓库根目录运行 `python -m windows_app.packaging.preview`，加 `--check` 可自动检查公式渲染。预览使用示例账号、课程和临时工作区，设置仅供查看。正式客户端的笔记侧栏按日期和主题显示课次。配置笔记同步后，侧栏通过 GitHub CLI 获取当前账号和头像，离线时仍能从右下方齿轮打开设置。
+
 ## Windows 安装包
 
 打包后的安装包由 `iCourseNotes-Setup.exe` 和同目录下所有 `iCourseNotes-Setup-*.bin` 文件组成，必须放在同一目录。双击安装程序，按提示安装后可从开始菜单启动，不需要安装 Python 或运行 PowerShell。安装包含 Python、Qt、CUDA 版 PyTorch 和客户端代码；体积较大。不包含 NVIDIA 驱动、Qwen 模型、Git、GitHub CLI 或 FFmpeg，使用相应功能前仍需另行准备。安装程序当前没有代码签名，Windows 可能显示未知发布者提示。工作目录默认位于 `%LOCALAPPDATA%\iCourseNotes`；卸载程序不会清除其中的笔记和设置。

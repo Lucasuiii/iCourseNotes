@@ -38,6 +38,17 @@ class WindowsUiTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         return QApplication.instance() or QApplication([])
 
+    def test_account_uses_cli_identity_and_survives_missing_avatar(self):
+        from windows_app.sidebar import github_profile
+        from subprocess import CompletedProcess
+        with patch('windows_app.sidebar.shutil.which', return_value=None):
+            self.assertIsNone(github_profile())
+        with patch('windows_app.sidebar.shutil.which', return_value='gh'), \
+                patch('windows_app.sidebar.subprocess.run', return_value=CompletedProcess(
+                    [], 0, b'{"login":"demo","name":null,"id":42}')), \
+                patch('windows_app.sidebar.urllib.request.urlopen', side_effect=OSError):
+            self.assertEqual(github_profile(), ('demo', 'demo', b''))
+
     def test_main_window_compose_and_reader_load(self):
         from PySide6.QtWidgets import QMessageBox
         from windows_app.ui import MainWindow
@@ -70,6 +81,18 @@ class WindowsUiTests(unittest.TestCase):
         try:
             self.assertTrue(_wait_until(app, lambda: window._reader_ready and window._notes, timeout=15))
             self.assertEqual(window.note_tree.topLevelItemCount(), 1)
+            group = window.note_tree.topLevelItem(0)
+            self.assertFalse(group.icon(0).isNull())
+            self.assertEqual(group.child(0).text(0), '12月2日  离线笔记')
+            self.assertTrue(window.account.settings.isVisible())
+            self.assertFalse(window.toolbar_settings.isVisible())
+            window._toggle_sidebar()
+            self.assertTrue(window.toolbar_settings.isVisible())
+            window._toggle_sidebar()
+            window.account.show_profile(('林秋', 'demo', b''))
+            self.assertEqual(window.account.name.text(), '林秋')
+            window.account.show_profile(None)
+            self.assertEqual(window.account.name.text(), '项目工作区')
             self.assertEqual([b.text() for b in window.tabs], ['识别','笔记','同步'])
             window.note_tree.setCurrentItem(window.note_tree.topLevelItem(0).child(0))
             self.assertTrue(_wait_until(app, lambda: window._note_payload is not None, timeout=15))

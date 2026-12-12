@@ -1,6 +1,7 @@
 """Search and export helpers for the shared offline note reader."""
 from __future__ import annotations
 
+from datetime import date
 import re
 import base64
 import hashlib
@@ -12,6 +13,18 @@ def normalize(value):
     return ' '.join(unicodedata.normalize('NFKC', str(value or '')).casefold().split())
 
 
+def lecture_label(row):
+    raw = str(row.get('date') or '')
+    title = str(row.get('title') or '').strip()
+    try:
+        day = date.fromisoformat(raw)
+    except ValueError:
+        return title or raw or '未命名笔记'
+    prefix = f'{day.month}月{day.day}日'
+    topic = title.removeprefix(raw).removeprefix(prefix).strip()
+    return f'{prefix}  {topic}'.rstrip()
+
+
 def search_notes(controller, rows, query):
     """Read the real local library; report inaccessible notes instead of hiding failures."""
     needle = normalize(query)
@@ -19,7 +32,7 @@ def search_notes(controller, rows, query):
     if not needle:
         return found, omitted
     for row in rows:
-        metadata = ' '.join(str(row.get(k) or '') for k in ('title', 'course_title', 'date', 'term_label'))
+        metadata = lecture_label(row) + ' ' + ' '.join(str(row.get(k) or '') for k in ('title', 'course_title', 'date', 'term_label'))
         try:
             note = controller.read_note(row['id'])
             candidates = [('摘要', note.get('summary', '')), ('转录', note.get('transcript', ''))]

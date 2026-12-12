@@ -159,12 +159,12 @@ struct AccountSettings: View {
                                 card {
                                     if !personal {
                                         Toggle("本地沿用云端笔记库订阅", isOn: $followCloud)
-                                        Text("勾选本地课程将改用独立清单。关闭沿用并清空本地勾选，可仅使用云端。")
+                                        Text("勾选课程后，保存设置即可改用独立清单。关闭沿用并清空本地勾选，可仅使用云端。")
                                             .font(.callout).foregroundStyle(.secondary)
                                     }
                                     CourseChooser(ids: $courses, term: $term, courses: catalog[term],
                                                   fetch: { perform(.check(.courses)) }, canFetch: loginFilled || (!personal && draft["STUID"] == nil),
-                                                  project: personal ? nil : bridge)
+                                                  project: personal ? nil : bridge, onCourseEdit: { followCloud = false })
                                         .id(bridge.courseKey)
                                         .onChange(of: courses) { _, value in
                                             if value != savedCourses { followCloud = false }

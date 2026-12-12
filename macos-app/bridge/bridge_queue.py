@@ -395,7 +395,7 @@ def cmd_scan(b: Workspace, args):
     temporary = getattr(args, 'course_ids', None)
     selected = temporary if temporary is not None else saved
     if selected is not None and not all(b.ID.fullmatch(x) and x.isascii() for x in selected.split(',')):
-        raise b.Refused('请在课程订阅中勾选本地课程，或使用本学期选课。')
+        raise b.Refused('请在课程订阅中勾选本地课程或填写课程 ID，也可使用本学期选课。')
     source, sha = source_identity(b)
     stamp = datetime.now().strftime('%Y-%m-%d-%H%M%S')
     control = b.WORK / ('local-latest-new-' + stamp)

@@ -23,6 +23,7 @@ struct CourseChooser: View {
     let fetch: () -> Void
     let canFetch: Bool
     var project: Bridge?
+    var onCourseEdit: () -> Void = {}
     var temporary = false
     @State private var cloud = ""
     @State private var confirming = false
@@ -41,9 +42,11 @@ struct CourseChooser: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if temporary { Text("本学期 · " + CampusCourse.termLabel(0)) }
-                else { Picker("学期", selection: $term) {
-                    ForEach(0..<6, id: \.self) { Text(CampusCourse.termLabel($0)).tag($0) }
-                }.frame(width: 165) }
+                else {
+                    Picker("学期", selection: $term) {
+                        ForEach(0..<6, id: \.self) { Text(CampusCourse.termLabel($0)).tag($0) }
+                    }.frame(width: 165)
+                }
                 Spacer()
                 Button(courses == nil ? "获取我的课程" : "刷新课表", action: fetch).disabled(!canFetch)
             }
@@ -59,13 +62,13 @@ struct CourseChooser: View {
                 ForEach(visible) { course in
                     Divider()
                     HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(course.title).fontWeight(.medium)
-                                Text([course.teacher, "ID " + course.id].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if course.count > 0 { Text("\(course.count) 课次").font(.callout).foregroundStyle(.secondary) }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(course.title).fontWeight(.medium)
+                            Text([course.teacher, "ID " + course.id].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if course.count > 0 { Text("\(course.count) 课次").font(.callout).foregroundStyle(.secondary) }
                         if project != nil { check("云端", course, $cloud) }
                         check("本地", course, $ids)
                     }
@@ -93,6 +96,7 @@ struct CourseChooser: View {
         return Toggle(label, isOn: Binding(get: { list.contains(course.id) }, set: { on in
             var next = list.filter { $0 != course.id }
             if on { next.append(course.id) }
+            onCourseEdit()
             value.wrappedValue = next.joined(separator: ",")
         })).toggleStyle(.checkbox).disabled(normalized == nil || sending)
     }

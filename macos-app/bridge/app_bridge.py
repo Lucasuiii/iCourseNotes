@@ -58,6 +58,7 @@ COMMANDS = {
     'push-many': bridge_publish.cmd_push_many,
     'push-batch-status': bridge_publish.cmd_push_batch_status,
     'cloud': bridge_cloud.cmd_cloud,
+    'github-profile': bridge_cloud.cmd_profile,
     'mcp-status': bridge_mcp.cmd_mcp_status,
     'mcp-install': bridge_mcp.cmd_mcp_install,
     'mcp-uninstall': bridge_mcp.cmd_mcp_uninstall,
@@ -102,6 +103,7 @@ def main():
     s = sub.add_parser('compare'); s.add_argument('--control', required=True)
     s = sub.add_parser('keep-remote'); s.add_argument('--control', required=True)
     sub.add_parser('remote'); sub.add_parser('cloud')
+    sub.add_parser('github-profile')
     sub.add_parser('mcp-status')
     s = sub.add_parser('mcp-install'); s.add_argument('--agent', default='all')
     s = sub.add_parser('mcp-uninstall'); s.add_argument('--agent', default='all')

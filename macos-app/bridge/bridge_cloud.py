@@ -7,10 +7,22 @@ import shutil
 import subprocess
 import urllib.request
 
-from bridge_runtime import Workspace
+from bridge_runtime import Refused, Workspace
 
 CLOUD_WORKFLOW = 'check.yml'
 CLOUD_STALE_SECONDS = 26 * 3600  # A daily schedule that has not succeeded for longer is silently broken.
+
+
+def cmd_profile(b: Workspace, args):
+    """Use the active CLI identity, never the repository owner or a public fallback."""
+    result = subprocess.run(
+        ['gh', 'api', '--hostname', 'github.com', 'user', '--jq', '{login, name, id}'],
+        capture_output=True, text=True, timeout=6, stdin=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        raise Refused('GitHub 账号不可用')
+    user = json.loads(result.stdout)
+    b.out({'ok': True, 'login': user['login'], 'name': user.get('name'), 'id': user['id']})
 
 
 def github_get(path):

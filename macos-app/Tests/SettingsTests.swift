@@ -257,3 +257,11 @@ extension SettingsTests {
         XCTAssertThrowsError(try release.validateSignature(otherSignature, checksums: wrong, publicKey: pub))
     }
 }
+
+final class SidebarAccountTests: XCTestCase {
+    func testGitHubName() {
+        XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: " 林秋 ").displayName, "林秋")
+        XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: "  ").displayName, "demo")
+        XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: nil).displayName, "demo")
+    }
+}

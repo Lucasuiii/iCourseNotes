@@ -47,6 +47,8 @@ struct NoteDocument: Sendable {
 }
 
 struct NotesScreen: View {
+    @State private var profile: GitHubProfile?
+
     @Environment(AppModel.self) private var model
     let toolbarBridge: NotesToolbarBridge
     let isActive: Bool
@@ -198,16 +200,7 @@ struct NotesScreen: View {
                 VStack(spacing: 0) {
                     sidebarHeader
                     list.clipped()
-                    SettingsLink {
-                        Label("设置", systemImage: "gearshape")
-                            .font(.callout)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("设置（⌘,）")
-                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    SidebarAccount(profile: profile, personal: model.personal)
                 }
                 .frame(width: min(280, max(200, liveSidebarWidth ?? sidebarWidth)))
                 .background(AppTheme.sidebarBackground)
@@ -217,6 +210,12 @@ struct NotesScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("")
+        .task(id: model.bridge?.projectRoot) {
+            profile = nil
+            guard let bridge = model.bridge, !bridge.personal else { return }
+            let account = try? await bridge.run(["github-profile"], as: GitHubProfile.self, timeout: 9)
+            if !Task.isCancelled { profile = account }
+        }
         .focusedSceneValue(\.focusNoteSearch, isActive ? focusSearchTarget : nil)
         .onAppear {
             loadExpansionIfNeeded()

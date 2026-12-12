@@ -70,27 +70,8 @@ struct DesktopCredentials: Sendable {
     }
 
     private func exchange(_ request: [String: Any], timeout seconds: Double) throws -> Values {
-        let process = Process(), input = Pipe(), output = Pipe()
-        let engine = engine ?? root
-        process.executableURL = Bridge(projectRoot: engine).python
-        process.currentDirectoryURL = root
-        let helper = try Bridge(projectRoot: engine).helper("mac_credentials.py")
-        process.arguments = ["-I", "-B", helper.path]
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        let payload = try JSONSerialization.data(withJSONObject: request)
-        try process.run()
-        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
-        defer { timeout.cancel() }
-        try input.fileHandleForWriting.write(contentsOf: payload)
-        try input.fileHandleForWriting.close()
-        let result = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        if process.terminationStatus == 2 { throw Failure.invalid }
-        guard process.terminationStatus == 0 else { throw Failure.unavailable }
-        return try JSONDecoder().decode(Values.self, from: result)
+        try Bridge(projectRoot: engine ?? root).exchange("mac_credentials.py", in: root,
+                                                        request: request, timeout: seconds)
     }
 
     static func fields(_ saved: Values, for command: String) -> Values {

@@ -5,18 +5,20 @@ struct AccountSettings: View {
     var onboarding = false
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别"
+        case workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
         var icon: String {
             switch self {
             case .workspace: "folder.fill"
             case .campus: "graduationcap.fill"
             case .courses: "books.vertical.fill"
             case .resources: "waveform"
+            case .health: "internaldrive"
             case .api: "sparkles"
             }
         }
         var hint: String {
             switch self {
+            case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
             case .workspace: "选择笔记的保存位置和同步方式。"
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
             case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
@@ -34,7 +36,7 @@ struct AccountSettings: View {
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
         if onboarding { return [.campus, .courses, .api, .resources] }
-        return personal ? Page.allCases : [.workspace, .campus, .api]
+        return personal ? Page.allCases : [.workspace, .campus, .api, .health]
     }
     private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
@@ -56,6 +58,7 @@ struct AccountSettings: View {
         return id
     }
     @State private var confirmReset = false
+    @State private var confirmCampusReload = false
     @State private var confirmSwitch = false
     private var changed: Bool { draft != saved || courses != savedCourses || provider != savedProvider }
     private var accent: Color { AppTheme.accent(for: model.accent) }
@@ -125,6 +128,7 @@ struct AccountSettings: View {
                         if let bridge = model.bridge {
                             switch page {
                             case .workspace: workspace(bridge)
+                            case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
                             case .api: api
                             case .courses:
@@ -141,7 +145,7 @@ struct AccountSettings: View {
                             Text("请先在主窗口关联已安装的 iCourseNotes 运行环境。")
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
-                }.id(page).disabled(busy || !loaded)
+                }.id(page).disabled(busy || (!loaded && page != .health))
                 Divider()
                 HStack {
                     if busy { ProgressView().controlSize(.small) }
@@ -175,6 +179,9 @@ struct AccountSettings: View {
         .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
         } message: { Text("笔记库密钥和原项目文件均保留。") }
+        .confirmationDialog("从项目重新填入校园账号？", isPresented: $confirmCampusReload, titleVisibility: .visible) {
+            Button("重新填入") { perform(.reloadCampus) }
+        } message: { Text("替换表单中的学号、密码和双重验证密钥。AI 密钥保持不变，点击保存后才会写入钥匙串。") }
         .confirmationDialog("切换工作区？", isPresented: $confirmSwitch, titleVisibility: .visible) {
             Button("切换工作区") { perform(.changeWorkspace) }
         } message: { Text("两个工作区的账号、密钥和笔记独立保存。切换不会复制或删除已有数据。") }
@@ -253,7 +260,12 @@ struct AccountSettings: View {
                 }
                 if onboarding {
                     Text("下一步会登录并读取本学期个人课表。不会下载回放或生成笔记。").font(.callout).foregroundStyle(.secondary)
-                } else { probe(.campus, "验证登录") }
+                } else {
+                    probe(.campus, "验证登录")
+                    if !personal {
+                        Button("从项目重新填入校园账号…") { confirmCampusReload = true }
+                    }
+                }
             }
             privacy
         }
@@ -383,12 +395,12 @@ struct AccountSettings: View {
         case .resources:
             finishAfterSave = true
             perform(.save)
-        case .workspace: break
+        case .workspace, .health: break
         }
         failed = false
     }
 
-    private enum Operation: Equatable { case load, save, reset, importLegacy, importOTP(String), check(Page), changeWorkspace }
+    private enum Operation: Equatable { case load, save, reset, importLegacy, reloadCampus, importOTP(String), check(Page), changeWorkspace }
 
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
@@ -423,7 +435,7 @@ struct AccountSettings: View {
                         return valid
                     case .importOTP(let student):
                         return try store.projectOTP(at: bridge.engineRoot, student: student, reveal: true)
-                    case .importLegacy: return try store.validated([:], importing: true)
+                    case .reloadCampus, .importLegacy: return try store.validated([:], importing: true)
                     case .check(let item):
                         let subset = values.filter { ($0.key == DesktopCredentials.api) == (item == .api) }
                         return try store.validated(subset, check: item == .api ? "api" : item == .courses ? "courses" : "campus", term: requestedTerm)
@@ -457,6 +469,16 @@ struct AccountSettings: View {
                     field("UIS_OTP_SECRET").wrappedValue = seed
                     showOTP = true
                     message = "已填入密钥，保存后生效。"
+                case .reloadCampus:
+                    guard result["STUID"] != nil, result["UISPSW"] != nil else {
+                        failed = true
+                        message = "项目没有完整的校园账号，表单未更改。"
+                        return
+                    }
+                    for key in DesktopCredentials.campus { draft[key] = result[key] }
+                    checks[.campus] = nil
+                    showOTP = draft["UIS_OTP_SECRET"] != nil
+                    message = "已从项目填入校园账号，请验证后保存。"
                 case .importLegacy:
                     if DesktopCredentials.campus.allSatisfy({ draft[$0] == nil }) {
                         for key in DesktopCredentials.campus { draft[key] = result[key] }

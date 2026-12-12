@@ -362,8 +362,8 @@ def review_new_preview(store, manifest):
 
 def doctor(args):
     transcript_only = getattr(args, 'transcript_only', False)
-    packages = ['requests', 'Crypto', 'numpy', 'openai', 'PIL', 'markdown', 'psutil', 'rapidocr_onnxruntime',
-                'imagehash', 'cryptography', 'sherpa_onnx', 'mlx', 'mlx_qwen3_asr']
+    from src.runtime.local_setup import LOCAL_RECOGNITION_PACKAGES
+    packages = LOCAL_RECOGNITION_PACKAGES
     missing = [p for p in packages if importlib.util.find_spec(p) is None]
     from src.runtime import config
     from src.ai.agy_provider import find_agy_executable, is_agy_enabled

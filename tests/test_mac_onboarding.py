@@ -93,3 +93,52 @@ class DownloadTests(unittest.TestCase):
         with patch('shutil.disk_usage',return_value=Mock(free=10)), patch('requests.get') as get:
             self.assertEqual(mac_model.install(self.root),'space')
             get.assert_not_called()
+
+
+class HealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.folder = self.root/'models/qwen3-asr-1.7b-bf16'
+        self.folder.mkdir(parents=True)
+        (self.root/'work/local-app').mkdir(parents=True)
+        (self.root/'outputs').mkdir()
+
+    def test_storage_separates_library_and_skips_symlinks(self):
+        from scripts.mac_health import inspect
+        work = self.root/'work'
+        (work/'local-app/private-name').write_bytes(b'123')
+        (work/'task').write_bytes(b'12')
+        (work/'linked').symlink_to(self.root)
+        (self.folder/'model.safetensors.part').write_bytes(b'1234')
+        report = inspect(self.root, True, self.folder)
+        self.assertEqual((report['tasks'], report['notes'], report['model'], report['partial']), (2,3,4,4))
+        self.assertFalse(report['weights'])
+        self.assertNotIn(str(self.root), str(report))
+        self.assertNotIn('private-name', str(report))
+
+    def test_cleanup_keeps_complete_files_unknown_parts_and_links(self):
+        from scripts.mac_health import partials
+        for name in ('model.safetensors', 'model.safetensors.part', 'other.part'):
+            (self.folder/name).write_bytes(b'data')
+        (self.folder/'config.json.part').symlink_to(self.folder/'model.safetensors')
+        self.assertEqual(partials(self.folder, clear=True), 4)
+        self.assertFalse((self.folder/'model.safetensors.part').exists())
+        self.assertTrue((self.folder/'other.part').exists())
+        self.assertTrue((self.folder/'config.json.part').is_symlink())
+        self.assertEqual((self.folder/'model.safetensors').read_bytes(), b'data')
+
+    def test_cleanup_refuses_active_download_and_redirected_folder(self):
+        from scripts.mac_health import partials
+        import fcntl
+        part = self.folder/'config.json.part'
+        part.write_bytes(b'test')
+        with (self.folder/'.download.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                partials(self.folder, clear=True)
+        alias = self.root/'alias'
+        alias.symlink_to(self.folder)
+        self.assertEqual(partials(alias, clear=True), 0)
+        self.assertEqual(part.read_bytes(), b'test')

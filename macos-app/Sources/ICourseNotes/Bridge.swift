@@ -98,6 +98,36 @@ struct Bridge: Sendable {
         }
     }
 
+    private var executablePath: String {
+        let system = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        return bundled ? python.deletingLastPathComponent().path + ":" + system : system
+    }
+
+    func exchange<T: Decodable>(_ name: String, in root: URL, request: [String: Any],
+                                timeout seconds: Double) throws -> T {
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = python
+        process.currentDirectoryURL = root
+        let helper = try helper(name)
+        if name == "mac_health.py" { process.environment = ["PATH": executablePath, "HOME": URL.homeDirectory.path] }
+        process.arguments = ["-I", "-B", helper.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let payload = try JSONSerialization.data(withJSONObject: request)
+        try process.run()
+        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
+        defer { timeout.cancel() }
+        try input.fileHandleForWriting.write(contentsOf: payload)
+        try input.fileHandleForWriting.close()
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus == 2 { throw DesktopCredentials.Failure.invalid }
+        guard process.terminationStatus == 0 else { throw DesktopCredentials.Failure.unavailable }
+        return try JSONDecoder().decode(T.self, from: result)
+    }
+
     func raw(_ args: [String], timeout: TimeInterval) async throws -> Data {
         let python = python, script = script, root = projectRoot
         return try await withCheckedThrowingContinuation { cont in
@@ -118,10 +148,8 @@ struct Bridge: Sendable {
                     env["ICOURSE_MAC_MODEL"] = ModelInstaller.location.path
                     env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
                 }
-                env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-                if bundled {
-                    env["PATH"] = python.deletingLastPathComponent().path + ":" + (env["PATH"] ?? "")
-                } else {
+                env["PATH"] = executablePath
+                if !bundled {
                     env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
                 }
                 env["PYTHONDONTWRITEBYTECODE"] = "1"

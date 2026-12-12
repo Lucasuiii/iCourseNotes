@@ -37,6 +37,7 @@ extension SettingsTests {
         try original.write(to: env)
         try JSONEncoder().encode(["env_files":[env.path]]).write(to: config)
         for url in [config, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+        XCTAssertTrue(Bridge(projectRoot: root).hasProjectSettings)
         let store = DesktopCredentials(root: root)
         let imported = try store.validated([:], importing: true)
         XCTAssertEqual(imported, ["STUID":"123","UISPSW":"a $ b","DEEPSEEK_API_KEY":"test"])
@@ -46,6 +47,8 @@ extension SettingsTests {
         XCTAssertEqual(try Data(contentsOf: env), original)
         try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: env.path)
         XCTAssertThrowsError(try store.validated([:], importing: true))
+        try fm.removeItem(at: config)
+        XCTAssertTrue(Bridge.configured(root).personal)
     }
 
     func testTemporaryKeychainRecord() throws {
@@ -62,5 +65,33 @@ extension SettingsTests {
         XCTAssertEqual(try store.read(), ["DEEPSEEK_API_KEY":"test"])
         try store.write([:])
         XCTAssertTrue(try store.read().isEmpty)
+    }
+}
+
+extension SettingsTests {
+    func testCourseIDs() throws {
+        XCTAssertEqual(try PersonalWorkspace.normalize("12， 34、12\n56"), "12,34,56")
+        XCTAssertThrowsError(try PersonalWorkspace.normalize("12,abc"))
+        XCTAssertThrowsError(try PersonalWorkspace.normalize("１２"))
+    }
+
+    func testPersonalKeySurvivesReset() throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else {
+            throw XCTSkip("Requires temporary Keychain access")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let database = DesktopCredentials(root: root, database: true)
+        let login = DesktopCredentials(root: root)
+        defer {
+            try? database.write([:])
+            try? login.write([:])
+            try? FileManager.default.removeItem(at: root)
+        }
+        let key = try PersonalWorkspace.prepare(at: root)
+        try login.write(["STUID":"fixture"])
+        try login.write([:])
+        XCTAssertTrue(try PersonalWorkspace.prepare(at: root) == key)
+        try database.write([:])
+        XCTAssertThrowsError(try PersonalWorkspace.prepare(at: root))
     }
 }

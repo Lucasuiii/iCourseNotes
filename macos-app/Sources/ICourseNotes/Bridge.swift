@@ -3,21 +3,43 @@ import Foundation
 /// Runs `bridge/app_bridge.py` with the shared Python environment. Each call is
 /// one short-lived process that prints a single JSON object.
 struct Bridge: Sendable {
-    let projectRoot: URL
+    let engineRoot: URL
+    let personal: Bool
+    var projectRoot: URL { personal ? PersonalWorkspace.root : engineRoot }
 
-    var python: URL { projectRoot.appending(path: "work/qwen-local-asr-test-env/bin/python") }
+    init(projectRoot: URL, personal: Bool = false) {
+        self.engineRoot = projectRoot
+        self.personal = personal
+    }
+
+    var python: URL { engineRoot.appending(path: "work/qwen-local-asr-test-env/bin/python") }
     /// Packaged builds use their bundled bridge.
     /// No compile-time source path is used, so builds do not embed the builder's directories.
     var script: URL {
         if let bundled = Bundle.main.resourceURL?.appending(path: "bridge/app_bridge.py"),
            FileManager.default.fileExists(atPath: bundled.path) { return bundled }
-        if let source = try? Data(contentsOf: projectRoot.appending(path: "work/local-runtime/active-source.json")),
+        if let source = try? Data(contentsOf: engineRoot.appending(path: "work/local-runtime/active-source.json")),
            let config = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
            let path = config["path"] as? String {
             let bridge = URL(fileURLWithPath: path).appending(path: "macos-app/bridge/app_bridge.py")
             if FileManager.default.fileExists(atPath: bridge.path) { return bridge }
         }
-        return projectRoot.appending(path: "local-app/bridge/app_bridge.py")
+        return engineRoot.appending(path: "local-app/bridge/app_bridge.py")
+    }
+
+    static func configured(_ root: URL) -> Bridge {
+        let engine = Bridge(projectRoot: root)
+        return Bridge(projectRoot: root, personal: !engine.hasProjectSettings ||
+                      UserDefaults.standard.bool(forKey: PersonalWorkspace.preference))
+    }
+
+    var hasProjectSettings: Bool {
+        let pointer = engineRoot.appending(path: "work/local-runtime/active-source.json")
+        guard let data = try? Data(contentsOf: pointer),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = config["path"] as? String else { return false }
+        return FileManager.default.fileExists(atPath: URL(fileURLWithPath: path)
+            .appending(path: ".local-history-refresh/settings.json").path)
     }
 
     static func isProject(_ url: URL) -> Bool {
@@ -33,6 +55,8 @@ struct Bridge: Sendable {
         var url = Bundle.main.bundleURL.deletingLastPathComponent()
         for _ in 0..<4 {
             if isProject(url) { return url }
+            let adjacent = url.appending(path: "运行依赖")
+            if isProject(adjacent) { return adjacent }
             url = url.deletingLastPathComponent()
         }
         return nil
@@ -61,12 +85,36 @@ struct Bridge: Sendable {
                 p.arguments = [script.path] + args
                 p.currentDirectoryURL = root
                 var env = ProcessInfo.processInfo.environment
+                env["ICOURSE_PERSONAL"] = nil
+                env["ICOURSE_MAC_CREDENTIALS"] = nil
+                if personal {
+                    let allowed = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"]
+                    env = env.filter { allowed.contains($0.key) }
+                    env["ICOURSE_PERSONAL"] = "1"
+                    env["ICOURSE_ENGINE_ROOT"] = engineRoot.path
+                    env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
+                }
                 env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
                 env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
                 env["ICOURSE_PROJECT_ROOT"] = root.path
                 do {
+                    if personal {
+                        guard let key = try DesktopCredentials(root: root, database: true).read()["key"], key.count >= 32 else {
+                            throw BridgeError(message: "个人笔记库密钥不可用，请检查钥匙串。")
+                        }
+                        env["DB_ENCRYPTION_KEY"] = key
+                    }
                     try DesktopCredentials.apply(to: &env, command: args.first, root: root)
+                    if personal && ["scan", "start", "resume"].contains(args.first ?? "") {
+                        guard env["STUID"] != nil else { throw BridgeError(message: "请先在设置中保存校园账号。") }
+                        if args.contains("--deepseek") && env["DEEPSEEK_API_KEY"] == nil {
+                            throw BridgeError(message: "请先保存 DeepSeek API Key，或选择本机 Antigravity。")
+                        }
+                    }
+                } catch let error as BridgeError {
+                    cont.resume(throwing: error)
+                    return
                 } catch {
                     cont.resume(throwing: BridgeError(message: "无法读取钥匙串，请在设置中检查凭据。"))
                     return

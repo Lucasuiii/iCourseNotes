@@ -19,7 +19,7 @@ p = argparse.ArgumentParser(); p.add_argument('--env-file'); p.add_argument('--r
 p.add_argument('--automatic-terms', action='store_true'); p.add_argument('--mlx-batch-size'); p.add_argument('--review-scope')
 p.add_argument('--transcript-only', action='store_true')
 p.add_argument('command'); p.add_argument('rest', nargs='*'); a, _ = p.parse_known_args()
-key = Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
+key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') == '1' else Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
 Path(a.env_file).read_text()
 if a.command != 'run': sys.exit(0)
@@ -70,6 +70,12 @@ def main():
         (src/'.local-history-refresh').mkdir(); (root/'key').write_text('test-key-not-secret-'+'0'*32)
         (src/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(root/'key'), 'env_files': []}))
         (rt/'active-source.json').write_text(json.dumps({'path': str(src), 'sha': 'test'}))
+        personal = '--personal' in sys.argv
+        if personal:
+            os.environ.update(ICOURSE_PERSONAL='1', ICOURSE_ENGINE_ROOT=str(root),
+                              DB_ENCRYPTION_KEY='test-key-not-secret-'+'0'*32, COURSE_IDS='3')
+            (src/'.local-history-refresh/settings.json').unlink()
+        finished = 'completed' if personal else 'awaiting_content_review'
         # Two prepared lectures in one queue, built the way cmd_start renders templates.
         sys.path.insert(0, str(root/'local-app/bridge')); os.environ['FAKE_TAG'] = 'x'
         q = work/'local-latest-new-test'; q.mkdir()
@@ -100,14 +106,14 @@ def main():
         assert s['lectures'][1]['status'] == 'pending', s['lectures'][1]
         print('paused at', first['saved_blocks'], 'blocks; second lecture untouched')
         r = bridge(root, 'resume', '--control', str(q)); assert r['ok'], r
-        s = wait(lambda: (lambda x: x if x['status'] == 'awaiting_content_review' and not x['coordinator_alive'] else None)(snap()), 60)
-        assert all(l['status'] == 'awaiting_content_review' and l['saved_blocks'] == 12 for l in s['lectures']), s
+        s = wait(lambda: (lambda x: x if x['status'] == finished and not x['coordinator_alive'] else None)(snap()), 60)
+        assert all(l['status'] == finished and l['saved_blocks'] == 12 for l in s['lectures']), s
         st = json.loads((Path(targets[0]['control'])/'execution-status.json').read_text())
         assert st['authorized_resume'] and st['resume_attempt'] == 1, st
         assert (Path(targets[0]['control'])/'app-resume-1-started.json').exists()
         # finished lectures are never rerun
         r = bridge(root, 'resume', '--control', str(q)); assert r['ok'], r
-        time.sleep(3); s = snap(); assert s['status'] == 'awaiting_content_review', s
+        time.sleep(3); s = snap(); assert s['status'] == finished, s
         assert not (Path(targets[0]['control'])/'app-resume-2-started.json').exists()
         assert not (Path(targets[1]['control'])/'app-resume-1-started.json').exists()
         print('resumed from checkpoint, both lectures complete (12/12), no rerun of finished lectures')
@@ -138,7 +144,7 @@ def main():
         (q/'source.json').write_text(json.dumps({'sha': sha}))
         lecture = {'course_id': '3', 'sub_id': '33', 'date': '2026-12-05', 'course_title': '模拟课程'}
         (q/'inventory.json').write_text(json.dumps({'status': 'complete', 'source_sha': sha, 'mode': 'direct',
-                                                   'unrecognized_available': [lecture]}))
+                                                   'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
         r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33',
                    '--agy-model', 'gemini-4-hydrogen-high')
         assert r['ok'] and r['claim'] is not None, r
@@ -146,13 +152,18 @@ def main():
         control = Path(target['control'])
         env = (control/'queue.env').read_text()
         assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=gemini-4-hydrogen-high' in env
-        assert 'SUMMARY_FIGURES=true' in env and (control/'app_publish.py').exists()
+        assert 'SUMMARY_FIGURES=true' in env
+        if personal:
+            assert r['claim']['status'] == 'skipped'
+            assert 'GITHUB_REPOSITORY' not in env and not (control/'app_publish.py').exists()
+        else:
+            assert (control/'app_publish.py').exists()
         selected = json.loads((control/'selection.json').read_text())
         assert 'transcript_only' not in selected and 'agy_model' not in selected
-        ready = wait(lambda: (lambda x: x if x['status'] == 'awaiting_content_review' else None)(snap()))
+        ready = wait(lambda: (lambda x: x if x['status'] == finished else None)(snap()))
         row = ready['lectures'][0]
-        assert row['status'] == 'awaiting_content_review' and row['phase'] == 'independent_review', row
-        print('Gemini reached the complete pipeline review gate')
+        assert row['status'] == finished and row['phase'] == ('complete' if personal else 'independent_review'), row
+        print('Gemini pipeline reached', finished)
 
     finally:
         if os.environ.get("KEEP"): print("kept", root)

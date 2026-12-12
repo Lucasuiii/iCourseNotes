@@ -7,9 +7,13 @@ frozen plan with the identical command line the backend requires.
 import os,sys,json,subprocess,time,threading,sqlite3,contextlib,shutil
 from pathlib import Path
 os.umask(0o077);ROOT=Path(__file__).resolve().parent;REPO=ROOT/'repo';BASE=ROOT.parents[1]
-PY=ROOT.parent/'qwen-local-asr-test-env/bin/python';sys.path.insert(0,str(REPO))
+personal=os.environ.get('ICOURSE_PERSONAL')=='1'
+PY=Path(sys.executable) if personal else ROOT.parent/'qwen-local-asr-test-env/bin/python'
+sys.path.insert(0,str(REPO))
 from scripts.local_history.storage import Store,atomic
-cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text());key=Path(cfg['key_file']).read_text().strip()
+if personal:key=os.environ['DB_ENCRYPTION_KEY']
+else:
+ cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text());key=Path(cfg['key_file']).read_text().strip()
 STORE=Store(ROOT/'lecture-@@SUB_ID@@',key);OUT=BASE/'outputs/@@RUN_NAME@@';OUT.mkdir(parents=True,exist_ok=True,mode=0o700)
 TAG='@@COURSE_ID@@-@@SUB_ID@@'
 RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv
@@ -128,7 +132,7 @@ try:
  else:
   save(phase='content_validation')
   if invoke(cmd+['review'],'review-private.log'):raise RuntimeError('LocalReviewExportFailed')
-  save(status='awaiting_content_review',phase='independent_review',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
+  save(status='completed' if personal else 'awaiting_content_review',phase='complete' if personal else 'independent_review',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
 except SystemExit:raise
 except BaseException as e:
  if state['status'] not in ('failed','paused'):save(status='paused' if isinstance(e,KeyboardInterrupt) else 'failed',error_type=None if isinstance(e,KeyboardInterrupt) else type(e).__name__)

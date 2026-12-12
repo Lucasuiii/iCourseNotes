@@ -44,8 +44,10 @@ def _sibling(name):
 BASE = Path(os.environ.get('ICOURSE_PROJECT_ROOT') or HERE.parents[1]).resolve()
 WORK = BASE/'work'
 OUTPUTS = BASE/'outputs'
-RUNTIME = WORK/'local-runtime'
-PY = WORK/'qwen-local-asr-test-env/bin/python'
+PERSONAL = os.environ.get('ICOURSE_PERSONAL') == '1'
+ENGINE = Path(os.environ['ICOURSE_ENGINE_ROOT']) if PERSONAL else BASE
+RUNTIME = ENGINE/'work/local-runtime'
+PY = ENGINE/'work/qwen-local-asr-test-env/bin/python'
 STATE = WORK/'local-app'
 TEMPLATES = HERE/'templates'
 LAUNCH = WORK/'local-latest-launch.json'
@@ -95,6 +97,8 @@ def active_source():
 
 
 def key():
+    if PERSONAL:
+        return os.environ['DB_ENCRYPTION_KEY']
     cfg = json.loads((active_source()/'.local-history-refresh/settings.json').read_text())
     return Path(cfg['key_file']).read_text().strip()
 
@@ -557,6 +561,11 @@ def main():
     s = sub.add_parser('mcp-uninstall'); s.add_argument('--agent', default='all')
     args = p.parse_args()
     try:
+        if PERSONAL and args.command not in {
+            'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'notes-list', 'note',
+            'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary'
+        }:
+            raise Refused('个人工作区不连接 GitHub，也不发布笔记。')
         {'status': cmd_status, 'scan': cmd_scan, 'inventory': cmd_inventory, 'start': cmd_start, 'pause': cmd_pause,
          'resume': cmd_resume, 'publish-claims': cmd_publish_claims, 'notes-sync': cmd_notes_sync, 'notes-list': cmd_notes_list, 'note': cmd_note,
          'notes-import': cmd_notes_import, 'notes-search-corpus': cmd_notes_search_corpus,

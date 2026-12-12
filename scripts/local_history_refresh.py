@@ -129,7 +129,14 @@ def make_plan(store, args):
         raise ValueError('This run already has a frozen plan; choose a different --run-dir')
     with tempfile.TemporaryDirectory(prefix='plan-', dir=store.root) as tmp:
         path = Path(tmp)/'baseline.db'
-        revision = load_remote(path)
+        if os.environ.get('ICOURSE_PERSONAL') == '1':
+            if not getattr(args, 'new_lecture', None):
+                raise ValueError('Personal workspaces support new lecture plans only')
+            from src.data.database import Database
+            Database(str(path)).conn.close()
+            revision = 'personal'
+        else:
+            revision = load_remote(path)
         if getattr(args, 'new_lecture', None):
             targets = [new_preview_target(args, config.COURSE_IDS, path)]; skipped = 0
         else:
@@ -328,7 +335,13 @@ def review_new_preview(store, manifest):
             continue
         if status != 'complete':
             raise ValueError('New-lecture preview is incomplete')
-        _, fresh = candidate_files(store, target)
+        candidate, fresh = candidate_files(store, target)
+        if manifest.get('repository') == 'personal':
+            from scripts.local_history.note_cache import save_personal
+            from scripts.local_history.storage import Store
+            library = Path(os.environ['ICOURSE_PROJECT_ROOT'])/'work/local-app/personal-notes'
+            save_personal(Store(library, os.environ['DB_ENCRYPTION_KEY']), candidate,
+                          target['course_id'], target['sub_id'])
         figure_state = json.loads(next((r['value'] for r in fresh['meta'] if r['key'] == PREFIX+target['sub_id']), '{}'))
         from src.pipeline.summary_review import PREFIX as REVIEW_PREFIX, report
         audit = json.loads(next((r['value'] for r in fresh['meta'] if r['key'] == REVIEW_PREFIX+target['sub_id']), '{}'))
@@ -366,7 +379,8 @@ def doctor(args):
               'audio_acquisition': args.audio_mode,
               'campus_logins': 0, 'inference_calls': 0, 'publication': False, 'email': False}
     good = not missing and sys.platform == 'darwin' and all(result[k] for k in
-        ('ffmpeg', 'git', 'gh', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
+        ('ffmpeg', 'git', 'model_exists', 'vad_exists', 'campus_credentials', 'database_key', 'subscribed_courses'))
+    good = good and (os.environ.get('ICOURSE_PERSONAL') == '1' or result['gh'])
     good = good and (transcript_only or result['summary_provider'])
     if not transcript_only and result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
@@ -427,7 +441,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     settings_path = REPO/'.local-history-refresh/settings.json'
-    if settings_path.is_file():
+    personal = os.environ.get('ICOURSE_PERSONAL') == '1'
+    if personal:
+        if args.command == 'apply' or args.key_file:
+            raise ValueError('Personal workspaces cannot publish or use project keys')
+        args.vad_model = REPO/'assets/models/silero_vad.onnx'
+    elif settings_path.is_file():
         if settings_path.is_symlink() or settings_path.stat().st_mode & 0o077:
             raise ValueError('Local settings must be private (chmod 600)')
         settings = json.loads(settings_path.read_text())
@@ -438,6 +457,8 @@ def main(argv=None):
             args.vad_model = Path(settings['vad_model'])
     for path in args.env_file:
         load_env(path)
+    if 'DEEPSEEK_API_KEY' in os.environ.get('ICOURSE_MAC_CREDENTIALS', '').split(','):
+        os.environ['DEEPSEEK_BASE_URL'] = 'https://api.deepseek.com/v1'
     if args.key_file:
         if args.key_file.is_symlink() or args.key_file.stat().st_mode & 0o077:
             raise ValueError('Key file must be private (chmod 600)')
@@ -450,7 +471,9 @@ def main(argv=None):
                       HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
                       AUDIO_ACQUISITION=args.audio_mode,
                       IMAGE_WORKERS='4', OCR_MAX_WORKERS='2', OCR_MAX_TARGET='2', VIDEO_DOWNLOAD_CONCURRENCY='1')
-    if not os.environ.get('GITHUB_REPOSITORY'):
+    if personal:
+        os.environ['GITHUB_REPOSITORY'] = 'personal'
+    elif not os.environ.get('GITHUB_REPOSITORY'):
         from scripts.production_db import command
         origin = command(['git', 'remote', 'get-url', 'origin'], cwd=REPO).decode().strip()
         match = re.fullmatch(r'(?:https://github.com/|git@github.com:)([\w.-]+/[\w.-]+?)(?:\.git)?', origin)

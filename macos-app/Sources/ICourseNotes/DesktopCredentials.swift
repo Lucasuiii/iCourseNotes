@@ -7,6 +7,8 @@ struct DesktopCredentials: Sendable {
     static let campus = ["STUID", "UISPSW", "UIS_OTP_SECRET"]
     static let api = "DEEPSEEK_API_KEY"
     let root: URL
+    var database = false
+    var engine: URL?
 
     enum Failure: Error { case keychain, invalid, unavailable }
 
@@ -16,7 +18,7 @@ struct DesktopCredentials: Sendable {
         let path = root.resolvingSymlinksInPath().standardizedFileURL.path
         let account = Data(SHA256.hash(data: Data(path.utf8))).base64EncodedString()
         return [kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: "io.github.lucasuiii.icoursenotes.credentials.v1",
+                kSecAttrService as String: database ? "io.github.lucasuiii.icoursenotes.database.v1" : "io.github.lucasuiii.icoursenotes.credentials.v1",
                 kSecAttrAccount as String: account]
     }
 
@@ -55,11 +57,12 @@ struct DesktopCredentials: Sendable {
 
     // Reuse the same literal env parser and input validation as Windows.
     // The helper communicates only over private pipes, never the bridge log.
-    func validated(_ draft: Values, importing: Bool = false) throws -> Values {
+    func validated(_ draft: Values, importing: Bool = false, check: String = "") throws -> Values {
         let process = Process(), input = Pipe(), output = Pipe()
-        process.executableURL = Bridge(projectRoot: root).python
+        let engine = engine ?? root
+        process.executableURL = Bridge(projectRoot: engine).python
         process.currentDirectoryURL = root
-        let runtime = root.appending(path: "work/local-runtime").resolvingSymlinksInPath()
+        let runtime = engine.appending(path: "work/local-runtime").resolvingSymlinksInPath()
         let pointer = try Data(contentsOf: runtime.appending(path: "active-source.json"))
         struct Source: Decodable { let path: String }
         let path = try JSONDecoder().decode(Source.self, from: pointer).path
@@ -71,8 +74,11 @@ struct DesktopCredentials: Sendable {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let payload = try JSONSerialization.data(withJSONObject: ["values": draft, "import": importing])
+        let payload = try JSONSerialization.data(withJSONObject: ["values": draft, "import": importing, "check": check])
         try process.run()
+        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 70, execute: timeout)
+        defer { timeout.cancel() }
         try input.fileHandleForWriting.write(contentsOf: payload)
         try input.fileHandleForWriting.close()
         let result = output.fileHandleForReading.readDataToEndOfFile()

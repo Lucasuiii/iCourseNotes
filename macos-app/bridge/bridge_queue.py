@@ -279,11 +279,17 @@ def blocks_new_run(b, row):
             and not b.abandoned_preparation(row))
 
 
+def matches_subscription(b, inventory):
+    return {str(c['course_id']) for c in inventory.get('courses', [])} == set(b.ENV.get('COURSE_IDS', '').split(','))
+
+
 def summarize_inventory(b, control):
     inv = b.read_json(control / 'inventory.json')
     if not inv:
         status = b.read_json(control / 'inventory-status.json') or {}
         return {'ok': False, 'control': str(control), 'error_type': b.safe_code(status.get('error_type')) or 'InventoryMissing'}
+    if getattr(b, 'PERSONAL', False) and not matches_subscription(b, inv):
+        return {'ok': False, 'error_type': 'CoursesChanged'}
     started = (control / 'execution-started.json').exists() or (control / 'targets.json').exists()
 
     def lecture(r, **extra):
@@ -351,8 +357,8 @@ def source_identity(b):
 
 
 def cmd_scan(b, args):
-    if b.worker_active():
-        pass
+    if getattr(b, 'PERSONAL', False) and not b.ENV.get('COURSE_IDS'):
+        raise b.Refused('请先在设置的「工作区」中填写课程 ID。')
     source, sha = b.source_identity()
     stamp = datetime.now().strftime('%Y-%m-%d-%H%M%S')
     control = b.WORK / ('local-latest-new-' + stamp)
@@ -376,6 +382,7 @@ def cmd_scan(b, args):
         b.out(reply)
         return
     b.cleanup_inventory(control)
+    b.STATE.mkdir(mode=0o700, exist_ok=True)
     b.write_json(b.STATE / 'last-scan.json', {'control': str(control), 'time': time.time()})
     b.out(b.summarize_inventory(control))
 
@@ -467,6 +474,8 @@ def cmd_start(b, args):
     inv = b.read_json(control / 'inventory.json')
     if not inv or inv.get('status') != 'complete':
         raise b.Refused('扫描结果不完整，请重新检查新回放')
+    if getattr(b, 'PERSONAL', False) and not matches_subscription(b, inv):
+        raise b.Refused('订阅已更改，请重新检查回放。')
     if (control / 'execution-started.json').exists() or (control / 'targets.json').exists():
         raise b.Refused('这次扫描已经启动过队列，请重新检查新回放')
     if b.worker_active():
@@ -491,6 +500,7 @@ def cmd_start(b, args):
         raise b.Refused('扫描后源码已变化，请重新检查新回放')
     stamp = control.name.removeprefix('local-latest-new-')
     selected = sorted((dict(ready[s]) for s in wanted), key=lambda x: (x['date'], int(x['sub_id'])), reverse=True)
+    personal = getattr(b, 'PERSONAL', False)
     prepared = []
     for row in selected:
         cid, sid, day = row['course_id'], row['sub_id'], row['date']
@@ -501,6 +511,9 @@ def cmd_start(b, args):
         (r / 'repo').symlink_to(source, target_is_directory=True)
         runtime_scripts = ['read_progress.py', 'finalize.py', 'deliver_corrected.py', 'cleanup_completed.py']
         app_scripts = ['app_run_once.py', 'app_publish.py', 'publication_support.py']
+        if personal:
+            runtime_scripts = []
+            app_scripts = ['app_run_once.py']
         for name in runtime_scripts:
             text = b.render_template((b.RUNTIME / 'templates' / name).read_text(), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
@@ -509,7 +522,9 @@ def cmd_start(b, args):
             text = b.render_template((b.TEMPLATES / name).read_text(), row, r.name, inv['mode'])
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
-        queue_env = 'SUMMARY_FIGURES=true\nGITHUB_REPOSITORY=Lucasuiii/iCourseNotes\nCOURSE_IDS=' + cid + '\n'
+        queue_env = 'SUMMARY_FIGURES=true\nCOURSE_IDS=' + cid + '\n'
+        if not personal:
+            queue_env += 'GITHUB_REPOSITORY=Lucasuiii/iCourseNotes\n'
         queue_env += 'AGY_ENABLED=true\nAGY_MODEL=' + agy_model + '\n' if agy_model else 'AGY_ENABLED=false\n'
         if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
@@ -546,11 +561,12 @@ def cmd_start(b, args):
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
     b.write_json(control / 'targets.json', prepared)
     shutil.copyfile(b.TEMPLATES / 'app_queue.py', control / 'app_queue.py')
-    shutil.copyfile(b.RUNTIME / 'templates/read_queue.py', control / 'read_progress.py')
+    if not personal:
+        shutil.copyfile(b.RUNTIME / 'templates/read_queue.py', control / 'read_progress.py')
     pid = b.launch_queue(control, [])
     b.write_json(b.LAUNCH, {'control': str(control), 'started': time.time(), 'scope': 'local app: user-selected new lectures; newest-first',
                             'ready_lectures': len(prepared), 'deferred_lectures': len(inv.get('deferred_unavailable', []))})
-    claim = b.launch_claims_async(control)
+    claim = {'status': 'skipped'} if personal else b.launch_claims_async(control)
     b.out({'ok': True, 'started': True, 'pid': pid, 'control': str(control), 'claim': claim,
            'lectures': [{'date': x['date'], 'course_title': x['course_title'], 'sub_id': x['sub_id']} for x in prepared]})
 

@@ -48,9 +48,9 @@ struct RecognizeScreen: View {
             Button("取消", role: .cancel) {}
         } message: {
             if summaryProvider == .gemini {
-                Text("由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
+                Text(model.personal ? "由 Antigravity Gemini 生成笔记，完成后保存在个人工作区。" : "由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
-                Text("按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
+                Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
             }
         }
         .confirmationDialog("现在暂停不太安全", isPresented: Binding(get: { pauseConfirm != nil }, set: { if !$0 { pauseConfirm = nil } }),
@@ -81,7 +81,7 @@ struct RecognizeScreen: View {
                                 if model.inventory != nil && ready.isEmpty { Text("· 没有新的可识别回放") }
                             }
                         } else {
-                            Text("检查订阅课程是否有新的课堂回放")
+                            Text(model.personal ? "在设置中填写课程 ID，检查回放后勾选要识别的课次" : "检查订阅课程是否有新的课堂回放")
                         }
                     }
                     .font(.callout).foregroundStyle(.secondary)
@@ -142,7 +142,7 @@ struct RecognizeScreen: View {
                     .fill(AppTheme.accent(for: model.accent))
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
-                Text(summaryProvider == .gemini
+                Text(model.personal ? "识别完成后保存在个人工作区" : summaryProvider == .gemini
                      ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。Gemini 4 \(geminiModel.title) 写初稿，完成后进入待审核"
                      : "单 bf16 模型双块识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)

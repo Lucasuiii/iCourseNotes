@@ -1,4 +1,5 @@
 """Validate settings or import a legacy project over the Mac app's private pipes."""
+import contextlib
 import json
 from pathlib import Path
 import sys
@@ -36,7 +37,13 @@ if __name__ == '__main__':
     request = {}
     try:
         request = json.load(sys.stdin)
-        result = credentials(request['values'], ROOT if request['import'] else None)
+        with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink):
+            result = credentials(request['values'], ROOT if request['import'] else None)
+            if request.get('check'):
+                from src.runtime.desktop_checks import check_campus, check_deepseek
+                code = (check_campus(result) if request['check'] == 'campus'
+                        else check_deepseek(result.get('DEEPSEEK_API_KEY', '')))
+                result = {'status': code}
     except ValueError:
         sys.exit(1 if request.get('import', True) else 2)
     except Exception:

@@ -9,7 +9,7 @@ lectures are never run again.
 """
 import os,sys,json,time,subprocess
 from pathlib import Path
-os.umask(0o077);R=Path(__file__).resolve().parent;PY=R.parent/'qwen-local-asr-test-env/bin/python'
+os.umask(0o077);R=Path(__file__).resolve().parent;PY=Path(sys.executable) if os.environ.get('ICOURSE_PERSONAL')=='1' else R.parent/'qwen-local-asr-test-env/bin/python'
 RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv
 targets=json.loads((R/'targets.json').read_text())
 if not RESUME:

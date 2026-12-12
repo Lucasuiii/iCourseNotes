@@ -116,12 +116,38 @@ final class AppModel {
     @ObservationIgnored private var pollRefresh: (id: UUID, task: Task<Void, Never>)?
     private var cloudTask: Task<Void, Never>?
 
+    var personal: Bool { bridge?.personal == true }
+
     init() {
-        if let root = Bridge.locateProject() { bridge = Bridge(projectRoot: root) }
+        if let root = Bridge.locateProject() {
+            bridge = Bridge.configured(root)
+        }
+    }
+
+    func stopWorkspace() {
+        pollTask?.cancel()
+        pollRefresh?.task.cancel()
+        cloudTask?.cancel()
+        macmon.stop()
+        bridge = nil
     }
 
     func startup() {
-        guard bridge != nil else { return }
+        guard let bridge else { return }
+        if bridge.personal {
+            Task {
+                do {
+                    _ = try await Task.detached { try PersonalWorkspace.prepare() }.value
+                    guard self.bridge?.projectRoot == bridge.projectRoot else { return }
+                    startPolling()
+                    await loadNotes(syncIfEmpty: false)
+                    await loadInventory()
+                } catch {
+                    show((error as? BridgeError)?.message ?? "无法打开个人工作区，请检查钥匙串与目录权限。", error: true)
+                }
+            }
+            return
+        }
         startPolling()
         startCloudPolling()
         // Launch arguments (e.g. `--args -section notes -noteSub 695615`) open a view directly.
@@ -141,7 +167,7 @@ final class AppModel {
         pollRefresh = nil
         lastPollAt = 0
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
-        bridge = Bridge.locateProject().map(Bridge.init)
+        bridge = Bridge.locateProject().map(Bridge.configured)
         clearNoteCache()
         externalImportAttempts = [:]
         observedGeminiSummaries = [:]
@@ -185,11 +211,13 @@ final class AppModel {
     }
 
     func refreshCloudIfStale(after seconds: Double = 300) {
+        guard !personal else { return }
         let age = cloud.map { Date().timeIntervalSince1970 - $0.checkedAt } ?? .infinity
         if age > seconds { Task { await refreshCloud(); await checkRemote() } }
     }
 
     func refreshCloud() async {
+        guard !personal else { return }
         guard let bridge, !cloudChecking else { return }
         cloudChecking = true
         defer { cloudChecking = false }
@@ -261,8 +289,8 @@ final class AppModel {
                 macmon.stop()
             }
             // A lecture that just finished recognition must appear in 笔记 for review.
-            let ready = Set((fresh.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" }.map(\.subId))
-            let listed = Set((notes?.local ?? []).map(\.subId))
+            let ready = Set((fresh.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" || (personal && $0.status == "completed") }.map(\.subId))
+            let listed = Set(noteRows.filter { personal || $0.isLocal }.map(\.subId))
             if !ready.isSubset(of: listed) { await loadNotes() }
             let gemini = (fresh.queues ?? []).flatMap(\.lectures).filter {
                 $0.agyModel != nil && $0.status == "completed" && $0.summaryVersion != nil &&
@@ -327,7 +355,7 @@ final class AppModel {
         guard let bridge else { return }
         if let r = try? await bridge.run(["inventory"], as: InventoryResponse.self), r.ok {
             inventory = r
-            selection = Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
+            selection = personal ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
         }
     }
 
@@ -339,7 +367,7 @@ final class AppModel {
             let r = try await bridge.run(["scan"], as: InventoryResponse.self, timeout: 960)
             if r.ok {
                 inventory = r
-                selection = Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
+                selection = personal ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
                 let n = r.ready?.count ?? 0
                 show(n > 0 ? "发现 \(n) 堂可识别的新回放" : "没有新的可识别回放")
             } else {
@@ -465,7 +493,7 @@ final class AppModel {
                 notes = fresh
             }
             if previousSync != fresh.syncedAt { clearNoteCache() }
-            if syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
+            if !personal && syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
         } catch {
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             show(error.localizedDescription, error: true)
@@ -473,6 +501,7 @@ final class AppModel {
     }
 
     func syncNotes() async {
+        guard !personal else { return }
         guard let bridge, !syncing else { return }
         syncing = true
         defer { syncing = false }
@@ -607,6 +636,7 @@ final class AppModel {
     }
 
     func checkRemote() async {
+        guard !personal else { return }
         guard let bridge else { return }
         do {
             remote = try await bridge.run(["remote"], as: RemoteInfo.self, timeout: 90)
@@ -640,6 +670,7 @@ final class AppModel {
     }
 
     func refreshPublication() async {
+        guard !personal else { return }
         guard let bridge else { return }
         do {
             let previous = publication

@@ -335,7 +335,7 @@ struct NotesScreen: View {
     @ViewBuilder private var courseList: some View {
         let local = model.noteRows.filter(\.isLocal)
         if !local.isEmpty {
-            Text("本机新结果")
+            Text(model.personal ? "个人笔记" : "本机新结果")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
@@ -517,7 +517,7 @@ struct NotesScreen: View {
         let adjacent = adjacentNotes
         let visible = hasCurrentDocument
         return VStack(spacing: 0) {
-            if meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
+            if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
                 NoteWebView(payload: loadedDocument?.payload, payloadVersion: payloadVersion,
@@ -731,6 +731,7 @@ private struct SidebarSearchRow: View {
 }
 
 struct NoteListRow: View {
+    @Environment(AppModel.self) private var model
     let row: NoteRow
     var showCourse = true
     var selected = false
@@ -790,7 +791,7 @@ struct NoteListRow: View {
     }
 
     @ViewBuilder private var badge: some View {
-        if row.isLocal {
+        if row.isLocal && !model.personal {
             // Not yet in data: the one state in this list that needs the user.
             HStack(spacing: 4) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)

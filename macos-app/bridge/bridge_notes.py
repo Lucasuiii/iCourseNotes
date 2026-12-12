@@ -86,7 +86,7 @@ def known_terms(b):
 
 def notes_store(b):
     b.STATE.mkdir(mode=0o700, exist_ok=True)
-    return b.store(b.STATE / 'notes-cache')
+    return b.store(b.STATE / ('personal-notes' if getattr(b, 'PERSONAL', False) else 'notes-cache'))
 
 
 def library_store(b):

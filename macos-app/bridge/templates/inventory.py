@@ -11,17 +11,26 @@ try:
  with (ROOT/'resource-check-started.json').open('x') as marker:json.dump({'pid':os.getpid(),'read_only':True,'audio_downloads':0,'inference_calls':0},marker)
  with (ROOT/'inventory-private.log').open('x') as log,contextlib.redirect_stdout(log),contextlib.redirect_stderr(log):
   from scripts.local_history_refresh import load_env
-  cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text())
-  for path in cfg['env_files']:load_env(path)
-  key=Path(cfg['key_file']).read_text().strip()
-  os.environ.update(GITHUB_REPOSITORY='Lucasuiii/iCourseNotes',DB_ENCRYPTION_KEY=key,DATA_DIR=str(ROOT/'inventory-scratch'),PUBLISH_RESULTS='false',SEND_EMAIL='false')
+  personal=os.environ.get('ICOURSE_PERSONAL')=='1'
+  if personal:key=os.environ['DB_ENCRYPTION_KEY']
+  else:
+   cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text())
+   for path in cfg['env_files']:load_env(path)
+   key=Path(cfg['key_file']).read_text().strip()
+   os.environ['GITHUB_REPOSITORY']='Lucasuiii/iCourseNotes'
+  os.environ.update(DB_ENCRYPTION_KEY=key,DATA_DIR=str(ROOT/'inventory-scratch'),PUBLISH_RESULTS='false',SEND_EMAIL='false')
   for old,new in [('STUID','StuId'),('UISPSW','UISPsw')]:
    if old in os.environ:os.environ[new]=os.environ[old]
   from scripts.local_history.scan_baseline import load_scan_catalog
   from scripts.local_history.storage import Store
   from src.data.replay_catalog import parse_course_ids
   baseline=ROOT/'baseline-inventory.db'
-  revision,catalog=load_scan_catalog(baseline, ROOT.parent/'local-app'/'scan-baseline')
+  if personal:
+   from src.data.replay_catalog import ReplayCatalog,ReplayState
+   from scripts.local_history.note_cache import snapshot
+   with snapshot(Store(ROOT.parent/'local-app/personal-notes',key)) as index:
+    revision,catalog='personal',ReplayCatalog({}, {r['sub_id']:ReplayState(r['course_id'], True, False) for r in index['lectures']})
+  else:revision,catalog=load_scan_catalog(baseline, ROOT.parent/'local-app'/'scan-baseline')
   meta=catalog.subscriptions
   raw=meta.get('subscribed_course_ids',meta.get('course_ids',os.environ.get('COURSE_IDS','')))
   ids=parse_course_ids(raw)

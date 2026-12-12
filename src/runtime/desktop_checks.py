@@ -43,6 +43,7 @@ def check_campus(values, *, on_verified=None):
         if error.reason == 'second_factor_required':
             return 'otp_required' if error.otp_offered else 'otp_unavailable'
         return {'authentication_rejected': 'rejected', 'otp_secret_invalid': 'otp_invalid',
+                'otp_cancelled': 'otp_cancelled',
                 'second_factor_rejected': 'otp_rejected'}.get(error.reason, 'unavailable')
     except requests.RequestException:
         return 'network'

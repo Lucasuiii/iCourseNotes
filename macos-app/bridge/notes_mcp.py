@@ -19,6 +19,10 @@ import sys
 import unicodedata
 
 
+# Avoid writing Python caches into the sealed app when started by an external client.
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+
 SUPPORTED_PROTOCOL_VERSIONS = (
     '2025-06-18',
     '2025-03-26',

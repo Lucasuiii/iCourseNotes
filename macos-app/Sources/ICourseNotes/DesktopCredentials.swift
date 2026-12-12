@@ -59,7 +59,7 @@ struct DesktopCredentials: Sendable {
     // The helper communicates only over private pipes, never the bridge log.
     func validated(_ draft: Values, importing: Bool = false, check: String = "", term: Int = 0) throws -> Values {
         try exchange(["values": draft, "import": importing, "check": check, "term": term],
-                     timeout: check == "courses" ? 140 : 70)
+                     timeout: ["campus", "courses"].contains(check) ? 330 : 70)
     }
 
     // Only the bundled helper runs during personal setup. The old project is data, never code.

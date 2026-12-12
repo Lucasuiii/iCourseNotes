@@ -5,9 +5,11 @@ struct AccountSettings: View {
     var onboarding = false
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
+        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
         var icon: String {
             switch self {
+            case .welcome: "sun.horizon.fill"
+            case .ready: "checkmark.seal.fill"
             case .workspace: "folder.fill"
             case .campus: "graduationcap.fill"
             case .courses: "books.vertical.fill"
@@ -18,6 +20,8 @@ struct AccountSettings: View {
         }
         var hint: String {
             switch self {
+            case .welcome: ""
+            case .ready: "查看各项准备情况，点击任意一项返回调整。"
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
             case .workspace: "选择笔记的保存位置和同步方式。"
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
@@ -35,8 +39,8 @@ struct AccountSettings: View {
     @State private var provider: SummaryProvider = .deepSeek
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
-        if onboarding { return [.campus, .courses, .api, .resources] }
-        return personal ? Page.allCases : [.workspace, .campus, .api, .health]
+        if onboarding { return [.welcome, .campus, .courses, .api, .resources, .ready] }
+        return personal ? [.workspace, .campus, .courses, .api, .resources, .ready, .health] : [.workspace, .campus, .api, .health]
     }
     private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
@@ -66,8 +70,8 @@ struct AccountSettings: View {
 
     private func field(_ key: String) -> Binding<String> {
         Binding(get: { draft[key] ?? "" }, set: { value in
+            if key != DesktopCredentials.api && value != draft[key] { catalog = [:] }
             if key == "STUID", value != draft[key] {
-                catalog = [:]
                 if personal && draft[key] != nil { courses = "" }
                 draft["UISPSW"] = nil
                 draft["UIS_OTP_SECRET"] = nil
@@ -86,20 +90,23 @@ struct AccountSettings: View {
                     Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
                 }.padding(.bottom, 22)
                 if onboarding {
-                    Text("首次设置 · \(step + 1) / 4").font(.callout).foregroundStyle(.secondary)
-                    ProgressView(value: Double(step + 1), total: 4).padding(.bottom, 15)
+                    HStack { Text("首次设置"); Spacer(); Text("\(step + 1) / \(pages.count)").monospacedDigit() }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    ProgressView(value: Double(step + 1), total: Double(pages.count)).padding(.bottom, 15)
                 }
                 ForEach(pages, id: \.self) { item in
                     Button { page = item; message = "" } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: item.icon).frame(width: 20)
+                            Image(systemName: item.icon).font(.system(size: 13, weight: .medium))
+                                .frame(width: 27, height: 27)
+                                .foregroundStyle(page == item ? Color.white : accent)
+                                .background(page == item ? accent : accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
                             Text(item.rawValue).fontWeight(.medium)
                             Spacer()
                             if isVerified(item) { Image(systemName: "checkmark.circle.fill") }
                         }
-                        .padding(.horizontal, 12).frame(height: 37)
-                        .background(page == item ? accent : .clear, in: RoundedRectangle(cornerRadius: 9))
-                        .foregroundStyle(page == item ? Color.white : .primary)
+                        .padding(.horizontal, 10).frame(height: 44)
+                        .background(page == item ? accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(page == item ? accent : .primary)
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
@@ -116,17 +123,21 @@ struct AccountSettings: View {
                 }
                 Label(personal ? "个人工作区" : "项目工作区", systemImage: personal ? "internaldrive" : "arrow.triangle.2.circlepath")
                     .font(.callout).foregroundStyle(.secondary).padding(.leading, 10)
-            }.padding(.horizontal, 14).padding(.vertical, 24).frame(width: 185).background(.thinMaterial)
+            }.padding(.horizontal, 14).padding(.vertical, 24).frame(width: 204).background(AppTheme.sidebarBackground)
             Divider()
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(onboarding && page == .campus ? "欢迎使用 iCourseNotes" : page.rawValue).font(.system(size: 24, weight: .semibold, design: .serif))
-                            Text(page.hint).foregroundStyle(.secondary)
+                            if page != .welcome {
+                                Text(page.rawValue).font(.system(size: 25, weight: .bold))
+                                Text(page.hint).foregroundStyle(.secondary)
+                            }
                         }
                         if let bridge = model.bridge {
                             switch page {
+                            case .welcome: welcome
+                            case .ready: readiness
                             case .workspace: workspace(bridge)
                             case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
@@ -170,9 +181,10 @@ struct AccountSettings: View {
                 }.disabled(busy).padding(.horizontal, 22).frame(minHeight: 62)
             }.background(AppTheme.paperBackground)
         }
-        .frame(width: 736, height: 530)
+        .frame(width: 814, height: 580)
+        .tint(accent)
         .onAppear {
-            if onboarding { page = model.installer.ready || !UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .campus : .resources }
+            if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
             perform(.load)
         }
         .onDisappear { draft = [:]; saved = [:]; catalog = [:]; checks = [:]; loaded = false }
@@ -190,7 +202,7 @@ struct AccountSettings: View {
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14, content: content)
             .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13))
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 15))
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(.primary.opacity(0.08)))
     }
 
@@ -236,12 +248,69 @@ struct AccountSettings: View {
         }
     }
 
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            CampusBanner()
+            Text("欢迎使用 iCourseNotes").font(.system(size: 29, weight: .bold, design: .serif))
+            Text("从个人课表选择课程，把课堂回放整理成可搜索的笔记。")
+                .font(.title3).foregroundStyle(.secondary)
+            Divider()
+            ForEach([Page.campus, .courses, .api, .resources], id: \.self) { item in
+                HStack(spacing: 12) {
+                    Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent)
+                    Text(item.rawValue).fontWeight(.semibold)
+                    Text(item == .campus ? "使用复旦统一身份认证" : item == .courses ? "按学期勾选，随时调整" :
+                         item == .api ? "用 DeepSeek 或 Antigravity 整理笔记" : "下载 4.08 GB 模型，或复用已有文件")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func readinessRow(_ item: Page, _ detail: String, ok: Bool) -> some View {
+        Button {
+            page = item
+            message = ""
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent)
+                Text(item.rawValue).fontWeight(.medium)
+                Spacer()
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+                Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
+                    .foregroundStyle(ok ? Color.green : .secondary)
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }.padding(.vertical, 6).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var readiness: some View {
+        let count = (try? PersonalWorkspace.normalize(courses).split(separator: ",").count) ?? 0
+        let agy = provider == .gemini
+        return VStack(alignment: .leading, spacing: 16) {
+            card {
+                readinessRow(.campus, checks[.campus].map { feedback($0, .campus) } ?? (loginFilled ? "已填写 · 未验证" : "待填写"), ok: isVerified(.campus))
+                Divider()
+                readinessRow(.courses, "已选 " + String(count) + " 门", ok: count > 0)
+                Divider()
+                readinessRow(.api, agy ? "Antigravity · 需本机登录" :
+                    checks[.api].map { feedback($0, .api) } ?? (draft[DesktopCredentials.api] == nil ? "待填写" : "已填写 · 未验证"),
+                    ok: !agy && isVerified(.api))
+                Divider()
+                readinessRow(.resources, model.installer.status, ok: model.installer.ready)
+            }
+            Label(model.installer.ready ? "本地模型已就绪。识别前请先检查新回放。" : "可以先保存设置。模型校验通过后即可开始识别。",
+                  systemImage: "info.circle").foregroundStyle(.secondary)
+            privacy
+        }
+    }
+
     private var campus: some View {
         VStack(alignment: .leading, spacing: 18) {
             card {
-                LabeledContent("复旦学号") { TextField("学号", text: field("STUID")).frame(width: 295) }
+                LabeledContent("复旦学号") { TextField("输入学号", text: field("STUID")).textFieldStyle(.roundedBorder).controlSize(.large).frame(width: 315) }
                 Divider()
-                LabeledContent("UIS 密码") { SecureField("统一身份认证密码", text: field("UISPSW")).frame(width: 295) }
+                LabeledContent("UIS 密码") { PrivateEntry(title: "统一身份认证密码", text: field("UISPSW")).frame(width: 315) }
                 Divider()
                 if let student = otpCandidate, otpAvailableFor == student {
                     HStack {
@@ -253,9 +322,11 @@ struct AccountSettings: View {
                     Text("仅填入验证器密钥，保存后写入个人钥匙串。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                DisclosureGroup("双重验证（学校要求时必填）", isExpanded: $showOTP) {
+                Label("学校要求双重验证时，输入验证器中的六位动态码。", systemImage: "lock.shield")
+                    .font(.callout).foregroundStyle(.secondary)
+                DisclosureGroup(draft["UIS_OTP_SECRET"] == nil ? "自动验证（可选）" : "已填写自动验证密钥", isExpanded: $showOTP) {
                     SecureField("验证器绑定密钥（Base32）", text: field("UIS_OTP_SECRET")).padding(.top, 6)
-                    Text("填写绑定复旦 UIS 验证器时的长期密钥。请勿填写六位动态码。")
+                    Text("后台识别可用绑定密钥自动验证。清空并保存后恢复手动输入。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if onboarding {
@@ -301,7 +372,7 @@ struct AccountSettings: View {
                         Spacer()
                         Link("获取 API Key ↗", destination: URL(string: "https://platform.deepseek.com/api_keys")!)
                     }
-                    SecureField("DeepSeek API Key", text: field(DesktopCredentials.api))
+                    PrivateEntry(title: "DeepSeek API Key", text: field(DesktopCredentials.api))
                     probe(.api, "测试连接")
                     Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                 }
@@ -347,10 +418,11 @@ struct AccountSettings: View {
         case "direct": "已登录 · 校园直连"
         case "webvpn": "已登录 · WebVPN"
         case "connected": "已连接 · 可读取模型列表"
-        case "otp_required": "学校要求双重验证，请填写验证器绑定密钥。"
+        case "otp_required": "当前环境无法弹出动态码窗口，请更新应用或配置自动验证。"
         case "otp_unavailable": "学校未提供验证器选项，请先在 UIS 检查验证方式。"
         case "otp_invalid": "密钥格式有误，请填写 Base32 绑定密钥。"
-        case "otp_rejected": "学校拒绝了动态码，请检查绑定密钥和系统时间。"
+        case "otp_cancelled": "已取消或超时，请重新登录。"
+        case "otp_rejected": "动态码未通过，请检查系统时间并使用最新动态码。"
         case "rejected": item == .campus ? "认证失败，请检查学号和密码" : "密钥无效，请检查 API Key"
         case "denied": "当前密钥无访问权限"
         case "limited": "请求过于频繁，请稍后重试"
@@ -363,7 +435,9 @@ struct AccountSettings: View {
     private var nextTitle: String {
         switch page {
         case .campus: catalog[term] == nil ? "登录并获取课程" : "下一步"
-        case .resources: model.installer.ready ? "完成设置" : model.installer.running ? "保存并后台准备" : "保存并稍后准备"
+        case .welcome: "开始设置"
+        case .resources: "查看就绪情况"
+        case .ready: model.installer.ready ? "完成设置" : model.installer.running ? "保存并后台准备" : "保存并稍后准备"
         default: "下一步"
         }
     }
@@ -378,6 +452,7 @@ struct AccountSettings: View {
         message = ""
         failed = true
         switch page {
+        case .welcome: page = .campus
         case .campus:
             guard loginFilled else { message = "请填写学号和密码。"; return }
             if catalog[term] == nil { perform(.check(.courses)); return }
@@ -392,7 +467,15 @@ struct AccountSettings: View {
                 message = "请填写 API Key 或选择 Antigravity。"; return
             }
             page = .resources
-        case .resources:
+        case .resources: page = .ready
+        case .ready:
+            if !loginFilled { page = .campus; message = "请先填写校园账号。"; return }
+            guard let ids = try? PersonalWorkspace.normalize(courses), !ids.isEmpty else {
+                page = .courses; message = "请先选择课程。"; return
+            }
+            if provider == .deepSeek && draft[DesktopCredentials.api] == nil {
+                page = .api; message = "请填写 API Key 或选择 Antigravity。"; return
+            }
             finishAfterSave = true
             perform(.save)
         case .workspace, .health: break
@@ -443,9 +526,9 @@ struct AccountSettings: View {
                     }
                 }.value
                 if case .check = action, let status = result["status"],
-                   ["otp_required", "otp_invalid", "otp_rejected"].contains(status) {
+                   ["otp_required", "otp_invalid", "otp_rejected", "otp_cancelled"].contains(status) {
                     page = .campus
-                    showOTP = true
+                    showOTP = draft["UIS_OTP_SECRET"] != nil
                 }
                 switch action {
                 case .check(.courses):

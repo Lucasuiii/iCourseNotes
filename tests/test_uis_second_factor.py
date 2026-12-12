@@ -121,6 +121,34 @@ class SecondFactorFlowTests(WindowFixture, unittest.TestCase):
                 self.assertIs(caught.exception.otp_offered, 'userAndOtp' in modules)
                 self.assertEqual(vpn.session.post.call_count, 2)
 
+    def test_manual_code_preserves_zero_and_stays_out_of_diagnostics(self):
+        vpn = self.session(response({'code': 200, 'loginToken': 'private-token'}))
+        with patch('src.runtime.config.UIS_OTP_SECRET', ''), patch.object(webvpn, '_prompt_otp', return_value='012345') as prompt:
+            self.assertTrue(vpn.authenticate_icourse('id', 'password', strict=True))
+        prompt.assert_called_once_with()
+        self.assertEqual(vpn.session.post.call_args_list[2].kwargs['json']['authPara']['otpCode'], '012345')
+        self.assertNotIn('012345', json.dumps(vpn.auth_diagnostics))
+
+    def test_manual_rejection_never_resubmits(self):
+        vpn = self.session(response({'code': 400}))
+        with patch('src.runtime.config.UIS_OTP_SECRET', ''), patch.object(webvpn, '_prompt_otp', return_value='012345') as prompt:
+            with self.assertRaises(AuthenticationError) as caught:
+                vpn.authenticate_icourse('id', 'password', strict=True)
+        self.assertEqual(caught.exception.reason, 'second_factor_rejected')
+        self.assertEqual(vpn.session.post.call_count, 3)
+        prompt.assert_called_once_with()
+
+    def test_cancelled_or_invalid_prompt_never_submits(self):
+        for output in (b'', b'abc123', b'1234567'):
+            vpn = self.session()
+            with patch('src.runtime.config.UIS_OTP_SECRET', ''), patch.object(sys, 'platform', 'darwin'), \
+                    patch.dict(os.environ, ICOURSE_MAC_OTP_HELPER='/demo/Contents/MacOS/ICourseOTP'), \
+                    patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout=output)):
+                with self.assertRaises(AuthenticationError) as caught:
+                    vpn.authenticate_icourse('id', 'password', strict=True)
+            self.assertEqual(caught.exception.reason, 'otp_cancelled')
+            self.assertEqual(vpn.session.post.call_count, 2)
+
     def test_rejected_code_is_retried_once_with_the_next_window_then_reported(self):
         wrong = response({'code': 400, 'message': 'private-wrong-code'})
         vpn = self.session(wrong, wrong)

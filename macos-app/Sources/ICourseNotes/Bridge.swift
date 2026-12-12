@@ -98,6 +98,10 @@ struct Bridge: Sendable {
         }
     }
 
+    private var otpHelper: String? {
+        Bundle.main.url(forAuxiliaryExecutable: "ICourseOTP")?.path
+    }
+
     private var executablePath: String {
         let system = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         return bundled ? python.deletingLastPathComponent().path + ":" + system : system
@@ -109,7 +113,9 @@ struct Bridge: Sendable {
         process.executableURL = python
         process.currentDirectoryURL = root
         let helper = try helper(name)
-        if name == "mac_health.py" { process.environment = ["PATH": executablePath, "HOME": URL.homeDirectory.path] }
+        var environment = ["PATH": executablePath, "HOME": URL.homeDirectory.path]
+        if name == "mac_credentials.py" { environment["ICOURSE_MAC_OTP_HELPER"] = otpHelper }
+        process.environment = environment
         process.arguments = ["-I", "-B", helper.path]
         process.standardInput = input
         process.standardOutput = output
@@ -148,6 +154,7 @@ struct Bridge: Sendable {
                     env["ICOURSE_MAC_MODEL"] = ModelInstaller.location.path
                     env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
                 }
+                env["ICOURSE_MAC_OTP_HELPER"] = ["scan", "start", "resume"].contains(args.first ?? "") ? otpHelper : nil
                 env["PATH"] = executablePath
                 if !bundled {
                     env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"

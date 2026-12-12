@@ -155,16 +155,21 @@ extension SettingsTests {
         let text = """
         #!/bin/sh
         echo '{"status":"downloading","done":500,"total":1000}'
-        sleep 1
+        i=0
+        while [ ! -e progress-observed ] && [ "$i" -lt 100 ]; do
+            sleep 0.1
+            i=$((i+1))
+        done
         echo '{"status":"network","done":0,"total":1000}'
         """
         try Data(text.utf8).write(to: helper)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
         let installer = ModelInstaller()
         installer.inspect(Bridge(projectRoot: root))
-        for _ in 0..<30 where !installer.downloading { try await Task.sleep(for: .milliseconds(25)) }
+        for _ in 0..<240 where !installer.downloading && installer.running { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertTrue(installer.running)
         XCTAssertEqual(installer.progress, 0.5)
+        try Data().write(to: root.appending(path: "progress-observed"))
         for _ in 0..<60 where installer.running { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(installer.ready)
         XCTAssertFalse(installer.running)

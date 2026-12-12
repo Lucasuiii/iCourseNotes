@@ -27,6 +27,9 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ICourseNotes"
+swiftc -O -target arm64-apple-macosx14.0 tools/otp_prompt.swift -o "$APP/Contents/MacOS/ICourseOTP"
+strip -S -x "$APP/Contents/MacOS/ICourseOTP"
+codesign --force --sign - "$APP/Contents/MacOS/ICourseOTP"
 # Drop debug symbols: they record the builder's source paths (including the user name).
 strip -S -x "$APP/Contents/MacOS/ICourseNotes"
 cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"

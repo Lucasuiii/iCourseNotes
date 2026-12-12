@@ -299,8 +299,19 @@ def blocks_new_run(b: Workspace, row):
             and not abandoned_preparation(b, row))
 
 
-def matches_subscription(b: Workspace, inventory):
-    return {str(c['course_id']) for c in inventory.get('courses', [])} == set(b.ENV.get('COURSE_IDS', '').split(','))
+def local_courses(b):
+    return b.ENV.get('COURSE_IDS', '') if b.PERSONAL else b.ENV.get('ICOURSE_LOCAL_COURSES')
+
+
+def matches_subscription(b: Workspace, inventory, source=None):
+    saved = local_courses(b)
+    source = source or {}
+    if 'saved_courses' in source and source['saved_courses'] != saved:
+        return False
+    if 'saved_courses' not in source and not b.PERSONAL and saved is not None:
+        return False
+    expected = source.get('scan_courses', saved)
+    return expected is None or {str(c['course_id']) for c in inventory.get('courses', [])} == set(expected.split(','))
 
 
 def summarize_inventory(b: Workspace, control):
@@ -308,7 +319,8 @@ def summarize_inventory(b: Workspace, control):
     if not inv:
         status = b.read_json(control / 'inventory-status.json') or {}
         return {'ok': False, 'control': str(control), 'error_type': b.safe_code(status.get('error_type')) or 'InventoryMissing'}
-    if b.PERSONAL and not matches_subscription(b, inv):
+    source = b.read_json(control / 'source.json') or {}
+    if not matches_subscription(b, inv, source):
         return {'ok': False, 'error_type': 'CoursesChanged'}
     started = (control / 'execution-started.json').exists() or (control / 'targets.json').exists()
 
@@ -335,7 +347,7 @@ def summarize_inventory(b: Workspace, control):
                                      for r in c['lectures'] if r.get('date', '') <= inv.get('today', '9999')][:12]})
     return {'ok': True, 'control': str(control), 'today': inv.get('today'), 'mode': b.safe_code(inv.get('mode')),
             'baseline_revision': b.safe_code(inv.get('baseline_revision')), 'started': started,
-            'scanned_at': (control / 'inventory.json').stat().st_mtime, 'ready': ready, 'deferred': deferred, 'courses': courses}
+            'temporary_courses': source.get('temporary_courses', False), 'scanned_at': (control / 'inventory.json').stat().st_mtime, 'ready': ready, 'deferred': deferred, 'courses': courses}
 
 
 def cleanup_inventory(b: Workspace, control):
@@ -379,14 +391,17 @@ def source_identity(b: Workspace):
 
 
 def cmd_scan(b: Workspace, args):
-    if b.PERSONAL and not b.ENV.get('COURSE_IDS'):
-        raise b.Refused('请先在设置的「工作区」中填写课程 ID。')
+    saved = local_courses(b)
+    temporary = getattr(args, 'course_ids', None)
+    selected = temporary if temporary is not None else saved
+    if selected is not None and not all(b.ID.fullmatch(x) and x.isascii() for x in selected.split(',')):
+        raise b.Refused('请在课程订阅中勾选本地课程或填写课程 ID，也可使用本学期选课。')
     source, sha = source_identity(b)
     stamp = datetime.now().strftime('%Y-%m-%d-%H%M%S')
     control = b.WORK / ('local-latest-new-' + stamp)
     control.mkdir(mode=0o700)
     (control / 'repo').symlink_to(source, target_is_directory=True)
-    b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'repository': b.CLOUD_REPOSITORY, 'reason': 'local app: user checks subscribed new playback'})
+    b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'repository': b.CLOUD_REPOSITORY, 'saved_courses': saved, 'scan_courses': selected, 'temporary_courses': temporary is not None})
     shutil.copyfile(b.TEMPLATES / 'inventory.py', control / 'inventory.py')
     try:
         p = subprocess.run([str(b.PY), str(control / 'inventory.py')], cwd=b.BASE,
@@ -503,7 +518,8 @@ def cmd_start(b: Workspace, args):
     inv = b.read_json(control / 'inventory.json')
     if not inv or inv.get('status') != 'complete':
         raise b.Refused('扫描结果不完整，请重新检查新回放')
-    if b.PERSONAL and not matches_subscription(b, inv):
+    source = b.read_json(control / 'source.json') or {}
+    if not matches_subscription(b, inv, source):
         raise b.Refused('订阅已更改，请重新检查回放。')
     if (control / 'execution-started.json').exists() or (control / 'targets.json').exists():
         raise b.Refused('这次扫描已经启动过队列，请重新检查新回放')

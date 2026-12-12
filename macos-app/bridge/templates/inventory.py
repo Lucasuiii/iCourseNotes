@@ -33,7 +33,8 @@ try:
   else:revision,catalog=load_scan_catalog(baseline, Path(os.environ['ICOURSE_STATE'])/'scan-baseline')
   meta=catalog.subscriptions
   raw=meta.get('subscribed_course_ids',meta.get('course_ids',os.environ.get('COURSE_IDS','')))
-  ids=parse_course_ids(raw)
+  selected=json.loads((ROOT/'source.json').read_text()).get('scan_courses')
+  ids=parse_course_ids(selected if selected is not None else raw)
   assert ids and all(x.isdigit() for x in ids),'No subscribed course selection'
   os.environ['COURSE_IDS']=','.join(ids)
   from src.runtime import config

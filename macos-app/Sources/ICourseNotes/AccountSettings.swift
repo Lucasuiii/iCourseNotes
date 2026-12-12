@@ -43,12 +43,14 @@ struct AccountSettings: View {
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
         if onboarding { return [.welcome, .campus, .courses, .api, .resources, .ready] }
-        return personal ? [.workspace, .campus, .courses, .api, .resources, .ready, .health] : [.workspace, .campus, .api, .health]
+        return personal ? [.workspace, .campus, .courses, .api, .resources, .ready, .health] : [.workspace, .campus, .courses, .api, .health]
     }
     private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
     @State private var draft: DesktopCredentials.Values = [:]
     @State private var saved: DesktopCredentials.Values = [:]
+    @State private var followCloud = false
+    @State private var savedFollowCloud = false
     @State private var courses = ""
     @State private var savedCourses = ""
     @State private var checks: [Page: String] = [:]
@@ -67,7 +69,7 @@ struct AccountSettings: View {
     @State private var confirmReset = false
     @State private var confirmCampusReload = false
     @State private var confirmSwitch = false
-    private var changed: Bool { ai != savedAI || draft != saved || courses != savedCourses || provider != savedProvider }
+    private var changed: Bool { ai != savedAI || draft != saved || followCloud != savedFollowCloud || courses != savedCourses || provider != savedProvider }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -155,8 +157,18 @@ struct AccountSettings: View {
                             case .api: api
                             case .courses:
                                 card {
+                                    if !personal {
+                                        Toggle("本地沿用云端笔记库订阅", isOn: $followCloud)
+                                        Text("勾选课程后，保存设置即可改用独立清单。关闭沿用并清空本地勾选，可仅使用云端。")
+                                            .font(.callout).foregroundStyle(.secondary)
+                                    }
                                     CourseChooser(ids: $courses, term: $term, courses: catalog[term],
-                                                  fetch: { perform(.check(.courses)) }, canFetch: loginFilled)
+                                                  fetch: { perform(.check(.courses)) }, canFetch: loginFilled || (!personal && draft["STUID"] == nil),
+                                                  project: personal ? nil : bridge, onCourseEdit: { followCloud = false })
+                                        .id(bridge.courseKey)
+                                        .onChange(of: courses) { _, value in
+                                            if value != savedCourses { followCloud = false }
+                                        }
                                 }
                             case .resources:
                                 card { ModelSetup(installer: model.installer, bridge: bridge) }
@@ -182,7 +194,7 @@ struct AccountSettings: View {
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
                     } else if loaded {
-                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; provider = savedProvider; catalog = [:]; checks = [:]; message = "" }
+                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; catalog = [:]; checks = [:]; message = "" }
                             .disabled(!changed)
                         Button("保存") { perform(.save) }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!changed)
@@ -529,7 +541,7 @@ struct AccountSettings: View {
                     switchWorkspace(!personal)
                     return
                 }
-                let ids = try personal && action == .save ? PersonalWorkspace.normalize(courses) : ""
+                let ids = try action == .save ? PersonalWorkspace.normalize(courses) : ""
                 let result = try await Task.detached {
                     switch action {
                     case .load: return try store.read()
@@ -545,7 +557,7 @@ struct AccountSettings: View {
                     case .reloadCampus, .importLegacy: return try store.validated([:], importing: true)
                     case .check(let item):
                         let subset = values.filter { ($0.key == DesktopCredentials.api) == (item == .api) }
-                        return try store.validated(subset, check: item == .api ? "api" : item == .courses ? "courses" : "campus", term: requestedTerm)
+                        return try store.validated(subset, importing: item == .courses && !bridge.personal && subset["STUID"] == nil, check: item == .api ? "api" : item == .courses ? "courses" : "campus", term: requestedTerm)
                     case .changeWorkspace: return [:]
                     }
                 }.value
@@ -597,8 +609,8 @@ struct AccountSettings: View {
                     if case .save = action {
                         UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
                     }
-                    if case .save = action, personal {
-                        UserDefaults.standard.set(ids, forKey: PersonalWorkspace.courses)
+                    if case .save = action, personal || followCloud != savedFollowCloud || courses != savedCourses {
+                        UserDefaults.standard.set(followCloud ? nil : ids, forKey: bridge.courseKey)
                         model.inventory = nil
                         model.selection = []
                     }
@@ -610,7 +622,9 @@ struct AccountSettings: View {
                     saved = result.filter { $0.key != AISettings.storage }
                     draft = saved
                     loaded = true
-                    savedCourses = personal ? UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? "" : ""
+                    savedFollowCloud = !personal && UserDefaults.standard.string(forKey: bridge.courseKey) == nil
+                    followCloud = savedFollowCloud
+                    savedCourses = UserDefaults.standard.string(forKey: bridge.courseKey) ?? ""
                     courses = savedCourses
                     if case .save = action {
                         message = "已保存，下次启动任务时生效。"

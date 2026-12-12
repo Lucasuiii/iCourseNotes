@@ -7,6 +7,7 @@ struct RecognizeScreen: View {
     @State private var range: TrendRange = .fifteen
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
+    @State private var choosingCourses = false
     @State private var showOverview = false
     @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
     @AppStorage("recognitionGeminiModel") private var geminiModel = GeminiModel.hydrogen
@@ -77,20 +78,23 @@ struct RecognizeScreen: View {
                     Group {
                         if model.scanning, let s = model.scanStarted {
                             TimelineView(.periodic(from: s, by: 1)) { ctx in
-                                Text("正在登录校园并核对订阅课程的播放地址… \(Int(ctx.date.timeIntervalSince(s))) 秒")
+                                Text("正在登录校园并核对课程的播放地址… \(Int(ctx.date.timeIntervalSince(s))) 秒")
                             }
                         } else if let t = model.inventory?.scannedAt {
                             HStack(spacing: 4) {
-                                FreshnessLabel(prefix: "上次检查", time: t, staleAfter: 24 * 3600)
+                                FreshnessLabel(prefix: model.inventory?.temporaryCourses == true ? "临时选课" : "上次检查", time: t, staleAfter: 24 * 3600)
                                 if model.inventory != nil && ready.isEmpty { Text("· 没有新的可识别回放") }
                             }
                         } else {
-                            Text(model.personal ? "在设置中填写课程 ID，检查回放后勾选要识别的课次" : "检查订阅课程是否有新的课堂回放")
+                            Text(model.personal ? "选择本学期课程，检查回放后勾选要识别的课次" : "检查订阅课程是否有新的课堂回放")
                         }
                     }
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("本学期选课") { choosingCourses = true }
+                    .disabled(model.scanning)
+                    .sheet(isPresented: $choosingCourses) { TermCourseSheet() }
                 Button { Task { await model.scan() } } label: {
                     Label(model.scanning ? "检查中" : "检查新回放", systemImage: "arrow.clockwise")
                 }
@@ -249,7 +253,7 @@ struct RecognizeScreen: View {
                 }
                 .padding(.top, 10)
             } label: {
-                Text("订阅课程概览").font(.callout).foregroundStyle(.secondary)
+                Text("本次课程概览").font(.callout).foregroundStyle(.secondary)
             }
         }
     }

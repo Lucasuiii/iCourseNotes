@@ -218,6 +218,7 @@ enum GeminiEffort: String, CaseIterable, Identifiable {
 }
 
 struct InventoryResponse: Decodable {
+    let temporaryCourses: Bool?
     let ok: Bool
     let control: String?
     let today: String?

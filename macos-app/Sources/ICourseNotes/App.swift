@@ -178,7 +178,7 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if !notesSidebarVisible || model.section != .notes || model.bridge == nil {
+                if model.section == .notes && !notesSidebarVisible {
                     SettingsLink { Label("设置", systemImage: "gearshape") }
                         .help("设置（⌘,）")
                 }

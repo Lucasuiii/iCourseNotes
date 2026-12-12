@@ -54,6 +54,8 @@ TEMPLATES = HERE/'templates'
 LAUNCH = WORK/'local-latest-launch.json'
 WORKER_PATTERN = 'python.*-m scripts.local_history_refresh.* run'
 ENV = dict(os.environ, DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib', PYTHONUNBUFFERED='1')
+# Git and auxiliary tools must not inherit custom provider keys.
+os.environ.pop('ICOURSE_AI_ROUTES', None)
 # Stages that only touch local audio/GPU; interrupting a cloud request instead
 # leaves an uncertain call that the backend refuses to replay automatically.
 LOCAL_STAGES = {'starting', 'authentication', 'source_selection', 'acquisition', 'vad', 'gpu_wait', 'asr'}

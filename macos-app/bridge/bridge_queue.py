@@ -461,7 +461,8 @@ def launch_claims_async(b, control):
     b.write_json(control / 'local-claim.json', initial)
     try:
         subprocess.Popen([str(b.PY), str(b.HERE / 'app_bridge.py'), 'publish-claims', '--control', str(control)],
-                         cwd=b.BASE, env=dict(b.ENV, ICOURSE_PROJECT_ROOT=str(b.BASE)),
+                         cwd=b.BASE, env=dict({k: v for k, v in b.ENV.items() if k != 'ICOURSE_AI_ROUTES'},
+                                              ICOURSE_PROJECT_ROOT=str(b.BASE)),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return initial
     except Exception as e:
@@ -480,12 +481,23 @@ def cmd_publish_claims(b, args):
     b.out({'ok': True, 'claim': claim})
 
 
+def route_stamp(env):
+    raw = env.get('ICOURSE_AI_ROUTES')
+    if not raw:
+        return None
+    routes = json.loads(raw)
+    for service in routes.values():
+        service.pop('key', None)
+    return hashlib.sha256(json.dumps(routes, sort_keys=True).encode()).hexdigest()
+
+
 def cmd_start(b, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
     if agy_model:
         if not b.AGY_MODEL.fullmatch(agy_model):
             raise b.Refused('请选择支持的 Antigravity 模型和推理档位')
+        b.ENV.pop('ICOURSE_AI_ROUTES', None)
         b.agy_executable()
     control = Path(args.control).resolve()
     control.relative_to(b.WORK.resolve())
@@ -515,6 +527,8 @@ def cmd_start(b, args):
         prior_controls[sid] = existing
         retired[sid] = [Path(row['control']) for row in existing if row['status'] == 'failed' or b.abandoned_preparation(row)]
     source, sha = b.source_identity()
+    if b.ENV.get('ICOURSE_AI_ROUTES') and not (source / 'src/ai/desktop_api.py').is_file():
+        raise b.Refused('项目后端尚不支持多服务配置。请更新项目后端后再开始，未发送课程内容。')
     if sha != inv['source_sha'] or Path(os.readlink(control / 'repo')).resolve() != source:
         raise b.Refused('扫描后源码已变化，请重新检查新回放')
     stamp = control.name.removeprefix('local-latest-new-')
@@ -578,6 +592,8 @@ def cmd_start(b, args):
         if agy_model:
             start_description += '\nAntigravity Gemini 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
+    if digest := route_stamp(b.ENV):
+        b.write_json(control / 'ai-routing.json', {'digest': digest})
     b.write_json(control / 'targets.json', prepared)
     shutil.copyfile(b.TEMPLATES / 'app_queue.py', control / 'app_queue.py')
     if not personal:
@@ -682,6 +698,13 @@ def cmd_resume(b, args):
     if b.worker_active():
         raise b.Refused('已有本地识别进程在运行，不能同时加载第二个模型')
     targets = b.read_json(control / 'targets.json', [])
+    routing = control / 'ai-routing.json'
+    if routing.exists():
+        digest = (b.read_json(routing) or {}).get('digest')
+        if not digest or digest != route_stamp(b.ENV):
+            raise b.Refused('服务、地址或模型已变化。请恢复创建队列时的 AI 设置，或重新扫描课次。')
+    else:
+        b.ENV.pop('ICOURSE_AI_ROUTES', None)
     for t in targets:
         state = b.read_json(Path(t['control']) / 'execution-status.json') or {}
         if state.get('phase') == 'agy_summary' and state.get('status') == 'running' and b.pid_alive(state.get('pid'), 'app_run_once.py'):

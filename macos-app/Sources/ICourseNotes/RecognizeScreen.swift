@@ -162,7 +162,7 @@ struct RecognizeScreen: View {
     private var providerControls: some View {
         HStack(spacing: 8) {
             Picker("成稿方式", selection: $summaryProvider) {
-                ForEach(SummaryProvider.allCases) { provider in Text(provider.rawValue).tag(provider) }
+                ForEach(SummaryProvider.allCases) { provider in Text(provider == .deepSeek ? "API 服务" : "Antigravity").tag(provider) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()

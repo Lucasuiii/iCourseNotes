@@ -428,7 +428,7 @@ final class AppModel {
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
             let r = try await bridge.run(args, as: ActionResponse.self, timeout: timeout)
             if r.ok {
-                show(agyModel == nil ? "已启动 DeepSeek 流程" : "已启动 Gemini 流程")
+                show(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Gemini 流程")
                 selectedQueue = nil
                 await loadInventory()
                 await refreshStatus()

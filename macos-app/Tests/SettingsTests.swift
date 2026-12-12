@@ -101,6 +101,15 @@ extension SettingsTests {
         try store.write(["STUID":"123", "UISPSW":"test"])
         defer { try? store.write([:]) }
         XCTAssertEqual(try store.read()["STUID"], "123")
+        let custom = AIService(name: "Mock", key: "mock-test", model: "m")
+        let profile = AISettings(services: [custom], primary: custom.id)
+        try store.write([AISettings.storage: try XCTUnwrap(profile.encoded())])
+        for command in ["start", "resume", "scan", "notes-list", "remote"] {
+            var env = DesktopCredentials.Values()
+            try DesktopCredentials.apply(to: &env, command: command, root: root)
+            XCTAssertEqual(env[AISettings.routes] != nil, ["start", "resume"].contains(command))
+            XCTAssertNil(env[AISettings.storage])
+        }
         try store.write(["DEEPSEEK_API_KEY":"test"])
         XCTAssertEqual(try store.read(), ["DEEPSEEK_API_KEY":"test"])
         try store.write([:])
@@ -199,5 +208,52 @@ extension SettingsTests {
         try version.verify(file)
         try Data("abd".utf8).write(to: file)
         XCTAssertThrowsError(try version.verify(file))
+    }
+}
+
+extension SettingsTests {
+    func testProfileRoutingAndKeyIsolation() throws {
+        let a = AIService(name: "A", key: "exampleA", model: "default")
+        let b = AIService(kind: "anthropic", name: "B", base: "https://api.anthropic.com", key: "exampleB", model: "image")
+        var settings = AISettings(services: [a,b], primary: a.id)
+        settings.assignments["vision"] = b.id
+        settings.models["review"] = "review-model"
+        let saved = [AISettings.storage: try XCTUnwrap(settings.encoded())]
+        XCTAssertEqual(try AISettings.read(saved), settings)
+        XCTAssertTrue(DesktopCredentials.fields(saved, for: "scan").isEmpty)
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(try XCTUnwrap(settings.resolved(nil)).utf8))
+        XCTAssertEqual(routes["vision"]?.key, b.key)
+        XCTAssertEqual(routes["summary"]?.key, a.key)
+        XCTAssertEqual(routes["review"]?.model, "review-model")
+        settings.remove(b)
+        XCTAssertTrue(settings.assignments.isEmpty)
+        settings.assignments["vision"] = AISettings.official
+        XCTAssertThrowsError(try settings.resolved(nil))
+        XCTAssertNil(try AISettings().resolved("legacy"))
+    }
+
+    func testAIBaseURLRules() {
+        for invalid in ["http://remote.test/v1","https://key@host/v1","https://host/v1?key=value","https://host/v1/messages"] {
+            XCTAssertFalse(AIService(base: invalid).validEndpoint)
+        }
+        XCTAssertTrue(AIService(base: "http://localhost:8080/v1").validEndpoint)
+    }
+}
+
+import CryptoKit
+extension SettingsTests {
+    func testSignedManifestBindsAssetNameAndHash() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let asset = MacRelease.Asset(name: "iCourseNotes-macOS-1.6.0-arm64.zip", digest: "sha256:" + String(repeating:"a", count:64), size: 400)
+        let release = MacRelease(tag_name: "macos-app-v1.6.0", body: nil, assets: [asset], prerelease: false, draft: false)
+        let sums = Data((String(repeating:"a", count:64) + "  " + asset.name + "\n").utf8)
+        let signature = try key.signature(for: sums)
+        let pub = key.publicKey.rawRepresentation
+        try release.validateSignature(signature, checksums: sums, publicKey: pub)
+        XCTAssertThrowsError(try release.validateSignature(signature, checksums: sums + Data([1]), publicKey: pub))
+        XCTAssertThrowsError(try release.validateSignature(signature, checksums: sums, publicKey: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation))
+        let wrong = Data("other.zip".utf8)
+        let otherSignature = try key.signature(for: wrong)
+        XCTAssertThrowsError(try release.validateSignature(otherSignature, checksums: wrong, publicKey: pub))
     }
 }

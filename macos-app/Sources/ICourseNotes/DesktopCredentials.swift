@@ -48,7 +48,11 @@ struct DesktopCredentials: Sendable {
 
     static func apply(to env: inout Values, command: String?, root: URL) throws {
         guard let command, ["scan", "start", "resume"].contains(command) else { return }
-        let fields = fields(try DesktopCredentials(root: root).read(), for: command)
+        let saved = try DesktopCredentials(root: root).read()
+        let fields = fields(saved, for: command)
+        if command != "scan" {
+            env[AISettings.routes] = try AISettings.read(saved).resolved(saved[api])
+        }
         if !fields.isEmpty {
             env["ICOURSE_MAC_CREDENTIALS"] = fields.keys.sorted().joined(separator: ",")
             env.merge(fields) { _, new in new }

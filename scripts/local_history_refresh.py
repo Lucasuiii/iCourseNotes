@@ -368,14 +368,16 @@ def doctor(args):
     from src.runtime import config
     from src.ai.agy_provider import find_agy_executable, is_agy_enabled
     agy_available = is_agy_enabled() and bool(find_agy_executable())
-    providers = config.resolve_model_providers() if not transcript_only else []
+    from src.ai import desktop_api
+    custom = not transcript_only and desktop_api.route('summary') is not None
+    providers = config.resolve_model_providers() if not transcript_only and not custom else []
     result = {'python': sys.executable, 'platform': sys.platform, 'missing_packages': missing,
               'ffmpeg': bool(shutil.which('ffmpeg')), 'git': bool(shutil.which('git')), 'gh': bool(shutil.which('gh')),
               'model_exists': args.model.is_dir(), 'vad_exists': args.vad_model.is_file(),
               'campus_credentials': bool(config.STUDENT_ID and config.PASSWORD),
               'database_key': len(os.environ.get('DB_ENCRYPTION_KEY', '')) >= 32,
               'subscribed_courses': len(config.COURSE_IDS),
-              'summary_provider': None if transcript_only else bool(providers or agy_available),
+              'summary_provider': None if transcript_only else bool(custom or providers or agy_available),
               'cloud_review': bool(args.cloud_review and config.DOUBAO_ASR_API_KEY),
               'free_disk_gib': round(shutil.disk_usage(args.run_dir.parent).free/1024**3, 1),
               'review_scope': getattr(args, 'review_scope', 'full'),
@@ -388,7 +390,7 @@ def doctor(args):
     if not transcript_only and result['cloud_review'] and getattr(args, 'review_scope', 'full') == 'full':
         result['alignment_dependencies'] = all(importlib.util.find_spec(p) for p in ('torch', 'qwen_asr', 'soundfile'))
         result['alignment_model_exists'] = args.aligner.is_dir() and (args.aligner/'model.safetensors').is_file()
-        result['homework_vision_provider'] = agy_available or any(p['name']=='deepseek' for p in providers)
+        result['homework_vision_provider'] = custom or agy_available or any(p['name']=='deepseek' for p in providers)
         good = good and all(result[k] for k in ('alignment_dependencies',
                                                'alignment_model_exists','homework_vision_provider'))
     result['mlx_batch_size']=getattr(args,'mlx_batch_size',1)
@@ -460,6 +462,8 @@ def main(argv=None):
             args.key_file = Path(settings['key_file'])
         if args.vad_model == REPO/'silero_vad.onnx' and settings.get('vad_model'):
             args.vad_model = Path(settings['vad_model'])
+    from src.ai import desktop_api
+    desktop_api.configure(os.environ.pop('ICOURSE_AI_ROUTES', ''))
     for path in args.env_file:
         load_env(path)
     if 'DEEPSEEK_API_KEY' in os.environ.get('ICOURSE_MAC_CREDENTIALS', '').split(','):

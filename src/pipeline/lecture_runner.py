@@ -625,7 +625,8 @@ class LectureRunner:
             report={'full_chunks':self._transcriber.last_chunks,
                     'vad_windows':self._transcriber.last_vad_windows}
             provider=self._summarizer.providers[0]
-            selected=review_quality(self._summarizer._clients[provider['name']],provider['models'][0],
+            from src.ai.desktop_api import route
+            selected=review_quality(*(route('transcript') or (self._summarizer._clients[provider['name']], provider['models'][0])),
                 report,{'ppt':ppt_pages},max_suspects=min(MAX_CLOUD_CLIPS,clips_left),input_budget=96000)
             if not selected: return transcript,segments
             with tempfile.TemporaryDirectory(prefix='icourse-qwen-align-') as tmp:

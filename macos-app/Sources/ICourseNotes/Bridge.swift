@@ -145,6 +145,7 @@ struct Bridge: Sendable {
                 var env = ProcessInfo.processInfo.environment
                 env["ICOURSE_PERSONAL"] = nil
                 env["ICOURSE_MAC_CREDENTIALS"] = nil
+                env[AISettings.routes] = nil
                 if personal {
                     let allowed = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"]
                     env = env.filter { allowed.contains($0.key) }
@@ -169,10 +170,11 @@ struct Bridge: Sendable {
                         env["DB_ENCRYPTION_KEY"] = key
                     }
                     try DesktopCredentials.apply(to: &env, command: args.first, root: root)
+                    if args.contains("--agy-model") { env[AISettings.routes] = nil }
                     if personal && ["scan", "start", "resume"].contains(args.first ?? "") {
                         guard env["STUID"] != nil else { throw BridgeError(message: "请先在设置中保存校园账号。") }
-                        if args.contains("--deepseek") && env["DEEPSEEK_API_KEY"] == nil {
-                            throw BridgeError(message: "请先保存 DeepSeek API Key，或选择本机 Antigravity。")
+                        if args.contains("--deepseek") && env[AISettings.routes] == nil && env["DEEPSEEK_API_KEY"] == nil {
+                            throw BridgeError(message: "请先在设置中添加 API 服务，或选择本机 Antigravity。")
                         }
                     }
                 } catch let error as BridgeError {

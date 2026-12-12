@@ -67,6 +67,7 @@ env=dict(os.environ,DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib',PYTHONUNBUFFE
 cmd=[str(PY),'-m','scripts.local_history_refresh','--env-file',str(ROOT/'queue.env'),'--run-dir',str(STORE.root),'--campus-mode','direct','--automatic-terms','--mlx-batch-size','2','--review-scope','theory']
 if TRANSCRIPT_ONLY:cmd.append('--transcript-only')
 stop=threading.Event()
+os.environ.pop('ICOURSE_AI_ROUTES',None)
 def monitor():
  with (ROOT/'performance.jsonl').open('a') as log:
   while not stop.is_set():

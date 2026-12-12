@@ -53,8 +53,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>ICourseNotes</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.4.0</string>
-  <key>CFBundleVersion</key><string>16</string>
+  <key>CFBundleShortVersionString</key><string>1.5.0</string>
+  <key>CFBundleVersion</key><string>17</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -62,6 +62,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+if [[ "${ICOURSE_SIGN_UPDATES:-0}" == 1 ]]; then
+  /usr/bin/plutil -insert UpdatePublicKey -string "$(cat "$HERE/tools/update-public-key.txt")" "$APP/Contents/Info.plist"
+fi
 if [[ "${ICOURSE_THIN_BUILD:-0}" != 1 ]]; then
   python3 "$HERE/tools/bundle_engine.py" "$APP/Contents/Resources/engine"
 fi

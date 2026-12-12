@@ -61,7 +61,15 @@ if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
         with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink):
-            if request.get('projectOTP') in ('detect', 'import'):
+            if 'listModels' in request:
+                from src.ai.desktop_api import models
+                try:
+                    result = {'models': json.dumps(models(request['listModels']))}
+                except RuntimeError as error:
+                    result = {'status': 'rejected' if str(error) in ('HTTP 401', 'HTTP 403') else 'unavailable'}
+                except Exception:
+                    result = {'status': 'unavailable'}
+            elif request.get('projectOTP') in ('detect', 'import'):
                 result = project_otp(Path(request['engine']), request['student'],
                                      reveal=request['projectOTP'] == 'import')
             else:

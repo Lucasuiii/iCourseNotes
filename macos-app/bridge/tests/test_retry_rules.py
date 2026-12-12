@@ -117,6 +117,27 @@ class RetryRuleTests(unittest.TestCase):
             b.cmd_resume(args)
             self.assertEqual(b.read_json(lecture/'execution-status.json')['status'], 'paused')
 
+    def test_custom_routes_resume_requires_same_destination_but_allows_key_rotation(self):
+        b = self.b
+        helper = b._sibling('bridge_queue')
+        target = self.lecture('17', texts=['ok'])
+        b.write_json(self.queue/'targets.json', [target])
+        def route(key, base='https://service.example/v1'):
+            return json.dumps({'summary': dict(kind='openai', base=base, model='note', key=key)})
+        b.ENV['ICOURSE_AI_ROUTES'] = route('sensitive')
+        marker = self.queue/'ai-routing.json'
+        b.write_json(marker, {'digest': helper.route_stamp(b.ENV)})
+        self.assertNotIn('sensitive', marker.read_text())
+        args = SimpleNamespace(control=str(self.queue), retry_failed=True, only=None)
+        with mock.patch.object(b, 'worker_active', return_value=False), mock.patch.object(b, 'out'), mock.patch.object(b, 'launch_queue', return_value=1) as launch:
+            b.ENV['ICOURSE_AI_ROUTES'] = route('new', 'https://other.example/')
+            with self.assertRaises(b.Refused):
+                b.cmd_resume(args)
+            launch.assert_not_called()
+            b.ENV['ICOURSE_AI_ROUTES'] = route('new')
+            b.cmd_resume(args)
+            launch.assert_called_once()
+
     def test_retry_only(self):
         b = self.b
         targets = [self.lecture('101', texts=['ok']), self.lecture('102', texts=[''])]

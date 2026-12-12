@@ -221,6 +221,9 @@ def read_images(client, model, frames, ledger, checkpoint, lock=None):
         if not response.choices or response.choices[0].finish_reason != 'stop':
             raise ValueError('Incomplete vision response')
         reader = 'antigravity_vision' if model.startswith('antigravity/') else 'deepseek_vision'
+        from src.ai.desktop_api import Client
+        if isinstance(client, Client):
+            reader = client.protocol + '_vision'
         results = validated_frames(json.loads(response.choices[0].message.content), len(frames), reader=reader)
         usage = getattr(response, 'usage', None)
         with guard:

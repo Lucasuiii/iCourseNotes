@@ -27,7 +27,7 @@ struct AccountSettings: View {
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
             case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
-            case .api: "选择课次时可切换笔记生成服务。"
+            case .api: "选择默认服务，或为不同任务指定模型。"
             }
         }
     }
@@ -36,6 +36,9 @@ struct AccountSettings: View {
     @State private var term = 0
     @State private var catalog: [Int: [CampusCourse]] = [:]
     @State private var finishAfterSave = false
+    @State private var ai = AISettings()
+    @State private var savedAI = AISettings()
+    private var hasAPI: Bool { ai.primary != AISettings.official || draft[DesktopCredentials.api] != nil }
     @State private var provider: SummaryProvider = .deepSeek
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
@@ -64,7 +67,7 @@ struct AccountSettings: View {
     @State private var confirmReset = false
     @State private var confirmCampusReload = false
     @State private var confirmSwitch = false
-    private var changed: Bool { draft != saved || courses != savedCourses || provider != savedProvider }
+    private var changed: Bool { ai != savedAI || draft != saved || courses != savedCourses || provider != savedProvider }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -179,7 +182,7 @@ struct AccountSettings: View {
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
                     } else if loaded {
-                        Button("还原") { draft = saved; courses = savedCourses; provider = savedProvider; catalog = [:]; checks = [:]; message = "" }
+                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; provider = savedProvider; catalog = [:]; checks = [:]; message = "" }
                             .disabled(!changed)
                         Button("保存") { perform(.save) }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!changed)
@@ -195,7 +198,7 @@ struct AccountSettings: View {
             if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
             perform(.load)
         }
-        .onDisappear { draft = [:]; saved = [:]; catalog = [:]; checks = [:]; loaded = false }
+        .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; catalog = [:]; checks = [:]; loaded = false }
         .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
         } message: { Text("笔记库密钥和原项目文件均保留。") }
@@ -257,7 +260,7 @@ struct AccountSettings: View {
                 HStack {
                     if !personal { Button("导入项目凭据") { perform(.importLegacy) } }
                     Spacer()
-                    Button("清除凭据…", role: .destructive) { confirmReset = true }.disabled(saved.isEmpty || changed)
+                    Button("清除凭据…", role: .destructive) { confirmReset = true }.disabled((saved.isEmpty && savedAI == AISettings()) || changed)
                 }
             }
         }
@@ -275,7 +278,7 @@ struct AccountSettings: View {
                     Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent.opacity(0.8))
                     Text(item.rawValue).fontWeight(.medium).frame(width: 70, alignment: .leading)
                     Text(item == .campus ? "使用复旦统一身份认证" : item == .courses ? "按学期勾选，随时调整" :
-                         item == .api ? "用 DeepSeek 或 Antigravity 整理笔记" : "下载 4.08 GB 模型，或复用已有文件")
+                         item == .api ? "选择 API 服务或本机 Antigravity" : "下载 4.08 GB 模型，或复用已有文件")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -309,8 +312,8 @@ struct AccountSettings: View {
                 readinessRow(.courses, "已选 " + String(count) + " 门", ok: count > 0)
                 Divider()
                 readinessRow(.api, agy ? "Antigravity · 需本机登录" :
-                    checks[.api].map { feedback($0, .api) } ?? (draft[DesktopCredentials.api] == nil ? "待填写" : "已填写 · 未验证"),
-                    ok: !agy && isVerified(.api))
+                    ai.primary != AISettings.official ? ai.title(ai.primary) + " · 已配置" : checks[.api].map { feedback($0, .api) } ?? (!hasAPI ? "待填写" : "已填写 · 未验证"),
+                    ok: !agy && ai.primary == AISettings.official && isVerified(.api))
                 Divider()
                 readinessRow(.resources, model.installer.status, ok: model.installer.ready)
             }
@@ -374,31 +377,33 @@ struct AccountSettings: View {
 
     private var api: some View {
         Group {
-            if personal {
-                Picker("默认服务", selection: $provider) {
-                    Text("DeepSeek").tag(SummaryProvider.deepSeek)
-                    Text("Antigravity").tag(SummaryProvider.gemini)
-                }.pickerStyle(.segmented)
-            }
-            if !personal || provider == .deepSeek {
-                card {
-                    HStack {
-                        Text("DeepSeek").font(.headline)
-                        Spacer()
-                        Link("获取 API Key ↗", destination: URL(string: "https://platform.deepseek.com/api_keys")!)
+            Picker("默认方式", selection: $provider) {
+                Text("API 服务").tag(SummaryProvider.deepSeek)
+                Text("Antigravity").tag(SummaryProvider.gemini)
+            }.pickerStyle(.segmented)
+            if provider == .deepSeek, let bridge = model.bridge {
+                card { ServiceList(bridge: bridge, accent: accent, hasLegacyKey: draft[DesktopCredentials.api] != nil, settings: $ai) }
+                if ai.primary == AISettings.official || ai.assignments.values.contains(AISettings.official) {
+                    card {
+                        HStack {
+                            Text("DeepSeek").font(.headline)
+                            Spacer()
+                            Link("获取 API Key ↗", destination: URL(string: "https://platform.deepseek.com/api_keys")!)
+                        }
+                        PrivateEntry(title: "DeepSeek API Key", text: field(DesktopCredentials.api))
+                        probe(.api, "测试连接")
+                        Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                     }
-                    PrivateEntry(title: "DeepSeek API Key", text: field(DesktopCredentials.api))
-                    probe(.api, "测试连接")
-                    Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                 }
-            }
-            if !personal || provider == .gemini {
+                card { TaskAssignments(settings: $ai) }
+            } else {
                 card {
                     Label("Gemini · Antigravity", systemImage: "sparkles").font(.headline)
                     Text("已安装并登录 agy 时，可在识别页直接选择，无需填写 API Key。").foregroundStyle(.secondary)
                 }
             }
-            privacy
+            Label("密钥按工作区存入本机钥匙串。切换默认服务后，请保存再开始识别。", systemImage: "lock.shield")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -478,7 +483,8 @@ struct AccountSettings: View {
             }
             page = .api
         case .api:
-            guard provider == .gemini || draft[DesktopCredentials.api] != nil else {
+            do { _ = try ai.resolved(draft[DesktopCredentials.api]) } catch { message = error.localizedDescription; return }
+            guard provider == .gemini || hasAPI else {
                 message = "请填写 API Key 或选择 Antigravity。"; return
             }
             page = .resources
@@ -488,7 +494,7 @@ struct AccountSettings: View {
             guard let ids = try? PersonalWorkspace.normalize(courses), !ids.isEmpty else {
                 page = .courses; message = "请先选择课程。"; return
             }
-            if provider == .deepSeek && draft[DesktopCredentials.api] == nil {
+            if provider == .deepSeek && !hasAPI {
                 page = .api; message = "请填写 API Key 或选择 Antigravity。"; return
             }
             finishAfterSave = true
@@ -503,6 +509,7 @@ struct AccountSettings: View {
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
         let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
+        let settings = ai
         let values = draft
         let requestedTerm = term
         if case .check(let item) = action { checks[item] = nil }
@@ -528,7 +535,9 @@ struct AccountSettings: View {
                     case .load: return try store.read()
                     case .reset: try store.write([:]); return [:]
                     case .save:
-                        let valid = try store.validated(values)
+                        _ = try settings.resolved(values[DesktopCredentials.api])
+                        var valid = try store.validated(values)
+                        valid[AISettings.storage] = try settings.encoded()
                         try store.write(valid)
                         return valid
                     case .importOTP(let student):
@@ -585,17 +594,21 @@ struct AccountSettings: View {
                     checks = [:]
                     message = values == draft ? "没有可补充的凭据。" : "已填入，请检查后保存。"
                 default:
+                    if case .save = action {
+                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+                    }
                     if case .save = action, personal {
                         UserDefaults.standard.set(ids, forKey: PersonalWorkspace.courses)
-                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
                         model.inventory = nil
                         model.selection = []
                     }
                     if action == .reset { catalog = [:] }
                     savedProvider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
                     provider = savedProvider
-                    saved = result
-                    draft = result
+                    savedAI = try AISettings.read(result)
+                    ai = savedAI
+                    saved = result.filter { $0.key != AISettings.storage }
+                    draft = saved
                     loaded = true
                     savedCourses = personal ? UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? "" : ""
                     courses = savedCourses

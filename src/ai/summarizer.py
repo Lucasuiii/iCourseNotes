@@ -8,6 +8,7 @@ from pathlib import Path
 from openai import OpenAI
 
 from src.runtime import config
+from src.ai import desktop_api
 from src.ai.agy_provider import AgyVisionClient, is_agy_enabled, normalize_agy_model, summarize_with_agy
 from src.ai.tavily_enrichment import enrich_summary
 from src.ai.asr_review import review_windows
@@ -44,6 +45,13 @@ class Summarizer:
     def __init__(self):
         self.system_prompt = load_system_prompt()
         self.use_agy = is_agy_enabled()
+        custom = desktop_api.route('summary')
+        if custom:
+            client, model = custom
+            self.use_agy = False
+            self.providers = [{'name': client.protocol, 'models': [model]}]
+            self._clients = {client.protocol: client}
+            return
         self.providers = config.resolve_model_providers()
         if not self.providers and not self.use_agy:
             raise ValueError(
@@ -160,7 +168,7 @@ class Summarizer:
         provider = self.providers[0]
         try:
             return review_windows(
-                self._clients[provider["name"]], provider["models"][0],
+                *(desktop_api.route('transcript') or (self._clients[provider["name"]], provider["models"][0])),
                 windows, ppt_pages, excluded,
                 disable_thinking=provider["name"] == "deepseek",
                 terms=terms if terms is not None else course_terms(course_title),
@@ -181,6 +189,8 @@ class Summarizer:
         return lambda frames: read_images(client, model, frames, ledger, checkpoint, lock)
 
     def summary_figure_client(self):
+        if custom := desktop_api.route('vision'):
+            return custom
         if any(p['name'] == 'deepseek' for p in self.providers):
             return self._clients['deepseek'], config.HOMEWORK_VISION_MODEL
         if getattr(self, 'use_agy', False):
@@ -189,7 +199,7 @@ class Summarizer:
         return None
 
     def summary_review_client(self):
-        return self.summary_figure_client()
+        return desktop_api.route('review') or self.summary_figure_client()
 
     def summarize_with_keywords(self, title, content, sources, terms, *, figure_guidance=""):
         """One summary request also returns separately validated keyword metadata.

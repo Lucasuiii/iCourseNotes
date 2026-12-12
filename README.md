@@ -94,7 +94,7 @@ flowchart LR
 | **成稿与安全隔离** | 在空白临时目录以 `--sandbox` 启动 `agy`（禁用写文件/终端/MCP，环境变量白名单隔离凭据），不传入校园账号与数据库密钥 | 调用云端 API 成稿，并支持 DeepSeek 多帧作业看图与课堂智能选图 |
 | **理论审核 / 豆包 / 发信** | 主打零密钥门槛、快速成稿与本地审核推送 | 支持 DeepSeek **一轮理论审核 + 有界修订**、可选豆包 ASR 疑点补救与每日邮件 PDF 投递 |
 
-> 说明：目前 macOS 桌面端已内置「**Gemini（本机 `agy`）**」与「**DeepSeek API**」双方案切换开关；Windows 客户端的 `agy` 免密钥提供方正在通过 PR 跟进中，当前默认走配置好的模型 API。
+> macOS 预览版可在「设置 → AI 服务」配置 DeepSeek、OpenAI 兼容和 Anthropic 兼容接口，按任务分配模型，或使用本机 Antigravity。详见 [macOS 使用说明](macos-app/README.md)。
 
 ### 3. 云地双向协同保护
 

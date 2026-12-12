@@ -38,6 +38,66 @@ class WindowsUiTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         return QApplication.instance() or QApplication([])
 
+    def test_account_uses_cli_identity_and_survives_missing_avatar(self):
+        from windows_app.sidebar import github_profile
+        from subprocess import CompletedProcess
+        with patch('windows_app.sidebar.shutil.which', return_value=None):
+            self.assertIsNone(github_profile())
+        with patch('windows_app.sidebar.shutil.which', return_value='gh'), \
+                patch('windows_app.sidebar.subprocess.run', return_value=CompletedProcess(
+                    [], 0, b'{"login":"demo","name":null,"id":42}')), \
+                patch('windows_app.sidebar.urllib.request.urlopen', side_effect=OSError):
+            self.assertEqual(github_profile(), ('demo', 'demo', b''))
+
+    def test_compatible_service_editor_and_routing(self):
+        app = self._qt_setup()
+        from windows_app.setup_ui import SetupDialog
+        from windows_app.ai_ui import ServiceEditor
+        from unittest.mock import Mock
+        controller = Mock()
+        controller.list_models.return_value = ['model-a', 'model-b']
+        dialog = SetupDialog(controller, lambda run, done, **kw: done(run()), {})
+        editor = ServiceEditor(dialog, {})
+        editor.name.setText('test')
+        editor.kind.setCurrentIndex(1)
+        editor.base.setText('https://example.org/v1')
+        editor.key.setText('fake')
+        editor.refresh()
+        self.assertEqual(editor.model.currentText(), 'model-a')
+        profile = editor.value()
+        self.assertEqual(profile['kind'], 'anthropic')
+        dialog.routing.load(dict(primary=profile['id'], services=[profile]))
+        dialog.routing.tasks['vision'][1].setText('model-b')
+        self.assertEqual(dialog.routing.value()['tasks']['vision']['model'], 'model-b')
+        dialog.routing.remove()
+        self.assertFalse(dialog.routing.value()['primary'])
+        editor.close()
+        dialog.close()
+
+    def test_course_picker_filters_and_preserves_outside_courses(self):
+        from PySide6.QtCore import Qt
+        from windows_app.course_picker import CoursePicker
+        app = self._qt_setup()
+        rows = [dict(id='3', title='概率论', teacher='李老师'), dict(id='8', title='代数')]
+        picker = CoursePicker(None, rows)
+        self.assertFalse(picker.confirm.isEnabled())
+        picker.search.setText('李老师')
+        picker._mark(Qt.CheckState.Checked)
+        self.assertEqual(picker.selected(), ['3'])
+        picker.search.clear()
+        picker._mark(Qt.CheckState.Unchecked)
+        self.assertFalse(picker.confirm.isEnabled())
+        saved = CoursePicker(None, rows, saved=['9', '8'])
+        self.assertEqual(saved.selected(), ['9', '8'])
+        saved._mark(Qt.CheckState.Unchecked)
+        self.assertEqual(saved.selected(), ['9'])
+        saved.cloud['3'].setChecked(True)
+        self.assertEqual(saved.selected_cloud(), ['3'])
+        self.assertEqual(saved.selected(), ['9'])
+        saved.local['3'].setChecked(True)
+        self.assertEqual(saved.selected(), ['9', '3'])
+        self.assertEqual(saved.selected_cloud(), ['3'])
+
     def test_main_window_compose_and_reader_load(self):
         from PySide6.QtWidgets import QMessageBox
         from windows_app.ui import MainWindow
@@ -70,6 +130,23 @@ class WindowsUiTests(unittest.TestCase):
         try:
             self.assertTrue(_wait_until(app, lambda: window._reader_ready and window._notes, timeout=15))
             self.assertEqual(window.note_tree.topLevelItemCount(), 1)
+            group = window.note_tree.topLevelItem(0)
+            self.assertFalse(group.icon(0).isNull())
+            self.assertEqual(group.child(0).text(0), '12月2日  离线笔记')
+            self.assertTrue(window.account.settings.isVisible())
+            window._switch(0)
+            self.assertFalse(window.toolbar_settings.isVisible())
+            window._switch(2)
+            self.assertFalse(window.toolbar_settings.isVisible())
+            window._switch(1)
+            self.assertFalse(window.toolbar_settings.isVisible())
+            window._toggle_sidebar()
+            self.assertTrue(window.toolbar_settings.isVisible())
+            window._toggle_sidebar()
+            window.account.show_profile(('林秋', 'demo', b''))
+            self.assertEqual(window.account.name.text(), '林秋')
+            window.account.show_profile(None)
+            self.assertEqual(window.account.name.text(), '项目工作区')
             self.assertEqual([b.text() for b in window.tabs], ['识别','笔记','同步'])
             window.note_tree.setCurrentItem(window.note_tree.topLevelItem(0).child(0))
             self.assertTrue(_wait_until(app, lambda: window._note_payload is not None, timeout=15))

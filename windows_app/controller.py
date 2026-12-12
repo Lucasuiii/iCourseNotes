@@ -73,8 +73,20 @@ class Controller:
     def _save(self):
         self._store.save('queue.enc', self._state)
 
-    def _request(self, command, *, job=None):
+    def _request(self, command, *, job=None, course_ids=None, campus=None):
         request = {'command': command, 'root': str(self.workspace), 'settings': self.work.load()}
+        if command not in ('doctor', 'run'):
+            request['settings'].pop('ai', None)
+        if command == 'courses':
+            values = request['settings']['values']
+            login = {key: values.get(key, '') for key in ('STUID', 'UISPSW', 'UIS_OTP_SECRET')}
+            if campus:
+                if campus.get('STUID', login['STUID']) != login['STUID']:
+                    login = {}
+                login.update(campus)
+            request['settings'] = {'values': login}
+        if course_ids is not None:
+            request['course_ids'] = course_ids
         if job is not None:
             request['job'] = job
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
@@ -83,11 +95,13 @@ class Controller:
                                    input=json.dumps(request, ensure_ascii=False).encode(),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    timeout=None if command == 'run' else 1800, **options)
+            if reply.returncode:
+                code = reply.returncode & 0xFFFFFFFF
+                reason = '内存访问冲突' if code == 0xC0000005 else '异常退出'
+                raise ClientError(f'工作进程{reason}（0x{code:08X}）。可从已保存的检查点继续。')
             packet = json.loads(reply.stdout)
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ClientError('工作进程没有返回有效结果。请检查运行依赖后重试。') from None
-        if reply.returncode:
-            raise ClientError('工作进程异常退出。可继续使用已保存的检查点。')
         if not packet.get('ok'):
             raise ClientError(packet.get('message') or '工作未完成。')
         return packet['result']
@@ -106,7 +120,21 @@ class Controller:
                 self._idle.notify_all()
 
     def settings(self):
-        return self._request('doctor')
+        status = self._request('doctor')
+        current = self.work.load()
+        from windows_app.ai_services import public_profiles
+        status['ai'] = public_profiles(current.get('ai', {}))
+        status['local_course_mode'] = current.get('local_course_mode', 'follow')
+        status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
+        return status
+
+    def list_models(self, service):
+        from windows_app.ai_services import available_models
+        return available_models(service, self.work.load().get('ai', {}))
+
+    def update_cloud(self, repo, ids):
+        with self._idle_operation('settings'):
+            self.work.update_cloud(repo, ids)
 
     def prepare_model(self):
         with self._idle_operation('model_download'):
@@ -134,6 +162,7 @@ class Controller:
                     changes[name] = value
         with self._idle_operation('settings'):
             self.work.save(changes)
+            self._found = {}
             return self.settings()
 
     def status(self):
@@ -206,9 +235,13 @@ class Controller:
             gpu = None
         return dict(self._hardware.sample(gpu), job_id=job_id)
 
-    def scan(self):
+    def courses(self, campus=None):
+        with self._idle_operation('courses'):
+            return self._request('courses', campus=campus)
+
+    def scan(self, course_ids=None):
         with self._idle_operation('scan'):
-            rows = self._request('scan')
+            rows = self._request('scan', course_ids=course_ids)
             with self._lock:
                 seen = {job.get('sub_id') for job in self._state['jobs']}
                 self._found = {row['id']: row for row in rows if row['id'] not in seen}

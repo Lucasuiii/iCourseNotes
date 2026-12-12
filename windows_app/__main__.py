@@ -12,7 +12,7 @@ def main():
     args = parser.parse_args()
     if args.doctor:
         settings = Settings(args.workspace).load()
-        print(json.dumps(diagnostic(settings['values']), ensure_ascii=True))
+        print(json.dumps(diagnostic(settings['values'], ai=settings.get('ai')), ensure_ascii=True))
         return 0
     from windows_app.controller import Controller
     from windows_app.ui import run

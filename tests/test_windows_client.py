@@ -17,7 +17,7 @@ import wave
 from windows_app.controller import Controller
 from windows_app.cuda import CudaUnavailable, cuda_identity
 from windows_app.settings import ClientError, Settings
-from windows_app.torch_backend import TorchCudaTranscriber
+from windows_app.torch_backend import TorchCudaTranscriber, _weight_reader
 
 
 class WindowsClientTests(unittest.TestCase):
@@ -25,6 +25,47 @@ class WindowsClientTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix='课堂 工作区')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+
+    def test_current_term_uses_authenticated_session_and_no_remote_key(self):
+        from windows_app.worker import current_courses
+        session = object()
+        def check(values, *, on_verified):
+            on_verified(session)
+            return 'direct'
+        with patch('src.runtime.desktop_checks.check_campus', side_effect=check), \
+                patch('src.api.personal_courses.my_courses', return_value=[{'id':'8'}]) as read:
+            self.assertEqual(current_courses({'values':{'STUID':'123', 'UISPSW':'fake'}}), [{'id':'8'}])
+            read.assert_called_once_with(session)
+
+    def test_course_override_is_temporary_and_never_expands_empty_selection(self):
+        from windows_app.worker import scan_courses
+        meta = {'subscribed_course_ids': '1,2'}
+        self.assertEqual(scan_courses(['3','3'], meta, [4]), ['3'])
+        self.assertEqual(scan_courses(None, meta, [4]), ['1','2'])
+        self.assertEqual(scan_courses(None, {}, [4]), ['4'])
+        with self.assertRaises(ClientError):
+            scan_courses([], meta, [4])
+        with self.assertRaises(ValueError):
+            scan_courses(['bad'], meta, [4])
+
+    def test_worker_crash_preserves_native_exit_code_without_output(self):
+        controller = Controller(self.root)
+        self.addCleanup(controller.close)
+        for code in (0xC0000005, -1073741819):
+            with patch('windows_app.controller.subprocess.run', return_value=subprocess.CompletedProcess(
+                    [], code, stdout=b'')), self.assertRaisesRegex(ClientError, '0xC0000005'):
+                controller.settings()
+
+    def test_windows_weight_reader_restores_transformers_on_failure(self):
+        def original(path, **options):
+            return options
+        utils = SimpleNamespace(safe_open=original)
+        with patch.object(sys, 'platform', 'win32'), patch.dict(sys.modules, {
+                'transformers': SimpleNamespace(modeling_utils=utils)}):
+            with self.assertRaisesRegex(RuntimeError, 'failed'), _weight_reader():
+                self.assertEqual(utils.safe_open('shard', framework='pt'), {'framework':'pt', 'backend':'pread'})
+                raise RuntimeError('failed')
+            self.assertIs(utils.safe_open, original)
 
     def test_cuda_uses_explicit_device_and_gpu_parameters(self):
         torch = ModuleType('torch')
@@ -47,7 +88,8 @@ class WindowsClientTests(unittest.TestCase):
         qwen.Qwen3ASRModel = SimpleNamespace(from_pretrained=load)
         (self.root/'config.json').write_text('{}')
         (self.root/'model.safetensors').touch()
-        with patch.dict(sys.modules, {'torch': torch, 'qwen_asr': qwen}):
+        with patch.dict(sys.modules, {'torch': torch, 'qwen_asr': qwen,
+                                      'transformers': SimpleNamespace(modeling_utils=SimpleNamespace(safe_open=open))}):
             backend = TorchCudaTranscriber(self.root)
             backend._init()
             backend._init()

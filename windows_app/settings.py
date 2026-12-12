@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 
 from scripts.local_history.storage import atomic, private_dir
@@ -120,6 +121,13 @@ class Settings:
         if not isinstance(payload, dict):
             raise ClientError('设置格式错误。')
         fields = dict(payload)
+        ai = fields.pop('ai_profiles', None)
+        mode = fields.pop('local_course_mode', None)
+        if mode not in (None, 'follow', 'custom'):
+            raise ClientError('本地订阅方式无效。')
+        clear = mode == 'custom' and fields.get('COURSE_IDS') == ''
+        if clear:
+            fields.pop('COURSE_IDS')
         repository = fields.pop('GITHUB_REPOSITORY', '')
         if not isinstance(repository, str):
             raise ClientError('GitHub 仓库格式应为 owner/repo。')
@@ -135,10 +143,17 @@ class Settings:
                         'invalid_agy_model': '请选择支持的 Antigravity 模型档位。'}
             raise ClientError(messages.get(str(error), '请核对设置中的输入。')) from None
         current = self.load()
+        if ai is not None:
+            from windows_app.ai_services import profiles
+            current['ai'] = profiles(ai, current.get('ai', {}))
         previous = current['values']
         if previous.get(DATABASE_KEY) and changed.get(DATABASE_KEY, previous[DATABASE_KEY]) != previous[DATABASE_KEY]:
             raise ClientError('当前工作区已关联笔记库。切换数据库密钥请使用新的工作区。')
         updated = previous | changed
+        if mode:
+            current['local_course_mode'] = mode
+        if clear:
+            updated.pop('COURSE_IDS', None)
         if fields.get('model') == '':
             updated.pop('model', None)
         if repository and repository != previous.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY):
@@ -156,6 +171,22 @@ class Settings:
             if not path.is_absolute() or not usable:
                 raise ClientError('请选择完整的 Qwen 权重目录或有效的 Silero VAD 文件。')
         atomic(self.path, _encode(json.dumps(dict(current, values=updated), ensure_ascii=False).encode()))
+
+    def update_cloud(self, repo, ids):
+        current = self.load()
+        if repo != self.repository(current['values']) or not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', repo):
+            raise ClientError('请先保存并确认同步仓库。')
+        if not re.fullmatch(r'[0-9]{1,12}(,[0-9]{1,12})*', ids):
+            raise ClientError('请检查云端课程 ID。')
+        try:
+            subprocess.run(['gh', 'secret', 'set', 'COURSE_IDS', '--repo', repo], input=ids.encode(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=35, check=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+                           env=dict(os.environ, GH_PROMPT_DISABLED='1'))
+        except (OSError, subprocess.SubprocessError):
+            raise ClientError('未能确认更新。请检查 GitHub 登录和仓库密钥权限。') from None
+        current.setdefault('cloud_courses', {})[repo] = ids
+        atomic(self.path, _encode(json.dumps(current, ensure_ascii=False).encode()))
 
     def import_project(self, path):
         try:
@@ -187,7 +218,7 @@ def _ensure_local_bin_on_path():
         os.environ['PATH'] = local_bin + os.pathsep + current
 
 
-def diagnostic(values, *, check_gpu=True):
+def diagnostic(values, *, check_gpu=True, ai=None):
     _ensure_local_bin_on_path()
     from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
     missing = []
@@ -223,7 +254,8 @@ def diagnostic(values, *, check_gpu=True):
     from src.ai.agy_provider import find_agy_executable, is_agy_enabled, normalize_agy_model
     agy_available = bool(find_agy_executable())
     agy_enabled = is_agy_enabled(values)
-    if not configured.intersection(TEXT_PROVIDER_KEYS) and not (agy_enabled and agy_available):
+    custom = bool(ai and ai.get('primary') and not agy_enabled)
+    if not custom and not configured.intersection(TEXT_PROVIDER_KEYS) and not (agy_enabled and agy_available):
         recognition_missing.append('summary_provider')
     return {'configured': sorted(configured), 'reader_missing': reader_missing,
             'campus_missing': campus_missing, 'recognition_missing': recognition_missing,

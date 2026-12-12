@@ -1,5 +1,7 @@
 """Recognize on one NVIDIA GPU with the shared Qwen token and recovery policies."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from functools import partial
+import sys
 import hashlib
 import time
 
@@ -9,6 +11,26 @@ from src.ai.qwen_segmentation import split_inference_audio
 from src.ai.qwen_transcriber import NORMAL_TOKENS, QwenTranscriber
 from src.ai.recognition_policy import clip_token_budget
 from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
+
+
+@contextmanager
+def _weight_reader():
+    """Use bounded reads for the 4.2 GB shard in the isolated Windows worker.
+
+    Transformers 4.57 does not expose safetensors' backend argument. Its
+    default mapped storage slice can fault inside torch_cpu.dll on Windows.
+    Restore the loader even if the model cannot be initialized.
+    """
+    if sys.platform != 'win32':
+        yield
+        return
+    from transformers import modeling_utils
+    original = modeling_utils.safe_open
+    modeling_utils.safe_open = partial(original, backend='pread')
+    try:
+        yield
+    finally:
+        modeling_utils.safe_open = original
 
 
 def _is_cuda_oom(error: BaseException) -> bool:
@@ -39,11 +61,12 @@ class TorchCudaTranscriber(QwenTranscriber):
         identity = self.identity or cuda_identity()
         self._torch = torch
         self._active_cuda_batch = self.cuda_batch_size
-        model = Qwen3ASRModel.from_pretrained(
-            str(self.model_path), device_map=identity['device'], dtype=getattr(torch, identity['dtype']),
-            attn_implementation='sdpa', max_inference_batch_size=self.cuda_batch_size,
-            max_new_tokens=NORMAL_TOKENS, local_files_only=True,
-        )
+        with _weight_reader():
+            model = Qwen3ASRModel.from_pretrained(
+                str(self.model_path), device_map=identity['device'], dtype=getattr(torch, identity['dtype']),
+                attn_implementation='sdpa', max_inference_batch_size=self.cuda_batch_size,
+                max_new_tokens=NORMAL_TOKENS, local_files_only=True,
+            )
         if not all(parameter.is_cuda for parameter in model.model.parameters()):
             del model
             raise CudaUnavailable('Qwen 未完整加载到 CUDA 显卡。')

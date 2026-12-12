@@ -79,7 +79,7 @@ def claim_job(root, settings, job):
 
 def _start_claim(root, settings, job):
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
-    request = json.dumps({'command': 'claim', 'root': str(root), 'settings': settings, 'job': job}).encode()
+    request = json.dumps({'command': 'claim', 'root': str(root), 'settings': {k: v for k, v in settings.items() if k != 'ai'}, 'job': job}).encode()
     try:
         child = subprocess.Popen([worker_executable(), '-m', 'windows_app.worker'], cwd=ROOT,
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
@@ -94,10 +94,42 @@ def require_remote(settings):
         raise ClientError('请先在设置里关联已有笔记库的数据库密钥。')
 
 
-def scan(root, settings):
+def current_courses(settings):
+    from src.api.personal_courses import my_courses
+    from src.runtime.desktop_checks import check_campus
+    from src.runtime.local_setup import validate_input
+
+    try:
+        login = validate_input({k: v for k, v in settings['values'].items() if v})
+    except ValueError:
+        raise ClientError('请检查校园账号及二次验证密钥格式。') from None
+    rows = []
+    status = check_campus(login, on_verified=lambda vpn: rows.extend(my_courses(vpn)))
+    if status not in ('direct', 'webvpn'):
+        raise ClientError({
+            'missing': '请先在设置中填写校园账号和密码。',
+            'rejected': '请核对校园账号和密码。',
+            'otp_required': '请在设置中填写已绑定的二次验证密钥。',
+            'otp_rejected': '二次验证失败，请检查密钥和系统时间。',
+            'otp_invalid': '请检查二次验证密钥格式。',
+        }.get(status, '无法读取本学期课表，请检查校园网络或使用默认订阅。'))
+    return rows
+
+
+def scan_courses(course_ids, meta, defaults):
+    from src.data.replay_catalog import parse_course_ids
+    from src.pipeline.history_refresh import numeric
+    if course_ids is not None:
+        if not isinstance(course_ids, list) or not course_ids:
+            raise ClientError('请至少选择一门课程。')
+        return list(dict.fromkeys(numeric(c) for c in course_ids))
+    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
+    return [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, defaults))]
+
+
+def scan(root, settings, course_ids=None):
     from scripts.local_history.runtime import check_actions, choose_access_mode
     from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
-    from src.data.replay_catalog import parse_course_ids
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.api.webvpn import WebVPNSession
@@ -105,6 +137,10 @@ def scan(root, settings):
     from src.runtime import config
     from src.runtime.session_rules import lecture_is_selected
 
+    if course_ids is None and settings.get('local_course_mode') == 'custom':
+        course_ids = list(filter(None, settings['values'].get('COURSE_IDS', '').split(',')))
+        if not course_ids:
+            raise ClientError('请先选择本地课程，或使用本学期选课。')
     require_remote(settings)
     if not (config.STUDENT_ID and config.PASSWORD):
         raise ClientError('请先填写校园账号。')
@@ -119,9 +155,7 @@ def scan(root, settings):
             _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
         except ScanBaselineUnavailable as error:
             raise ClientError(str(error)) from None
-    meta = catalog.subscriptions
-    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
-    courses = [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, config.COURSE_IDS))]
+    courses = scan_courses(course_ids, catalog.subscriptions, config.COURSE_IDS)
     if not courses:
         raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
     mode = choose_access_mode('auto')
@@ -180,7 +214,11 @@ def _summary_provider_snapshot(settings, config):
     values = (settings or {}).get('values') or {}
     agy_enabled = is_agy_enabled(values) or is_agy_enabled()
     agy_model = normalize_agy_model(values.get('AGY_MODEL') or os.environ.get('AGY_MODEL')) if agy_enabled else None
-    cloud_providers = [p['name'] for p in config.resolve_model_providers()]
+    from windows_app.ai_services import routes
+    selected = {} if agy_enabled else routes((settings or {}).get('ai', {}))
+    cloud_providers = ({task: {k: s[k] for k in ('kind', 'base', 'model', 'maxTokens')}
+                        for task, s in selected.items()} if selected else
+                       [p['name'] for p in config.resolve_model_providers()])
     return {
         'agy_enabled': agy_enabled,
         'agy_model': agy_model,
@@ -249,6 +287,14 @@ def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_ou
     return migrated, True
 
 
+def configure_ai(settings):
+    from src.ai import desktop_api
+    from src.ai.agy_provider import is_agy_enabled
+    from windows_app.ai_services import routes
+    selected = {} if is_agy_enabled() else routes((settings or {}).get('ai', {}))
+    desktop_api.configure(json.dumps(selected) if selected else '')
+
+
 def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.runtime import process
     from scripts.local_history.storage import tree_hash
@@ -257,6 +303,7 @@ def _campus(store, settings, job, model, identity, paused):
     from windows_app.library import note_payload
     from windows_app.torch_backend import TorchCudaTranscriber
 
+    configure_ai(settings)
     require_remote(settings)
     target = _target(job)
     rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
@@ -450,11 +497,13 @@ def main():
         configure(settings, model_download=command == 'prepare_model')
         with open(os.devnull, 'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
             if command == 'doctor':
-                result = diagnostic(settings['values'])
+                result = diagnostic(settings['values'], ai=settings.get('ai'))
             elif command == 'prepare_model':
                 result = prepare_model(settings)
+            elif command == 'courses':
+                result = current_courses(settings)
             elif command == 'scan':
-                result = scan(root, settings)
+                result = scan(root, settings, data.get('course_ids'))
             elif command == 'sync':
                 require_remote(settings)
                 result = sync(root, settings['local_key'])

@@ -1,10 +1,11 @@
 """Windows port of the Mac desktop setup layout."""
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QMessageBox, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from src.ai.agy_provider import AGY_MODEL_PATTERN, AGY_MODELS, DEFAULT_AGY_MODEL, normalize_agy_model
+from windows_app.course_picker import CoursePicker
 from windows_app.settings import ClientError
 from windows_app.theme import apply_window_chrome
 
@@ -244,8 +245,15 @@ class SetupDialog(QDialog):
         form.addRow(label('UIS 要求验证器时，填写绑定时的 Base32 密钥。手机上不断变化的六位验证码只用于当次验证。', 'muted'))
         form.addRow('', button('打开复旦 UIS', lambda: open_url(UIS_GUIDE)))
         course = self._form(box, '订阅课程')
-        self._field(course, 'COURSE_IDS', '课程 ID')
-        course.addRow(label('云端笔记库暂无订阅记录时使用。多门课程用英文逗号分隔。', 'muted'))
+        self.follow = QCheckBox('本地沿用云端笔记库订阅')
+        course.addRow('', self.follow)
+        self._field(course, 'COURSE_IDS', '本地课程 ID')
+        self.edits['COURSE_IDS'].textEdited.connect(lambda _: self.follow.setChecked(False))
+        self.cloud = QLineEdit()
+        course.addRow('云端课程 ID', self.cloud)
+        course.addRow('', button('从本学期课表选择…', self._choose_courses))
+        course.addRow('', button('更新云端订阅…', self._update_cloud))
+        course.addRow(label('保存设置只修改本地。云端显示本机上次提交的清单，无法读回 GitHub 密钥。', 'muted'))
 
     def _services(self, box):
         agy_card = self._form(box, '本机 Antigravity（免 API 密钥）')
@@ -262,8 +270,13 @@ class SetupDialog(QDialog):
         agy_card.addRow(self.agy_hint)
         self.agy.toggled.connect(self.agy_model.setEnabled)
 
-        form = self._form(box, '摘要和配图')
-        form.addRow(label('未启用本机 Antigravity 时至少填写一个模型 API 密钥。已配置 DeepSeek 时优先用它读图和复核。', 'muted'))
+        from windows_app.ai_ui import RoutingPanel
+        compatible = self._form(box, '兼容 API · OpenAI / Anthropic')
+        compatible.addRow(label('添加服务后可分别选择模型。启用 Antigravity 时优先使用本机。', 'muted'))
+        self.routing = RoutingPanel(self)
+        compatible.addRow(self.routing)
+        form = self._form(box, '内置服务')
+        form.addRow(label('选用内置服务时填写至少一个密钥。已配置 DeepSeek 时优先用它读图和复核。', 'muted'))
         for key, title in (('DEEPSEEK_API_KEY', 'DeepSeek API 密钥'), ('GEMINI_API_KEY', 'Gemini API 密钥'),
                            ('DASHSCOPE_API_KEY', 'DashScope API 密钥')):
             self._field(form, key, title, secret=True)
@@ -306,6 +319,10 @@ class SetupDialog(QDialog):
         saved_courses = status.get('course_ids') or ''
         if initial or not course_edit.isModified():
             course_edit.setText(saved_courses)
+        if initial:
+            self.routing.load(status.get("ai", {}))
+            self.follow.setChecked(status.get('local_course_mode', 'follow') == 'follow')
+            self.cloud.setText(status.get('cloud_courses', ''))
         course_edit.setPlaceholderText('例如 39081,37260,40103（多门用英文逗号分隔）')
         self.edits['DB_ENCRYPTION_KEY'].setReadOnly('DB_ENCRYPTION_KEY' in names)
         self.edits['GITHUB_REPOSITORY'].setReadOnly('DB_ENCRYPTION_KEY' in names)
@@ -377,6 +394,44 @@ class SetupDialog(QDialog):
         self.controller.prepare_model()
         return self.controller.settings()
 
+    def _update_cloud(self):
+        repo = self.status.get('repository', '')
+        if not repo or self.edits['GITHUB_REPOSITORY'].text().strip() not in ('', repo):
+            self.feedback.setText('请先保存同步仓库。')
+            return
+        ids = ','.join(dict.fromkeys(i.strip() for i in self.cloud.text().split(',') if i.strip()))
+        if not ids:
+            self.feedback.setText('请先勾选云端课程。')
+            return
+        if QMessageBox.question(self, '替换云端全部课程？',
+                f'{repo} 的 COURSE_IDS 将替换为 {ids}。未列出的课程将停止自动识别，包括其他学期。',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
+            self._perform(lambda: self.controller.update_cloud(repo, ids), '正在更新云端…', '',
+                          handle=lambda _: self.feedback.setText('已更新云端，下次运行生效。'))
+
+    def _choose_courses(self):
+        login = {k: self.edits[k].text() for k in ('STUID', 'UISPSW', 'UIS_OTP_SECRET') if self.edits[k].text()}
+
+        def choose(rows):
+            if not rows:
+                self.feedback.setText('本学期暂无课程，原有选择已保留。')
+                return
+            field = self.edits['COURSE_IDS']
+            saved = [i.strip() for i in field.text().split(',') if i.strip()]
+            cloud = [i.strip() for i in self.cloud.text().split(',') if i.strip()]
+            picker = CoursePicker(self, rows, saved=saved, cloud=cloud)
+            if picker.exec():
+                field.setText(','.join(picker.selected()))
+                field.setModified(True)
+                self.follow.setChecked(False)
+                self.cloud.setText(','.join(picker.selected_cloud()))
+                self.feedback.setText('请保存本地设置。云端清单需单独更新。')
+            picker.deleteLater()
+
+
+        self._perform(lambda: self.controller.courses(login), '正在读取本学期课表…', '', handle=choose)
+
     def _recheck(self):
         self._perform(self.controller.settings, '正在检查本机设置…', '本机设置检查完成。', initialize=False)
 
@@ -384,6 +439,14 @@ class SetupDialog(QDialog):
         data = {key: edit.text() for key, edit in self.edits.items()
                 if edit.text().strip() and not edit.isReadOnly()
                 and (key != 'COURSE_IDS' or edit.text().strip() != (self.status.get('course_ids') or '').strip())}
+        if self.routing.dirty:
+            data['ai_profiles'] = self.routing.value()
+        mode = 'follow' if self.follow.isChecked() else 'custom'
+        if mode != self.status.get('local_course_mode', 'follow') or 'COURSE_IDS' in data or (
+                mode == 'custom' and self.edits['COURSE_IDS'].isModified()):
+            data['local_course_mode'] = mode
+            if mode == 'custom':
+                data['COURSE_IDS'] = self.edits['COURSE_IDS'].text().strip()
         names = set(self.status.get('configured', []))
         if 'model' in names and not self.edits['model'].text().strip():
             data['model'] = ''
@@ -398,7 +461,7 @@ class SetupDialog(QDialog):
             data['DOUBAO_ASR_ENABLED'] = self.doubao.isChecked()
         self._perform(lambda: self.controller.save_settings(data), '正在保存设置…', '设置已保存。', close=True)
 
-    def _perform(self, action, pending, success, *, close=False, initialize=True):
+    def _perform(self, action, pending, success, *, close=False, initialize=True, handle=None):
         self.busy = True
         for part in (self.pages, self.close_button, self.check_button, self.save_button):
             part.setEnabled(False)
@@ -417,6 +480,9 @@ class SetupDialog(QDialog):
             status, error = result
             if error:
                 self.feedback.setText(error)
+                return
+            if handle:
+                handle(status)
                 return
             self._apply_status(status, initial=initialize)
             self.feedback.setText(success)

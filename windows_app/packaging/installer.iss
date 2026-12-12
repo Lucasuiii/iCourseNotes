@@ -4,7 +4,7 @@
 [Setup]
 AppId={{EFD42D9B-2E34-49B3-A895-7466D85B4771}
 AppName=iCourseNotes
-AppVersion=0.1.1
+AppVersion=1.0.0
 DefaultDirName={localappdata}\Programs\iCourseNotes
 DefaultGroupName=iCourseNotes
 PrivilegesRequired=lowest

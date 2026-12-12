@@ -148,10 +148,10 @@ struct RootView: View {
         .toolbar {
             // Left navigation group + centered principal + flexible spacers + far-right primaryAction group.
             ToolbarItemGroup(placement: .navigation) {
-                if model.bridge != nil && model.section != .notes {
-                    Button { model.section = .notes } label: { Label("返回笔记", systemImage: "chevron.left") }
-                        .labelStyle(.titleAndIcon)
-                }
+                if model.personal {
+                    Label("个人工作区", systemImage: "internaldrive").labelStyle(.titleAndIcon)
+                        .foregroundStyle(.secondary)
+                } else if model.bridge != nil { AttentionButton() }
                 if model.bridge != nil, model.section == .notes {
                     Button {
                         notesSidebarVisible.toggle()
@@ -160,35 +160,27 @@ struct RootView: View {
                     }
                     .help(notesSidebarVisible ? "收起课程列表（⌘⌥S）" : "显示课程列表（⌘⌥S）")
                     .keyboardShortcut("s", modifiers: [.command, .option])
-                    Button { model.moveReading(back: true) } label: { Label("后退", systemImage: "chevron.left") }
-                        .disabled(!model.history.canGoBack).help("上一条阅读记录")
-                    Button { model.moveReading(back: false) } label: { Label("前进", systemImage: "chevron.right") }
-                        .disabled(!model.history.canGoForward).help("下一条阅读记录")
                 }
             }
             if #available(macOS 26.0, *) {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItem(placement: .principal) {
-                if model.section == .notes, let note = model.selectedNote {
-                    Text([note.courseTitle, shortDate(note.date), sessionLabel(note.title, date: note.date)]
-                        .filter { !$0.isEmpty }.joined(separator: "  ·  "))
-                        .lineLimit(1).font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                } else if model.section != .notes {
-                    Text(model.section == .recognize ? "识别任务" : "同步").font(.headline)
-                }
-            }
-            if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if model.bridge != nil && !model.personal { AttentionButton() }
-                if !notesSidebarVisible || model.section != .notes {
-                    SettingsLink { Label("设置", systemImage: "gearshape") }
-                    if model.section == .notes {
-                        Button { model.section = .recognize } label: { Label("识别任务", systemImage: "waveform") }
-                        if !model.personal {
-                            Button { model.section = .sync } label: { Label("同步", systemImage: "arrow.triangle.2.circlepath") }
-                        }
+                Picker("", selection: $model.section) {
+                    ForEach(AppSection.allCases.filter { !model.personal || $0 != .sync }) { s in
+                        Text(title(for: s)).tag(s)
                     }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 216)
+            }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !notesSidebarVisible || model.section != .notes || model.bridge == nil {
+                    SettingsLink { Label("设置", systemImage: "gearshape") }
+                        .help("设置（⌘,）")
                 }
                 if model.installer.running && model.section != .recognize {
                     Button { model.section = .recognize } label: {
@@ -200,7 +192,7 @@ struct RootView: View {
                         } else { Text(model.installer.status) }
                     }.help("查看语音模型准备进度")
                 }
-
+                if model.currentQueue?.coordinatorAlive == true { RunningChip() }
                 if model.bridge != nil, model.section == .recognize,
                    let qs = model.status?.queues, qs.count > 1 {
                     Menu {
@@ -289,6 +281,38 @@ struct RootView: View {
         }
     }
 
+    private func title(for s: AppSection) -> String {
+        let n: Int
+        switch s {
+        case .recognize: n = model.inventory?.ready?.filter { $0.selectable == true }.count ?? 0
+        case .notes: n = model.personal ? 0 : model.notes?.local?.filter { $0.status == "awaiting_content_review" && $0.approved != true }.count ?? 0
+        case .sync: n = model.notes?.local?.filter { $0.approved == true && $0.publicationStatus == nil }.count ?? 0
+        }
+        return n > 0 ? "\(s.title) \(n)" : s.title
+    }
+}
+
+/// Compact toolbar status while a queue is recognising; click to open 识别.
+struct RunningChip: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Button { model.section = .recognize } label: {
+            HStack(spacing: 6) {
+                Circle().fill(AppTheme.accent(for: model.accent)).frame(width: 6, height: 6)
+                if let l = model.activeLecture {
+                    Text("\(l.courseTitle ?? "") · \(l.acquisitionProgress?.title ?? Labels.stage(l.stage ?? l.phase))")
+                    if l.acquisitionProgress == nil, let f = l.fraction { Text(String(format: "%.0f%%", f * 100)).monospacedDigit().foregroundStyle(.secondary) }
+                } else {
+                    Text("识别中")
+                }
+                if let s = model.macmon.latest {
+                    Text(String(format: "GPU %.0f%%", s.gpuPercent)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+        }
+        .help("识别进行中，点击查看进度")
+    }
 }
 
 struct ProjectPicker: View {

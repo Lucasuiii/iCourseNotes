@@ -4,7 +4,6 @@ import SwiftUI
 /// Hardware monitoring appears only while a queue is actually recognising.
 struct RecognizeScreen: View {
     @Environment(AppModel.self) private var model
-    var choosing = false
     @State private var range: TrendRange = .fifteen
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
@@ -22,9 +21,7 @@ struct RecognizeScreen: View {
                     ModelSetup(installer: model.installer, bridge: bridge)
                         .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
                 }
-                if choosing {
-                    scanBlock
-                } else if let q = model.currentQueue, q.coordinatorAlive {
+                if let q = model.currentQueue, q.coordinatorAlive {
                     queueBlock(q)
                     scanBlock
                 } else {

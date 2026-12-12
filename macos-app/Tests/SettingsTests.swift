@@ -257,20 +257,3 @@ extension SettingsTests {
         XCTAssertThrowsError(try release.validateSignature(otherSignature, checksums: wrong, publicKey: pub))
     }
 }
-
-final class ReadingHistoryTests: XCTestCase {
-    func testBranchAfterBackAndIgnoreReloads() {
-        var history = ReadingHistory()
-        XCTAssertNil(history.move(back: true))
-        for id in ["a", "b", "b", "c"] { history.visit(id) }
-        XCTAssertEqual(history.move(back: true), "b")
-        history.visit("b")
-        XCTAssertEqual(history.move(back: false), "c")
-        XCTAssertEqual(history.move(back: true), "b")
-        history.visit("d")
-        XCTAssertFalse(history.canGoForward)
-        XCTAssertEqual(history.move(back: true), "b")
-        XCTAssertEqual(history.move(back: true), "a")
-        XCTAssertFalse(history.canGoBack)
-    }
-}

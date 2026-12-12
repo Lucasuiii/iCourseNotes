@@ -1,38 +1,37 @@
 import SwiftUI
 
-enum SettingsPage: String, CaseIterable {
-    case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
-    var icon: String {
-        switch self {
-        case .welcome: "sun.horizon"
-        case .ready: "checkmark.seal"
-        case .workspace: "folder"
-        case .campus: "graduationcap"
-        case .courses: "books.vertical"
-        case .resources: "waveform"
-        case .health: "internaldrive"
-        case .api: "sparkles"
-        }
-    }
-    var hint: String {
-        switch self {
-        case .welcome: ""
-        case .ready: "查看各项准备情况，点击任意一项返回调整。"
-        case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
-        case .workspace: "选择笔记的保存位置和同步方式。"
-        case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
-        case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
-        case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
-        case .api: "选择默认服务，或为不同任务指定模型。"
-        }
-    }
-}
-
 struct AccountSettings: View {
     let model: AppModel
     var onboarding = false
     let switchWorkspace: (Bool) -> Void
-    private typealias Page = SettingsPage
+    private enum Page: String, CaseIterable {
+        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
+        var icon: String {
+            switch self {
+            case .welcome: "sun.horizon"
+            case .ready: "checkmark.seal"
+            case .workspace: "folder"
+            case .campus: "graduationcap"
+            case .courses: "books.vertical"
+            case .resources: "waveform"
+            case .health: "internaldrive"
+            case .api: "sparkles"
+            }
+        }
+        var hint: String {
+            switch self {
+            case .welcome: ""
+            case .ready: "查看各项准备情况，点击任意一项返回调整。"
+            case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
+            case .workspace: "选择笔记的保存位置和同步方式。"
+            case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
+            case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
+            case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
+            case .api: "选择默认服务，或为不同任务指定模型。"
+            }
+        }
+    }
+
     @State private var page = Page.workspace
     @State private var term = 0
     @State private var catalog: [Int: [CampusCourse]] = [:]
@@ -198,11 +197,6 @@ struct AccountSettings: View {
         .onAppear {
             if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
             perform(.load)
-        }
-        .onChange(of: model.settingsPage, initial: true) { _, destination in
-            guard !onboarding, let destination, pages.contains(destination) else { return }
-            page = destination
-            model.settingsPage = nil
         }
         .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; catalog = [:]; checks = [:]; loaded = false }
         .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {

@@ -46,11 +46,6 @@ struct ICourseLocalApp: App {
                 .onAppear { model.startup() }
                 .task { await updates.check(automatic: true) }
                 .sheet(isPresented: $updates.visible) { UpdatePanel(updates: updates, model: model) }
-                .onReceive(NotificationCenter.default.publisher(for: .repositoryChanged)) { _ in
-                    model.stopWorkspace()
-                    model = AppModel()
-                    model.section = .sync
-                }
                 .id(ObjectIdentifier(model))
                 .onChange(of: appearance, initial: true) { _, newAppearance in
                     // Native views and the reader inherit the same AppKit appearance.

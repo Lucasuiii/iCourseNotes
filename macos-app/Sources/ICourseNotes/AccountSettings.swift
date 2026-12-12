@@ -236,6 +236,13 @@ struct AccountSettings: View {
                     }.buttonStyle(.plain).disabled(changed || (!local && !bridge.hasProjectSettings))
                 }
             }
+            if !personal {
+                card {
+                    RepositoryPicker(model: model, bridge: bridge, hasChanges: changed) {
+                        switchWorkspace(false)
+                    }
+                }
+            }
             card {
                 Label("本机数据", systemImage: "lock.shield").font(.headline)
                 Text(personal ? "个人笔记库自动加密。清除登录凭据不会删除笔记或笔记库密钥。" :

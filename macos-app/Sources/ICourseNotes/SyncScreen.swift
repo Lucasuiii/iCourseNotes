@@ -15,7 +15,6 @@ struct SyncScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                RepositoryPicker(model: model)
                 pullBlock
                 pushBlock
                 historyBlock
@@ -40,7 +39,12 @@ struct SyncScreen: View {
     private var pullBlock: some View {
         let r = model.remote
         return VStack(alignment: .leading, spacing: 12) {
-            Text("GitHub data").font(.system(size: 19, weight: .semibold, design: .serif))
+            HStack(spacing: 10) {
+                Text("GitHub").font(.system(size: 19, weight: .semibold, design: .serif))
+                Text(r?.repository ?? RepositoryPicker.current(model.bridge))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .help("在「设置 → 工作区」中更改同步仓库")
+            }
             HStack(spacing: 12) {
                 let fresh = r?.upToDate ?? false
                 Image(systemName: fresh ? "checkmark.icloud" : "icloud.and.arrow.down")

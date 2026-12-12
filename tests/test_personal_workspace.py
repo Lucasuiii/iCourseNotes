@@ -29,6 +29,14 @@ class PersonalTests(unittest.TestCase):
                 get.return_value.status_code = status
                 self.assertEqual(check_deepseek('test'), expected)
 
+    def test_invalid_otp_stops_before_login(self):
+        for check in ('courses', 'campus'):
+            payload = {'values': {'STUID': 'test', 'UISPSW': 'fake', 'UIS_OTP_SECRET': '123456'},
+                       'import': False, 'check': check}
+            reply = subprocess.run([sys.executable, '-I', '-B', 'scripts/mac_credentials.py'],
+                                   text=True, input=json.dumps(payload), capture_output=True, check=True)
+            self.assertEqual(json.loads(reply.stdout), {'status': 'otp_invalid'})
+
     def test_single_login_and_close(self):
         with patch('scripts.local_history.runtime.choose_access_mode', return_value='direct'), \
              patch('src.api.auth_recovery.authenticated_session') as login:
@@ -37,8 +45,14 @@ class PersonalTests(unittest.TestCase):
             self.assertEqual(check_campus(values), 'direct')
             self.assertEqual(login.call_args.kwargs['max_attempts'], 1)
             login.return_value.session.close.assert_called_once()
-            login.side_effect = AuthenticationError('second_factor_required')
-            self.assertEqual(check_campus(values), 'otp')
+            for error, expected in (
+                (AuthenticationError('second_factor_required', otp_offered=True), 'otp_required'),
+                (AuthenticationError('second_factor_required', otp_offered=False), 'otp_unavailable'),
+                (AuthenticationError('otp_secret_invalid'), 'otp_invalid'),
+                (AuthenticationError('second_factor_rejected'), 'otp_rejected'),
+            ):
+                login.side_effect = error
+                self.assertEqual(check_campus(values), expected)
             self.assertEqual(config.UIS_OTP_SECRET, original)
 
     def test_personal_plan_without_github_or_project_files(self):

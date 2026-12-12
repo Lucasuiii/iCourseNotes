@@ -52,8 +52,11 @@ if __name__ == '__main__':
                     code = (check_campus(result) if request['check'] == 'campus'
                         else check_deepseek(result.get('DEEPSEEK_API_KEY', '')))
                     result = {'status': code}
-    except ValueError:
-        sys.exit(1 if request.get('import', True) or request.get('check') == 'courses' else 2)
+    except ValueError as error:
+        if error.args == ('invalid_otp_seed',) and request.get('check') in ('campus', 'courses'):
+            result = {'status': 'otp_invalid'}
+        else:
+            sys.exit(1 if request.get('import', True) or request.get('check') == 'courses' else 2)
     except Exception:
         sys.exit(1)
     json.dump(result, sys.stdout)

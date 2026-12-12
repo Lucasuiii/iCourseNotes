@@ -40,8 +40,10 @@ def check_campus(values, *, on_verified=None):
         finally:
             vpn.session.close()
     except AuthenticationError as error:
-        return {'authentication_rejected': 'rejected', 'second_factor_required': 'otp',
-                'otp_secret_invalid': 'otp', 'second_factor_rejected': 'otp'}.get(error.reason, 'unavailable')
+        if error.reason == 'second_factor_required':
+            return 'otp_required' if error.otp_offered else 'otp_unavailable'
+        return {'authentication_rejected': 'rejected', 'otp_secret_invalid': 'otp_invalid',
+                'second_factor_rejected': 'otp_rejected'}.get(error.reason, 'unavailable')
     except requests.RequestException:
         return 'network'
     finally:

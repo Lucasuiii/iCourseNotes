@@ -47,6 +47,7 @@ struct AccountSettings: View {
     @State private var failed = false
     @State private var busy = false
     @State private var loaded = false
+    @State private var showOTP = false
     @State private var confirmReset = false
     @State private var confirmSwitch = false
     private var changed: Bool { draft != saved || courses != savedCourses || provider != savedProvider }
@@ -228,8 +229,10 @@ struct AccountSettings: View {
                 Divider()
                 LabeledContent("UIS 密码") { SecureField("统一身份认证密码", text: field("UISPSW")).frame(width: 295) }
                 Divider()
-                DisclosureGroup("双重验证（可选）") {
-                    SecureField("OTP 密钥，非六位动态验证码", text: field("UIS_OTP_SECRET")).padding(.top, 6)
+                DisclosureGroup("双重验证（学校要求时必填）", isExpanded: $showOTP) {
+                    SecureField("验证器绑定密钥（Base32）", text: field("UIS_OTP_SECRET")).padding(.top, 6)
+                    Text("填写绑定复旦 UIS 验证器时的长期密钥。请勿填写六位动态码。")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if onboarding {
                     Text("下一步会登录并读取本学期个人课表。不会下载回放或生成笔记。").font(.callout).foregroundStyle(.secondary)
@@ -300,7 +303,10 @@ struct AccountSettings: View {
         case "direct": "已登录 · 校园直连"
         case "webvpn": "已登录 · WebVPN"
         case "connected": "已连接 · 可读取模型列表"
-        case "otp": "请检查双重验证密钥"
+        case "otp_required": "学校要求双重验证，请填写验证器绑定密钥。"
+        case "otp_unavailable": "学校未提供验证器选项，请先在 UIS 检查验证方式。"
+        case "otp_invalid": "密钥格式有误，请填写 Base32 绑定密钥。"
+        case "otp_rejected": "学校拒绝了动态码，请检查绑定密钥和系统时间。"
         case "rejected": item == .campus ? "认证失败，请检查学号和密码" : "密钥无效，请检查 API Key"
         case "denied": "当前密钥无访问权限"
         case "limited": "请求过于频繁，请稍后重试"
@@ -390,6 +396,11 @@ struct AccountSettings: View {
                     case .changeWorkspace: return [:]
                     }
                 }.value
+                if case .check = action, let status = result["status"],
+                   ["otp_required", "otp_invalid", "otp_rejected"].contains(status) {
+                    page = .campus
+                    showOTP = true
+                }
                 switch action {
                 case .check(.courses):
                     let code = result["status"] ?? "unavailable"

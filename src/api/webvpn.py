@@ -26,9 +26,10 @@ from src.runtime import config
 
 class AuthenticationError(RuntimeError):
     """Fixed reason code; no credential, response body or ticket in diagnostics."""
-    def __init__(self, reason):
+    def __init__(self, reason, *, otp_offered=None):
         super().__init__(reason)
         self.reason = reason
+        self.otp_offered = otp_offered
 
 
 AUTH_PHASES = frozenset(('login_service_probe', 'credentials', 'webvpn_context',
@@ -1034,7 +1035,7 @@ class WebVPNSession:
             self._record_icourse_auth(label+'_second', _NoResponse(), level,
                                       second_factor=True, otp_offered=offered)
             if not offered or not config.UIS_OTP_SECRET:
-                raise AuthenticationError('second_factor_required')
+                raise AuthenticationError('second_factor_required', otp_offered=offered)
             self.auth_phase = phase
             page = level
             for submit in range(2):

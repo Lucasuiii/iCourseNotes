@@ -118,6 +118,7 @@ class SecondFactorFlowTests(WindowFixture, unittest.TestCase):
                 with self.assertRaises(AuthenticationError) as caught:
                     vpn.authenticate_icourse('id', 'password', strict=True)
                 self.assertEqual(caught.exception.reason, 'second_factor_required')
+                self.assertIs(caught.exception.otp_offered, 'userAndOtp' in modules)
                 self.assertEqual(vpn.session.post.call_count, 2)
 
     def test_rejected_code_is_retried_once_with_the_next_window_then_reported(self):

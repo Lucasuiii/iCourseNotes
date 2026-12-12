@@ -2,6 +2,7 @@
 import json
 import shutil
 import subprocess
+import sys
 import urllib.request
 
 from PySide6.QtCore import Qt
@@ -48,10 +49,14 @@ class AccountFooter(QWidget):
         self.name.setMinimumWidth(0)
         row.addWidget(self.name, 1)
         self.settings = QPushButton('⚙')
+        if sys.platform == 'win32':
+            self.settings.setText('\ue713')
+            self.settings.setStyleSheet('font-family: "Segoe MDL2 Assets"; font-size: 16px; padding: 0;')
+        else:
+            self.settings.setStyleSheet('font-size: 18px; padding: 0;')
         self.settings.setObjectName('ghostButton')
         self.settings.setAccessibleName('设置')
         self.settings.setToolTip('设置')
-        self.settings.setStyleSheet('font-size: 18px; padding: 0;')
         self.settings.setFixedSize(32, 32)
         self.settings.clicked.connect(lambda: open_settings())
         row.addWidget(self.settings)

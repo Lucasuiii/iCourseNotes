@@ -83,11 +83,13 @@ class Controller:
                                    input=json.dumps(request, ensure_ascii=False).encode(),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    timeout=None if command == 'run' else 1800, **options)
+            if reply.returncode:
+                code = reply.returncode & 0xFFFFFFFF
+                reason = '内存访问冲突' if code == 0xC0000005 else '异常退出'
+                raise ClientError(f'工作进程{reason}（0x{code:08X}）。可从已保存的检查点继续。')
             packet = json.loads(reply.stdout)
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ClientError('工作进程没有返回有效结果。请检查运行依赖后重试。') from None
-        if reply.returncode:
-            raise ClientError('工作进程异常退出。可继续使用已保存的检查点。')
         if not packet.get('ok'):
             raise ClientError(packet.get('message') or '工作未完成。')
         return packet['result']

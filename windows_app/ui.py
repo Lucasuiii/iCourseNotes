@@ -11,7 +11,7 @@ from PySide6.QtCore import QMarginsF, QObject, QRunnable, QSettings, QThreadPool
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPageLayout, QPageSize, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget,
+    QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStyleFactory,
     QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineScript
@@ -151,7 +151,7 @@ class MainWindow(QMainWindow):
             scale = 1.0
         self._reader_scale = max(0.8, min(1.4, round(scale, 2)))
         self._sidebar_visible = True
-        self._sidebar_width = 252
+        self._sidebar_width = 296 if sys.platform == 'win32' else 252
         self._system_dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
         self._is_dark = self._resolve_dark()
         self._batch = None
@@ -569,6 +569,11 @@ class MainWindow(QMainWindow):
         self.search.textChanged.connect(self._queue_search)
         panel.addWidget(self.search)
         self.note_tree = QTreeWidget()
+        # Windows 11 draws an accent stripe on every selected branch level.
+        if sys.platform == 'win32':
+            tree_style = QStyleFactory.create('Fusion')
+            tree_style.setParent(self.note_tree)
+            self.note_tree.setStyle(tree_style)
         self.note_tree.setHeaderHidden(True)
         self.note_tree.setIndentation(14)
         self.note_tree.setAnimated(True)
@@ -625,6 +630,7 @@ class MainWindow(QMainWindow):
         body.addWidget(self.reader, 1)
 
         self.notes_splitter.addWidget(reader_area)
+        self.notes_splitter.setStretchFactor(1, 1)
         self.notes_splitter.setSizes([self._sidebar_width, 960])
         self.approve_button.setEnabled(False)
         self.export_button.setEnabled(False)
@@ -817,6 +823,7 @@ class MainWindow(QMainWindow):
             label = (f'[{badge}] ' if badge else '') + title
             item = QTreeWidgetItem(groups[group], [label + ('  ·  ' + excerpt if excerpt else '')])
             item.setData(0, Qt.ItemDataRole.UserRole, note.get('id'))
+            item.setToolTip(0, item.text(0))
             if note.get('id') == selected:
                 self.note_tree.setCurrentItem(item)
         for group, header_item in groups.items():

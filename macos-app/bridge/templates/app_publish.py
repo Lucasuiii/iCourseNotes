@@ -233,6 +233,8 @@ if __name__=='__main__':
   if isinstance(e,subprocess.CalledProcessError):
    from publication_support import git_failure
    error_type,message=git_failure(e)
+  elif isinstance(e,subprocess.TimeoutExpired):
+   error_type='GitPushTimedOut';message='推送 GitHub 超时，检查点已保留，请检查网络后核对或重试'
   elif isinstance(e,RuntimeError):
    if str(e)=='ConcurrentDataUpdatesExhausted':error_type='ConcurrentDataUpdatesExhausted';message='云端持续更新，本次合并未完成，可稍后重新推送'
    elif 'retain journal for reconciliation' in str(e):error_type='PushOutcomeUnconfirmed';message='推送结果需要核对，发布记录已保留'

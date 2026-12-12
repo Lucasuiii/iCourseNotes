@@ -259,6 +259,19 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(journal['status'], 'push_pending')
         self.assertTrue((self.root/journal['retained_checkout']/'.git').exists())
 
+    def test_push_timeout_after_remote_landed_completes_verification(self):
+        def timed_out_after_land(args, **kwargs):
+            out = self.command(args, **kwargs)
+            if args[:2] == ['git', 'push']:
+                raise subprocess.TimeoutExpired(args, 180)
+            return out
+        self.f.command = timed_out_after_land
+        commit = support.publish_snapshot(self.f, self.database, self.before, self.base, 'notes')
+        self.assertEqual(self.head(), commit)
+        journal = json.loads((self.root/'notes-publication.json').read_text())
+        self.assertEqual(journal['status'], 'published')
+        self.assertTrue(journal['remote_readback_verified'])
+
     def test_bounded_remerge_rebuilds_the_candidate(self):
         build = Mock(return_value=(self.database, None))
         with patch.object(support, 'publish_snapshot', side_effect=[support.DataChanged(), support.DataChanged(), 'commit']):

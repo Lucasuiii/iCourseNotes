@@ -386,19 +386,19 @@ final class AppModel {
         guard let bridge else { return }
         if let r = try? await bridge.run(["inventory"], as: InventoryResponse.self), r.ok {
             inventory = r
-            selection = personal ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
+            selection = personal || r.temporaryCourses == true ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
         }
     }
 
-    func scan() async {
+    func scan(courseIDs: String? = nil) async {
         guard let bridge, !scanning else { return }
         scanning = true; scanStarted = Date()
         defer { scanning = false; scanStarted = nil }
         do {
-            let r = try await bridge.run(["scan"], as: InventoryResponse.self, timeout: 960)
+            let r = try await bridge.run(["scan"] + (courseIDs.map { ["--course-ids", $0] } ?? []), as: InventoryResponse.self, timeout: 960)
             if r.ok {
                 inventory = r
-                selection = personal ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
+                selection = personal || r.temporaryCourses == true ? [] : Set((r.ready ?? []).filter { $0.selectable == true }.map(\.subId))
                 let n = r.ready?.count ?? 0
                 show(n > 0 ? "发现 \(n) 堂可识别的新回放" : "没有新的可识别回放")
             } else {

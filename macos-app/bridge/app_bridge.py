@@ -71,7 +71,7 @@ def main():
     sub = p.add_subparsers(dest='command', required=True)
     s = sub.add_parser('status'); s.add_argument('--queue'); s.add_argument('--limit', type=int, default=6)
     s.add_argument('--history-sub'); s.add_argument('--decrypt-all', action='store_true')
-    s = sub.add_parser('scan'); s.add_argument('--timeout', type=int, default=900)
+    s = sub.add_parser('scan'); s.add_argument('--course-ids'); s.add_argument('--timeout', type=int, default=900)
     s = sub.add_parser('inventory'); s.add_argument('--control')
     s = sub.add_parser('start'); s.add_argument('--control', required=True); s.add_argument('--sub-ids', required=True)
     provider = s.add_mutually_exclusive_group()

@@ -102,7 +102,11 @@ struct Bridge: Sendable {
         Bundle.main.url(forAuxiliaryExecutable: "ICourseOTP")?.path
     }
 
-    private var executablePath: String {
+    var courseKey: String {
+        personal ? PersonalWorkspace.courses : "localCourses." + projectRoot.path + "." + RepositoryPicker.current(self)
+    }
+
+    var executablePath: String {
         let system = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         return bundled ? python.deletingLastPathComponent().path + ":" + system : system
     }
@@ -143,6 +147,7 @@ struct Bridge: Sendable {
                 p.arguments = [script.path] + args
                 p.currentDirectoryURL = root
                 var env = ProcessInfo.processInfo.environment
+                env["ICOURSE_LOCAL_COURSES"] = UserDefaults.standard.string(forKey: courseKey)
                 env["ICOURSE_PERSONAL"] = nil
                 env["ICOURSE_MAC_CREDENTIALS"] = nil
                 env[AISettings.routes] = nil

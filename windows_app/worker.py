@@ -79,7 +79,7 @@ def claim_job(root, settings, job):
 
 def _start_claim(root, settings, job):
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
-    request = json.dumps({'command': 'claim', 'root': str(root), 'settings': settings, 'job': job}).encode()
+    request = json.dumps({'command': 'claim', 'root': str(root), 'settings': {k: v for k, v in settings.items() if k != 'ai'}, 'job': job}).encode()
     try:
         child = subprocess.Popen([worker_executable(), '-m', 'windows_app.worker'], cwd=ROOT,
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
@@ -214,7 +214,11 @@ def _summary_provider_snapshot(settings, config):
     values = (settings or {}).get('values') or {}
     agy_enabled = is_agy_enabled(values) or is_agy_enabled()
     agy_model = normalize_agy_model(values.get('AGY_MODEL') or os.environ.get('AGY_MODEL')) if agy_enabled else None
-    cloud_providers = [p['name'] for p in config.resolve_model_providers()]
+    from windows_app.ai_services import routes
+    selected = {} if agy_enabled else routes((settings or {}).get('ai', {}))
+    cloud_providers = ({task: {k: s[k] for k in ('kind', 'base', 'model', 'maxTokens')}
+                        for task, s in selected.items()} if selected else
+                       [p['name'] for p in config.resolve_model_providers()])
     return {
         'agy_enabled': agy_enabled,
         'agy_model': agy_model,
@@ -283,6 +287,14 @@ def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_ou
     return migrated, True
 
 
+def configure_ai(settings):
+    from src.ai import desktop_api
+    from src.ai.agy_provider import is_agy_enabled
+    from windows_app.ai_services import routes
+    selected = {} if is_agy_enabled() else routes((settings or {}).get('ai', {}))
+    desktop_api.configure(json.dumps(selected) if selected else '')
+
+
 def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.runtime import process
     from scripts.local_history.storage import tree_hash
@@ -291,6 +303,7 @@ def _campus(store, settings, job, model, identity, paused):
     from windows_app.library import note_payload
     from windows_app.torch_backend import TorchCudaTranscriber
 
+    configure_ai(settings)
     require_remote(settings)
     target = _target(job)
     rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
@@ -484,7 +497,7 @@ def main():
         configure(settings, model_download=command == 'prepare_model')
         with open(os.devnull, 'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
             if command == 'doctor':
-                result = diagnostic(settings['values'])
+                result = diagnostic(settings['values'], ai=settings.get('ai'))
             elif command == 'prepare_model':
                 result = prepare_model(settings)
             elif command == 'courses':

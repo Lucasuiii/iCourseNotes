@@ -100,7 +100,7 @@ jobs:
       with:
         name: iCourseNotes-Windows-x64-Setup
         path: installer
-    - name: Publish verified Windows preview
+    - name: Publish verified Windows release
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GH_REPO: ${{ github.repository }}
@@ -111,14 +111,15 @@ jobs:
         compgen -G 'iCourseNotes-Setup-*.bin' >/dev/null
         sha256sum iCourseNotes-Setup.exe iCourseNotes-Setup-*.bin > SHA256SUMS.txt
         cat > release-notes.md <<'EOF'
-        iCourseNotes Windows x64 预览。请下载 EXE 和所有 BIN，放在同一个目录，再运行安装程序。
+        iCourseNotes Windows x64 正式版。请下载 EXE 和所有 BIN，放在同一个目录，再运行安装程序。
 
+        - 支持 OpenAI 和 Anthropic 兼容 API，按任务分配模型。课程清单可分别勾选本地与云端。
         - 转录引导配图会从摘要成稿中取得板书和例题时间段，再抓取原录播画面交给视觉模型筛选。
         - 首次设置支持关联旧项目、配置复旦 UIS 二次验证、填写摘要服务密钥和下载 Qwen 模型。
         - 本机识别支持 NVIDIA CUDA、块级进度、占用和功耗。读笔记时无需显卡。
         - 安装器带 Python、Qt 与 CUDA 版 PyTorch。Git、GitHub CLI、FFmpeg、NVIDIA 驱动和模型权重按需准备。
         - 安装程序未签名。自动验证覆盖安装、阅读器和模拟识别，真实 NVIDIA 上的整堂课识别有待实测。
         EOF
-        gh release create "$TAG" --verify-tag --prerelease --latest=false \
-          --title "iCourseNotes Windows ${TAG#windows-app-v} Preview" --notes-file release-notes.md \
+        gh release create "$TAG" --verify-tag --latest=false \
+          --title "iCourseNotes Windows ${TAG#windows-app-v}" --notes-file release-notes.md \
           iCourseNotes-Setup.exe iCourseNotes-Setup-*.bin SHA256SUMS.txt

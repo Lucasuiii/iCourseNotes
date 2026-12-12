@@ -49,6 +49,31 @@ class WindowsUiTests(unittest.TestCase):
                 patch('windows_app.sidebar.urllib.request.urlopen', side_effect=OSError):
             self.assertEqual(github_profile(), ('demo', 'demo', b''))
 
+    def test_compatible_service_editor_and_routing(self):
+        app = self._qt_setup()
+        from windows_app.setup_ui import SetupDialog
+        from windows_app.ai_ui import ServiceEditor
+        from unittest.mock import Mock
+        controller = Mock()
+        controller.list_models.return_value = ['model-a', 'model-b']
+        dialog = SetupDialog(controller, lambda run, done, **kw: done(run()), {})
+        editor = ServiceEditor(dialog, {})
+        editor.name.setText('test')
+        editor.kind.setCurrentIndex(1)
+        editor.base.setText('https://example.org/v1')
+        editor.key.setText('fake')
+        editor.refresh()
+        self.assertEqual(editor.model.currentText(), 'model-a')
+        profile = editor.value()
+        self.assertEqual(profile['kind'], 'anthropic')
+        dialog.routing.load(dict(primary=profile['id'], services=[profile]))
+        dialog.routing.tasks['vision'][1].setText('model-b')
+        self.assertEqual(dialog.routing.value()['tasks']['vision']['model'], 'model-b')
+        dialog.routing.remove()
+        self.assertFalse(dialog.routing.value()['primary'])
+        editor.close()
+        dialog.close()
+
     def test_course_picker_filters_and_preserves_outside_courses(self):
         from PySide6.QtCore import Qt
         from windows_app.course_picker import CoursePicker

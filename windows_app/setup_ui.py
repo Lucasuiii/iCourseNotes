@@ -270,8 +270,13 @@ class SetupDialog(QDialog):
         agy_card.addRow(self.agy_hint)
         self.agy.toggled.connect(self.agy_model.setEnabled)
 
-        form = self._form(box, '摘要和配图')
-        form.addRow(label('未启用本机 Antigravity 时至少填写一个模型 API 密钥。已配置 DeepSeek 时优先用它读图和复核。', 'muted'))
+        from windows_app.ai_ui import RoutingPanel
+        compatible = self._form(box, '兼容 API · OpenAI / Anthropic')
+        compatible.addRow(label('添加服务后可分别选择模型。启用 Antigravity 时优先使用本机。', 'muted'))
+        self.routing = RoutingPanel(self)
+        compatible.addRow(self.routing)
+        form = self._form(box, '内置服务')
+        form.addRow(label('选用内置服务时填写至少一个密钥。已配置 DeepSeek 时优先用它读图和复核。', 'muted'))
         for key, title in (('DEEPSEEK_API_KEY', 'DeepSeek API 密钥'), ('GEMINI_API_KEY', 'Gemini API 密钥'),
                            ('DASHSCOPE_API_KEY', 'DashScope API 密钥')):
             self._field(form, key, title, secret=True)
@@ -315,6 +320,7 @@ class SetupDialog(QDialog):
         if initial or not course_edit.isModified():
             course_edit.setText(saved_courses)
         if initial:
+            self.routing.load(status.get("ai", {}))
             self.follow.setChecked(status.get('local_course_mode', 'follow') == 'follow')
             self.cloud.setText(status.get('cloud_courses', ''))
         course_edit.setPlaceholderText('例如 39081,37260,40103（多门用英文逗号分隔）')
@@ -433,6 +439,8 @@ class SetupDialog(QDialog):
         data = {key: edit.text() for key, edit in self.edits.items()
                 if edit.text().strip() and not edit.isReadOnly()
                 and (key != 'COURSE_IDS' or edit.text().strip() != (self.status.get('course_ids') or '').strip())}
+        if self.routing.dirty:
+            data['ai_profiles'] = self.routing.value()
         mode = 'follow' if self.follow.isChecked() else 'custom'
         if mode != self.status.get('local_course_mode', 'follow') or 'COURSE_IDS' in data or (
                 mode == 'custom' and self.edits['COURSE_IDS'].isModified()):

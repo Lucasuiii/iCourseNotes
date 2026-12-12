@@ -75,6 +75,8 @@ class Controller:
 
     def _request(self, command, *, job=None, course_ids=None, campus=None):
         request = {'command': command, 'root': str(self.workspace), 'settings': self.work.load()}
+        if command not in ('doctor', 'run'):
+            request['settings'].pop('ai', None)
         if command == 'courses':
             values = request['settings']['values']
             login = {key: values.get(key, '') for key in ('STUID', 'UISPSW', 'UIS_OTP_SECRET')}
@@ -120,9 +122,15 @@ class Controller:
     def settings(self):
         status = self._request('doctor')
         current = self.work.load()
+        from windows_app.ai_services import public_profiles
+        status['ai'] = public_profiles(current.get('ai', {}))
         status['local_course_mode'] = current.get('local_course_mode', 'follow')
         status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
         return status
+
+    def list_models(self, service):
+        from windows_app.ai_services import available_models
+        return available_models(service, self.work.load().get('ai', {}))
 
     def update_cloud(self, repo, ids):
         with self._idle_operation('settings'):

@@ -20,6 +20,37 @@ class SetupTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.settings = Settings(self.root/'workspace')
 
+    def test_custom_ai_routes_and_key_isolation(self):
+        from windows_app.ai_services import public_profiles, available_models
+        from src.ai import desktop_api
+        self.addCleanup(desktop_api.configure, None)
+        services = [dict(id=kind, name=kind, kind=kind, key='fixture-secret', base='https://example.org/v1',
+                         model='default', maxTokens=4096) for kind in ('openai', 'anthropic')]
+        config = dict(primary='openai', services=services, tasks={'vision': dict(service='anthropic', model='vision-id')})
+        self.settings.save({'ai_profiles': config})
+        saved = self.settings.load()
+        visible = public_profiles(saved['ai'])
+        self.assertNotIn('fixture-secret', json.dumps(visible))
+        with patch.dict(os.environ, AGY_ENABLED='false'):
+            worker.configure_ai(saved)
+            self.assertEqual(desktop_api.route('vision')[1], 'vision-id')
+            self.assertEqual(desktop_api.route('summary')[1], 'default')
+            self.assertEqual(desktop_api.route('vision')[0].protocol, 'anthropic')
+            snapshot = worker._summary_provider_snapshot(saved, None)
+            self.assertNotIn('fixture-secret', json.dumps(snapshot))
+        with patch.dict(os.environ, AGY_ENABLED='true'):
+            worker.configure_ai(saved)
+            self.assertIsNone(desktop_api.route('summary'))
+        self.settings.save({'ai_profiles': visible})
+        self.assertEqual(self.settings.load()['ai'], config)
+        visible['services'][0]['base'] = 'https://other.example/v1'
+        with patch('src.ai.desktop_api.models') as fetch:
+            with self.assertRaises(ClientError):
+                available_models(visible['services'][0], config)
+            fetch.assert_not_called()
+        with self.assertRaises(ClientError):
+            self.settings.save({'ai_profiles': visible})
+
     def test_separate_cloud_and_local(self):
         self.settings.save({'GITHUB_REPOSITORY': 'demo/fork', 'local_course_mode': 'custom', 'COURSE_IDS': '123'})
         with patch('windows_app.settings.subprocess.run') as run:

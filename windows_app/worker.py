@@ -94,10 +94,42 @@ def require_remote(settings):
         raise ClientError('请先在设置里关联已有笔记库的数据库密钥。')
 
 
-def scan(root, settings):
+def current_courses(settings):
+    from src.api.personal_courses import my_courses
+    from src.runtime.desktop_checks import check_campus
+    from src.runtime.local_setup import validate_input
+
+    try:
+        login = validate_input({k: v for k, v in settings['values'].items() if v})
+    except ValueError:
+        raise ClientError('请检查校园账号及二次验证密钥格式。') from None
+    rows = []
+    status = check_campus(login, on_verified=lambda vpn: rows.extend(my_courses(vpn)))
+    if status not in ('direct', 'webvpn'):
+        raise ClientError({
+            'missing': '请先在设置中填写校园账号和密码。',
+            'rejected': '请核对校园账号和密码。',
+            'otp_required': '请在设置中填写已绑定的二次验证密钥。',
+            'otp_rejected': '二次验证失败，请检查密钥和系统时间。',
+            'otp_invalid': '请检查二次验证密钥格式。',
+        }.get(status, '无法读取本学期课表，请检查校园网络或使用默认订阅。'))
+    return rows
+
+
+def scan_courses(course_ids, meta, defaults):
+    from src.data.replay_catalog import parse_course_ids
+    from src.pipeline.history_refresh import numeric
+    if course_ids is not None:
+        if not isinstance(course_ids, list) or not course_ids:
+            raise ClientError('请至少选择一门课程。')
+        return list(dict.fromkeys(numeric(c) for c in course_ids))
+    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
+    return [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, defaults))]
+
+
+def scan(root, settings, course_ids=None):
     from scripts.local_history.runtime import check_actions, choose_access_mode
     from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
-    from src.data.replay_catalog import parse_course_ids
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.api.webvpn import WebVPNSession
@@ -119,9 +151,7 @@ def scan(root, settings):
             _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
         except ScanBaselineUnavailable as error:
             raise ClientError(str(error)) from None
-    meta = catalog.subscriptions
-    raw = (meta.get('subscribed_course_ids') or meta.get('course_ids') or '').strip()
-    courses = [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, config.COURSE_IDS))]
+    courses = scan_courses(course_ids, catalog.subscriptions, config.COURSE_IDS)
     if not courses:
         raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
     mode = choose_access_mode('auto')
@@ -453,8 +483,10 @@ def main():
                 result = diagnostic(settings['values'])
             elif command == 'prepare_model':
                 result = prepare_model(settings)
+            elif command == 'courses':
+                result = current_courses(settings)
             elif command == 'scan':
-                result = scan(root, settings)
+                result = scan(root, settings, data.get('course_ids'))
             elif command == 'sync':
                 require_remote(settings)
                 result = sync(root, settings['local_key'])

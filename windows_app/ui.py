@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineScript
 
+from windows_app.course_picker import CoursePicker
 from windows_app.hardware_ui import HardwarePanel
 from windows_app.note_features import lecture_label, search_notes, unique_path
 from windows_app.sidebar import AccountFooter, github_profile
@@ -426,7 +427,7 @@ class MainWindow(QMainWindow):
 
     def _switch(self, index):
         self.stack.setCurrentIndex(index)
-        self.toolbar_settings.setVisible(index != 1 or not self._sidebar_visible)
+        self.toolbar_settings.setVisible(index == 1 and not self._sidebar_visible)
         for i, button in enumerate(self.tabs):
             button.setChecked(i == index)
         if index == 0:
@@ -483,9 +484,10 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         titles.setSpacing(3)
         titles.addWidget(_label('新回放', 'section'))
-        titles.addWidget(_label('检查订阅课程是否有新的课堂回放，或导入本机音视频离线转写。', 'muted'))
+        titles.addWidget(_label('按默认订阅检查，或从本学期课表临时选课。', 'muted'))
         row.addLayout(titles, 1)
-        row.addWidget(_button('识别设置…', self.open_settings))
+        self.course_button = _button('本学期选课', self.choose_courses)
+        row.addWidget(self.course_button)
         self.scan_button = _button('检查新回放', self.scan, primary=True)
         row.addWidget(self.scan_button)
         box.addLayout(row)
@@ -655,7 +657,7 @@ class MainWindow(QMainWindow):
             self._sidebar_visible = True
             self.sidebar_button.setText('收起列表')
 
-        self.toolbar_settings.setVisible(self.stack.currentIndex() != 1 or not self._sidebar_visible)
+        self.toolbar_settings.setVisible(self.stack.currentIndex() == 1 and not self._sidebar_visible)
 
     def _focus_search(self):
         self._switch(1)
@@ -941,12 +943,37 @@ class MainWindow(QMainWindow):
 
         self._call(lambda: self.controller.read_note(note_id), loaded)
 
-    def scan(self):
-        self.scan_button.setEnabled(False)
+    def _scan_busy(self, busy):
+        self.scan_button.setEnabled(not busy)
+        self.course_button.setEnabled(not busy)
+
+    def choose_courses(self):
+        self._scan_busy(True)
+        self.statusBar().showMessage('正在读取本学期个人课表…')
+
+        def done(rows):
+            self._scan_busy(False)
+            self.statusBar().clearMessage()
+            if not rows:
+                self.statusBar().showMessage('本学期暂无课程，可使用默认订阅检查。', 6000)
+                return
+            picker = CoursePicker(self, rows)
+            if picker.exec():
+                self.scan(course_ids=picker.selected())
+            picker.deleteLater()
+
+        def failed():
+            self._scan_busy(False)
+            self.statusBar().clearMessage()
+
+        self._call(self.controller.courses, done, on_error=failed)
+
+    def scan(self, *, course_ids=None):
+        self._scan_busy(True)
         self.statusBar().showMessage('正在检查新回放…')
 
         def done(items):
-            self.scan_button.setEnabled(True)
+            self._scan_busy(False)
             self._lectures = items or []
             self.lecture_list.clear()
             for lecture in self._lectures:
@@ -963,7 +990,8 @@ class MainWindow(QMainWindow):
             self._selection_changed()
             self.statusBar().showMessage(f'找到 {len(self._lectures)} 堂新回放', 5000)
 
-        self._call(self.controller.scan, done, on_error=lambda: self.scan_button.setEnabled(True))
+        scan = self.controller.scan if course_ids is None else lambda: self.controller.scan(course_ids)
+        self._call(scan, done, on_error=lambda: self._scan_busy(False))
 
     def _toggle_select_all_lectures(self):
         total = self.lecture_list.count()

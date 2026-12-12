@@ -26,6 +26,28 @@ class WindowsClientTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_current_term_uses_authenticated_session_and_no_remote_key(self):
+        from windows_app.worker import current_courses
+        session = object()
+        def check(values, *, on_verified):
+            on_verified(session)
+            return 'direct'
+        with patch('src.runtime.desktop_checks.check_campus', side_effect=check), \
+                patch('src.api.personal_courses.my_courses', return_value=[{'id':'8'}]) as read:
+            self.assertEqual(current_courses({'values':{'STUID':'123', 'UISPSW':'fake'}}), [{'id':'8'}])
+            read.assert_called_once_with(session)
+
+    def test_course_override_is_temporary_and_never_expands_empty_selection(self):
+        from windows_app.worker import scan_courses
+        meta = {'subscribed_course_ids': '1,2'}
+        self.assertEqual(scan_courses(['3','3'], meta, [4]), ['3'])
+        self.assertEqual(scan_courses(None, meta, [4]), ['1','2'])
+        self.assertEqual(scan_courses(None, {}, [4]), ['4'])
+        with self.assertRaises(ClientError):
+            scan_courses([], meta, [4])
+        with self.assertRaises(ValueError):
+            scan_courses(['bad'], meta, [4])
+
     def test_worker_crash_preserves_native_exit_code_without_output(self):
         controller = Controller(self.root)
         self.addCleanup(controller.close)

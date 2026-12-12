@@ -80,7 +80,7 @@ class SetupTests(unittest.TestCase):
         script = '''
 from windows_app import worker
 
-def scan(root, settings):
+def scan(root, settings, course_ids=None):
     from src.runtime import config
     from src.api.webvpn import AuthenticationError
     assert config.STUDENT_ID == '654321'

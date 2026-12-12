@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
                                QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from src.ai.agy_provider import AGY_MODEL_PATTERN, AGY_MODELS, DEFAULT_AGY_MODEL, normalize_agy_model
+from windows_app.course_picker import CoursePicker
 from windows_app.settings import ClientError
 from windows_app.theme import apply_window_chrome
 
@@ -245,6 +246,7 @@ class SetupDialog(QDialog):
         form.addRow('', button('打开复旦 UIS', lambda: open_url(UIS_GUIDE)))
         course = self._form(box, '订阅课程')
         self._field(course, 'COURSE_IDS', '课程 ID')
+        course.addRow('', button('从本学期课表选择…', self._choose_courses))
         course.addRow(label('云端笔记库暂无订阅记录时使用。多门课程用英文逗号分隔。', 'muted'))
 
     def _services(self, box):
@@ -377,6 +379,24 @@ class SetupDialog(QDialog):
         self.controller.prepare_model()
         return self.controller.settings()
 
+    def _choose_courses(self):
+        login = {k: self.edits[k].text() for k in ('STUID', 'UISPSW', 'UIS_OTP_SECRET') if self.edits[k].text()}
+
+        def choose(rows):
+            if not rows:
+                self.feedback.setText('本学期暂无课程，原有选择已保留。')
+                return
+            field = self.edits['COURSE_IDS']
+            saved = [i.strip() for i in field.text().split(',') if i.strip()]
+            picker = CoursePicker(self, rows, saved=saved)
+            if picker.exec():
+                field.setText(','.join(picker.selected()))
+                field.setModified(True)
+            picker.deleteLater()
+            self.feedback.setText('保存设置后更新本机课程清单。')
+
+        self._perform(lambda: self.controller.courses(login), '正在读取本学期课表…', '', handle=choose)
+
     def _recheck(self):
         self._perform(self.controller.settings, '正在检查本机设置…', '本机设置检查完成。', initialize=False)
 
@@ -398,7 +418,7 @@ class SetupDialog(QDialog):
             data['DOUBAO_ASR_ENABLED'] = self.doubao.isChecked()
         self._perform(lambda: self.controller.save_settings(data), '正在保存设置…', '设置已保存。', close=True)
 
-    def _perform(self, action, pending, success, *, close=False, initialize=True):
+    def _perform(self, action, pending, success, *, close=False, initialize=True, handle=None):
         self.busy = True
         for part in (self.pages, self.close_button, self.check_button, self.save_button):
             part.setEnabled(False)
@@ -417,6 +437,9 @@ class SetupDialog(QDialog):
             status, error = result
             if error:
                 self.feedback.setText(error)
+                return
+            if handle:
+                handle(status)
                 return
             self._apply_status(status, initial=initialize)
             self.feedback.setText(success)

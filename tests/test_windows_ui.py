@@ -49,6 +49,24 @@ class WindowsUiTests(unittest.TestCase):
                 patch('windows_app.sidebar.urllib.request.urlopen', side_effect=OSError):
             self.assertEqual(github_profile(), ('demo', 'demo', b''))
 
+    def test_course_picker_filters_and_preserves_outside_courses(self):
+        from PySide6.QtCore import Qt
+        from windows_app.course_picker import CoursePicker
+        app = self._qt_setup()
+        rows = [dict(id='3', title='概率论', teacher='李老师'), dict(id='8', title='代数')]
+        picker = CoursePicker(None, rows)
+        self.assertFalse(picker.confirm.isEnabled())
+        picker.search.setText('李老师')
+        picker._mark(Qt.CheckState.Checked)
+        self.assertEqual(picker.selected(), ['3'])
+        picker.search.clear()
+        picker._mark(Qt.CheckState.Unchecked)
+        self.assertFalse(picker.confirm.isEnabled())
+        saved = CoursePicker(None, rows, saved=['9', '8'])
+        self.assertEqual(saved.selected(), ['9', '8'])
+        saved._mark(Qt.CheckState.Unchecked)
+        self.assertEqual(saved.selected(), ['9'])
+
     def test_main_window_compose_and_reader_load(self):
         from PySide6.QtWidgets import QMessageBox
         from windows_app.ui import MainWindow
@@ -85,6 +103,11 @@ class WindowsUiTests(unittest.TestCase):
             self.assertFalse(group.icon(0).isNull())
             self.assertEqual(group.child(0).text(0), '12月2日  离线笔记')
             self.assertTrue(window.account.settings.isVisible())
+            window._switch(0)
+            self.assertFalse(window.toolbar_settings.isVisible())
+            window._switch(2)
+            self.assertFalse(window.toolbar_settings.isVisible())
+            window._switch(1)
             self.assertFalse(window.toolbar_settings.isVisible())
             window._toggle_sidebar()
             self.assertTrue(window.toolbar_settings.isVisible())

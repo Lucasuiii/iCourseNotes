@@ -73,8 +73,18 @@ class Controller:
     def _save(self):
         self._store.save('queue.enc', self._state)
 
-    def _request(self, command, *, job=None):
+    def _request(self, command, *, job=None, course_ids=None, campus=None):
         request = {'command': command, 'root': str(self.workspace), 'settings': self.work.load()}
+        if command == 'courses':
+            values = request['settings']['values']
+            login = {key: values.get(key, '') for key in ('STUID', 'UISPSW', 'UIS_OTP_SECRET')}
+            if campus:
+                if campus.get('STUID', login['STUID']) != login['STUID']:
+                    login = {}
+                login.update(campus)
+            request['settings'] = {'values': login}
+        if course_ids is not None:
+            request['course_ids'] = course_ids
         if job is not None:
             request['job'] = job
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
@@ -208,9 +218,13 @@ class Controller:
             gpu = None
         return dict(self._hardware.sample(gpu), job_id=job_id)
 
-    def scan(self):
+    def courses(self, campus=None):
+        with self._idle_operation('courses'):
+            return self._request('courses', campus=campus)
+
+    def scan(self, course_ids=None):
         with self._idle_operation('scan'):
-            rows = self._request('scan')
+            rows = self._request('scan', course_ids=course_ids)
             with self._lock:
                 seen = {job.get('sub_id') for job in self._state['jobs']}
                 self._found = {row['id']: row for row in rows if row['id'] not in seen}

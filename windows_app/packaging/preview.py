@@ -49,6 +49,14 @@ $$G_{X_1+\cdots+X_n}(s)=(1-p+ps)^n$$
     def settings(self):
         return dict(configured=['DB_ENCRYPTION_KEY'])
 
+    def courses(self):
+        return [dict(id=str(i), title=title, teacher='示例教师')
+                for i, title in enumerate(dict.fromkeys(r['course_title'] for r in self.rows), 1)]
+
+    def scan(self, ids):
+        titles = {c['title'] for c in self.courses() if c['id'] in ids}
+        return [r for r in self.rows if r['course_title'] in titles]
+
     def list_notes(self):
         return self.rows
 
@@ -69,6 +77,14 @@ class Preview(MainWindow):
         for button in self.findChildren(QPushButton):
             if button.text() == '导入音频…':
                 button.setEnabled(False)
+
+    def _scan_busy(self, busy):
+        super()._scan_busy(busy)
+        self.scan_button.setEnabled(False)
+
+    def _selection_changed(self, *_):
+        super()._selection_changed()
+        self.start_button.setEnabled(False)
 
     def _refresh_account(self):
         self.account.show_profile(('林秋', 'demo', b''))

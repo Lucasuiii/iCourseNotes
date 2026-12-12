@@ -69,7 +69,7 @@ struct AccountSettings: View {
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
         return scheme == .dark ? Color(red: 0.79, green: 0.71, blue: 0.60) :
-            Color(red: 0.48, green: 0.39, blue: 0.31)
+            Color(red: 0.60, green: 0.34, blue: 0.22)
     }
     private var personal: Bool { model.personal }
 
@@ -91,14 +91,14 @@ struct AccountSettings: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 9) {
-                    Image(systemName: "book.pages").font(.system(size: 21, weight: .light)).foregroundStyle(accent).frame(width: 28, height: 32)
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 37, height: 37)
                     Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
                 }.padding(.leading, 8).padding(.bottom, 22)
                 if onboarding {
                     HStack { Text("首次设置"); Spacer(); Text("\(step + 1) / \(pages.count)").monospacedDigit() }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
                     HStack(spacing: 4) {
                         ForEach(pages.indices, id: \.self) { index in
-                            Capsule().fill(index <= step ? accent.opacity(0.6) : AppTheme.guideLine).frame(height: 2)
+                            Capsule().fill(index <= step ? accent.opacity(0.82) : AppTheme.guideLine).frame(height: 3)
                         }
                     }.padding(.top, 4).padding(.bottom, 15)
                 }
@@ -107,14 +107,14 @@ struct AccountSettings: View {
                         HStack(spacing: 10) {
                             Image(systemName: item.icon).font(.system(size: 15, weight: .regular))
                                 .frame(width: 24, height: 26)
-                                .foregroundStyle(page == item ? accent : Color.secondary)
+                                .foregroundStyle(page == item ? accent : Color.secondary.opacity(0.95))
                             Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
                             Spacer()
                             if isVerified(item) { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
                         }
                         .padding(.horizontal, 10).frame(height: 44)
-                        .background(page == item ? accent.opacity(0.085) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                        .foregroundStyle(page == item ? Color.primary : .secondary)
+                        .background(page == item ? accent.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(page == item ? accent : Color.primary.opacity(0.78))
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }

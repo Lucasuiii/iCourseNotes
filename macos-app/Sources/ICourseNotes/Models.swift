@@ -602,3 +602,45 @@ struct MCPStatusInfo: Decodable, Equatable {
     let snippetToml: String
     let agents: [MCPAgentStatus]
 }
+
+// MARK: personal annotations
+
+struct NoteAnnotation: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let lectureKey: String
+    let noteId: String?
+    let courseId: String?
+    let courseTitle: String?
+    let lectureTitle: String?
+    let date: String?
+    let termLabel: String?
+    let kind: String
+    let heading: String?
+    let quote: String
+    let prefix: String?
+    let suffix: String?
+    let formulaTex: String?
+    let tag: String?
+    let note: String?
+    let createdAt: Double?
+    let updatedAt: Double?
+
+    static func encodeSnakeCase(_ items: [NoteAnnotation]) -> String {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        guard let data = try? encoder.encode(items), let json = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return json
+    }
+}
+
+struct AnnotationsListResponse: Decodable {
+    let ok: Bool
+    let annotations: [NoteAnnotation]?
+}
+
+struct AnnotationUpsertResponse: Decodable {
+    let ok: Bool
+    let annotation: NoteAnnotation?
+}

@@ -524,6 +524,7 @@ async function _loadFromLegacyBlob(manifest, owner, repo, secrets, token) {
 /* ── Alpine app ── */
 document.addEventListener("alpine:init", () => {
   Alpine.data("app", () => ({
+    marksDirty: false, marksEditable: false, marksBusy: false, marksMessage: "", includeMarks: false,
     view: "loading", error: null, loadingMsg: "",
     toast: null, toastType: "success",
     courses: [], lectures: [],
@@ -618,6 +619,8 @@ document.addEventListener("alpine:init", () => {
     },
 
     async _loadDB(creds) {
+      if (this.marksDirty) { this._toast("请先同步批注再重新加载", "error"); return; }
+      ICS.webMarks?.reset();
       this.view = "loading"; this.error = null;
       try {
         this.loadingMsg = "Connecting to GitHub API...";
@@ -652,6 +655,7 @@ document.addEventListener("alpine:init", () => {
 
         this.courses = this._sortCoursesByStar(ICS.db.getCourses());
         this.sidebarLecturesMap = {};
+        await ICS.webMarks?.connect(this, creds);
         this._clearTocUi();
         this.view = "courses";
       } catch (e) {
@@ -666,6 +670,7 @@ document.addEventListener("alpine:init", () => {
       this._go(view, params);
     },
     _go(view, params) {
+      if (this.view === "detail") window.ICSAnnotations?.closeSummary();
       params = params || {};
       this.error = null;
       this.fontMenuOpen = false;
@@ -906,6 +911,7 @@ document.addEventListener("alpine:init", () => {
       _applyCallouts(el);
       _markLeadIns(el);
       this._buildToc(el);
+      ICS.webMarks?.render(this.currentLecture);
     },
     _buildToc(root) {
       if (!root) { this._readerHeads = []; this._clearTocUi(); return; }
@@ -1205,6 +1211,7 @@ document.addEventListener("alpine:init", () => {
     openExportDialog(subId) {
       const list = this.getExportableLectures();
       if (!list.length) { this._toast("No summarized lectures to export", "error"); return; }
+      this.includeMarks = false;
       this.exportSelection = {};
       list.forEach((lec) => { this.exportSelection[lec.sub_id] = !subId || String(lec.sub_id) === String(subId); });
       this.exportDialogOpen = true;
@@ -1217,7 +1224,7 @@ document.addEventListener("alpine:init", () => {
             throw new Error('选中的课次数据不可用，请重新加载后再导出：' + (lec.sub_title || lec.sub_id));
           if (full.course_id != null && String(full.course_id) !== String(this.currentCourse?.course_id))
             throw new Error('选中的课次与当前课程不一致，请重新加载后再导出');
-          return full;
+          return this.includeMarks ? ICS.webMarks.withNotes(full) : full;
         })
         .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.sub_id).localeCompare(String(b.sub_id)));
     },
@@ -1316,7 +1323,7 @@ document.addEventListener("alpine:init", () => {
         if (lec.summary) {
           lines.push("### 摘要");
           lines.push("");
-          lines.push(lec.summary);
+          lines.push(this.includeMarks ? ICS.webMarks.withNotes(lec).summary : lec.summary);
           lines.push("");
         }
         lines.push("---");
@@ -1609,6 +1616,7 @@ document.addEventListener("alpine:init", () => {
       this.navigate("settings");
     },
     async saveSettingsAndReload() {
+      if (this.marksDirty) { this._toast("请先同步批注再切换设置", "error"); return; }
       _saveCreds({ ...this.settingsForm });
       _saveSettings({ owner: this.repoOwner, repo: this.repoName, branch: this.dataBranch });
       this._toast("Saved. Reloading...", "success");
@@ -1616,7 +1624,10 @@ document.addEventListener("alpine:init", () => {
       if (c) await this._loadDB(c);
     },
     clearAllData() {
-      if (!confirm("Clear all saved credentials?")) return;
+      if (!confirm(this.marksDirty ? "尚有未同步批注。确认放弃并清除凭据？" : "Clear all saved credentials?")) return;
+      ICS.webMarks?.reset();
+      this.marksDirty = this.marksEditable = this.includeMarks = false;
+      this.currentLecture = null;
       sessionStorage.removeItem(_LS + "creds");
       localStorage.removeItem(_LS + "creds");
       localStorage.removeItem(_LS + "settings");

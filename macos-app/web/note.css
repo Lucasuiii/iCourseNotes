@@ -387,7 +387,7 @@ html.print .prose .handout-supplement {
 
 /* WebKit's vector PDF capture uses solid fills for inline highlights. */
 html.print .prose strong:not(.lead, :is(h1, h2, h3, h4, h5, h6) strong),
-html.print .prose mark {
+html.print .prose mark:not(.ics-user-hl) {
   background: #f9e3b5;
   color: inherit;
   border-radius: 0;

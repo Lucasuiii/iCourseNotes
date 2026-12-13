@@ -59,7 +59,7 @@ struct ICourseLocalApp: App {
             CommandMenu("识别") {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 if !model.personal {
-                    Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
+                    Button("同步笔记与批注") { Task { await model.syncNotes(includeAnnotations: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 }
                 Divider()
                 Menu("批量导出") {
@@ -105,10 +105,14 @@ final class NotesToolbarBridge {
     var canReturnToReading = false
     var showTocButton = false
     var tocOpen = false
+    var summaryOpen = false
+    var annotationsHidden = false
     @ObservationIgnored var onExportPDF: ((Bool) -> Void)?
     @ObservationIgnored var onExportMarkdown: (() -> Void)?
     @ObservationIgnored var onReturnToReading: (() -> Void)?
     @ObservationIgnored var onToggleToc: (() -> Void)?
+    @ObservationIgnored var onToggleSummary: (() -> Void)?
+    @ObservationIgnored var onToggleAnnotationsVisible: (() -> Void)?
 }
 
 struct RootView: View {
@@ -209,13 +213,20 @@ struct RootView: View {
                         }
                         .help("返回搜索前读到的位置")
                     }
-                    if notesToolbar.showTocButton {
+                    if notesToolbar.showTocButton && !notesToolbar.summaryOpen {
                         Button { notesToolbar.onToggleToc?() } label: {
                             Label("目录", systemImage: "list.bullet.indent")
                         }
                         .help(notesToolbar.tocOpen ? "收起目录" : "展开目录")
                     }
+                    Button { notesToolbar.onToggleSummary?() } label: {
+                        Label(notesToolbar.summaryOpen ? "返回正文" : "标记汇总",
+                              systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter")
+                    }
+                    .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
                     Menu {
+                        Toggle("导出时包含个人批注", isOn: $model.exportIncludeAnnotations)
+                        Divider()
                         Button("当前笔记导出为 PDF…") { notesToolbar.onExportPDF?(false) }
                             .disabled(!notesToolbar.canExportCurrent)
                         Button("当前笔记导出为 PDF（含整理转录）…") { notesToolbar.onExportPDF?(true) }
@@ -225,6 +236,15 @@ struct RootView: View {
                         Divider()
                         Button("批量导出 PDF…") { model.showBatchExport = true }
                         Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
+                        Divider()
+                        Button("导出个人标记汇总（PDF）…") {
+                            Task { await model.exportAnnotationsChecklist(format: "pdf") }
+                        }
+                        .disabled(model.annotations.isEmpty)
+                        Button("导出个人标记汇总（Markdown）…") {
+                            Task { await model.exportAnnotationsChecklist(format: "markdown") }
+                        }
+                        .disabled(model.annotations.isEmpty)
                     } label: { Label("导出", systemImage: "square.and.arrow.up") }
                     .help("导出 PDF 或 Markdown")
                     .disabled(model.exporting != nil)
@@ -253,6 +273,12 @@ struct RootView: View {
                         }
                     }
                     .pickerStyle(.inline)
+                    if model.section == .notes {
+                        Divider()
+                        Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
+                            notesToolbar.onToggleAnnotationsVisible?()
+                        }
+                    }
                 } label: {
                     Label("外观", systemImage: appearance.icon)
                 }

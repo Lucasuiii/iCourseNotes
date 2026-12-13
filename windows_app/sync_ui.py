@@ -369,10 +369,10 @@ class SyncPanel(QWidget):
         pull_text = QVBoxLayout()
         pull_text.setSpacing(4)
         pull_text.addWidget(_label('GitHub data', 'section'))
-        self.sync_info = _label('将云端笔记同步到本机（只读拉取，不修改云端）', 'muted')
+        self.sync_info = _label('拉取云端笔记，同时加密合并本机与云端批注', 'muted')
         pull_text.addWidget(self.sync_info)
         pull_row.addLayout(pull_text, 1)
-        self.sync_button = QPushButton('拉取笔记')
+        self.sync_button = QPushButton('同步笔记与批注')
         self.sync_button.setObjectName('primary')
         self.sync_button.clicked.connect(self._sync)
         pull_row.addWidget(self.sync_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -464,11 +464,11 @@ class SyncPanel(QWidget):
 
     def _sync(self):
         self.sync_button.setEnabled(False)
-        self.sync_info.setText('正在拉取云端加密笔记…')
+        self.sync_info.setText('正在拉取笔记并合并加密批注…')
 
         def done(result):
             self.sync_button.setEnabled(True)
-            self.sync_info.setText(f"已拉取 {result.get('lectures', 0)} 堂 · 提交 {result.get('revision') or '—'}")
+            self.sync_info.setText(f"已拉取 {result.get('lectures', 0)} 堂 · {result.get('message', '')}")
             self.refresh_notes()
 
         def failed():

@@ -1,0 +1,350 @@
+/* ---- Personal highlights, formula understandings & course summary ---- */
+.ics-inline-tag, .ics-float-pill, .ics-formula-ghost, .ics-margin-actions, .ics-rebind-toast, .ics-mini-toast {
+  -webkit-user-select: none; user-select: none;
+}
+
+mark.ics-user-hl, .katex.ics-user-hl-math {
+  color: inherit;
+  background: var(--accent-soft);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 2px;
+  padding: 1px 1px;
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+mark.ics-user-hl[data-tag="没看懂"], .katex.ics-user-hl-math[data-tag="没看懂"] {
+  background: rgba(192, 122, 28, .11);
+  border-bottom: 1.5px dashed #c07a1c;
+}
+mark.ics-user-hl[data-tag="已掌握"], .katex.ics-user-hl-math[data-tag="已掌握"] {
+  background: rgba(63, 143, 79, .10);
+  border-bottom: 1.5px solid rgba(63, 143, 79, .55);
+}
+mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ics-inline-tag {
+  font: 500 .66em/1 var(--sans);
+  color: var(--accent);
+  margin: 0 2px 0 3px;
+  cursor: pointer;
+  opacity: .9;
+}
+.ics-inline-tag[data-tag="没看懂"] { color: #c07a1c; }
+.ics-inline-tag[data-tag="已掌握"] { color: #3f8f4f; }
+
+.ics-margin-note {
+  position: relative;
+  margin: .45em 0 1.15em;
+  padding: 8px 14px 8px 12px;
+  border-left: 2px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--accent-soft);
+  font: .84em/1.68 var(--sans);
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ics-margin-note.ics-formula-note {
+  max-width: 92%;
+  margin: -.4em auto 1.35em;
+}
+.ics-margin-note[data-tag="没看懂"] {
+  border-left-color: #c07a1c;
+  background: rgba(192, 122, 28, .09);
+}
+.ics-margin-note[data-tag="已掌握"] {
+  border-left-color: #3f8f4f;
+  background: rgba(63, 143, 79, .08);
+}
+.ics-margin-note:hover { color: var(--text); }
+.ics-margin-body { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ics-margin-note.ics-collapsed .ics-margin-body {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ics-margin-tag { color: var(--accent); font-weight: 600; }
+.ics-margin-note[data-tag="没看懂"] .ics-margin-tag { color: #c07a1c; }
+.ics-margin-note[data-tag="已掌握"] .ics-margin-tag { color: #3f8f4f; }
+.ics-margin-empty { color: var(--faint); font-style: italic; }
+
+.ics-margin-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  flex: none;
+  transition: opacity .14s ease;
+}
+.ics-margin-note:hover .ics-margin-actions { opacity: 1; }
+.ics-margin-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 500 11.5px/1.3 var(--sans);
+  padding: 2px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.ics-margin-btn:hover { background: var(--rule); color: var(--text); }
+.ics-margin-good { color: #3f8f4f !important; }
+.ics-margin-del { color: #b54446 !important; }
+
+/* Whisper-quiet display formula hover trigger */
+.ics-formula-ghost {
+  position: fixed;
+  z-index: 7;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--muted);
+  font: 500 12px/1.4 var(--sans);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+.ics-formula-ghost:hover { color: var(--accent); border-color: var(--accent); }
+
+/* Floating selection & mark popovers */
+.ics-float-pill {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--card);
+  box-shadow: var(--shadow);
+  font: 500 12px/1.3 var(--sans);
+}
+.ics-float-pill[hidden] { display: none !important; }
+.ics-float-pill button {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ics-float-pill button:hover { background: var(--rule); }
+.ics-float-pill button.active { background: var(--accent); color: #fff; }
+.ics-float-pill .ics-pill-accent { color: var(--accent); font-weight: 600; }
+.ics-float-pill .ics-pill-warn { color: #c07a1c; }
+.ics-float-pill .ics-pill-danger { color: #b54446; font-weight: 600; }
+.ics-float-pill .ics-pill-primary { background: var(--accent); color: #fff; font-weight: 600; }
+.ics-float-pill .ics-pill-primary:hover { filter: brightness(0.95); background: var(--accent); }
+.ics-pill-sep { color: var(--rule); margin: 0 2px; }
+
+/* Dialog */
+:root {
+  --ics-writing: "Kaiti SC", STKaiti, KaiTi, "LXGW WenKai", "Songti SC", SimSun, Georgia, serif;
+}
+.ics-note-text, .ics-orphan-note, .ics-sum-note {
+  font-family: var(--ics-writing);
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--text);
+}
+.ics-ann-dialog {
+  box-sizing: border-box;
+  width: min(454px, calc(100vw - 28px));
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  border: 1px solid var(--rule);
+  border-radius: 15px;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.ics-ann-dialog::backdrop { background: rgba(15, 14, 12, .26); }
+.ics-ann-form { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 16px 18px 13px; }
+.ics-ann-head, .ics-ann-foot { display: flex; align-items: center; justify-content: space-between; }
+.ics-ann-head h3 { margin: 0; font: 600 16px/1.4 var(--serif); }
+.ics-ann-head select {
+  appearance: auto; border: 0; border-radius: 6px; padding: 3px 5px;
+  background: var(--accent-soft); color: var(--accent); font: 500 12px var(--sans); cursor: pointer;
+}
+.ics-ann-head option { background: var(--bg); color: var(--text); }
+.ics-ann-quote {
+  max-height: min(30vh, 180px); overflow: auto; padding: 2px 10px;
+  border-left: 2px solid var(--rule); overflow-wrap: anywhere;
+  color: var(--muted); font: 14px/1.6 var(--serif);
+}
+.ics-ann-math { border: 0; padding: 0; color: var(--text); font-size: 15px; }
+.ics-ann-math .katex-display { margin: 0; padding: 5px 0; overflow: visible; }
+.ics-ann-math .katex-display > .katex { display: block; white-space: normal; text-align: center; }
+.ics-ann-math .katex-html { display: block; max-width: 22em; margin-inline: auto; white-space: normal; }
+.ics-ann-form textarea {
+  box-sizing: border-box; width: 100%; max-height: 32vh; border: 0; border-radius: 8px;
+  background: var(--card); color: var(--text); padding: 8px 11px;
+  font: 17px/1.6 var(--ics-writing); resize: none; outline: none;
+}
+.ics-ann-form textarea::placeholder { color: var(--muted); }
+.ics-ann-form textarea:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent); }
+.ics-ann-foot-right { display: flex; gap: 6px; margin-left: auto; }
+.ics-ann-foot button {
+  border: 0; border-radius: 7px; background: transparent; color: var(--muted);
+  font: 500 13px/1.4 var(--sans); padding: 5px 12px; cursor: pointer;
+}
+.ics-ann-foot .ics-btn-ghost:hover { background: var(--rule); }
+.ics-ann-foot .ics-btn-solid { background: var(--accent); color: #fff; padding-inline: 17px; }
+.ics-ann-foot .ics-btn-danger { padding-left: 0; font-size: 12px; }
+.ics-ann-foot .ics-btn-danger:hover { color: #c34848; }
+.ics-btn-danger {
+  border: 0; background: transparent; color: #b54446;
+  font: 500 12.5px var(--sans); padding: 4px 6px; cursor: pointer;
+}
+.ics-btn-danger:hover { text-decoration: underline; }
+
+/* Orphan box & toasts */
+.ics-orphan-box {
+  margin: 0 0 1.8em; padding: 14px 16px; border-radius: 11px;
+  background: var(--card); border: 1px solid var(--rule); font: 13px/1.6 var(--sans);
+}
+.ics-orphan-title { font-weight: 600; color: #c07a1c; margin-bottom: 8px; }
+.ics-orphan-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 7px 0; border-top: 1px solid var(--rule);
+}
+.ics-orphan-main { flex: 1; min-width: 200px; color: var(--text); }
+
+.ics-orphan-tag { color: var(--accent); font-weight: 600; }
+.ics-orphan-btns { display: flex; align-items: center; gap: 8px; }
+.ics-orphan-btns [data-rebind] {
+  border: 1px solid var(--rule); background: var(--bg); color: var(--accent);
+  font: 600 12px var(--sans); padding: 4px 10px; border-radius: 999px; cursor: pointer;
+}
+
+.ics-rebind-toast, .ics-mini-toast {
+  position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 25;
+  padding: 7px 16px; border-radius: 999px; border: 1px solid var(--rule);
+  background: var(--card); color: var(--text); box-shadow: var(--shadow);
+  font: 500 12.5px/1.4 var(--sans); display: flex; align-items: center; gap: 10px;
+}
+.ics-rebind-toast[hidden], .ics-mini-toast[hidden] { display: none !important; }
+.ics-rebind-toast button {
+  border: 0; background: var(--accent); color: #fff; font: 600 11.5px var(--sans);
+  padding: 3px 9px; border-radius: 999px; cursor: pointer;
+}
+
+.ics-meta-ann-btn {
+  border: 0; padding: 0; background: transparent; color: var(--accent);
+  font: inherit; font-weight: 500; cursor: pointer;
+}
+.ics-meta-ann-btn:hover { text-decoration: underline; }
+
+/* Course Summary View */
+.ics-sum-toolbar { margin: 0 0 22px; display: flex; flex-direction: column; gap: 10px; }
+.ics-sum-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ics-sum-spacer { flex: 1; }
+.ics-sum-select, .ics-sum-search {
+  border: 1px solid var(--rule); border-radius: 999px; background: var(--card);
+  color: var(--text); font: 12.5px/1.4 var(--sans); padding: 5px 12px; outline: none;
+}
+.ics-sum-search { min-width: 190px; }
+.ics-sum-search:focus, .ics-sum-select:focus { border-color: var(--accent); }
+.ics-sum-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.ics-sum-pill, .ics-sum-btn {
+  border: 1px solid var(--rule); border-radius: 999px; background: var(--card);
+  color: var(--muted); font: 500 12px/1.4 var(--sans); padding: 4px 11px; cursor: pointer;
+}
+.ics-sum-pill.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ics-sum-btn:hover:not(:disabled), .ics-sum-pill:hover:not(.active) { color: var(--text); border-color: var(--faint); }
+.ics-sum-btn:disabled { opacity: .45; cursor: default; }
+
+.ics-sum-list { display: flex; flex-direction: column; gap: 12px; }
+.ics-sum-card {
+  padding: 14px 18px; border-radius: 12px; border: 1px solid var(--rule);
+  background: var(--card); cursor: pointer; transition: border-color .15s ease;
+}
+.ics-sum-card:hover { border-color: var(--accent); }
+.ics-sum-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font: 12.5px/1.4 var(--sans); }
+.ics-sum-course-label { color: var(--accent); font-weight: 600; }
+.ics-sum-head-right { display: flex; align-items: center; gap: 8px; }
+.ics-sum-tag { font-weight: 600; color: var(--accent); }
+.ics-sum-tag[data-tag="没看懂"] { color: #c07a1c; }
+.ics-sum-tag[data-tag="已掌握"] { color: #3f8f4f; }
+.ics-sum-card-actions { display: flex; gap: 6px; }
+.ics-sum-card-actions button {
+  border: 0; background: transparent; color: var(--muted); font: 500 11.5px var(--sans);
+  padding: 2px 5px; border-radius: 6px; cursor: pointer;
+}
+.ics-sum-card-actions button:hover { background: var(--rule); color: var(--text); }
+.ics-sum-quote { margin: 8px 0 4px; font: 15px/1.75 var(--serif); color: var(--text); }
+.ics-sum-formula { overflow-x: auto; }
+.ics-sum-note {
+  margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--accent);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ics-sum-empty { padding: 48px 16px; text-align: center; color: var(--faint); font: 14px/1.7 var(--sans); }
+
+@keyframes icsFlash {
+  0% { outline: 2px solid var(--accent); outline-offset: 5px; }
+  100% { outline: 2px solid transparent; outline-offset: 12px; }
+}
+.ics-flash-hit { animation: icsFlash 1.2s ease-out 2; border-radius: 4px; }
+
+/* Immersive mode (M): hide all personal marks temporarily */
+html.hide-annotations mark.ics-user-hl,
+html.hide-annotations .katex.ics-user-hl-math {
+  background: transparent !important;
+  border-bottom-color: transparent !important;
+  outline: none !important;
+  cursor: text;
+}
+html.hide-annotations .ics-inline-tag,
+html.hide-annotations .ics-margin-note,
+html.hide-annotations .ics-orphan-box,
+html.hide-annotations .ics-formula-ghost {
+  display: none !important;
+}
+
+/* Print rules for annotations & summary checklist */
+html.print mark.ics-user-hl,
+html.print .katex.ics-user-hl-math {
+  background: #f5e6cc;
+  border-bottom: 1px solid var(--accent);
+  border-radius: 0;
+  -webkit-box-decoration-break: slice;
+  box-decoration-break: slice;
+}
+html.print mark.ics-user-hl[data-tag="没看懂"] {
+  background: #faecd2;
+  border-bottom: 1px dashed #c07a1c;
+}
+html.print .ics-margin-note,
+html.print .ics-sum-card {
+  break-inside: avoid;
+}
+html.print .ics-margin-note {
+  background: #faf5eb;
+  color: #444;
+}
+html.print .ics-float-pill,
+html.print .ics-formula-ghost,
+html.print .ics-orphan-box,
+html.print .ics-rebind-toast,
+html.print .ics-mini-toast,
+html.print .ics-margin-actions {
+  display: none !important;
+}
+
+.ics-web-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:18px; }
+.ics-web-controls button { padding:5px 12px; font-size:13px; }
+.ics-web-controls button:disabled { opacity:.55; }
+#reader-page #content[hidden], #ics-annotation-summary[hidden] { display:none !important; }

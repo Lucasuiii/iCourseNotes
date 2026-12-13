@@ -63,8 +63,28 @@ $$G_{X_1+\cdots+X_n}(s)=(1-p+ps)^n$$
     def read_note(self, key):
         return next(row for row in self.rows if row['id'] == key)
 
-    def export_markdown(self, key, path):
-        write_markdown(self.read_note(key), path)
+    def list_annotations(self, **_):
+        return list(getattr(self, '_annotations', []))
+
+    def upsert_annotation(self, payload):
+        from scripts.local_history.annotations import sanitize_record
+        items = list(getattr(self, '_annotations', []))
+        existing = next((x for x in items if x['id'] == payload.get('id')), None)
+        rec = sanitize_record(payload, existing=existing)
+        self._annotations = [x for x in items if x['id'] != rec['id']] + [rec]
+        return rec
+
+    def delete_annotation(self, ann_id):
+        items = list(getattr(self, '_annotations', []))
+        self._annotations = [x for x in items if x['id'] != ann_id]
+        return True
+
+    def export_markdown(self, key, path, *, include_annotations=True):
+        from scripts.local_history.annotations import canonical_lecture_key
+        note = self.read_note(key)
+        lkey = canonical_lecture_key(sub_id=note.get('sub_id'), note_id=key)
+        anns = [x for x in self.list_annotations() if x.get('lecture_key') == lkey] if include_annotations else []
+        write_markdown(note, path, annotations=anns, include_annotations=include_annotations)
 
 
 class Preview(MainWindow):

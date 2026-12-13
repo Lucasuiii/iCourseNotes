@@ -124,6 +124,9 @@ def remote_lecture(b: Workspace, cid, sid):
 def cmd_notes_sync(b: Workspace, args):
     b.provider_env()
     result = b.note_cache_module().sync(b.notes_store())
+    if getattr(args, 'annotations', False):
+        b.annotations_module()
+        result['message'] = b.annotations_module('annotation_sync').sync_message(b.annotations_store())
     b.out({'ok': True, **result})
 
 

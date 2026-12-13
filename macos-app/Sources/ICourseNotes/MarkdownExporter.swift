@@ -107,16 +107,97 @@ enum MarkdownExporter {
         return (markdown, referenced)
     }
 
+    static func appendAnnotations(_ markdown: String, annotations: [NoteAnnotation]) -> String {
+        guard !annotations.isEmpty else { return markdown }
+        let ordered = annotations.sorted { ($0.createdAt ?? 0) < ($1.createdAt ?? 0) }
+        var lines = [markdown.trimmingCharacters(in: .whitespacesAndNewlines), "", "---", "", "### 个人批注与重点标记", ""]
+        for a in ordered {
+            let tag = (a.tag?.isEmpty == false) ? "[\(a.tag!)] " : ""
+            let heading = (a.heading?.isEmpty == false) ? "（\(a.heading!)）" : ""
+            let quotePart: String
+            if a.kind == "formula" {
+                let tex = (a.formulaTex?.isEmpty == false ? a.formulaTex! : a.quote).trimmingCharacters(in: .whitespacesAndNewlines)
+                quotePart = "`$$\(tex)$$`"
+            } else {
+                let q = a.quote.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                quotePart = "「\(q)」"
+            }
+            lines.append("- **\(tag)\(a.kind == "formula" ? "公式理解" : "重点摘录")**\(heading)：\(quotePart)")
+            if let note = a.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                for nl in note.components(separatedBy: .newlines) {
+                    lines.append("  > \(nl)")
+                }
+            }
+        }
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    static func renderSummaryMarkdown(_ items: [NoteAnnotation], title: String = "课程标记与疑点汇总") -> String {
+        var lines = ["# \(title)", ""]
+        guard !items.isEmpty else {
+            lines.append("> 当前筛选范围内暂无个人批注或标记。")
+            lines.append("")
+            return lines.joined(separator: "\n")
+        }
+        let unresolved = items.filter { $0.tag == "没看懂" || $0.tag == "需要重做" }.count
+        let keyCount = items.filter { $0.tag == "考试重点" }.count
+        lines.append("> 共 **\(items.count)** 条标记 · 待解决（没看懂 / 需要重做）**\(unresolved)** 条 · 考试重点 **\(keyCount)** 条")
+        lines.append("")
+
+        let grouped = Dictionary(grouping: items) { ($0.courseTitle?.isEmpty == false ? $0.courseTitle! : ($0.courseId ?? "未命名课程")) }
+        for course in grouped.keys.sorted() {
+            let courseItems = (grouped[course] ?? []).sorted {
+                (($0.date ?? ""), $0.lectureKey, ($0.createdAt ?? 0)) < (($1.date ?? ""), $1.lectureKey, ($1.createdAt ?? 0))
+            }
+            lines.append("## \(course)（\(courseItems.count) 条）")
+            lines.append("")
+            var lecOrder: [String] = []
+            var byLec: [String: [NoteAnnotation]] = [:]
+            for r in courseItems {
+                let label = [r.date ?? "", (r.lectureTitle?.isEmpty == false ? r.lectureTitle! : r.lectureKey)]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                if byLec[label] == nil { lecOrder.append(label) }
+                byLec[label, default: []].append(r)
+            }
+            for label in lecOrder {
+                lines.append("### \(label)")
+                lines.append("")
+                for r in byLec[label] ?? [] {
+                    let tag = (r.tag?.isEmpty == false) ? "**[\(r.tag!)]** " : ""
+                    let sec = (r.heading?.isEmpty == false) ? "（\(r.heading!)）" : ""
+                    if r.kind == "formula" {
+                        let tex = (r.formulaTex?.isEmpty == false ? r.formulaTex! : r.quote).trimmingCharacters(in: .whitespacesAndNewlines)
+                        lines.append("- \(tag)公式\(sec)：`$$\(tex)$$`")
+                    } else {
+                        let q = r.quote.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                        lines.append("- \(tag)摘录\(sec)：「\(q)」")
+                    }
+                    if let note = r.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                        for nl in note.components(separatedBy: .newlines) {
+                            lines.append("  > \(nl)")
+                        }
+                    }
+                }
+                lines.append("")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// Exports one note into `<parentFolder>/<course date session>/` with optional `figures/`.
-    static func exportSingle(_ row: NoteRow, payload: Data, into parentFolder: URL) throws -> ExportResult {
+    static func exportSingle(_ row: NoteRow, payload: Data,
+                             annotations: [NoteAnnotation] = [], includeAnnotations: Bool = true,
+                             into parentFolder: URL) throws -> ExportResult {
         let (summary, assets) = try parsePayload(payload)
         let rendered = renderDocument(row: row, summary: summary, assets: assets)
+        let finalMarkdown = includeAnnotations ? appendAnnotations(rendered.markdown, annotations: annotations) : rendered.markdown
         let name = baseName(row)
         let noteFolder = parentFolder.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: noteFolder, withIntermediateDirectories: true)
 
         let mdURL = noteFolder.appending(path: "\(name).md")
-        try Data(rendered.markdown.utf8).write(to: mdURL, options: .atomic)
+        try Data(finalMarkdown.utf8).write(to: mdURL, options: .atomic)
 
         if !rendered.figures.isEmpty {
             let figDir = noteFolder.appending(path: "figures", directoryHint: .isDirectory)
@@ -132,7 +213,10 @@ enum MarkdownExporter {
     /// - `.all`:    `<title>/<term>/<course>/<note>.md` + `<course>/figures/`
     /// - `.term`:   `<title>/<course>/<note>.md` + `<course>/figures/`
     /// - `.course`: `<title>/<note>.md` + `<title>/figures/`
-    static func exportBatch(_ items: [Item], title: String, scope: Scope, into parentFolder: URL,
+    static func exportBatch(_ items: [Item], title: String, scope: Scope,
+                            includeAnnotations: Bool = true,
+                            annotationsByLecture: [String: [NoteAnnotation]] = [:],
+                            into parentFolder: URL,
                             progress: (Int) -> Void) throws -> ExportResult {
         let fm = FileManager.default
         let exportRoot = parentFolder.appending(path: sanitizePathComponent(title), directoryHint: .isDirectory)
@@ -146,6 +230,8 @@ enum MarkdownExporter {
             progress(i)
             let (summary, assets) = try parsePayload(item.payload)
             let rendered = renderDocument(row: item.row, summary: summary, assets: assets)
+            let anns = annotationsByLecture[item.row.subId] ?? []
+            let finalMarkdown = includeAnnotations ? appendAnnotations(rendered.markdown, annotations: anns) : rendered.markdown
 
             let targetDir: URL
             switch scope {
@@ -168,7 +254,7 @@ enum MarkdownExporter {
                 mdURL = targetDir.appending(path: "\(stem).md")
                 usedPaths.insert(mdURL.path)
             }
-            try Data(rendered.markdown.utf8).write(to: mdURL, options: .atomic)
+            try Data(finalMarkdown.utf8).write(to: mdURL, options: .atomic)
             writtenFiles.append(mdURL)
 
             if !rendered.figures.isEmpty {

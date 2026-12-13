@@ -151,7 +151,10 @@ class NotesMCPTests(unittest.TestCase):
         self.assertEqual(responses[0]['result']['protocolVersion'], '2025-06-18')
         self.assertEqual(responses[1]['result'], {})
         tools = responses[2]['result']['tools']
-        self.assertEqual([t['name'] for t in tools], ['list_notes', 'search_notes', 'read_note', 'get_note_figure'])
+        self.assertEqual(
+            [t['name'] for t in tools],
+            ['list_notes', 'search_notes', 'read_note', 'list_annotations', 'get_note_figure'],
+        )
         for tool in tools:
             self.assertTrue(tool['annotations']['readOnlyHint'])
             self.assertFalse(tool['annotations']['destructiveHint'])
@@ -448,3 +451,64 @@ class NotesMCPTests(unittest.TestCase):
             self.assertEqual(fig['result']['content'][1]['data'], self.fig1_b64)
 
             self.assertEqual(bridge_mcp.mcp_status_payload(self.bridge)['notes_count'], 4)
+
+    def test_annotations_mcp_tool_and_read_note_enrichment(self):
+        ann_mod = self.bridge.annotations_module()
+        ann_store = self.bridge.annotations_store()
+        ann_mod.upsert_item(ann_store, {
+            'id': 'ann_mcp_1',
+            'note_id': 'data:1001',
+            'course_id': '38404',
+            'course_title': '高等代数Ⅰ',
+            'lecture_title': '2026-11-10第3-4节',
+            'date': '2026-11-10',
+            'kind': 'highlight',
+            'heading': '高斯消元法',
+            'quote': '阶梯形矩阵',
+            'tag': '没看懂',
+            'note': '主元列唯一性证明再推一遍',
+        })
+        ann_mod.upsert_item(ann_store, {
+            'id': 'ann_mcp_2',
+            'note_id': 'data:1002',
+            'course_id': '40329',
+            'course_title': '概率论基础',
+            'lecture_title': '大数定律',
+            'date': '2026-11-12',
+            'kind': 'formula',
+            'heading': '切比雪夫不等式',
+            'formula_tex': r'P(|X-\mu|\ge\varepsilon)\le \sigma^2/\varepsilon^2',
+            'tag': '考试重点',
+            'note': '二阶矩上界',
+        })
+
+        tools_resp = self.server.handle_message({'jsonrpc': '2.0', 'id': 40, 'method': 'tools/list'})
+        tool_names = [t['name'] for t in tools_resp['result']['tools']]
+        self.assertIn('list_annotations', tool_names)
+
+        unresolved_resp = self.server.handle_message({
+            'jsonrpc': '2.0', 'id': 41, 'method': 'tools/call',
+            'params': {'name': 'list_annotations', 'arguments': {'unresolved_only': True}},
+        })
+        payload = json.loads(unresolved_resp['result']['content'][0]['text'])
+        self.assertEqual(payload['total'], 1)
+        self.assertEqual(payload['unresolved_count'], 1)
+        self.assertEqual(payload['annotations'][0]['id'], 'ann_mcp_1')
+        self.assertEqual(payload['annotations'][0]['note_id'], 'data:1001')
+
+        read_with = self.server.handle_message({
+            'jsonrpc': '2.0', 'id': 42, 'method': 'tools/call',
+            'params': {'name': 'read_note', 'arguments': {'note_id': 'data:1001'}},
+        })
+        text_with = read_with['result']['content'][0]['text']
+        self.assertIn('个人批注与标记: 1 条', text_with)
+        self.assertIn('## 个人批注与重点标记', text_with)
+        self.assertIn('[没看懂] 重点摘录', text_with)
+        self.assertIn('主元列唯一性证明再推一遍', text_with)
+
+        read_without = self.server.handle_message({
+            'jsonrpc': '2.0', 'id': 43, 'method': 'tools/call',
+            'params': {'name': 'read_note', 'arguments': {'note_id': 'data:1001', 'include_annotations': False}},
+        })
+        text_without = read_without['result']['content'][0]['text']
+        self.assertNotIn('## 个人批注与重点标记', text_without)

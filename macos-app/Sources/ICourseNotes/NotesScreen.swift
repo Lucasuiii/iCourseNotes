@@ -59,6 +59,10 @@ struct NotesScreen: View {
     @State private var dragStartWidth: Double?
     @State private var hoveringDivider = false
     @State private var tocToggleSignal = 0
+    @State private var summaryToggleSignal = 0
+    @State private var visibilityToggleSignal = 0
+    @State private var summaryViewOpen = false
+    @State private var annotationsHidden = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var searchInCourse = false
@@ -138,10 +142,14 @@ struct NotesScreen: View {
         let canReturn = searchReturn != nil
         if toolbarBridge.canExportCurrent != canExport { toolbarBridge.canExportCurrent = canExport }
         if toolbarBridge.canReturnToReading != canReturn { toolbarBridge.canReturnToReading = canReturn }
+        if toolbarBridge.summaryOpen != summaryViewOpen { toolbarBridge.summaryOpen = summaryViewOpen }
+        if toolbarBridge.annotationsHidden != annotationsHidden { toolbarBridge.annotationsHidden = annotationsHidden }
         toolbarBridge.onExportPDF = { transcript in exportCurrent(transcript: transcript) }
         toolbarBridge.onExportMarkdown = { exportCurrentMarkdown() }
         toolbarBridge.onReturnToReading = { returnToReading() }
         toolbarBridge.onToggleToc = { tocToggleSignal += 1 }
+        toolbarBridge.onToggleSummary = { summaryToggleSignal += 1 }
+        toolbarBridge.onToggleAnnotationsVisible = { visibilityToggleSignal += 1 }
         focusSearchTarget.action = {
             if !sidebarVisible {
                 sidebarVisible = true
@@ -528,9 +536,10 @@ struct NotesScreen: View {
 
     private var reader: some View {
         let adjacent = adjacentNotes
-        let visible = hasCurrentDocument
+        let visible = hasCurrentDocument || summaryViewOpen
+        let annsJSON = NoteAnnotation.encodeSnakeCase(model.annotations)
         return VStack(spacing: 0) {
-            if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent { reviewBanner }
+            if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent, !summaryViewOpen { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
                 NoteWebView(payload: loadedDocument?.payload, payloadVersion: payloadVersion,
@@ -539,12 +548,54 @@ struct NotesScreen: View {
                             accent: model.accent.rawValue,
                             isActive: isActive && visible,
                             tocToggleSignal: tocToggleSignal,
+                            summaryToggleSignal: summaryToggleSignal,
+                            visibilityToggleSignal: visibilityToggleSignal,
+                            annotationsJSON: annsJSON,
+                            annotationsVersion: model.annotationsVersion,
+                            summaryCourseHint: nil,
                             neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
                                                        next: readerLabel(adjacent.next)),
                             report: $report, onNavigate: navigate,
                             onTocDrawerChange: { active, open in
                                 if toolbarBridge.showTocButton != active { toolbarBridge.showTocButton = active }
                                 if toolbarBridge.tocOpen != open { toolbarBridge.tocOpen = open }
+                            },
+                            onAnnotationUpsert: { raw in
+                                Task { await model.upsertAnnotation(raw) }
+                            },
+                            onAnnotationDelete: { id in
+                                Task { await model.deleteAnnotation(id: id) }
+                            },
+                            onOpenAnnotationTarget: { annId, lectureKey, noteId, heading, quote in
+                                guard let target = model.findRowForAnnotation(lectureKey: lectureKey, noteId: noteId) else {
+                                    model.show("未在本机库中找到对应课次笔记", error: true)
+                                    return
+                                }
+                                summaryViewOpen = false
+                                syncToolbarBridge()
+                                if !target.termLabel.isEmpty { chosenTerm = target.termLabel }
+                                readerRequest = ReaderRequest(noteID: target.id, query: quote, heading: heading, annotationId: annId)
+                                model.selectedNote = target
+                            },
+                            onSummaryViewChange: { open in
+                                if summaryViewOpen != open {
+                                    summaryViewOpen = open
+                                    syncToolbarBridge()
+                                }
+                            },
+                            onAnnotationsVisibilityChange: { hidden in
+                                if annotationsHidden != hidden {
+                                    annotationsHidden = hidden
+                                    syncToolbarBridge()
+                                }
+                            },
+                            onExportAnnotationSummary: { format, title, itemsJSON in
+                                let decoder = JSONDecoder()
+                                decoder.keyDecodingStrategy = .convertFromSnakeCase
+                                let subset = (try? decoder.decode([NoteAnnotation].self, from: Data(itemsJSON.utf8)))
+                                Task {
+                                    await model.exportAnnotationsChecklist(format: format, title: title, subset: subset, rawItemsJSON: itemsJSON)
+                                }
                             })
                     // Keep the rendered document available while the next read is in flight.
                     .opacity(visible ? 1 : 0)

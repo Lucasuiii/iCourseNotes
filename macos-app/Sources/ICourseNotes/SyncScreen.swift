@@ -75,11 +75,11 @@ struct SyncScreen: View {
                 Spacer()
                 Button { Task { await model.checkRemote() } } label: { Image(systemName: "arrow.clockwise") }
                     .help("重新检查云端")
-                Button { Task { await model.syncNotes(); await model.checkRemote() } } label: {
-                    HStack { if model.syncing { ProgressView().controlSize(.small) }; Text(model.syncing ? "拉取中" : "拉取最新") }
+                Button { Task { await model.syncNotes(includeAnnotations: true); await model.checkRemote() } } label: {
+                    HStack { if model.syncing { ProgressView().controlSize(.small) }; Text(model.syncing ? "同步中" : "同步笔记与批注") }
                 }
                 .buttonStyle(.borderedProminent).disabled(model.syncing)
-                .help("拉取只读：解密云端 data 后加密缓存在本机，不修改云端。")
+                .help("拉取笔记，将本机批注加密后与当前仓库双向合并。")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

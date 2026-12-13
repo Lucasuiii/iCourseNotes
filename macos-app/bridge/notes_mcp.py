@@ -561,6 +561,7 @@ class NotesRepository:
         note_id: str,
         include_transcript: bool = False,
         include_asr: bool = False,
+        include_annotations: bool = True,
     ) -> dict:
         canonical_id, item, others = self._resolve_target(note_id)
         payload = self._load_payload(item)
@@ -602,7 +603,80 @@ class NotesRepository:
             result['transcript'] = transcript
         if include_asr:
             result['asr_transcript'] = asr_transcript
+        if include_annotations:
+            try:
+                ann_mod = self.bridge.annotations_module()
+                lkey = ann_mod.canonical_lecture_key(sub_id=result['sub_id'], note_id=canonical_id)
+                result['annotations'] = ann_mod.list_active(self.bridge.annotations_store(), lecture_key=lkey)
+            except Exception:
+                result['annotations'] = []
         return result
+
+    def list_annotations(
+        self,
+        *,
+        course: str | None = None,
+        tag: str | None = None,
+        unresolved_only: bool = False,
+        note_id: str | None = None,
+    ) -> dict:
+        ann_mod = self.bridge.annotations_module()
+        lecture_key = None
+        if note_id and str(note_id).strip():
+            try:
+                canonical_id, item, _ = self._resolve_target(note_id)
+                lecture_key = ann_mod.canonical_lecture_key(sub_id=item.get('sub_id'), note_id=canonical_id)
+            except Exception:
+                lecture_key = ann_mod.canonical_lecture_key(note_id=note_id)
+
+        items = ann_mod.list_active(
+            self.bridge.annotations_store(),
+            lecture_key=lecture_key,
+            course=course,
+            tag=tag,
+            unresolved_only=bool(unresolved_only),
+        )
+        # Enrich canonical note_id from catalog when available so callers can pass it directly to read_note
+        by_sub: dict[str, str] = {}
+        try:
+            catalog_items, _ = self.catalog()
+            for c in catalog_items:
+                sid = str(c.get('sub_id') or '')
+                if sid and (sid not in by_sub or c.get('source') in ('data', 'local_edition', 'archive')):
+                    by_sub[sid] = c['note_id']
+        except Exception:
+            pass
+
+        out = []
+        unresolved_count = 0
+        for rec in items:
+            t = rec.get('tag') or ''
+            if t in ann_mod.UNRESOLVED_TAGS:
+                unresolved_count += 1
+            lkey = rec.get('lecture_key') or ''
+            resolved_nid = by_sub.get(lkey) or rec.get('note_id') or lkey
+            out.append({
+                'id': rec['id'],
+                'note_id': resolved_nid,
+                'lecture_key': lkey,
+                'course_id': rec.get('course_id') or '',
+                'course_title': rec.get('course_title') or '',
+                'date': rec.get('date') or '',
+                'lecture_title': rec.get('lecture_title') or '',
+                'term_label': rec.get('term_label') or '',
+                'kind': rec.get('kind') or 'highlight',
+                'heading': rec.get('heading') or '',
+                'tag': t,
+                'quote': rec.get('quote') or '',
+                'formula_tex': rec.get('formula_tex') or '',
+                'note': rec.get('note') or '',
+                'updated_at': rec.get('updated_at'),
+            })
+        return {
+            'total': len(out),
+            'unresolved_count': unresolved_count,
+            'annotations': out,
+        }
 
     def get_note_figure(self, *, note_id: str, figure_id: str) -> dict:
         canonical_id, item, _ = self._resolve_target(note_id)
@@ -702,7 +776,25 @@ def _format_note_text(note_data: dict) -> str:
     else:
         lines.append('- 课堂配图: 无')
 
+    anns = note_data.get('annotations') or []
+    if anns:
+        lines.append(f'- 个人批注与标记: {len(anns)} 条')
+
     parts = ['\n'.join(lines), '---', note_data['summary']]
+    if anns:
+        ann_lines = ['## 个人批注与重点标记']
+        for a in anns:
+            tag_str = f"[{a['tag']}] " if a.get('tag') else ''
+            sec_str = f"（{a['heading']}）" if a.get('heading') else ''
+            if a.get('kind') == 'formula':
+                q_str = f"`$${(a.get('formula_tex') or a.get('quote') or '').strip()}$$`"
+            else:
+                q_str = f"「{(a.get('quote') or '').strip()}」"
+            ann_lines.append(f"- **{tag_str}{'公式理解' if a.get('kind') == 'formula' else '重点摘录'}**{sec_str}：{q_str}")
+            if a.get('note'):
+                for nl in str(a['note']).strip().splitlines():
+                    ann_lines.append(f'  > {nl}')
+        parts.extend(['---', '\n'.join(ann_lines)])
     if 'transcript' in note_data and note_data['transcript']:
         parts.extend(['---', '## 课堂整理转录', note_data['transcript']])
     if 'asr_transcript' in note_data and note_data['asr_transcript']:
@@ -781,8 +873,40 @@ TOOLS = [
                     'type': 'boolean',
                     'description': 'Include raw timestamped ASR blocks if available locally (default false).',
                 },
+                'include_annotations': {
+                    'type': 'boolean',
+                    'description': 'Include personal highlights, tags, and formula understandings on this lecture (default true).',
+                },
             },
             'required': ['note_id'],
+            'additionalProperties': False,
+        },
+        'annotations': READ_ONLY_ANNOTATIONS,
+    },
+    {
+        'name': 'list_annotations',
+        'description': (
+            'List personal highlights, formula understandings, and study tags (考试重点, 没看懂, 需要重做, 已掌握) '
+            'across courses or for a single lecture. Use unresolved_only=true to review open questions before exams.'
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'course': {'type': 'string', 'description': 'Optional course title substring or course_id filter.'},
+                'tag': {
+                    'type': 'string',
+                    'enum': ['考试重点', '没看懂', '需要重做', '已掌握'],
+                    'description': 'Optional exact status tag filter.',
+                },
+                'unresolved_only': {
+                    'type': 'boolean',
+                    'description': 'Only return unresolved items tagged 没看懂 or 需要重做 (default false).',
+                },
+                'note_id': {
+                    'type': 'string',
+                    'description': 'Optional note_id (e.g. data:727709) or sub_id to restrict to one lecture.',
+                },
+            },
             'additionalProperties': False,
         },
         'annotations': READ_ONLY_ANNOTATIONS,
@@ -887,8 +1011,17 @@ class MCPServer:
                         note_id=args.get('note_id', ''),
                         include_transcript=bool(args.get('include_transcript')),
                         include_asr=bool(args.get('include_asr')),
+                        include_annotations=args.get('include_annotations', True) is not False,
                     )
                     return self._tool_text(req_id, _format_note_text(note_data))
+                if name == 'list_annotations':
+                    data = self.repo.list_annotations(
+                        course=args.get('course'),
+                        tag=args.get('tag'),
+                        unresolved_only=bool(args.get('unresolved_only')),
+                        note_id=args.get('note_id'),
+                    )
+                    return self._tool_text(req_id, json.dumps(data, ensure_ascii=False, indent=2))
                 if name == 'get_note_figure':
                     fig = self.repo.get_note_figure(
                         note_id=args.get('note_id', ''),

@@ -386,6 +386,7 @@
     content.hidden = false; empty.hidden = true;
     window.ICS.render.activateKaTeX(prose);
     buildToc(prose);
+    if (window.ICSAnnotations) window.ICSAnnotations.onNoteRendered(note, opts);
     var images = Array.from(content.querySelectorAll('img'));
     if (printing) {
       // Print only after every embedded figure has decoded.
@@ -487,9 +488,12 @@
     if (!note || opts.print) return;
     savePosition();
     cancelPageScroll();
-    searchVisit = !!request.query;
+    if (request && request.annotationId && window.ICSAnnotations && window.ICSAnnotations.focusAnnotation(request)) {
+      return;
+    }
+    searchVisit = !!(request && request.query);
     var hit = searchVisit ? findBlock(request) : null;
-    var position = request.position;
+    var position = request && request.position;
     content.querySelector('.search-hit')?.classList.remove('search-hit');
     if (hit) hit.classList.add('search-hit');
     var apply = function () {
@@ -657,7 +661,7 @@
       var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
     });
     box.querySelectorAll('.katex').forEach(function (k) { k.replaceWith('$' + texOf(k) + '$'); });
-    box.querySelectorAll('.note-neighbors, .summary-figure-button, button, .asr-time').forEach(function (n) { n.remove(); });
+    box.querySelectorAll('.note-neighbors, .summary-figure-button, button, .asr-time, .ics-inline-tag, .ics-margin-note, .ics-orphan-box').forEach(function (n) { n.remove(); });
     document.body.appendChild(box);
     var text = box.innerText.replace(/\n{3,}/g, '\n\n').trim();
     document.body.removeChild(box);
@@ -679,7 +683,8 @@
     pageBreaks: function (pageHeight) {
       var total = Math.ceil(document.documentElement.scrollHeight);
       var sel = '.prose p, .prose li, .prose pre, .prose table, .prose .katex-display, .prose blockquote, ' +
-                '.summary-figure-button, .callout, .note-head, .print-transcript p, .print-transcript h2, .prose hr';
+                '.summary-figure-button, .callout, .note-head, .print-transcript p, .print-transcript h2, .prose hr, ' +
+                '.ics-margin-note, .ics-sum-card';
       var cuts = [];
       document.querySelectorAll(sel).forEach(function (el) {
         var r = el.getBoundingClientRect();
@@ -711,6 +716,7 @@
       cancelPageScroll();
       if (readerSelection()) getSelection().removeAllRanges();
       markSelectedMath();
+      if (window.ICSAnnotations) window.ICSAnnotations.clear();
       note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout();
     },
     setScale: function (x) { document.documentElement.style.setProperty('--scale', x); layout(); onScroll(); },
@@ -721,6 +727,12 @@
       else document.documentElement.dataset.accent = next;
     },
     toggleToc: toggleToc,
+    setAnnotations: function (items) { if (window.ICSAnnotations) window.ICSAnnotations.setAnnotations(items); },
+    openAnnotationsSummary: function (items, options) { if (window.ICSAnnotations) window.ICSAnnotations.openSummary(items, options); },
+    toggleAnnotationsSummary: function (items, options) { if (window.ICSAnnotations) window.ICSAnnotations.toggleSummary(items, options); },
+    closeAnnotationsSummary: function () { if (window.ICSAnnotations) window.ICSAnnotations.closeSummary(); },
+    toggleAnnotationsVisible: function (force) { return window.ICSAnnotations ? window.ICSAnnotations.toggleVisibility(force) : false; },
+    loadAnnotationsSummaryForPrint: function (items, title) { if (window.ICSAnnotations) window.ICSAnnotations.loadSummaryForPrint(items, title); },
   };
   post({ type: 'ready' });
 })();

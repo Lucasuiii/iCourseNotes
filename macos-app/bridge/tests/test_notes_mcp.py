@@ -160,6 +160,20 @@ class NotesMCPTests(unittest.TestCase):
             self.assertFalse(tool['annotations']['destructiveHint'])
         self.assertEqual(responses[3]['error']['code'], -32601)
 
+    def test_local_title_overlay_matches_original_and_never_rewrites_the_lecture(self):
+        store = self.bridge.notes_store()
+        entry = dict(course_id='38404', date='2026-11-10', title='2026-11-10第3-4节', topic='矩阵与主元')
+        with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
+            original = self.repo.read_note(note_id='data:1001')
+            store.save('titles.enc', {'schema':1, 'items':{'1001':entry}})
+            edited = self.repo.read_note(note_id='data:1001')
+            self.assertEqual(edited['title'], entry['topic'])
+            self.assertEqual(edited['summary'], original['summary'])
+            store.save('titles.enc', {'schema':1, 'items':{'1001':dict(entry, title='过期的原题')}})
+            self.assertEqual(self.repo.read_note(note_id='data:1001')['title'], original['title'])
+            (store.root / 'titles.enc').write_bytes(b'broken')
+            self.assertEqual(self.repo.read_note(note_id='data:1001')['title'], original['title'])
+
     def test_catalog_read_and_search_follow_published_generation(self):
         with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
             self.assertIn('柯西', self.repo.read_note(note_id='data:1002')['summary'])

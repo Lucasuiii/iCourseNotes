@@ -230,6 +230,31 @@ def list_with_local_editions(b: Workspace, storage, index):
     return updated
 
 
+def local_titles(b: Workspace):
+    """Display-only titles live beside the cache, outside replaceable lecture generations."""
+    store = b.notes_store()
+    if not store.exists('titles.enc'):
+        return {}
+    from cryptography.exceptions import InvalidTag
+    try:
+        doc = store.read('titles.enc')
+    except (InvalidTag, OSError, ValueError):
+        return {}  # A damaged optional overlay must not prevent reading original notes.
+    if not isinstance(doc, dict) or doc.get('schema') != 1 or not isinstance(doc.get('items'), dict):
+        return {}
+    return doc['items']
+
+
+def with_local_title(row, titles):
+    entry = titles.get(str(row.get('sub_id')))
+    if not isinstance(entry, dict) or any(str(row.get(k)) != str(entry.get(k)) for k in ('course_id', 'date', 'title')):
+        return row  # A newer title from the synchronized note takes precedence.
+    topic = entry.get('topic')
+    if not isinstance(topic, str) or not 2 <= len(topic) <= 20 or not topic.isprintable():
+        return row
+    return dict(row, title=topic)
+
+
 def cmd_notes_list(b: Workspace, args):
     import local_library
     s = b.notes_store()
@@ -238,8 +263,10 @@ def cmd_notes_list(b: Workspace, args):
     published = {x['sub_id'] for x in index['lectures']}
     local = [x for x in local_lectures(b) if x['sub_id'] not in published or x['status'] not in ('completed', 'delivered')]
     external = list(bridge_external.external_summary_index(bridge_external.external_summary_store(b)).values())
+    titles = local_titles(b)
+    lectures = [with_local_title(row, titles) for row in rows + local_library.lectures(b.library_store())]
     b.out({'ok': True, 'revision': b.safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
-           'lectures': rows + local_library.lectures(b.library_store()) + external,
+           'lectures': lectures + external,
            'local': local})
 
 
@@ -405,7 +432,7 @@ def cmd_note(b: Workspace, args):
         return
     if (args.sub_id or '').startswith('archive-'):
         import local_library
-        b.out({'ok': True, 'note': local_library.note(b.library_store(), args.sub_id)})
+        b.out({'ok': True, 'note': with_local_title(local_library.note(b.library_store(), args.sub_id), local_titles(b))})
         return
     if not b.ID.match(args.sub_id or ''):
         raise b.Refused('课次编号无效')
@@ -424,4 +451,4 @@ def cmd_note(b: Workspace, args):
     asr = sorted(b.OUTPUTS.glob('local-latest-' + note['course_id'] + '-' + args.sub_id + '-*/asr-transcript.md'))
     asr = [p for p in asr if b.matches_repository(b.WORK / p.parent.name)]
     note['asr_transcript'] = asr[-1].read_text() if asr else ''
-    b.out({'ok': True, 'note': note})
+    b.out({'ok': True, 'note': with_local_title(note, local_titles(b))})

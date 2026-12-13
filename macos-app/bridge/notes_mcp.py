@@ -265,6 +265,12 @@ class NotesRepository:
                 '_order': None,
             })
 
+        titles = bridge_notes.local_titles(self.bridge)
+        for item in items:
+            if item['source'] in ('data', 'local_edition', 'archive'):
+                title = bridge_notes.with_local_title(item, titles)['title']
+                if title != item['title']:
+                    item['title'] = item['_display_title'] = title
         items.sort(
             key=lambda x: (
                 x['date'] or '',
@@ -587,7 +593,7 @@ class NotesRepository:
             'course_id': payload.get('course_id') or item['course_id'],
             'course_title': payload.get('course_title') or item['course_title'],
             'date': payload.get('date') or item['date'],
-            'title': payload.get('title') or item['title'],
+            'title': item.get('_display_title') or payload.get('title') or item['title'],
             'term_label': payload.get('term_label') or item['term_label'],
             'source': item['source'],
             'summary_model': payload.get('summary_model'),
@@ -738,7 +744,7 @@ class NotesRepository:
             'note_id': canonical_id,
             'course_title': payload.get('course_title') or item['course_title'],
             'date': payload.get('date') or item['date'],
-            'title': payload.get('title') or item['title'],
+            'title': item.get('_display_title') or payload.get('title') or item['title'],
             'index': chosen_idx,
             'total': len(figs),
             'figure_id': chosen_fig.get('id') or '',

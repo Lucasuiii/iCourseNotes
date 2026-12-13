@@ -53,6 +53,7 @@ async function _initFromBytes(dbBytes) {
   // Legacy path — accepts a single monolithic sqlite file.
   // Kept so older deployments (pre-shard data branch) still load.
   const SQL = await _ensureSqlJs();
+  _close();
   _db = dbBytes ? new SQL.Database(dbBytes) : new SQL.Database();
   if (!dbBytes) _db.exec(_schemaSql());
   // Ensure new tables exist when loading a cached DB from an older version
@@ -61,15 +62,15 @@ async function _initFromBytes(dbBytes) {
 
 async function _initEmpty() {
   const SQL = await _ensureSqlJs();
+  _close();
   _db = new SQL.Database();
   _db.exec(_schemaSql());
   _db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
 }
 
-function _exportDB() {
-  // Returns the full merged DB as Uint8Array (for caching in IndexedDB).
-  if (!_db) throw new Error("Database not initialized");
-  return _db.export();
+function _close() {
+  if (_db) _db.close();
+  _db = null;
 }
 
 function _copyRows(src, dst, table) {
@@ -470,7 +471,7 @@ window.ICS.db = {
   initDB: _initFromBytes,
   initEmpty: _initEmpty,
   attachShard: _attachShard,
-  exportDB: _exportDB,
+  close: _close,
   getCourses: _getCourses,
   getLectures: _getLectures,
   getLecture: _getLecture,

@@ -11,6 +11,7 @@
   },
   "devDependencies": {
     "dompurify": "3.4.16",
+    "fake-indexeddb": "6.2.4",
     "jsdom": "26.1.0",
     "marked": "15.0.12",
     "tailwindcss": "3.4.17"

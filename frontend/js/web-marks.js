@@ -23,6 +23,7 @@
     return items.length ? {...row, summary:row.summary+'\n\n### 个人批注\n\n'+appendix(items,false)} : row;
   }
   function reset() {
+    if (session) session.app.marksBusy = false;
     session = null;
     window.ICSAnnotations.clear();
     document.querySelector('#ics-annotation-summary')?.replaceChildren();
@@ -62,7 +63,7 @@
       }
     } catch {
       if (s === session) app.marksMessage = '批注同步失败，请检查网络、密钥或仓库权限后重试';
-    } finally { app.marksBusy = false; }
+    } finally { if (s === session) app.marksBusy = false; }
   }
   function render(row) {
     if (!session || !row) return;

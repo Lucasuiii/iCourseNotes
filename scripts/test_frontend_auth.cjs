@@ -27,9 +27,7 @@ for (const name of ['github.js','app.js']) w.eval(fs.readFileSync(path.join(root
   w.fetch=async (url,options) => {
     requests.push({url,options});
     let json;
-    if(url.includes('/git/ref/')) json={object:{sha:'commit'}};
-    else if(url.includes('/git/commits/')) json={tree:{sha:'tree'}};
-    else if(url.includes('/git/trees/')) json={tree:[
+    if(url.includes('/git/trees/')) json={tree:[
       {path:'data/icourse-index.enc',type:'blob',sha:'index'},
       {path:'data/shards/meta.enc',type:'blob',sha:'meta',size:32},
     ]};
@@ -38,7 +36,9 @@ for (const name of ['github.js','app.js']) w.eval(fs.readFileSync(path.join(root
   const manifest=await w.ICS.github.fetchShardManifest('user','repo','data','');
   assert.equal(manifest.format,'sharded');
   await w.ICS.github.fetchBlobBytes('user','repo','index');
-  assert.equal(requests.length,4);
+  assert.equal(requests.length,2);
+  assert.match(requests[0].url,/git\/trees\/data\?recursive=1$/);
+  assert.equal(requests[0].options.cache,'no-cache');
   for(const item of requests) assert.ok(!('Authorization' in item.options.headers));
   await w.ICS.github.fetchBlobBytes('user','repo','index',' mock-token ');
   assert.equal(requests.at(-1).options.headers.Authorization,'token mock-token');

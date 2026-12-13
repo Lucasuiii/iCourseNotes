@@ -108,21 +108,15 @@
 
     dom.dialog = document.createElement('dialog');
     dom.dialog.className = 'ics-ann-dialog';
+    dom.dialog.setAttribute('aria-labelledby', 'ics-modal-title');
     dom.dialog.innerHTML =
       '<form method="dialog" class="ics-ann-form">' +
         '<div class="ics-ann-head">' +
           '<h3 id="ics-modal-title">个人批注</h3>' +
-          '<button type="button" data-close="1" class="ics-ann-close">关闭</button>' +
+          '<select id="ics-modal-tags" aria-label="标记状态"></select>' +
         '</div>' +
         '<div id="ics-modal-quote" class="ics-ann-quote"></div>' +
-        '<div class="ics-ann-field">' +
-          '<div class="ics-ann-label">标记状态</div>' +
-          '<div id="ics-modal-tags" class="ics-ann-tags"></div>' +
-        '</div>' +
-        '<div class="ics-ann-field">' +
-          '<div class="ics-ann-label">我的理解（可留空，仅作高亮或状态标记）</div>' +
-          '<textarea id="ics-modal-input" rows="3" placeholder="记下推导直觉、条件边界或考前提醒…"></textarea>' +
-        '</div>' +
+        '<textarea id="ics-modal-input" rows="2" autofocus aria-label="我的批注" placeholder="写下你的理解（选填）"></textarea>' +
         '<div class="ics-ann-foot">' +
           '<button type="button" id="ics-modal-del" class="ics-btn-danger" hidden>删除标记</button>' +
           '<div class="ics-ann-foot-right">' +
@@ -131,6 +125,8 @@
           '</div>' +
         '</div>' +
       '</form>';
+    var tags = dom.dialog.querySelector('#ics-modal-tags');
+    TAGS.forEach(function (tag) { tags.add(new Option(tag || '无标签', tag)); });
     document.body.appendChild(dom.dialog);
 
     bindEvents();
@@ -435,7 +431,7 @@
     var body = document.createElement('div');
     body.className = 'ics-margin-body';
     var prefix = ann.tag ? '<strong class="ics-margin-tag">' + esc(ann.tag) + '</strong>' : '';
-    var text = ann.note ? esc(ann.note) : '<span class="ics-margin-empty">已标记此公式</span>';
+    var text = ann.note ? '<span class="ics-note-text">' + esc(ann.note) + '</span>' : '<span class="ics-margin-empty">已标记此公式</span>';
     body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
     box.appendChild(body);
 
@@ -751,32 +747,29 @@
   }
 
   function presentDialog() {
-    var isFormula = (modalState.mode === 'edit' ? modalState.item.kind : modalState.kind) === 'formula';
+    var item = modalState.mode === 'edit' ? modalState.item : modalState;
+    var isFormula = item.kind === 'formula';
     document.getElementById('ics-modal-title').textContent = isFormula ? '公式理解' : '个人批注';
-    var q = modalState.mode === 'edit' ? (modalState.item.formula_tex || modalState.item.quote) : (modalState.formula_tex || modalState.quote);
-    document.getElementById('ics-modal-quote').textContent = q;
+    var quote = document.getElementById('ics-modal-quote');
+    quote.classList.toggle('ics-ann-math', isFormula);
+    // Keep the original anchor intact. Only the preview gets math delimiters.
+    quote.textContent = isFormula
+      ? '$$' + (item.formula_tex || item.quote) + '$$'
+      : (item.quote || "").replace(/\$([^$\n]+)\$/g, '\\($1\\)');
+    window.ICS.render.activateKaTeX(quote);
     var input = document.getElementById('ics-modal-input');
     input.value = modalState.note || '';
     document.getElementById('ics-modal-del').hidden = modalState.mode !== 'edit';
-    renderDialogTags();
+    document.getElementById('ics-modal-tags').value = modalState.tag;
     dom.dialog.showModal();
-    setTimeout(function () { input.focus(); }, 20);
+    quote.scrollTop = quote.scrollLeft = 0;
+    fitNoteInput();
   }
 
-  function renderDialogTags() {
-    var wrap = document.getElementById('ics-modal-tags');
-    wrap.innerHTML = '';
-    TAGS.forEach(function (t) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'ics-tag-choice' + (modalState.tag === t ? ' active' : '');
-      b.textContent = t || '仅高亮';
-      b.addEventListener('click', function () {
-        modalState.tag = t;
-        renderDialogTags();
-      });
-      wrap.appendChild(b);
-    });
+  function fitNoteInput() {
+    var input = document.getElementById('ics-modal-input');
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
   }
 
   /* ---- Rebind Mode for Orphaned Annotations ---- */
@@ -1070,6 +1063,10 @@
     });
 
     // Dialog events
+    document.getElementById('ics-modal-input').addEventListener('input', fitNoteInput);
+    document.getElementById('ics-modal-tags').addEventListener('change', function () {
+      modalState.tag = this.value;
+    });
     dom.dialog.addEventListener('click', function (e) {
       if (e.target === dom.dialog || e.target.closest('[data-close]')) dom.dialog.close();
     });

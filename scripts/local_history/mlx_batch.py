@@ -1,4 +1,4 @@
-"""Bounded B2 decoder for the pinned mlx-qwen3-asr 0.4.4 runtime.
+"""Bounded batched decoder for the pinned mlx-qwen3-asr 0.4.4 runtime.
 
 One model and KV cache, independent left-padding masks, positions and EOS per lane.
 Audio encoding remains sequential. Callers retain the existing single-lane rescue.
@@ -6,15 +6,16 @@ Audio encoding remains sequential. Callers retain the existing single-lane rescu
 import gc
 import time
 
-def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadline):
+def decode_batch(model, tokenizer, audios, *, context='', max_tokens=2048, deadline):
     import mlx.core as mx
     from mlx_qwen3_asr.audio import compute_features
     from mlx_qwen3_asr.generate import GenerationConfig, _finalize_generation_result, _periodic_eval
     from mlx_qwen3_asr.tokenizer import parse_asr_output
     from src.ai.qwen_quality import has_repetition_loop
     if time.monotonic() >= deadline:
-        raise TimeoutError('MLX pair deadline')
-    assert 1<=len(audios)<=2 and all(0<len(a)<=30*16000 for a in audios)
+        raise TimeoutError('MLX batch deadline')
+    if not 2 <= len(audios) <= 8 or any(not 0 < len(a) <= 30 * 16000 for a in audios):
+        raise ValueError('Invalid Qwen decoder batch')
     config=GenerationConfig(max_new_tokens=max_tokens,temperature=0.0)
     enc=[];prompts=[]
     for audio in audios:
@@ -22,7 +23,7 @@ def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadli
         features,_=model.audio_tower(mel.astype(mx.bfloat16),lens)
         mx.eval(features)
         if time.monotonic() >= deadline:
-            raise TimeoutError('MLX pair audio deadline')
+            raise TimeoutError('MLX batch audio deadline')
         enc.append(features)
         prompts.append(tokenizer.build_prompt_tokens(n_audio_tokens=features.shape[1],language='Chinese',context=context))
     lengths=[len(p) for p in prompts];length=max(lengths);pads=[length-n for n in lengths]
@@ -54,7 +55,7 @@ def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadli
                     finished[i]=True
                     repeated[i]=True
         if all(finished):break
-        if time.monotonic() >= deadline: raise TimeoutError('MLX pair decode deadline')
+        if time.monotonic() >= deadline: raise TimeoutError('MLX batch decode deadline')
         next_ids=mx.array([[int(t)] for t in token])
         positions=mx.array([[n+step-1] for n in lengths]);positions=mx.stack([positions]*3,axis=1)
         size=length+step
@@ -67,7 +68,7 @@ def decode_pair(model, tokenizer, audios, *, context='', max_tokens=2048, deadli
             if not finished[i]:generated[i].append(int(t))
         _periodic_eval(cache=cache,step=step,eval_interval=config.eval_interval)
     if time.monotonic() >= deadline:
-        raise TimeoutError('MLX pair deadline')
+        raise TimeoutError('MLX batch deadline')
     results=[]
     for i, values in enumerate(generated):
         if repeated[i]:

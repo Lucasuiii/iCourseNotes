@@ -161,6 +161,7 @@ struct Bridge: Sendable {
                     env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
                 }
                 env["ICOURSE_MAC_OTP_HELPER"] = ["scan", "start", "resume"].contains(args.first ?? "") ? otpHelper : nil
+                env["ICOURSE_QWEN_LOW_MEMORY"] = UserDefaults.standard.bool(forKey: "qwenLowMemory") ? "1" : "0"
                 env["PATH"] = executablePath
                 if !bundled {
                     env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"

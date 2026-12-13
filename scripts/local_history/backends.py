@@ -63,21 +63,22 @@ class MLXTranscriber(QwenTranscriber):
 
 
 class MLXBatchTranscriber(MLXTranscriber):
-    """Two original blocks share decoding; each keeps the serial rescue policy.
+    """Keep two checkpoint blocks; batch similarly sized subclips for decoding."""
 
-    Three or four lanes were measured on an M4 (2026-11-18, real lecture blocks) and
-    rejected: about 30% faster on equal-length clips, but with real blocks of unequal
-    sub-chunk lengths the extra padding moved text further from serial decoding and
-    produced a repetition loop that two lanes did not.
-    """
     batch_size = 2
+
+    def __init__(self, model_path, *, decode_width=2):
+        super().__init__(model_path)
+        if type(decode_width) is not int or decode_width not in (2, 8):
+            raise ValueError('Unsupported Qwen decode width')
+        self.decode_width = decode_width
 
     def _init(self):
         import importlib.metadata
         if importlib.metadata.version('mlx-qwen3-asr') != '0.4.4':
-            raise ValueError('B2 requires the validated mlx-qwen3-asr 0.4.4 runtime')
+            raise ValueError('Batched recognition requires the validated mlx-qwen3-asr 0.4.4 runtime')
         import mlx.core as mx
-        mx.set_memory_limit(7*1024**3)
+        mx.set_memory_limit((9 if self.decode_width == 8 else 7) * 1024**3)
         super()._init()
 
     def _decode(self, samples, *, context, phase, deadline):
@@ -103,7 +104,7 @@ class MLXBatchTranscriber(MLXTranscriber):
         from mlx_qwen3_asr import transcribe
         from src.ai.qwen_segmentation import split_inference_audio
         from mlx_qwen3_asr.tokenizer import _TokenizerHolder, join_text_parts
-        from scripts.local_history.mlx_batch import decode_pair
+        from scripts.local_history.mlx_batch import decode_batch
         import mlx.core as mx
         chunks = [split_inference_audio(s) for s in samples]
         parts = [[] for _ in samples]
@@ -112,32 +113,41 @@ class MLXBatchTranscriber(MLXTranscriber):
         def progress(*args, **kwargs):
             if time.monotonic() >= deadline:
                 raise TimeoutError('MLX pair singleton deadline')
-        for index in range(max(map(len,chunks))):
-            owners = [i for i,c in enumerate(chunks) if index < len(c)]
-            clips = [chunks[i][index][0] for i in owners]
-            if len(clips)==2:
-                pair_cap = clip_token_budget(max(len(c) for c in clips) / RATE, max_tokens=NORMAL_TOKENS)
-                outputs = decode_pair(self._model,tokenizer,clips,context=context,
-                                      max_tokens=pair_cap,deadline=deadline)
+        # Pair similar durations within this checkpoint only. A long lecture
+        # block can fill both lanes even when its neighbour has already ended.
+        jobs = []
+        for index in range(max(map(len, chunks))):
+            for owner, group in enumerate(chunks):
+                if index < len(group):
+                    clip, start = group[index]
+                    jobs.append((owner, clip, start))
+        jobs.sort(key=lambda job: len(job[1]), reverse=True)
+        for offset in range(0, len(jobs), self.decode_width):
+            batch = jobs[offset:offset+self.decode_width]
+            clips = [clip for _, clip, _ in batch]
+            cap = clip_token_budget(max(map(len, clips)) / RATE, max_tokens=NORMAL_TOKENS)
+            if len(clips) > 1:
+                outputs = decode_batch(self._model, tokenizer, clips, context=context,
+                                       max_tokens=cap, deadline=deadline)
             else:
                 progress()
-                pair_cap = clip_token_budget(len(clips[0]) / RATE, max_tokens=NORMAL_TOKENS)
-                value = transcribe(clips[0],model=self._model,dtype=mx.bfloat16,
-                    language='Chinese',context=context,max_new_tokens=pair_cap,
-                    verbose=False,on_progress=progress)
-                outputs = [{'text':value.text,'truncated':value.truncated,
-                            'repeated':getattr(value,'finish_reason',None)=='repetition',
-                            'token_limit':pair_cap}]
-            if len(outputs)!=len(owners):
-                raise RuntimeError('MLX pair returned inconsistent lane identities')
-            for owner, row, clip in zip(owners, outputs, clips):
-                start = chunks[owner][index][1]
+                value = transcribe(clips[0], model=self._model, dtype=mx.bfloat16,
+                                   language='Chinese', context=context, max_new_tokens=cap,
+                                   verbose=False, on_progress=progress)
+                outputs = [dict(text=value.text, truncated=value.truncated,
+                                repeated=getattr(value, 'finish_reason', None) == 'repetition',
+                                token_limit=cap)]
+            if len(outputs) != len(batch):
+                raise RuntimeError('MLX decoder returned inconsistent lane identities')
+            for (owner, clip, start), row in zip(batch, outputs):
                 child = {'start_sample': start, 'end_sample': start + len(clip),
                          'sample_sha256': hashlib.sha256(clip.tobytes()).hexdigest(),
                          'context_echo': bool(context and context_echo(row['text'], context)),
                          'truncated': bool(row['truncated']),
                          'repeated': bool(row.get('repeated'))}
-                parts[owner].append(dict(row, token_limit=row.get('token_limit', pair_cap), child=child))
+                parts[owner].append(dict(row, token_limit=row.get('token_limit', cap), child=child))
+        for rows in parts:
+            rows.sort(key=lambda row: row['child']['start_sample'])
         return [{'text':join_text_parts([r['text'] for r in rows],'Chinese'),
                  'truncated':any(r['truncated'] for r in rows),
                  'repeated':any(r.get('repeated') for r in rows),
@@ -178,7 +188,7 @@ class MLXBatchTranscriber(MLXTranscriber):
                 row=self._recognize_resilient(wave,block,deadline)
                 row.update(start=block['start'],end=block['end'],chunk_id=block['chunk_id'],
                            decode_seconds=initial_elapsed/len(blocks)+time.monotonic()-started,
-                           mlx_batch={'size':2,'shared_initial_seconds':initial_elapsed,
+                           mlx_batch={'size':2,'decode_width':self.decode_width,'shared_initial_seconds':initial_elapsed,
                                       'initial_budget_seconds':initial_deadline-initial_started,
                                       'timeout':bool(output.get('timed_out')),
                                       'truncated':bool(output.get('truncated')),

@@ -64,7 +64,7 @@ if SUMMARY_ONLY:
 initial_blocks=len(STORE.read(TAG+'.enc').get('rows',[])) if STORE.exists(TAG+'.enc') else 0
 with marker.open('x') as f:json.dump({'initial_blocks':initial_blocks,'pid':os.getpid(),'started':time.time(),'single_attempt':True,'resume':RESUME,'retry_failed':RETRY},f)
 env=dict(os.environ,DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib',PYTHONUNBUFFERED='1',OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='4')
-cmd=[str(PY),'-m','scripts.local_history_refresh','--env-file',str(ROOT/'queue.env'),'--run-dir',str(STORE.root),'--campus-mode','direct','--automatic-terms','--mlx-batch-size','2','--review-scope','theory']
+cmd=[str(PY),'-m','scripts.local_history_refresh','--env-file',str(ROOT/'queue.env'),'--run-dir',str(STORE.root),'--campus-mode','direct','--automatic-terms','--mlx-batch-size',str(STORE.read('manifest.enc')['mlx_batch_size']),'--review-scope','theory']
 if TRANSCRIPT_ONLY:cmd.append('--transcript-only')
 stop=threading.Event()
 os.environ.pop('ICOURSE_AI_ROUTES',None)

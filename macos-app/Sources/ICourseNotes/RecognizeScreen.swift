@@ -9,6 +9,7 @@ struct RecognizeScreen: View {
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
     @State private var choosingCourses = false
     @State private var showOverview = false
+    @AppStorage("qwenLowMemory") private var qwenLowMemory = false
     @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
     @AppStorage("recognitionGeminiModel") private var geminiModel = GeminiModel.hydrogen
     @AppStorage("recognitionGeminiEffort") private var geminiEffort = GeminiEffort.medium
@@ -45,7 +46,7 @@ struct RecognizeScreen: View {
         }
         .background(AppTheme.paperBackground)
         .navigationTitle("")
-        .confirmationDialog("用 \(summaryProvider.rawValue) 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
+        .confirmationDialog("用 \(summaryProvider == .gemini ? "Gemini" : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
                 let variant = summaryProvider == .gemini ? geminiModel.variant(geminiEffort) : nil
                 Task { await model.startRecognition(agyModel: variant) }
@@ -55,7 +56,7 @@ struct RecognizeScreen: View {
             if summaryProvider == .gemini {
                 Text(model.personal ? "由 Antigravity Gemini 生成笔记，完成后保存在个人工作区。" : "由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
-                Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 单模型双块识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
+                Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 本机 Qwen 识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
             }
         }
         .confirmationDialog("现在暂停不太安全", isPresented: Binding(get: { pauseConfirm != nil }, set: { if !$0 { pauseConfirm = nil } }),
@@ -131,18 +132,11 @@ struct RecognizeScreen: View {
     private var launchActionBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                providerControls
-                Spacer(minLength: 8)
-                Button { confirmStart = true } label: {
-                    HStack(spacing: 6) {
-                        if model.starting { ProgressView().controlSize(.small) }
-                        Text(model.starting ? "正在准备…" : "开始识别 \(selectedCount) 堂")
-                    }
-                    .padding(.horizontal, 6)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled((model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
-                          model.currentQueue?.coordinatorAlive == true)
+                Label(qwenLowMemory || model.inventory?.supportsEightLanes != true ? "Qwen · 双路" : "Qwen · 八路", systemImage: "waveform")
+                Image(systemName: "arrow.right").foregroundStyle(.tertiary)
+                Text(summaryProvider == .gemini ? "Gemini · \(geminiModel.title) · \(geminiEffort.title)" : "API 服务")
+                Spacer()
+                startButton
             }
             Divider()
             HStack(spacing: 7) {
@@ -152,7 +146,7 @@ struct RecognizeScreen: View {
                     .accessibilityHidden(true)
                 Text(model.personal ? "识别完成后保存在个人工作区" : summaryProvider == .gemini
                      ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。Gemini 4 \(geminiModel.title) 写初稿，完成后进入待审核"
-                     : "单 bf16 模型双块识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
+                     : "本机 Qwen BF16 识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -163,56 +157,17 @@ struct RecognizeScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
     }
 
-    private var providerControls: some View {
-        HStack(spacing: 8) {
-            Picker("成稿方式", selection: $summaryProvider) {
-                ForEach(SummaryProvider.allCases) { provider in Text(provider == .deepSeek ? "API 服务" : "Antigravity").tag(provider) }
+    private var startButton: some View {
+        Button { confirmStart = true } label: {
+            HStack(spacing: 6) {
+                if model.starting { ProgressView().controlSize(.small) }
+                Text(model.starting ? "正在准备…" : "开始识别 \(selectedCount) 堂")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            if summaryProvider == .gemini {
-                compactChoiceMenu(prefix: "模型", value: geminiModel.title) {
-                    Picker("Gemini 模型", selection: $geminiModel) {
-                        ForEach(GeminiModel.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                }
-                .help("选择 Antigravity Gemini 4 模型")
-                .onChange(of: geminiModel) { _, nextModel in
-                    if !nextModel.efforts.contains(geminiEffort) { geminiEffort = .medium }
-                }
-                compactChoiceMenu(prefix: "思考", value: geminiEffort.title) {
-                    Picker("推理档位", selection: $geminiEffort) {
-                        ForEach(geminiModel.efforts) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                }
-                .help("选择推理档位")
-            }
+            .padding(.horizontal, 6)
         }
-        .disabled(model.starting)
-    }
-
-    private func compactChoiceMenu<MenuContent: View>(prefix: String, value: String,
-                                                      @ViewBuilder content: () -> MenuContent) -> some View {
-        Menu {
-            content()
-        } label: {
-            HStack(spacing: 5) {
-                Text(prefix).font(.caption2).foregroundStyle(.tertiary)
-                Text(value).font(.caption.weight(.medium)).foregroundStyle(.primary)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .buttonStyle(.borderedProminent).controlSize(.large)
+        .disabled((model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
+                  model.currentQueue?.coordinatorAlive == true)
     }
 
     @ViewBuilder private var otherLectures: some View {

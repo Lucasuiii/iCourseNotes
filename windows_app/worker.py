@@ -301,7 +301,7 @@ def _campus(store, settings, job, model, identity, paused):
     from scripts.production_db import load_remote
     from src.runtime import config
     from windows_app.library import note_payload
-    from windows_app.torch_backend import TorchCudaTranscriber
+    from scripts.local_history.providers import create_transcriber
 
     configure_ai(settings)
     require_remote(settings)
@@ -356,7 +356,7 @@ def _campus(store, settings, job, model, identity, paused):
     if not paused():
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
-                      transcriber_factory=partial(TorchCudaTranscriber, identity=identity), pause_requested=paused)
+                      transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity), pause_requested=paused)
     if outcome == 'no_content':
         return {'status': 'no_content'}
     candidate = store.root / tag / 'candidate.db'
@@ -377,7 +377,7 @@ def _local_file(store, settings, job, model, identity, paused):
     from src.pipeline.prepared_lecture import finalize_recognition, results_from_rows
     from src.runtime.audio_preparation import downmix_outputs, resolve_channel_phase
     from src.runtime import config
-    from windows_app.torch_backend import TorchCudaTranscriber
+    from scripts.local_history.providers import create_transcriber
 
     audio = store.root / 'audio.raw'
     initial = file_hash(job['path'])
@@ -425,7 +425,7 @@ def _local_file(store, settings, job, model, identity, paused):
         if not samples or extra:
             raise ClientError('解码后的录音不完整。')
         progress.stage('vad')
-        transcriber = TorchCudaTranscriber(model, identity=identity)
+        transcriber = create_transcriber('torch_cuda', model, identity=identity)
         state['plan'] = plan_pcm(transcriber, audio, selection={'course_id':'0','sub_id':'0'},
                                  audio_seconds=samples/16000, terms=[], run_id=job['id'],
                                  reference={'kind':'local'}, timeout_remaining=remaining)
@@ -445,7 +445,7 @@ def _local_file(store, settings, job, model, identity, paused):
     progress.stage('gpu_wait')
     with exclusive_gpu(check=remaining):
         progress.begin_asr(plan, state['rows'])
-        recognize_pcm_blocks(TorchCudaTranscriber(model, identity=identity), plan, audio,
+        recognize_pcm_blocks(create_transcriber('torch_cuda', model, identity=identity), plan, audio,
                              state['rows'], save_rows, timeout_remaining=remaining, batch_size=1)
     remaining()
     progress.stage('asr_fallback')

@@ -29,6 +29,12 @@ struct MacRelease: Decodable {
         return version.compare(local, options: .numeric) == .orderedDescending
     }
 
+    static func latest(in data: Data, after current: String) throws -> MacRelease? {
+        try JSONDecoder().decode([MacRelease].self, from: data)
+            .filter { $0.newer(than: current) }
+            .max { $0.version.compare($1.version, options: .numeric) == .orderedAscending }
+    }
+
     func verify(_ zip: URL) throws {
         guard let package, package.size > 0,
               (try zip.resourceValues(forKeys: [.fileSizeKey])).fileSize == Int(package.size) else { throw UpdateError.invalid }
@@ -52,7 +58,7 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
 }
 
 @MainActor @Observable final class AppUpdates {
-    var visible = false
+    static let automaticKey = "checkForUpdatesAtLaunch"
     var busy = false
     var message = ""
     var progress: Double?
@@ -79,10 +85,13 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
         return data
     }
 
+    static func checksAtLaunch(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: automaticKey)
+    }
+
     func check(automatic: Bool) async {
-        if !automatic { visible = true }
         guard !busy else { return }
-        if automatic && (checked || current == "0.0.0" || UserDefaults.standard.bool(forKey: "disableUpdateCheck")) { return }
+        if automatic && (checked || current == "0.0.0" || !Self.checksAtLaunch()) { return }
         checked = true
         busy = true
         defer { busy = false }
@@ -92,11 +101,9 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
             let url = URL(string: "https://api.github.com/repos/Lucasuiii/iCourseNotes/releases?per_page=30")!
             let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 12))
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError.invalid }
-            let releases = try JSONDecoder().decode([MacRelease].self, from: data)
-            release = releases.filter { $0.newer(than: current) }.max { $0.version.compare($1.version, options: .numeric) == .orderedAscending }
+            release = try MacRelease.latest(in: data, after: current)
             if let release {
                 message = "可更新到 \(release.version)"
-                visible = true
             } else { message = "当前版本 \(current)，没有可用更新。" }
         } catch { message = "暂时无法检查更新，请稍后重试。" }
     }
@@ -112,8 +119,7 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
         let stage = parent.appending(path: ".icourse-update-" + UUID().uuidString)
         let backup = stage.appending(path: "Previous.app")
         let app = stage.appending(path: "iCourseNotes.app")
-        var keep = false
-        defer { if !keep { try? fm.removeItem(at: stage) } }
+        defer { if !fm.fileExists(atPath: backup.path) { try? fm.removeItem(at: stage) } }
         do {
             guard asset.size > 0, asset.digest?.hasPrefix("sha256:") == true, currentApp.pathExtension == "app" else { throw UpdateError.invalid }
             if let signingKey {
@@ -149,47 +155,59 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
                 return
             }
             let team = self.team
+            let expectedKey = Bundle.main.object(forInfoDictionaryKey: "UpdatePublicKey") as? String
             message = "正在核对安装包与签名…"
             try await Task.detached {
-                try release.verify(zip)
-                try Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, stage.path])
-                guard try app.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
-                      let bundle = Bundle(url: app), bundle.bundleIdentifier == "io.github.lucasuiii.icoursenotes",
-                      bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == release.version,
-                      (bundle.object(forInfoDictionaryKey: "UpdatePublicKey") as? String) ==
-                        (Bundle.main.object(forInfoDictionaryKey: "UpdatePublicKey") as? String),
-                      fm.isExecutableFile(atPath: app.appending(path: "Contents/Resources/engine/python/bin/python3").path)
-                else { throw UpdateError.invalid }
-                var flags = ["--verify", "--deep", "--strict"]
-                if let team {
-                    flags += ["-R=anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""]
-                }
-                try Self.run("/usr/bin/codesign", flags + [app.path])
+                try Self.unpack(release, zip: zip, into: stage, expectedKey: expectedKey, team: team)
             }.value
             await model.refreshStatus()
             guard model.status != nil, model.statusError == nil, model.status?.workerActive != true,
                   model.status?.queues?.contains(where: \.coordinatorAlive) != true, model.busyAction == nil,
                   !model.installer.running, !model.starting, !model.scanning, model.exporting == nil, !model.publicationBusy, !model.startingPush, !model.syncing else { throw UpdateError.busy }
-            try fm.moveItem(at: currentApp, to: backup)
-            do {
-                try fm.moveItem(at: app, to: currentApp)
+            try await Self.replace(current: currentApp, candidate: app, backup: backup) {
                 let config = NSWorkspace.OpenConfiguration()
                 config.createsNewApplicationInstance = true
                 _ = try await NSWorkspace.shared.openApplication(at: currentApp, configuration: config)
-            } catch {
-                keep = true
-                if fm.fileExists(atPath: currentApp.path) { try fm.moveItem(at: currentApp, to: app) }
-                try fm.moveItem(at: backup, to: currentApp)
-                keep = false
-                throw error
             }
             try? fm.removeItem(at: stage)
             NSApp.terminate(nil)
         } catch UpdateError.busy {
             message = "请等待任务结束并确认工作区可用后重试。"
         } catch {
-            message = keep ? "旧版保留在 \(backup.path)" : "未安装更新。请检查网络、安装目录写入权限和官方包校验信息。"
+            message = fm.fileExists(atPath: backup.path) ? "旧版保留在 \(backup.path)" : "未安装更新。请检查网络、安装目录写入权限和官方包校验信息。"
         }
+    }
+
+    static func replace(current: URL, candidate: URL, backup: URL, launch: () async throws -> Void) async throws {
+        let fm = FileManager.default
+        try fm.moveItem(at: current, to: backup)
+        do {
+            try fm.moveItem(at: candidate, to: current)
+            try await launch()
+        } catch {
+            if fm.fileExists(atPath: current.path) { try fm.moveItem(at: current, to: candidate) }
+            try fm.moveItem(at: backup, to: current)
+            throw error
+        }
+    }
+
+    nonisolated static func unpack(_ release: MacRelease, zip: URL, into stage: URL, expectedKey: String?, team: String?) throws {
+        let app = stage.appending(path: "iCourseNotes.app")
+        let fm = FileManager.default
+        try release.verify(zip)
+        try Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, stage.path])
+        guard try app.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+              let bundle = Bundle(url: app), bundle.bundleIdentifier == "io.github.lucasuiii.icoursenotes",
+              bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == release.version,
+              (bundle.object(forInfoDictionaryKey: "UpdatePublicKey") as? String) ==
+                expectedKey,
+              fm.isExecutableFile(atPath: app.appending(path: "Contents/Resources/engine/python/bin/python3").path)
+        else { throw UpdateError.invalid }
+        var flags = ["--verify", "--deep", "--strict"]
+        if let team {
+            flags += ["-R=anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""]
+        }
+        try Self.run("/usr/bin/codesign", flags + [app.path])
     }
 
     nonisolated private static func run(_ tool: String, _ args: [String]) throws {
@@ -205,10 +223,20 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
 struct UpdatePanel: View {
     let updates: AppUpdates
     let model: AppModel
-    @AppStorage("disableUpdateCheck") private var disabled = false
+    let hasChanges: Bool
+    @AppStorage(AppUpdates.automaticKey) private var automatic = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(updates.message).font(.headline)
+            HStack {
+                Text("iCourseNotes " + updates.current).font(.headline)
+                Spacer()
+                Button("检查更新") { Task { await updates.check(automatic: false) } }.disabled(updates.busy)
+            }
+            Toggle("启动时自动检查更新", isOn: $automatic)
+            Text("开启后只在此处显示检查结果，不弹窗。下载和安装需手动确认。")
+                .font(.callout).foregroundStyle(.secondary)
+            Divider()
+            if !updates.message.isEmpty { Text(updates.message).font(.headline) }
             if let body = updates.release?.body { ScrollView { Text(body).textSelection(.enabled) }.frame(maxHeight: 230) }
             if let progress = updates.progress { ProgressView(value: progress) }
             if updates.verifiesPublisher {
@@ -219,15 +247,16 @@ struct UpdatePanel: View {
                 Text("当前版本使用临时签名。校验通过后会在访达中显示 ZIP，请核对来源并手动安装。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Toggle("启动时检查官方更新", isOn: Binding(get: { !disabled }, set: { disabled = !$0 }))
+            if hasChanges && updates.release != nil {
+                Text("请先保存或还原其他设置，再安装更新。").foregroundStyle(.secondary)
+            }
             HStack {
                 Link("官方发布页", destination: URL(string: "https://github.com/Lucasuiii/iCourseNotes/releases")!)
                 Spacer()
-                Button("关闭") { updates.visible = false }.disabled(updates.progress != nil)
                 if updates.release != nil {
-                    Button(updates.canReplace ? "更新并重启" : "下载并校验") { Task { await updates.install(model) } }.disabled(updates.busy)
+                    Button(updates.canReplace ? "更新并重启" : "下载并校验") { Task { await updates.install(model) } }.disabled(updates.busy || hasChanges)
                 }
             }
-        }.padding(24).frame(width: 480).interactiveDismissDisabled(updates.progress != nil)
+        }
     }
 }

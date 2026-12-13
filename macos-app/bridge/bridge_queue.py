@@ -347,6 +347,7 @@ def summarize_inventory(b: Workspace, control):
                                      for r in c['lectures'] if r.get('date', '') <= inv.get('today', '9999')][:12]})
     return {'ok': True, 'control': str(control), 'today': inv.get('today'), 'mode': b.safe_code(inv.get('mode')),
             'baseline_revision': b.safe_code(inv.get('baseline_revision')), 'started': started,
+            'supports_eight_lanes': supports_eight_lanes(b.active_source()),
             'temporary_courses': source.get('temporary_courses', False), 'scanned_at': (control / 'inventory.json').stat().st_mtime, 'ready': ready, 'deferred': deferred, 'courses': courses}
 
 
@@ -377,6 +378,15 @@ def cleanup_inventory(b: Workspace, control):
         p.unlink()
     shutil.rmtree(control / 'inventory-scratch', ignore_errors=True)
     b.write_json(control / 'inventory-cleanup.json', cleanup)
+
+
+def supports_eight_lanes(source):
+    # Linked projects can run an older engine that only accepts 1 or 2.
+    return (source / 'scripts/local_history/providers.py').is_file()
+
+
+def qwen_decode_width(source, env):
+    return 8 if supports_eight_lanes(source) and env.get('ICOURSE_QWEN_LOW_MEMORY') != '1' else 2
 
 
 def source_identity(b: Workspace):
@@ -548,6 +558,7 @@ def cmd_start(b: Workspace, args):
     stamp = control.name.removeprefix('local-latest-new-')
     selected = sorted((dict(ready[s]) for s in wanted), key=lambda x: (x['date'], int(x['sub_id'])), reverse=True)
     personal = b.PERSONAL
+    width = qwen_decode_width(source, b.ENV)
     prepared = []
     for row in selected:
         cid, sid, day = row['course_id'], row['sub_id'], row['date']
@@ -581,7 +592,7 @@ def cmd_start(b: Workspace, args):
         b.write_json(r / 'selection.json', row)
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
-               '--campus-mode', inv['mode'], '--automatic-terms', '--mlx-batch-size', '2', '--review-scope', 'theory']
+               '--campus-mode', inv['mode'], '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
         for suffix, name in preparation:
             with (r / name).open('wb') as log:
@@ -626,7 +637,7 @@ def launch_queue(b: Workspace, control, extra):
                                  env=dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'), ICOURSE_PROJECT_ROOT=str(b.BASE)),
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     b.write_json(control / ('launch-result.json' if not extra else 'app-resume-launch.json'),
-                 {'pid': child.pid, 'started': time.time(), 'single_model': True, 'batch_size': 2, 'args': extra,
+                 {'pid': child.pid, 'started': time.time(), 'single_model': True, 'checkpoint_blocks': 2, 'args': extra,
                   'shared_environment': str(b.PY), 'independent_review_before_publication': True})
     return child.pid
 

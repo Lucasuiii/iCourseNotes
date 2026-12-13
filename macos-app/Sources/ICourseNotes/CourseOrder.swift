@@ -23,12 +23,13 @@ struct CourseOrder: Codable {
         return String(decoding: (try? JSONEncoder().encode(self)) ?? Data(), as: UTF8.self)
     }
 
-    static func moving(_ source: String, to target: String, in ids: [String]) -> [String]? {
+    static func moving(_ source: String, to target: String, before: Bool, in ids: [String]) -> [String]? {
         guard source != target, let from = ids.firstIndex(of: source),
               let to = ids.firstIndex(of: target) else { return nil }
         var result = ids
         result.remove(at: from)
-        result.insert(source, at: to)
+        let slot = to + (before ? 0 : 1)
+        result.insert(source, at: slot > from ? slot - 1 : slot)
         return result
     }
 }

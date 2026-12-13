@@ -80,8 +80,7 @@ struct NotesScreen: View {
     @State private var report = RenderReport()
     @State private var showApproval = false
     @AppStorage("readerCourseOrder") private var courseOrderRaw = ""
-    @State private var dragScope = UUID().uuidString
-    @State private var dropTarget: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("noteTerm") private var chosenTerm = ""
     /// Courses the reader opened or closed by hand ("term|course" → open?), remembered across launches.
     @AppStorage("courseExpansion") private var expansionRaw = "{}"
@@ -206,19 +205,31 @@ struct NotesScreen: View {
 
     var body: some View {
         @Bindable var model = model
+        let width = min(280, max(200, liveSidebarWidth ?? sidebarWidth))
         HStack(spacing: 0) {
-            if sidebarVisible {
+            HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     sidebarHeader
                     list.clipped()
                     SidebarAccount(profile: profile, personal: model.personal)
                 }
-                .frame(width: min(280, max(200, liveSidebarWidth ?? sidebarWidth)))
+                .frame(width: width)
                 .background(AppTheme.sidebarBackground)
                 sidebarDivider
             }
+            .frame(width: sidebarVisible ? width + 1 : 0, alignment: .trailing)
+            .clipped()
+            .allowsHitTesting(sidebarVisible)
+            .accessibilityHidden(!sidebarVisible)
             reader
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: sidebarVisible)
+        .onChange(of: sidebarVisible) { _, visible in
+            if !visible {
+                searchFocused = false
+                if hoveringDivider { NSCursor.pop(); hoveringDivider = false }
+            }
         }
         .navigationTitle("")
         .task(id: model.bridge?.projectRoot) {
@@ -372,27 +383,17 @@ struct NotesScreen: View {
         ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
             VStack(alignment: .leading, spacing: 2) {
                 SidebarCourseHeading(title: group.title, courseID: group.courseID,
-                                     count: group.count, expanded: group.expanded) {
+                                     count: group.count, expanded: group.expanded, key: group.key) {
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) { setCourseExpanded(!group.expanded, key: group.key) }
-                }
-                .draggable(dragScope + group.key) {
-                    Text(group.title).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                }
-                .dropDestination(for: String.self) { items, _ in
-                    guard let value = items.first, value.hasPrefix(dragScope),
-                          let order = CourseOrder.moving(String(value.dropFirst(dragScope.count)),
-                                                         to: group.key, in: groups.map(\.key)) else { return false }
-                    saveCourseOrder(order)
+                } insert: { source, before in
+                    guard let order = CourseOrder.moving(source, to: group.key, before: before,
+                                                         in: groups.map(\.key)) else { return false }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { saveCourseOrder(order) }
                     return true
-                } isTargeted: { over in
-                    if over { dropTarget = group.key }
-                    else if dropTarget == group.key { dropTarget = nil }
                 }
-                .background(dropTarget == group.key ? Color.accentColor.opacity(0.12) : .clear,
-                            in: RoundedRectangle(cornerRadius: 7))
-                .help("拖到另一门课程上调整顺序")
+                .help("单击展开或收起，按住拖到课程上半部或下半部排序")
                 .contextMenu {
                     Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
                     Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
@@ -743,7 +744,11 @@ private struct SidebarCourseHeading: View {
     let courseID: String
     let count: Int
     let expanded: Bool
+    let key: String
     let toggle: () -> Void
+    let insert: (String, Bool) -> Bool
+    @State private var lifted = false
+    @State private var insertBefore: Bool?
     @State private var hovered = false
 
     var body: some View {
@@ -765,6 +770,17 @@ private struct SidebarCourseHeading: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+        .background(lifted ? AppTheme.paperBackground : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .shadow(color: .black.opacity(lifted ? 0.16 : 0), radius: 4, y: 2)
+        .overlay {
+            CourseDragHandle(key: key, title: title, click: toggle, lift: { lifted = $0 },
+                             indicate: { insertBefore = $0 }, insert: insert)
+        }
+        .overlay(alignment: insertBefore == true ? .top : .bottom) {
+            if insertBefore != nil {
+                Capsule().fill(Color.accentColor).frame(height: 2).allowsHitTesting(false)
+            }
+        }
         .accessibilityLabel("\(title)，\(count) 堂笔记")
         .accessibilityValue(expanded ? "已展开" : "已收起")
     }

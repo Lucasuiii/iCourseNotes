@@ -35,6 +35,9 @@
   var rebindItem = null;
   var hoveredFormula = null;
   var toastTimer = 0;
+  var lookupSeq = 0;
+  var lookupState = null;
+  var lookupTimer = 0;
 
   var dom = {};
   const links = window.ICS.annotationLinks;
@@ -87,11 +90,13 @@
     dom.selectionBar.hidden = true;
     dom.selectionBar.innerHTML =
       '<button type="button" data-act="hl" class="ics-pill-accent">高亮</button>' +
-      '<span class="ics-pill-sep">|</span>' +
+      '<span class="ics-pill-sep ics-ann-sep">|</span>' +
       '<button type="button" data-act="tag" data-rank="1" title="重点">★ 重点</button>' +
       '<button type="button" data-act="tag" data-rank="2" title="核心">★★ 核心</button>' +
       '<button type="button" data-act="tag" data-tag="待复习" class="ics-pill-warn">待复习</button>' +
-      '<button type="button" data-act="note" class="ics-pill-primary">+ 批注</button>';
+      '<button type="button" data-act="note" class="ics-pill-primary">+ 批注</button>' +
+      '<span class="ics-pill-sep ics-related-sep" hidden>|</span>' +
+      '<button type="button" data-act="related" class="ics-pill-related" hidden>查找相关内容</button>';
     document.body.appendChild(dom.selectionBar);
 
     dom.popover = document.createElement('div');
@@ -112,6 +117,20 @@
     dom.formulaGhost.className = 'ics-formula-ghost';
     dom.formulaGhost.hidden = true;
     document.body.appendChild(dom.formulaGhost);
+
+    dom.formulaLookup = document.createElement('button');
+    dom.formulaLookup.type = 'button';
+    dom.formulaLookup.className = 'ics-formula-ghost ics-formula-lookup';
+    dom.formulaLookup.textContent = '查找相关内容';
+    dom.formulaLookup.hidden = true;
+    document.body.appendChild(dom.formulaLookup);
+
+    dom.relatedPopover = document.createElement('section');
+    dom.relatedPopover.className = 'ics-related-popover';
+    dom.relatedPopover.setAttribute('role', 'dialog');
+    dom.relatedPopover.setAttribute('aria-label', '相关内容');
+    dom.relatedPopover.hidden = true;
+    document.body.appendChild(dom.relatedPopover);
 
     dom.rebindBanner = document.createElement('div');
     dom.rebindBanner.className = 'ics-rebind-toast';
@@ -276,8 +295,31 @@
 
     var startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     var endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    var disp = (startEl && startEl.closest && startEl.closest('.katex-display')) ||
+               (endEl && endEl.closest && endEl.closest('.katex-display'));
+    if (!disp && currentOpts.relatedLookup === true) {
+      var allDisp = prose.querySelectorAll('.katex-display');
+      for (var d = 0; d < allDisp.length; d++) {
+        try { if (range.intersectsNode(allDisp[d])) { disp = allDisp[d]; break; } } catch (err) {}
+      }
+    }
     var startBlock = startEl && startEl.closest('p, li');
     var endBlock = endEl && endEl.closest('p, li');
+    if (disp && currentOpts.relatedLookup === true && (!startBlock || !isAnnotatableBlock(startBlock))) {
+      var tex = texOf(disp);
+      if (!tex) return null;
+      return {
+        kind: 'formula',
+        formulaOnly: true,
+        block: disp,
+        heading: enclosingHeading(disp),
+        quote: tex,
+        formula_tex: tex,
+        prefix: '',
+        suffix: '',
+        rect: disp.getBoundingClientRect()
+      };
+    }
     if (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock)) return null;
 
     var map = buildCanonicalMap(startBlock);
@@ -728,6 +770,351 @@
     el.style.top = Math.round(top) + 'px';
   }
 
+  function positionRelatedPopover(el, rect) {
+    el.hidden = false;
+    var w = Math.min(390, Math.max(280, window.innerWidth - 24));
+    el.style.width = w + 'px';
+    var h = el.offsetHeight || 260;
+    var left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + rect.width / 2 - w / 2));
+    var top = rect.bottom + 10;
+    if (top + h > window.innerHeight - 12) {
+      var above = rect.top - h - 10;
+      if (above >= 12) top = above;
+      else top = Math.max(12, window.innerHeight - h - 12);
+    }
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+  }
+
+  function hideRelatedPopover() {
+    clearTimeout(lookupTimer);
+    lookupTimer = 0;
+    lookupState = null;
+    if (dom.relatedPopover) dom.relatedPopover.hidden = true;
+  }
+
+  function hideFormulaActions() {
+    if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+    if (dom.formulaLookup) dom.formulaLookup.hidden = true;
+  }
+
+  function configureSelectionBarForAnchor(anchor) {
+    var showRelated = currentOpts.relatedLookup === true;
+    var formulaOnly = !!(anchor && anchor.formulaOnly);
+    dom.selectionBar.querySelectorAll('[data-act="hl"], [data-act="tag"], [data-act="note"], .ics-ann-sep').forEach(function (el) {
+      el.hidden = formulaOnly;
+    });
+    var relBtn = dom.selectionBar.querySelector('[data-act="related"]');
+    var relSep = dom.selectionBar.querySelector('.ics-related-sep');
+    if (relBtn) relBtn.hidden = !showRelated;
+    if (relSep) relSep.hidden = !showRelated || formulaOnly;
+  }
+
+  function cleanLookupQuery(anchor) {
+    var raw = anchor.kind === 'formula' ? (anchor.formula_tex || anchor.quote || '') : (anchor.quote || '');
+    return normSpace(raw.replace(/\$\$/g, ' ').replace(/\$/g, ' ')).slice(0, 260);
+  }
+
+  function rankRelatedAnnotations(query, sourceQuote, sourceHeading, scope, beforeOnly) {
+    var lkey = lectureKeyOf(currentNote, currentOpts.readerID);
+    var curCourseId = String((currentNote && currentNote.course_id) || '');
+    var curCourseTitle = String((currentNote && currentNote.course_title) || '');
+    var curDate = String((currentNote && currentNote.date) || '');
+    var normSelf = normFormula(sourceQuote);
+    var normSelfHead = normSpace(sourceHeading);
+
+    var candidates = [];
+    var seenIds = new Set();
+    for (var i = 0; i < allItems.length; i++) {
+      var a = allItems[i];
+      if (!a || a.deleted_at || !a.id || seenIds.has(a.id)) continue;
+      if (scope === 'course') {
+        var sameCourse = (curCourseId && a.course_id === curCourseId) || (curCourseTitle && a.course_title === curCourseTitle);
+        if (!sameCourse) continue;
+      }
+      if (beforeOnly && curDate) {
+        if (!a.date || a.date >= curDate) continue;
+      }
+      if (a.lecture_key === lkey) {
+        var aNorm = normFormula(a.formula_tex || a.quote || '');
+        var aHead = normSpace(a.heading || '');
+        if (normSelf && aNorm && (aNorm === normSelf || aNorm.indexOf(normSelf) >= 0 || normSelf.indexOf(aNorm) >= 0) &&
+            (!normSelfHead || !aHead || normSelfHead === aHead)) {
+          continue;
+        }
+      }
+      seenIds.add(a.id);
+      candidates.push(a);
+    }
+    var ranked = links.rank(candidates, { course_id: curCourseId, labels: [] }, query);
+    return ranked.filter(function (r) { return r.score > 0; }).slice(0, 6).map(function (r) {
+      return { item: r.a, sameLecture: r.a.lecture_key === lkey };
+    });
+  }
+
+  function renderRelatedPopover() {
+    if (!lookupState || !dom.relatedPopover) return;
+    var st = lookupState;
+    dom.relatedPopover.replaceChildren();
+
+    var head = document.createElement('div');
+    head.className = 'ics-related-head';
+    var titleWrap = document.createElement('div');
+    titleWrap.className = 'ics-related-title-wrap';
+    var title = document.createElement('strong');
+    title.textContent = '相关内容';
+    var qChip = document.createElement('span');
+    qChip.className = 'ics-related-query';
+    qChip.textContent = st.displayQuery;
+    qChip.title = st.query;
+    titleWrap.append(title, qChip);
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ics-related-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.onclick = hideRelatedPopover;
+    head.append(titleWrap, closeBtn);
+
+    var controls = document.createElement('div');
+    controls.className = 'ics-related-controls';
+    var scopeGroup = document.createElement('div');
+    scopeGroup.className = 'ics-related-scopes';
+    [
+      { id: 'course', label: '当前课程' },
+      { id: 'all', label: '全部笔记' }
+    ].forEach(function (opt) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = opt.label;
+      if (st.scope === opt.id) b.className = 'active';
+      b.onclick = function () {
+        if (st.scope === opt.id) return;
+        openRelatedLookup(st.anchor, st.rect, { scope: opt.id, beforeOnly: st.beforeOnly });
+      };
+      scopeGroup.appendChild(b);
+    });
+    controls.appendChild(scopeGroup);
+
+    if (currentNote && currentNote.date) {
+      var beforeLabel = document.createElement('label');
+      beforeLabel.className = 'ics-related-before';
+      var beforeCheck = document.createElement('input');
+      beforeCheck.type = 'checkbox';
+      beforeCheck.checked = !!st.beforeOnly;
+      beforeCheck.onchange = function () {
+        openRelatedLookup(st.anchor, st.rect, { scope: st.scope, beforeOnly: !!beforeCheck.checked });
+      };
+      var beforeSpan = document.createElement('span');
+      beforeSpan.textContent = '仅看此前课次';
+      beforeLabel.append(beforeCheck, beforeSpan);
+      controls.appendChild(beforeLabel);
+    }
+
+    var body = document.createElement('div');
+    body.className = 'ics-related-body';
+
+    if (st.loading) {
+      var loadingEl = document.createElement('div');
+      loadingEl.className = 'ics-related-status';
+      loadingEl.textContent = '正在查找相关内容…';
+      body.appendChild(loadingEl);
+    } else if (st.error) {
+      var errEl = document.createElement('div');
+      errEl.className = 'ics-related-status ics-related-error';
+      errEl.textContent = st.error;
+      body.appendChild(errEl);
+    } else if (!st.notes.length && !st.annotations.length) {
+      var emptyEl = document.createElement('div');
+      emptyEl.className = 'ics-related-status';
+      emptyEl.textContent = '未找到匹配的相关笔记或批注';
+      body.appendChild(emptyEl);
+      if (st.scope === 'course' || st.beforeOnly) {
+        var widenBtn = document.createElement('button');
+        widenBtn.type = 'button';
+        widenBtn.className = 'ics-related-widen';
+        widenBtn.textContent = '放宽到全部笔记';
+        widenBtn.onclick = function () {
+          openRelatedLookup(st.anchor, st.rect, { scope: 'all', beforeOnly: false });
+        };
+        body.appendChild(widenBtn);
+      }
+    } else {
+      if (st.notes.length) {
+        var nHead = document.createElement('div');
+        nHead.className = 'ics-related-group';
+        nHead.textContent = '相关笔记';
+        body.appendChild(nHead);
+
+        st.notes.forEach(function (item) {
+          var rowBtn = document.createElement('button');
+          rowBtn.type = 'button';
+          rowBtn.className = 'ics-related-item';
+
+          var meta = document.createElement('div');
+          meta.className = 'ics-related-meta';
+          meta.textContent = [
+            item.courseTitle || '',
+            item.date || '',
+            item.sameLecture ? '本讲其他段落' : '',
+            item.heading || item.lectureTitle || ''
+          ].filter(Boolean).join(' · ');
+
+          var excerpt = document.createElement('div');
+          excerpt.className = 'ics-related-excerpt';
+          excerpt.textContent = item.excerpt || '';
+
+          rowBtn.append(meta, excerpt);
+          rowBtn.onclick = function () {
+            var retPos = window.ICSApp && window.ICSApp.currentPosition ? window.ICSApp.currentPosition() : null;
+            var q = st.query;
+            hideRelatedPopover();
+            post({
+              type: 'openRelatedTarget',
+              noteId: String(item.noteId || ''),
+              heading: String(item.heading || ''),
+              anchor: String(item.anchor || ''),
+              query: q,
+              returnPosition: retPos
+            });
+          };
+          body.appendChild(rowBtn);
+        });
+      }
+
+      if (st.annotations.length) {
+        var aHead = document.createElement('div');
+        aHead.className = 'ics-related-group';
+        aHead.textContent = '我的批注';
+        body.appendChild(aHead);
+
+        st.annotations.forEach(function (entry) {
+          var a = entry.item;
+          var rowBtn = document.createElement('button');
+          rowBtn.type = 'button';
+          rowBtn.className = 'ics-related-item';
+
+          var meta = document.createElement('div');
+          meta.className = 'ics-related-meta';
+          meta.textContent = [
+            a.course_title || a.course_id || '',
+            a.date || '',
+            entry.sameLecture ? '本讲其他标记' : '',
+            a.heading || '',
+            describe(a)
+          ].filter(Boolean).join(' · ');
+
+          var snippet = document.createElement('div');
+          snippet.className = 'ics-related-excerpt';
+          var qText = a.quote || a.formula_tex || '';
+          snippet.textContent = a.note ? (qText + ' — ' + a.note) : qText;
+
+          rowBtn.append(meta, snippet);
+          rowBtn.onclick = function () {
+            var retPos = window.ICSApp && window.ICSApp.currentPosition ? window.ICSApp.currentPosition() : null;
+            hideRelatedPopover();
+            post({
+              type: 'openAnnotationTarget',
+              annotationId: String(a.id || ''),
+              lectureKey: String(a.lecture_key || ''),
+              noteId: String(a.note_id || ''),
+              courseId: String(a.course_id || ''),
+              heading: String(a.heading || ''),
+              quote: String(a.quote || ''),
+              returnPosition: retPos
+            });
+          };
+          body.appendChild(rowBtn);
+        });
+      }
+    }
+
+    dom.relatedPopover.append(head, controls, body);
+    positionRelatedPopover(dom.relatedPopover, st.rect);
+  }
+
+  function openRelatedLookup(anchor, rect, overrides) {
+    if (!currentNote || currentOpts.relatedLookup !== true || currentOpts.print) return;
+    ensureChrome();
+    hideSelectionBar();
+    hidePopover();
+    hideFormulaActions();
+    clearTimeout(lookupTimer);
+
+    var query = cleanLookupQuery(anchor);
+    if (!query) {
+      showToast('请先选择文字或公式');
+      return;
+    }
+
+    var requestId = 'rel_' + (++lookupSeq) + '_' + Date.now().toString(36);
+    var sourceNoteId = String(currentOpts.readerID || (currentNote && currentNote.id) || '');
+    var sourceLectureKey = lectureKeyOf(currentNote, currentOpts.readerID);
+    var scope = (overrides && overrides.scope) || (currentNote.course_id ? 'course' : 'all');
+    var beforeOnly = !!(overrides && overrides.beforeOnly);
+    var sourceHeading = anchor.heading || '';
+    var sourceQuote = anchor.quote || '';
+
+    var matchedAnns = rankRelatedAnnotations(query, sourceQuote, sourceHeading, scope, beforeOnly);
+    lookupState = {
+      requestId: requestId,
+      sourceNoteId: sourceNoteId,
+      sourceLectureKey: sourceLectureKey,
+      query: query,
+      displayQuery: query.length > 32 ? query.slice(0, 32) + '…' : query,
+      sourceHeading: sourceHeading,
+      sourceQuote: sourceQuote,
+      scope: scope,
+      beforeOnly: beforeOnly,
+      rect: rect || { left: window.innerWidth / 2 - 40, top: 120, width: 80, height: 24, bottom: 144 },
+      loading: true,
+      error: null,
+      notes: [],
+      annotations: matchedAnns,
+      anchor: anchor
+    };
+    renderRelatedPopover();
+
+    lookupTimer = setTimeout(function () {
+      if (lookupState && lookupState.requestId === requestId && lookupState.loading) {
+        lookupState.loading = false;
+        lookupState.error = '查找相关内容超时，请重试';
+        renderRelatedPopover();
+      }
+    }, 15000);
+
+    post({
+      type: 'lookupRelated',
+      requestId: requestId,
+      query: query,
+      sourceNoteId: sourceNoteId,
+      sourceLectureKey: sourceLectureKey,
+      sourceHeading: sourceHeading,
+      sourceQuote: sourceQuote,
+      scope: scope,
+      beforeOnly: beforeOnly
+    });
+  }
+
+  function receiveRelatedResults(payload) {
+    if (!payload || !lookupState || !currentNote) return;
+    if (payload.requestId !== lookupState.requestId) return;
+    var activeNoteId = String(currentOpts.readerID || (currentNote && currentNote.id) || '');
+    if (payload.sourceNoteId && payload.sourceNoteId !== activeNoteId) return;
+    clearTimeout(lookupTimer);
+    lookupTimer = 0;
+    lookupState.loading = false;
+    if (payload.ok === false) {
+      lookupState.error = String(payload.message || '查找失败');
+      lookupState.notes = [];
+    } else {
+      lookupState.error = null;
+      lookupState.notes = Array.isArray(payload.notes) ? payload.notes : [];
+    }
+    renderRelatedPopover();
+  }
+
   function hideSelectionBar() {
     if (dom.selectionBar) dom.selectionBar.hidden = true;
     pendingAnchor = null;
@@ -1145,6 +1532,11 @@
         var anchorCopy = Object.assign({}, pendingAnchor);
         window.getSelection().removeAllRanges();
         openCreateDialog(anchorCopy, '');
+      } else if (act === 'related') {
+        var relAnchor = Object.assign({}, pendingAnchor);
+        var relRect = relAnchor.rect;
+        window.getSelection().removeAllRanges();
+        openRelatedLookup(relAnchor, relRect);
       }
     });
 
@@ -1329,6 +1721,7 @@
       if (!currentNote || currentOpts.readOnly || currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
       if (dom.selectionBar && dom.selectionBar.contains(e.target)) return;
       if (dom.popover && dom.popover.contains(e.target)) return;
+      if (dom.relatedPopover && dom.relatedPopover.contains(e.target)) return;
       setTimeout(function () {
         var anchor = extractSelectionAnchor();
         if (!anchor) {
@@ -1337,6 +1730,7 @@
         }
         hidePopover();
         pendingAnchor = anchor;
+        configureSelectionBarForAnchor(anchor);
         positionFloating(dom.selectionBar, anchor.rect);
       }, 10);
     });
@@ -1349,16 +1743,22 @@
           !e.target.closest('.ics-user-hl, .ics-user-hl-math, .ics-inline-tag')) {
         hidePopover();
       }
+      if (dom.relatedPopover && !dom.relatedPopover.hidden && !dom.relatedPopover.contains(e.target) &&
+          !(dom.selectionBar && dom.selectionBar.contains(e.target)) &&
+          !(dom.formulaLookup && dom.formulaLookup.contains(e.target))) {
+        hideRelatedPopover();
+      }
     });
 
     // Display formula subtle hover ghost pill (zero permanent buttons!)
     document.addEventListener('mousemove', function (e) {
       if (!currentNote || currentOpts.readOnly || !dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
-      if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target)) return;
+      if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target) ||
+          (dom.formulaLookup && (e.target === dom.formulaLookup || dom.formulaLookup.contains(e.target)))) return;
       var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');
       if (!disp) {
         hoveredFormula = null;
-        dom.formulaGhost.hidden = true;
+        hideFormulaActions();
         return;
       }
       hoveredFormula = disp;
@@ -1369,9 +1769,38 @@
       dom.formulaGhost.textContent = existingId ? '✎ 编辑理解' : '✎ 批注';
       dom.formulaGhost.hidden = false;
       var gw = dom.formulaGhost.offsetWidth || 64;
-      dom.formulaGhost.style.left = Math.min(window.innerWidth - gw - 10, Math.round(pr.right - gw)) + 'px';
-      dom.formulaGhost.style.top = Math.round(dr.top + dr.height / 2 - 13) + 'px';
+      var ghostLeft = Math.min(window.innerWidth - gw - 10, Math.round(pr.right - gw));
+      var ghostTop = Math.round(dr.top + dr.height / 2 - 13);
+      dom.formulaGhost.style.left = ghostLeft + 'px';
+      dom.formulaGhost.style.top = ghostTop + 'px';
+      if (dom.formulaLookup) {
+        if (currentOpts.relatedLookup === true) {
+          dom.formulaLookup.hidden = false;
+          var lw = dom.formulaLookup.offsetWidth || 88;
+          dom.formulaLookup.style.left = Math.max(10, ghostLeft - lw - 6) + 'px';
+          dom.formulaLookup.style.top = ghostTop + 'px';
+        } else {
+          dom.formulaLookup.hidden = true;
+        }
+      }
     }, { passive: true });
+
+    if (dom.formulaLookup) {
+      dom.formulaLookup.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (!hoveredFormula) return;
+        var tex = texOf(hoveredFormula);
+        if (!tex) return;
+        var rect = hoveredFormula.getBoundingClientRect();
+        openRelatedLookup({
+          kind: 'formula',
+          formulaOnly: true,
+          heading: enclosingHeading(hoveredFormula),
+          quote: tex,
+          formula_tex: tex
+        }, rect);
+      });
+    }
 
     dom.formulaGhost.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -1411,7 +1840,7 @@
     });
 
     window.addEventListener('scroll', function () {
-      if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      hideFormulaActions();
       if (dom.selectionBar && !dom.selectionBar.hidden) hideSelectionBar();
       if (dom.popover && !dom.popover.hidden && activePopoverId) {
         var live = document.querySelector('[data-ann-id="' + CSS.escape(activePopoverId) + '"]');
@@ -1425,6 +1854,7 @@
       if (e.isComposing || (dom.dialog && dom.dialog.open)) return;
       var inField = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]');
       if (e.key === 'Escape') {
+        if (dom.relatedPopover && !dom.relatedPopover.hidden) { hideRelatedPopover(); e.preventDefault(); return; }
         if (rebindItem) { cancelRebind(); e.preventDefault(); return; }
         if (activePopoverId) { hidePopover(); e.preventDefault(); return; }
         if (summaryOpen && currentNote) { closeSummary(); e.preventDefault(); return; }
@@ -1450,7 +1880,8 @@
     document.documentElement.classList.toggle('hide-annotations', hiddenMode);
     hideSelectionBar();
     hidePopover();
-    if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+    hideRelatedPopover();
+    hideFormulaActions();
     post({ type: 'annotationsVisibility', hidden: hiddenMode });
     showToast(hiddenMode ? '已暂时隐藏个人批注（按 M 恢复）' : '已显示个人批注');
     return hiddenMode;
@@ -1460,13 +1891,16 @@
 
   window.ICSAnnotations = {
     describe: describe,
+    showToast: showToast,
+    receiveRelatedResults: receiveRelatedResults,
     onNoteRendered: function (noteObj, opts) {
       ensureChrome();
       if (dom.dialog && dom.dialog.open) dom.dialog.close();
       cancelRebind();
       hideSelectionBar();
       hidePopover();
-      if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      hideRelatedPopover();
+      hideFormulaActions();
       if (summaryOpen) {
         summaryOpen = false;
         dom.summary.hidden = true;
@@ -1535,7 +1969,8 @@
       cancelRebind();
       hideSelectionBar();
       hidePopover();
-      if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      hideRelatedPopover();
+      hideFormulaActions();
       if (summaryOpen) closeSummary();
       currentNote = null;
       lectureItems = [];

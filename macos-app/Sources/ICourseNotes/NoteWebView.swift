@@ -73,6 +73,7 @@ struct NoteWebView: NSViewRepresentable {
     let visibilityToggleSignal: Int
     let annotationsJSON: String
     let annotationsVersion: Int
+    let relatedLookupResponse: RelatedLookupResponse?
     let summaryCourseHint: String?
     let neighbors: ReaderNeighbors
     @Binding var report: RenderReport
@@ -80,7 +81,9 @@ struct NoteWebView: NSViewRepresentable {
     let onTocDrawerChange: (Bool, Bool) -> Void
     let onAnnotationUpsert: ([String: Any]) -> Void
     let onAnnotationDelete: (String) -> Void
-    let onOpenAnnotationTarget: (String, String, String, String?, String?) -> Void
+    let onOpenAnnotationTarget: (String, String, String, String?, String?, ReaderPosition?) -> Void
+    let onLookupRelated: (RelatedLookupRequest) -> Void
+    let onOpenRelatedTarget: (String, String?, String?, ReaderPosition?) -> Void
     let onSummaryViewChange: (Bool) -> Void
     let onAnnotationsVisibilityChange: (Bool) -> Void
     let onExportAnnotationSummary: (String, String, String) -> Void
@@ -126,6 +129,7 @@ struct NoteWebView: NSViewRepresentable {
         var lastSummaryToggleSignal: Int = 0
         var lastVisibilityToggleSignal: Int = 0
         var shownAnnotationsVersion: Int?
+        var shownRelatedToken: UUID?
         var shownNeighbors: ReaderNeighbors?
         private var keyboardMonitor: Any?
 
@@ -191,7 +195,8 @@ struct NoteWebView: NSViewRepresentable {
                    let json = String(data: data, encoding: .utf8) {
                     let location = ReaderPosition.load(id, key: parent.positionKey)
                     if let request { shownRequest = request.id }
-                    web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON)})")
+                    shownRelatedToken = parent.relatedLookupResponse?.token
+                    web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON), relatedLookup:true})")
                 } else {
                     web.evaluateJavaScript("ICSApp.clear()")
                 }
@@ -199,6 +204,10 @@ struct NoteWebView: NSViewRepresentable {
                 if parent.annotationsVersion != shownAnnotationsVersion {
                     shownAnnotationsVersion = parent.annotationsVersion
                     web.evaluateJavaScript("ICSApp.setAnnotations(\(parent.annotationsJSON))")
+                }
+                if let resp = parent.relatedLookupResponse, resp.token != shownRelatedToken {
+                    shownRelatedToken = resp.token
+                    web.evaluateJavaScript("ICSApp.receiveRelatedResults(\(encode(resp)))")
                 }
                 if let request, parent.payload != nil {
                     shownRequest = request.id
@@ -229,6 +238,7 @@ struct NoteWebView: NSViewRepresentable {
             case "ready":
                 ready = true; shownPayloadVersion = nil; shownNoteID = nil; shownRequest = nil
                 shownScale = nil; shownAccent = nil; shownNeighbors = nil; shownAnnotationsVersion = nil
+                shownRelatedToken = nil
                 lastTocToggleSignal = parent.tocToggleSignal
                 lastSummaryToggleSignal = parent.summaryToggleSignal
                 lastVisibilityToggleSignal = parent.visibilityToggleSignal
@@ -247,8 +257,42 @@ struct NoteWebView: NSViewRepresentable {
                 let nid = body["noteId"] as? String ?? ""
                 let heading = body["heading"] as? String
                 let quote = body["quote"] as? String
+                let retPos = Self.parsePosition(body["returnPosition"])
                 DispatchQueue.main.async {
-                    self.parent.onOpenAnnotationTarget(annId, lkey, nid, heading, quote)
+                    self.parent.onOpenAnnotationTarget(annId, lkey, nid, heading, quote, retPos)
+                }
+            case "lookupRelated":
+                guard let reqId = body["requestId"] as? String,
+                      reqId.range(of: #"^[A-Za-z0-9_-]{1,64}$"#, options: .regularExpression) != nil,
+                      let rawQuery = body["query"] as? String,
+                      let sourceNoteId = body["sourceNoteId"] as? String,
+                      sourceNoteId == self.shownNoteID,
+                      let scope = body["scope"] as? String,
+                      scope == "course" || scope == "all" else { return }
+                let query = String(rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+                guard !query.isEmpty else { return }
+                let req = RelatedLookupRequest(
+                    requestId: reqId,
+                    query: query,
+                    sourceNoteId: sourceNoteId,
+                    sourceLectureKey: String((body["sourceLectureKey"] as? String ?? "").prefix(120)),
+                    sourceHeading: String((body["sourceHeading"] as? String ?? "").prefix(300)),
+                    sourceQuote: String((body["sourceQuote"] as? String ?? "").prefix(600)),
+                    scope: scope,
+                    beforeOnly: body["beforeOnly"] as? Bool ?? false
+                )
+                DispatchQueue.main.async {
+                    self.parent.onLookupRelated(req)
+                }
+            case "openRelatedTarget":
+                guard let noteId = body["noteId"] as? String,
+                      !noteId.isEmpty, noteId.count <= 128 else { return }
+                let heading = (body["heading"] as? String).map { String($0.prefix(300)) }
+                let anchor = ((body["anchor"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (body["query"] as? String))
+                    .map { String($0.prefix(300)) }
+                let retPos = Self.parsePosition(body["returnPosition"])
+                DispatchQueue.main.async {
+                    self.parent.onOpenRelatedTarget(noteId, heading, anchor, retPos)
                 }
             case "summaryViewChanged":
                 let open = body["open"] as? Bool ?? false
@@ -274,10 +318,7 @@ struct NoteWebView: NSViewRepresentable {
                 }
             case "position":
                 if let id = body["readerID"] as? String, id == shownNoteID || id == previousNoteID,
-                   let raw = body["position"], let data = try? JSONSerialization.data(withJSONObject: raw),
-                   let position = try? JSONDecoder().decode(ReaderPosition.self, from: data),
-                   position.heading.count <= 500, position.offset.isFinite,
-                   (0...1).contains(position.fraction) {
+                   let position = Self.parsePosition(body["position"]) {
                     position.save(id, key: parent.positionKey)
                 }
             case "rendered":
@@ -289,6 +330,14 @@ struct NoteWebView: NSViewRepresentable {
                 }
             default: break
             }
+        }
+
+        private static func parsePosition(_ raw: Any?) -> ReaderPosition? {
+            guard let raw, let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let position = try? JSONDecoder().decode(ReaderPosition.self, from: data),
+                  position.heading.count <= 500, position.offset.isFinite,
+                  (0...1).contains(position.fraction) else { return nil }
+            return position
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

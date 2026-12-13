@@ -36,7 +36,7 @@ ICS.annotationLinks = (() => {
   }
   function rank(records, source, query) {
     const q = query.trim().toLowerCase();
-    const text = a => [a.heading,a.note,a.quote,...(a.labels || [])].join(' ');
+    const text = a => [a.lecture_title,a.heading,a.note,a.quote,a.formula_tex,...(a.labels || [])].join(' ');
     const keys = terms(q || text(source));
     const results = [];
     for (const a of records) {

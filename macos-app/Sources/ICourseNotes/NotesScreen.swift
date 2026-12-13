@@ -73,6 +73,8 @@ struct NotesScreen: View {
     @State private var searchMessage: String?
     @State private var readerRequest: ReaderRequest?
     @State private var searchReturn: ReaderRequest?
+    @State private var relatedLookupResponse: RelatedLookupResponse?
+    @State private var relatedLookupTask: Task<Void, Never>?
     @State private var loadedDocument: NoteDocument?
     @State private var payloadVersion = 0
     @State private var loadedRequest: ReaderLoadKey?
@@ -238,6 +240,11 @@ struct NotesScreen: View {
         }
         .navigationTitle("")
         .task(id: model.bridge?.projectRoot) {
+            relatedLookupTask?.cancel()
+            relatedLookupTask = nil
+            relatedLookupResponse = nil
+            searchReturn = nil
+            readerRequest = nil
             profile = nil
             guard let bridge = model.bridge, !bridge.personal else { return }
             let account = try? await bridge.run(["github-profile"], as: GitHubProfile.self, timeout: 9)
@@ -258,6 +265,8 @@ struct NotesScreen: View {
         .onChange(of: payloadVersion) { _, _ in syncToolbarBridge() }
         .onChange(of: searchReturn?.id) { _, _ in syncToolbarBridge() }
         .onDisappear {
+            relatedLookupTask?.cancel()
+            relatedLookupTask = nil
             if hoveringDivider { NSCursor.pop(); hoveringDivider = false }
             focusSearchTarget.action = nil
             toolbarBridge.canExportCurrent = false
@@ -283,6 +292,9 @@ struct NotesScreen: View {
         .task(id: searchKey) { await search(searchKey) }
         .task(id: readerLoadKey) { [request = readerLoadKey] in await load(request) }
         .onChange(of: model.selectedNote) { _, row in
+            relatedLookupTask?.cancel()
+            relatedLookupTask = nil
+            relatedLookupResponse = nil
             guard let row else { return }
             if !row.isLocal { chosenTerm = row.termLabel }
             UserDefaults.standard.set(row.id, forKey: positionKey + ".lastNote")
@@ -353,6 +365,64 @@ struct NotesScreen: View {
         query = ""
         readerRequest = target
         model.selectedNote = row
+    }
+
+    private func handleLookupRelated(_ request: RelatedLookupRequest) {
+        relatedLookupTask?.cancel()
+        let workspace = model.bridge?.projectRoot
+        let expectedNote = model.selectedNote
+        guard let expectedNote, expectedNote.id == request.sourceNoteId else { return }
+        let rowsSnapshot = model.noteRows
+        relatedLookupTask = Task {
+            do {
+                let index = try await model.noteSearchIndex()
+                guard !Task.isCancelled,
+                      model.bridge?.projectRoot == workspace,
+                      model.selectedNote?.id == expectedNote.id else { return }
+                let items = await Task.detached(priority: .userInitiated) {
+                    index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote)
+                }.value
+                guard !Task.isCancelled,
+                      model.bridge?.projectRoot == workspace,
+                      model.selectedNote?.id == expectedNote.id else { return }
+                relatedLookupResponse = RelatedLookupResponse(
+                    token: UUID(),
+                    requestId: request.requestId,
+                    sourceNoteId: request.sourceNoteId,
+                    ok: true,
+                    message: nil,
+                    notes: items
+                )
+            } catch {
+                guard !Task.isCancelled,
+                      model.bridge?.projectRoot == workspace,
+                      model.selectedNote?.id == expectedNote.id else { return }
+                relatedLookupResponse = RelatedLookupResponse(
+                    token: UUID(),
+                    requestId: request.requestId,
+                    sourceNoteId: request.sourceNoteId,
+                    ok: false,
+                    message: "暂时无法检索相关笔记",
+                    notes: []
+                )
+            }
+        }
+    }
+
+    private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?, returnPosition: ReaderPosition?) {
+        guard let target = model.noteRows.first(where: { $0.id == noteId }) else {
+            model.show("未在本机库中找到对应笔记", error: true)
+            return
+        }
+        if let current = model.selectedNote, searchReturn == nil {
+            searchReturn = ReaderRequest(noteID: current.id,
+                                         position: returnPosition ?? ReaderPosition.load(current.id, key: positionKey))
+        }
+        summaryViewOpen = false
+        syncToolbarBridge()
+        if !target.termLabel.isEmpty { chosenTerm = target.termLabel }
+        readerRequest = ReaderRequest(noteID: target.id, query: anchor, heading: heading)
+        model.selectedNote = target
     }
 
     /// Term labels newest first (pre-sorted in AppModel).
@@ -621,6 +691,7 @@ struct NotesScreen: View {
                             visibilityToggleSignal: visibilityToggleSignal,
                             annotationsJSON: annsJSON,
                             annotationsVersion: model.annotationsVersion,
+                            relatedLookupResponse: relatedLookupResponse,
                             summaryCourseHint: nil,
                             neighbors: ReaderNeighbors(previous: readerLabel(adjacent.previous),
                                                        next: readerLabel(adjacent.next)),
@@ -635,20 +706,26 @@ struct NotesScreen: View {
                             onAnnotationDelete: { id in
                                 Task { await model.deleteAnnotation(id: id) }
                             },
-                            onOpenAnnotationTarget: { annId, lectureKey, noteId, heading, quote in
+                            onOpenAnnotationTarget: { annId, lectureKey, noteId, heading, quote, returnPos in
                                 guard let target = model.findRowForAnnotation(lectureKey: lectureKey, noteId: noteId) else {
                                     model.show("未在本机库中找到对应课次笔记", error: true)
                                     return
                                 }
-                                if let current = model.selectedNote, current.id != target.id, searchReturn == nil {
+                                if let current = model.selectedNote, searchReturn == nil {
                                     searchReturn = ReaderRequest(noteID: current.id,
-                                        position: ReaderPosition.load(current.id, key: positionKey))
+                                        position: returnPos ?? ReaderPosition.load(current.id, key: positionKey))
                                 }
                                 summaryViewOpen = false
                                 syncToolbarBridge()
                                 if !target.termLabel.isEmpty { chosenTerm = target.termLabel }
                                 readerRequest = ReaderRequest(noteID: target.id, query: quote, heading: heading, annotationId: annId)
                                 model.selectedNote = target
+                            },
+                            onLookupRelated: { request in
+                                handleLookupRelated(request)
+                            },
+                            onOpenRelatedTarget: { noteId, heading, anchor, returnPos in
+                                handleOpenRelatedTarget(noteId: noteId, heading: heading, anchor: anchor, returnPosition: returnPos)
                             },
                             onSummaryViewChange: { open in
                                 if summaryViewOpen != open {

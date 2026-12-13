@@ -11,6 +11,37 @@ struct NoteSearchCorpus: Decodable, Sendable {
     }
 }
 
+struct RelatedLookupRequest: Sendable, Equatable {
+    let requestId: String
+    let query: String
+    let sourceNoteId: String
+    let sourceLectureKey: String
+    let sourceHeading: String
+    let sourceQuote: String
+    let scope: String
+    let beforeOnly: Bool
+}
+
+struct RelatedNoteItem: Encodable, Sendable, Equatable {
+    let noteId: String
+    let courseTitle: String
+    let lectureTitle: String
+    let date: String
+    let heading: String
+    let excerpt: String
+    let anchor: String
+    let sameLecture: Bool
+}
+
+struct RelatedLookupResponse: Encodable, Sendable {
+    let token: UUID
+    let requestId: String
+    let sourceNoteId: String
+    let ok: Bool
+    let message: String?
+    let notes: [RelatedNoteItem]
+}
+
 struct NoteSearchResult: Identifiable, Sendable {
     var id: String { row.id + ":" + String(ordinal) }
     var ordinal = -1
@@ -87,6 +118,64 @@ struct NoteSearchIndex: Sendable {
                                     headingPath: hit.headingPath, sectionID: hit.sectionID,
                                     matchedText: hit.matchedText, expandedText: hit.expandedText)
         }
+    }
+
+    private static func normalizeSnippet(_ s: String) -> String {
+        MarkdownChunker.cleanMarkdown(s).precomposedStringWithCompatibilityMapping.lowercased()
+    }
+
+    func lookupRelated(_ request: RelatedLookupRequest, rows: [NoteRow], sourceRow: NoteRow?, limit: Int = 8) -> [RelatedNoteItem] {
+        let scopedRows = rows.filter { row in
+            if request.scope == "course", let src = sourceRow {
+                guard row.courseId == src.courseId && row.term == src.term else { return false }
+            }
+            if request.beforeOnly, let src = sourceRow, !src.date.isEmpty {
+                guard !row.date.isEmpty && row.date < src.date else { return false }
+            }
+            return true
+        }
+        let candidates = related(request.query, rows: scopedRows, limit: 16, perLectureLimit: 3)
+        let normQuote = Self.normalizeSnippet(request.sourceQuote)
+        let normHead = Self.normalizeSnippet(request.sourceHeading)
+
+        var seenKeys = Set<String>()
+        var perLectureCounts: [String: Int] = [:]
+        var out: [RelatedNoteItem] = []
+
+        for hit in candidates {
+            let sameLecture = (hit.row.id == request.sourceNoteId) ||
+                (!request.sourceLectureKey.isEmpty && hit.row.subId == request.sourceLectureKey)
+            let hitHeading = hit.heading ?? ""
+            if sameLecture {
+                let hitBody = Self.normalizeSnippet(hit.matchedText ?? hit.excerpt ?? "")
+                let hitNormHead = Self.normalizeSnippet(hitHeading)
+                let headMatches = normHead.isEmpty || hitNormHead.isEmpty || normHead == hitNormHead
+                if !normQuote.isEmpty {
+                    if headMatches && (hitBody.contains(normQuote) || normQuote.contains(hitBody)) {
+                        continue
+                    }
+                } else if !normHead.isEmpty && normHead == hitNormHead {
+                    continue
+                }
+            }
+            let dedupKey = "\(hit.row.id)|\(hit.sectionID)|\(hit.anchor ?? "")"
+            guard seenKeys.insert(dedupKey).inserted else { continue }
+            guard perLectureCounts[hit.row.id, default: 0] < 2 else { continue }
+            perLectureCounts[hit.row.id, default: 0] += 1
+
+            out.append(RelatedNoteItem(
+                noteId: hit.row.id,
+                courseTitle: hit.row.courseTitle,
+                lectureTitle: hit.row.title,
+                date: hit.row.date,
+                heading: hitHeading,
+                excerpt: hit.excerpt ?? "",
+                anchor: hit.anchor ?? "",
+                sameLecture: sameLecture
+            ))
+            if out.count == limit { break }
+        }
+        return out
     }
 
     static func metadataMatches(_ row: NoteRow, query: String) -> Bool {

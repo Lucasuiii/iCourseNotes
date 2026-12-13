@@ -233,4 +233,81 @@ final class PassageIndexTests: XCTestCase {
         XCTAssertEqual(exactMeta.count, 1)
         XCTAssertNil(exactMeta[0].excerpt)
     }
+
+    func testRelatedLookupExcludesSelfHitAndDistinguishesSameLectureOtherSections() {
+        let md1 = """
+        ### 一致可积性
+
+        随机变量族满足尾部一致趋于零，即一致可积定义。
+
+        ### 推论与应用
+
+        结合一致可积与依概率收敛可得一阶矩收敛结果。
+        """
+        let md2 = """
+        ### 控制收敛与一致可积
+
+        控制收敛定理给出比一致可积更强的控制条件。
+        """
+        let corpus = NoteSearchCorpus(ok: true, entries: [
+            .init(id: "d1", summary: md1),
+            .init(id: "d2", summary: md2),
+        ], omitted: 0)
+        let rows = [
+            NoteRow(subId: "1", courseId: "c1", courseTitle: "概率论", date: "2026-12-04",
+                    title: "第9讲", source: .data, status: nil, figures: nil, emailed: false, term: "2026-fall"),
+            NoteRow(subId: "2", courseId: "c1", courseTitle: "概率论", date: "2026-11-27",
+                    title: "第8讲", source: .data, status: nil, figures: nil, emailed: false, term: "2026-fall"),
+        ]
+        let idx = NoteSearchIndex(corpus)
+        let req = RelatedLookupRequest(
+            requestId: "r1",
+            query: "一致可积",
+            sourceNoteId: "d1",
+            sourceLectureKey: "1",
+            sourceHeading: "一致可积性",
+            sourceQuote: "随机变量族满足尾部一致趋于零，即一致可积定义。",
+            scope: "course",
+            beforeOnly: false
+        )
+        let items = idx.lookupRelated(req, rows: rows, sourceRow: rows[0])
+        XCTAssertFalse(items.contains { $0.noteId == "d1" && $0.heading == "一致可积性" })
+        XCTAssertTrue(items.contains { $0.noteId == "d1" && $0.heading == "推论与应用" && $0.sameLecture })
+        XCTAssertTrue(items.contains { $0.noteId == "d2" && !$0.sameLecture })
+    }
+
+    func testRelatedLookupRespectsCourseAndBeforeOnlyScope() {
+        let corpus = NoteSearchCorpus(ok: true, entries: [
+            .init(id: "d1", summary: "### 定义\n\n一致可积基本概念。"),
+            .init(id: "d2", summary: "### 复习\n\n第9讲之前的一致可积预备性质。"),
+            .init(id: "d3", summary: "### 后续\n\n第10讲关于一致可积的后续推广。"),
+            .init(id: "d4", summary: "### 实分析\n\n其他课程中的一致可积定理。"),
+        ], omitted: 0)
+        let rows = [
+            NoteRow(subId: "1", courseId: "c1", courseTitle: "概率论", date: "2026-12-04",
+                    title: "第9讲", source: .data, status: nil, figures: nil, emailed: false, term: "2026-fall"),
+            NoteRow(subId: "2", courseId: "c1", courseTitle: "概率论", date: "2026-11-27",
+                    title: "第8讲", source: .data, status: nil, figures: nil, emailed: false, term: "2026-fall"),
+            NoteRow(subId: "3", courseId: "c1", courseTitle: "概率论", date: "2026-12-11",
+                    title: "第10讲", source: .data, status: nil, figures: nil, emailed: false, term: "2026-fall"),
+            NoteRow(subId: "4", courseId: "c2", courseTitle: "实分析", date: "2026-11-20",
+                    title: "第7讲", source: .data, status: nil, figures: nil, emailed: false, term: "2026-fall"),
+        ]
+        let idx = NoteSearchIndex(corpus)
+
+        let beforeCourseReq = RelatedLookupRequest(
+            requestId: "r2", query: "一致可积", sourceNoteId: "d1", sourceLectureKey: "1",
+            sourceHeading: "定义", sourceQuote: "一致可积基本概念。", scope: "course", beforeOnly: true
+        )
+        let beforeItems = idx.lookupRelated(beforeCourseReq, rows: rows, sourceRow: rows[0])
+        XCTAssertEqual(beforeItems.map(\.noteId), ["d2"])
+
+        let allReq = RelatedLookupRequest(
+            requestId: "r3", query: "一致可积", sourceNoteId: "d1", sourceLectureKey: "1",
+            sourceHeading: "定义", sourceQuote: "一致可积基本概念。", scope: "all", beforeOnly: false
+        )
+        let allItems = idx.lookupRelated(allReq, rows: rows, sourceRow: rows[0])
+        XCTAssertTrue(allItems.contains { $0.noteId == "d4" })
+        XCTAssertTrue(allItems.contains { $0.noteId == "d3" })
+    }
 }

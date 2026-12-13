@@ -480,10 +480,19 @@
         if (expected && section === expected) headingMatch = block;
       }
       if (!value.includes(needle)) continue;
-      if (section === expected || !expected) return block;
+      if (section === expected || !expected) return { node: block, exact: true };
       if (!firstMatch) firstMatch = block;
     }
-    return firstMatch || headingMatch;
+    if (firstMatch) return { node: firstMatch, exact: true };
+    if (headingMatch) return { node: headingMatch, exact: false };
+    return null;
+  }
+
+  function flashElement(el) {
+    if (!el) return;
+    el.classList.remove('ics-flash-hit');
+    void el.offsetWidth;
+    el.classList.add('ics-flash-hit');
   }
 
   function openLocation(request) {
@@ -494,10 +503,19 @@
       return;
     }
     searchVisit = !!(request && request.query);
-    var hit = searchVisit ? findBlock(request) : null;
+    var match = searchVisit ? findBlock(request) : null;
+    var hit = match ? match.node : null;
     var position = request && request.position;
     content.querySelector('.search-hit')?.classList.remove('search-hit');
-    if (hit) hit.classList.add('search-hit');
+    if (hit) {
+      hit.classList.add('search-hit');
+      flashElement(hit);
+      if (!match.exact && window.ICSAnnotations && window.ICSAnnotations.showToast) {
+        window.ICSAnnotations.showToast('未找到精确段落，已定位到对应章节');
+      }
+    } else if (searchVisit && window.ICSAnnotations && window.ICSAnnotations.showToast) {
+      window.ICSAnnotations.showToast('未能在当前正文中定位该段落');
+    }
     var apply = function () {
       if (restoration !== apply) return;
       var target = 0;
@@ -678,6 +696,12 @@
       note = payload; opts = options || {}; draw();
     },
     openLocation: openLocation,
+    currentPosition: currentPosition,
+    receiveRelatedResults: function (payload) {
+      if (window.ICSAnnotations && window.ICSAnnotations.receiveRelatedResults) {
+        window.ICSAnnotations.receiveRelatedResults(payload);
+      }
+    },
     setNeighbors: function (value) { neighbors = value || {}; updateNeighbors(); },
     handleArrow: handleArrow,
     /* Page cut offsets (CSS px from the top of the document) for slices of at most `pageHeight`,

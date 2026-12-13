@@ -2,8 +2,24 @@
  * for the shared reader (macOS, Windows and GitHub Pages). */
 (function () {
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
-  var TAGS = ['', '考试重点', '没看懂', '需要重做', '已掌握'];
-  var UNRESOLVED = { '没看懂': true, '需要重做': true };
+  // Read the original single-tag format without rewriting old records on load.
+  function statusOf(a) {
+    if (['没看懂', '需要重做', '待复习'].includes(a.tag)) return '待复习';
+    return a.tag === '已掌握' ? '已掌握' : '';
+  }
+  function priorityOf(a) { return a.priority ?? (a.tag === '考试重点' ? 1 : 0); }
+  function pending(a) { return statusOf(a) === '待复习'; }
+  function describe(a, compact) {
+    const rank = priorityOf(a);
+    const level = compact ? '★'.repeat(rank) : ['', '★ 重点', '★★ 核心'][rank];
+    const labels = (a.labels || []).map(label => '#' + label);
+    if (compact && labels.length > 1) labels.splice(1, labels.length - 1, '+' + (labels.length - 1));
+    return [level, statusOf(a), ...labels].filter(Boolean).join(compact ? ' ' : ' · ');
+  }
+
+  function knownLabels() {
+    return [...new Set(allItems.filter(a => !a.deleted_at).flatMap(a => a.labels || []))];
+  }
 
   var currentNote = null;
   var currentOpts = {};
@@ -11,7 +27,7 @@
   var allItems = [];
   var hiddenMode = false;
   var summaryOpen = false;
-  var summaryFilter = { course: 'ALL', status: 'UNRESOLVED', query: '' };
+  var summaryFilter = { course: 'ALL', status: 'ALL', query: '', label: '', rank: 0 };
 
   var pendingAnchor = null;
   var activePopoverId = null;
@@ -70,9 +86,9 @@
     dom.selectionBar.innerHTML =
       '<button type="button" data-act="hl" class="ics-pill-accent">高亮</button>' +
       '<span class="ics-pill-sep">|</span>' +
-      '<button type="button" data-act="tag" data-tag="考试重点">重点</button>' +
-      '<button type="button" data-act="tag" data-tag="没看懂" class="ics-pill-warn">没看懂</button>' +
-      '<button type="button" data-act="tag" data-tag="需要重做">需重做</button>' +
+      '<button type="button" data-act="tag" data-rank="1" title="重点">★ 重点</button>' +
+      '<button type="button" data-act="tag" data-rank="2" title="核心">★★ 核心</button>' +
+      '<button type="button" data-act="tag" data-tag="待复习" class="ics-pill-warn">待复习</button>' +
       '<button type="button" data-act="note" class="ics-pill-primary">+ 批注</button>';
     document.body.appendChild(dom.selectionBar);
 
@@ -80,10 +96,9 @@
     dom.popover.className = 'ics-float-pill';
     dom.popover.hidden = true;
     dom.popover.innerHTML =
-      '<button type="button" data-ptag="">仅高亮</button>' +
-      '<button type="button" data-ptag="考试重点">重点</button>' +
-      '<button type="button" data-ptag="没看懂">没看懂</button>' +
-      '<button type="button" data-ptag="需要重做">需重做</button>' +
+      '<button type="button" data-rank="1" title="重点，再点取消">★ 重点</button>' +
+      '<button type="button" data-rank="2" title="核心，再点取消">★★ 核心</button>' +
+      '<button type="button" data-ptag="待复习">待复习</button>' +
       '<button type="button" data-ptag="已掌握">✓ 已掌握</button>' +
       '<span class="ics-pill-sep">|</span>' +
       '<button type="button" data-pop="edit">✎ 批注</button>' +
@@ -113,10 +128,16 @@
       '<form method="dialog" class="ics-ann-form">' +
         '<div class="ics-ann-head">' +
           '<h3 id="ics-modal-title">个人批注</h3>' +
-          '<select id="ics-modal-tags" aria-label="标记状态"></select>' +
+          '<div class="ics-rank" role="group" aria-label="重要程度">' +
+            '<button type="button" data-rank="1" title="重点，再点取消" aria-label="重点">☆</button>' +
+            '<button type="button" data-rank="2" title="核心，再点取消" aria-label="核心">☆</button>' +
+          '</div>' +
+          '<select id="ics-modal-tags" aria-label="复习状态"><option value="">无状态</option><option>待复习</option><option>已掌握</option></select>' +
         '</div>' +
         '<div id="ics-modal-quote" class="ics-ann-quote"></div>' +
         '<textarea id="ics-modal-input" rows="2" autofocus aria-label="我的批注" placeholder="写下你的理解（选填）"></textarea>' +
+        '<div class="ics-label-field"><input id="ics-labels" aria-label="自定义标签" placeholder="＋ 标签，用空格分隔" autocomplete="off" maxlength="180">' +
+          '<div id="ics-label-suggestions"></div></div>' +
         '<div class="ics-ann-foot">' +
           '<button type="button" id="ics-modal-del" class="ics-btn-danger" hidden>删除标记</button>' +
           '<div class="ics-ann-foot-right">' +
@@ -125,8 +146,6 @@
           '</div>' +
         '</div>' +
       '</form>';
-    var tags = dom.dialog.querySelector('#ics-modal-tags');
-    TAGS.forEach(function (tag) { tags.add(new Option(tag || '无标签', tag)); });
     document.body.appendChild(dom.dialog);
 
     bindEvents();
@@ -282,11 +301,13 @@
 
   function clearPaintedAnnotations(prose) {
     if (!prose) return;
+    prose.querySelectorAll('.katex-display[data-ann-id]').forEach(el => { delete el.dataset.annId; });
     prose.querySelectorAll('.ics-inline-tag, .ics-margin-note, .ics-orphan-box').forEach(function (n) { n.remove(); });
     prose.querySelectorAll('.ics-user-hl-math').forEach(function (k) {
       k.classList.remove('ics-user-hl-math', 'ics-active-mark');
       delete k.dataset.annId;
       delete k.dataset.tag;
+      delete k.dataset.rank;
     });
     prose.querySelectorAll('mark.ics-user-hl').forEach(function (m) {
       var parent = m.parentNode;
@@ -368,7 +389,8 @@
         tk.el.classList.add('ics-user-hl-math');
         if (activePopoverId === ann.id) tk.el.classList.add('ics-active-mark');
         tk.el.dataset.annId = ann.id;
-        tk.el.dataset.tag = ann.tag || '';
+        tk.el.dataset.tag = statusOf(ann);
+        tk.el.dataset.rank = priorityOf(ann);
         lastPainted = tk.el;
       } else if (tk.kind === 'text') {
         var localStart = Math.max(0, start - tk.start);
@@ -380,18 +402,20 @@
         var mark = document.createElement('mark');
         mark.className = 'ics-user-hl' + (activePopoverId === ann.id ? ' ics-active-mark' : '');
         mark.dataset.annId = ann.id;
-        mark.dataset.tag = ann.tag || '';
+        mark.dataset.tag = statusOf(ann);
+        mark.dataset.rank = priorityOf(ann);
         targetNode.parentNode.insertBefore(mark, targetNode);
         mark.appendChild(targetNode);
         lastPainted = mark;
       }
     }
-    if (lastPainted && ann.tag) {
+    if (lastPainted && describe(ann)) {
       var badge = document.createElement('span');
       badge.className = 'ics-inline-tag';
       badge.dataset.annId = ann.id;
-      badge.dataset.tag = ann.tag;
-      badge.textContent = '[' + ann.tag + ']';
+      badge.dataset.tag = statusOf(ann);
+      badge.textContent = describe(ann, true);
+      badge.title = describe(ann);
       lastPainted.insertAdjacentElement('afterend', badge);
     }
   }
@@ -426,19 +450,19 @@
     var isLong = !currentOpts.print && (ann.note || '').length > 110;
     box.className = 'ics-margin-note' + (isLong ? ' ics-collapsed' : '');
     box.dataset.annId = ann.id;
-    box.dataset.tag = ann.tag || '';
+    box.dataset.tag = statusOf(ann);
 
     var body = document.createElement('div');
     body.className = 'ics-margin-body';
-    var prefix = ann.tag ? '<strong class="ics-margin-tag">' + esc(ann.tag) + '</strong>' : '';
-    var text = ann.note ? '<span class="ics-note-text">' + esc(ann.note) + '</span>' : '<span class="ics-margin-empty">已标记此公式</span>';
+    var prefix = describe(ann) ? '<strong class="ics-margin-tag">' + esc(describe(ann)) + '</strong>' : '';
+    var text = ann.note ? '<span class="ics-note-text">' + esc(ann.note) + '</span>' : '';
     body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
     box.appendChild(body);
 
     if (!currentOpts.print && !currentOpts.readOnly) {
       var actions = document.createElement('div');
       actions.className = 'ics-margin-actions';
-      if (UNRESOLVED[ann.tag]) {
+      if (pending(ann)) {
         var resolveBtn = document.createElement('button');
         resolveBtn.type = 'button';
         resolveBtn.className = 'ics-margin-btn ics-margin-good';
@@ -487,7 +511,7 @@
     box.className = 'ics-orphan-box';
     var html = '<div class="ics-orphan-title">笔记正文已更新，有 ' + orphans.length + ' 条原批注待重新挂接（不会丢失）：</div><div class="ics-orphan-list">';
     orphans.forEach(function (o) {
-      var tag = o.tag ? '<span class="ics-orphan-tag">[' + esc(o.tag) + ']</span> ' : '';
+      var tag = describe(o) ? '<span class="ics-orphan-tag">[' + esc(describe(o)) + ']</span> ' : '';
       html += '<div class="ics-orphan-row" data-oid="' + esc(o.id) + '">' +
         '<div class="ics-orphan-main">' + tag + '「' + esc((o.quote || '').slice(0, 80)) + '」' +
           (o.note ? '<div class="ics-orphan-note">' + esc(o.note) + '</div>' : '') +
@@ -509,13 +533,13 @@
     var old = headMeta.querySelector('.ics-meta-ann-chip');
     if (old) old.remove();
     if (!lectureItems.length) return;
-    var unresolved = lectureItems.filter(function (x) { return UNRESOLVED[x.tag]; }).length;
+    var unresolved = lectureItems.filter(function (x) { return pending(x); }).length;
     var span = document.createElement('span');
     span.className = 'ics-meta-ann-chip';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ics-meta-ann-btn';
-    btn.textContent = lectureItems.length + ' 条个人标记' + (unresolved ? '（' + unresolved + ' 待解决）' : '');
+    btn.textContent = lectureItems.length + ' 条个人标记' + (unresolved ? '（' + unresolved + ' 待复习）' : '');
     btn.addEventListener('click', function () {
       openSummary(allItems.length ? allItems : lectureItems, { course: (currentNote && currentNote.course_title) || 'ALL' });
     });
@@ -557,7 +581,14 @@
           return;
         }
         fm.el.dataset.annId = ann.id;
-        if (ann.note || ann.tag) {
+        const math = fm.el.querySelector('.katex');
+        if (math) {
+          math.classList.add('ics-user-hl-math');
+          math.dataset.annId = ann.id;
+          math.dataset.tag = statusOf(ann);
+          math.dataset.rank = priorityOf(ann);
+        }
+        if (ann.note || describe(ann)) {
           var mn = buildMarginNoteEl(ann);
           mn.classList.add('ics-formula-note');
           fm.el.insertAdjacentElement('afterend', mn);
@@ -634,6 +665,8 @@
       suffix: fields.suffix || '',
       formula_tex: fields.formula_tex || '',
       tag: fields.tag || '',
+      priority: fields.priority || 0,
+      labels: fields.labels || [],
       note: fields.note || ''
     };
   }
@@ -665,11 +698,15 @@
     if (summaryOpen) renderSummaryView();
   }
 
-  function quickUpdateTag(id, nextTag) {
+  function quickUpdateTag(id, nextTag, rank) {
     var target = allItems.find(function (x) { return x.id === id; }) ||
                  lectureItems.find(function (x) { return x.id === id; });
     if (!target) return;
-    var updated = Object.assign({}, target, { tag: nextTag, updated_at: Date.now() / 1000 });
+    var updated = Object.assign({}, target, {
+      tag: nextTag ?? statusOf(target),
+      priority: rank === priorityOf(target) ? 0 : (rank ?? priorityOf(target)),
+      updated_at: Date.now() / 1000
+    });
     upsertLocalAndPost(updated);
   }
 
@@ -701,7 +738,10 @@
     paintLectureAnnotations();
 
     dom.popover.querySelectorAll('[data-ptag]').forEach(function (btn) {
-      btn.classList.toggle('active', (item.tag || '') === btn.dataset.ptag);
+      btn.classList.toggle('active', statusOf(item) === btn.dataset.ptag);
+    });
+    dom.popover.querySelectorAll('[data-rank]').forEach(function (btn) {
+      btn.classList.toggle('active', priorityOf(item) === Number(btn.dataset.rank));
     });
     var live = document.querySelector('[data-ann-id="' + CSS.escape(id) + '"]') || anchorEl;
     if (live) positionFloating(dom.popover, live.getBoundingClientRect());
@@ -760,10 +800,49 @@
     var input = document.getElementById('ics-modal-input');
     input.value = modalState.note || '';
     document.getElementById('ics-modal-del').hidden = modalState.mode !== 'edit';
+    modalState.tag = statusOf(item);
+    modalState.priority = priorityOf(item);
     document.getElementById('ics-modal-tags').value = modalState.tag;
+    const labels = document.getElementById('ics-labels');
+    labels.value = (item.labels || []).map(label => '#' + label).join(' ');
+    labels.setCustomValidity('');
+    renderRank();
+    suggestLabels();
     dom.dialog.showModal();
     quote.scrollTop = quote.scrollLeft = 0;
     fitNoteInput();
+  }
+
+  function renderRank() {
+    dom.dialog.querySelectorAll('[data-rank]').forEach(btn => {
+      const level = Number(btn.dataset.rank);
+      btn.textContent = modalState.priority >= level ? '★' : '☆';
+      btn.setAttribute('aria-pressed', String(modalState.priority === level));
+    });
+  }
+
+  function labelValues(input) {
+    return [...new Set(input.value.split(/[\s,，、#]+/u).filter(Boolean))];
+  }
+
+  function suggestLabels() {
+    const field = document.getElementById('ics-labels');
+    const list = document.getElementById('ics-label-suggestions');
+    list.replaceChildren();
+    const chosen = labelValues(field);
+    if (chosen.length >= 5) return;
+    knownLabels().filter(t => !chosen.includes(t)).slice(0, 5).forEach(t => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '#' + t;
+      button.onclick = () => {
+        field.value = [...chosen, t].map(label => '#' + label).join(' ') + ' ';
+        field.setCustomValidity('');
+        field.focus();
+        suggestLabels();
+      };
+      list.appendChild(button);
+    });
   }
 
   function fitNoteInput() {
@@ -799,7 +878,11 @@
     dom.formulaGhost.hidden = true;
     if (Array.isArray(items)) allItems = items.slice();
     if (options && options.course) summaryFilter.course = options.course;
-    if (options && options.status) summaryFilter.status = options.status;
+    if (options && options.status) {
+      summaryFilter.status = options.status;
+      summaryFilter.label = '';
+      summaryFilter.rank = 0;
+    }
 
     summaryOpen = true;
     var content = document.getElementById('content');
@@ -830,17 +913,18 @@
     post({ type: 'summaryViewChanged', open: false });
   }
 
-  function filteredSummaryItems() {
+  function filteredSummaryItems(ignoreStatus) {
     var q = normSpace(summaryFilter.query).toLowerCase();
     return allItems.filter(function (a) {
       if (!a || a.deleted_at) return false;
       var cTitle = a.course_title || a.course_id || '未命名课程';
       if (summaryFilter.course !== 'ALL' && cTitle !== summaryFilter.course && a.course_id !== summaryFilter.course) return false;
-      var t = a.tag || '';
-      if (summaryFilter.status === 'UNRESOLVED' && !UNRESOLVED[t]) return false;
-      if (summaryFilter.status !== 'ALL' && summaryFilter.status !== 'UNRESOLVED' && t !== summaryFilter.status) return false;
+      if (!ignoreStatus && summaryFilter.status === 'UNRESOLVED' && !pending(a)) return false;
+      if (!ignoreStatus && summaryFilter.status === '已掌握' && statusOf(a) !== '已掌握') return false;
+      if (summaryFilter.rank && priorityOf(a) !== summaryFilter.rank) return false;
+      if (summaryFilter.label && !(a.labels || []).includes(summaryFilter.label)) return false;
       if (q) {
-        var hay = normSpace([a.course_title, a.lecture_title, a.heading, a.quote, a.note, a.tag].join(' ')).toLowerCase();
+        var hay = normSpace([a.course_title, a.lecture_title, a.heading, a.quote, a.note, describe(a)].join(' ')).toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -859,19 +943,10 @@
       summaryFilter.course = 'ALL';
     }
 
-    var unresolvedTotal = allItems.filter(function (a) {
-      if (!a || a.deleted_at) return false;
-      var c = a.course_title || a.course_id || '未命名课程';
-      if (summaryFilter.course !== 'ALL' && c !== summaryFilter.course) return false;
-      return UNRESOLVED[a.tag || ''];
-    }).length;
-
-    // If user opens summary and there are 0 unresolved items, default to ALL so it doesn't look empty
-    if (summaryFilter.status === 'UNRESOLVED' && unresolvedTotal === 0 && !summaryFilter._userPickedStatus) {
-      summaryFilter.status = 'ALL';
-    }
-
-    var items = filteredSummaryItems();
+    const labels = knownLabels();
+    if (!labels.includes(summaryFilter.label)) summaryFilter.label = '';
+    var unresolvedTotal = filteredSummaryItems(true).filter(pending).length;
+    var items = filteredSummaryItems().sort((a, b) => priorityOf(b) - priorityOf(a));
     var titleText = summaryFilter.course === 'ALL' ? '全部课程标记汇总' : (summaryFilter.course + ' · 标记汇总');
 
     var headerHtml =
@@ -880,7 +955,7 @@
         '<h1 class="note-title">' + esc(titleText) + '</h1>' +
         '<div class="note-meta">' +
           '<span>当前筛选 ' + items.length + ' 条</span>' +
-          '<span>待解决 ' + unresolvedTotal + ' 条</span>' +
+          '<span>待复习 ' + unresolvedTotal + ' 条</span>' +
         '</div>' +
       '</header>';
 
@@ -893,6 +968,9 @@
               return '<option value="' + esc(c) + '"' + (summaryFilter.course === c ? ' selected' : '') + '>' + esc(c) + '</option>';
             }).join('') +
           '</select>' +
+          '<select id="ics-sum-rank" class="ics-sum-select" aria-label="重要程度"><option value="0">全部星级</option><option value="1">★ 重点</option><option value="2">★★ 核心</option></select>' +
+          (labels.length ? '<select id="ics-sum-label" class="ics-sum-select" aria-label="自定义标签"><option value="">全部标签</option>' +
+            labels.map(label => '<option value="' + esc(label) + '">#' + esc(label) + '</option>').join('') + '</select>' : '') +
           '<input id="ics-sum-search" type="search" class="ics-sum-search" placeholder="搜索摘录、公式或批注…" value="' + esc(summaryFilter.query) + '">' +
           '<div class="ics-sum-spacer"></div>' +
           (currentNote ? '<button type="button" id="ics-sum-back" class="ics-sum-btn">← 返回正文</button>' : '') +
@@ -900,11 +978,8 @@
         '<div class="ics-sum-row">' +
           '<div class="ics-sum-pills">' +
             [
-              { k: 'UNRESOLVED', label: '待解决 (' + unresolvedTotal + ')' },
               { k: 'ALL', label: '全部' },
-              { k: '考试重点', label: '考试重点' },
-              { k: '没看懂', label: '没看懂' },
-              { k: '需要重做', label: '需要重做' },
+              { k: 'UNRESOLVED', label: '待复习 (' + unresolvedTotal + ')' },
               { k: '已掌握', label: '✓ 已掌握' }
             ].map(function (p) {
               return '<button type="button" data-sfilter="' + esc(p.k) + '" class="ics-sum-pill' + (summaryFilter.status === p.k ? ' active' : '') + '">' + esc(p.label) + '</button>';
@@ -918,7 +993,7 @@
 
     var cardsHtml = '';
     if (!items.length) {
-      cardsHtml = '<div class="ics-sum-empty">当前筛选条件下暂无个人标记。在任意课程笔记中划选文字或点击公式旁批注即可添加。</div>';
+      cardsHtml = '<div class="ics-sum-empty">没有符合当前筛选条件的批注。</div>';
     } else {
       cardsHtml = '<div class="ics-sum-list">' + items.map(function (a) {
         var lecInfo = [a.course_title || a.course_id, a.date, a.lecture_title].filter(Boolean).join(' · ');
@@ -928,7 +1003,7 @@
           : '<div class="ics-sum-quote">「' + esc(a.quote) + '」</div>';
         var actions = forPrint || currentOpts.readOnly ? '' :
           '<div class="ics-sum-card-actions">' +
-            (UNRESOLVED[a.tag] ? '<button type="button" data-sresolve="' + esc(a.id) + '" class="ics-margin-good">✓ 已掌握</button>' : '') +
+            (pending(a) ? '<button type="button" data-sresolve="' + esc(a.id) + '" class="ics-margin-good">✓ 已掌握</button>' : '') +
             '<button type="button" data-sedit="' + esc(a.id) + '">编辑</button>' +
             '<button type="button" data-sdel="' + esc(a.id) + '" class="ics-margin-del">删除</button>' +
           '</div>';
@@ -936,7 +1011,7 @@
           '<div class="ics-sum-card-head">' +
             '<span class="ics-sum-course-label">' + esc(lecInfo + secInfo) + '</span>' +
             '<div class="ics-sum-head-right">' +
-              (a.tag ? '<span class="ics-sum-tag" data-tag="' + esc(a.tag) + '">' + esc(a.tag) + '</span>' : '') +
+              (describe(a) ? '<span class="ics-sum-tag" data-tag="' + esc(statusOf(a)) + '">' + esc(describe(a)) + '</span>' : '') +
               actions +
             '</div>' +
           '</div>' +
@@ -958,6 +1033,15 @@
 
     var cSel = document.getElementById('ics-sum-course');
     if (cSel) cSel.onchange = function () { summaryFilter.course = cSel.value; renderSummaryView(false); };
+    for (const key of ['rank', 'label']) {
+      const select = document.getElementById('ics-sum-' + key);
+      if (!select) continue;
+      select.value = String(summaryFilter[key] || (key === 'rank' ? 0 : ''));
+      select.onchange = () => {
+        summaryFilter[key] = key === 'rank' ? Number(select.value) : select.value;
+        renderSummaryView(false);
+      };
+    }
     var sInp = document.getElementById('ics-sum-search');
     if (sInp) sInp.oninput = function () {
       summaryFilter.query = sInp.value;
@@ -1030,6 +1114,7 @@
           prefix: pendingAnchor.prefix,
           suffix: pendingAnchor.suffix,
           tag: btn.dataset.tag || '',
+          priority: Number(btn.dataset.rank || 0),
           note: ''
         });
         window.getSelection().removeAllRanges();
@@ -1045,11 +1130,13 @@
     // Inline popover buttons on existing highlight
     dom.popover.addEventListener('mousedown', function (e) { e.preventDefault(); });
     dom.popover.addEventListener('click', function (e) {
-      var tagBtn = e.target.closest('[data-ptag]');
+      var tagBtn = e.target.closest('[data-ptag], [data-rank]');
       if (tagBtn && activePopoverId) {
         var id = activePopoverId;
         hidePopover();
-        quickUpdateTag(id, tagBtn.dataset.ptag);
+        const tag = tagBtn.dataset.ptag;
+        quickUpdateTag(id, tagBtn.classList.contains('active') && tag ? '' : tag,
+                       tagBtn.dataset.rank ? Number(tagBtn.dataset.rank) : undefined);
         return;
       }
       var popBtn = e.target.closest('[data-pop]');
@@ -1063,6 +1150,15 @@
     });
 
     // Dialog events
+    const field = document.getElementById('ics-labels');
+    field.oninput = () => { field.setCustomValidity(''); suggestLabels(); };
+    dom.dialog.querySelectorAll('[data-rank]').forEach(btn => {
+      btn.onclick = () => {
+        const rank = Number(btn.dataset.rank);
+        modalState.priority = modalState.priority === rank ? 0 : rank;
+        renderRank();
+      };
+    });
     document.getElementById('ics-modal-input').addEventListener('input', fitNoteInput);
     document.getElementById('ics-modal-tags').addEventListener('change', function () {
       modalState.tag = this.value;
@@ -1077,14 +1173,26 @@
         deleteById(id);
       }
     });
+    dom.dialog.addEventListener('keydown', function (e) {
+      if (!e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        dom.dialog.querySelector('form').requestSubmit();
+      }
+    });
     dom.dialog.querySelector('form').addEventListener('submit', function (e) {
       e.preventDefault();
       if (!modalState) return;
       var noteVal = document.getElementById('ics-modal-input').value.trim();
+      const labels = labelValues(field);
+      if (labels.length > 5 || labels.some(t => !/^[\p{L}\p{N}_·-]{1,16}$/u.test(t))) {
+        field.setCustomValidity('最多 5 个标签，每个限 16 个字，可用中英文、数字、下划线、间隔号或短横线。');
+        field.reportValidity();
+        return;
+      }
       var saved;
       if (modalState.mode === 'edit') {
         saved = Object.assign({}, modalState.item, {
-          tag: modalState.tag,
+          tag: modalState.tag, priority: modalState.priority, labels: labels,
           note: noteVal,
           updated_at: Date.now() / 1000
         });
@@ -1096,7 +1204,7 @@
           prefix: modalState.prefix,
           suffix: modalState.suffix,
           formula_tex: modalState.formula_tex,
-          tag: modalState.tag,
+          tag: modalState.tag, priority: modalState.priority, labels: labels,
           note: noteVal
         });
       }
@@ -1106,14 +1214,13 @@
 
     // Click handling in article (existing highlights, orphan rebind, summary cards)
     document.addEventListener('click', function (e) {
-      if (!currentNote || currentOpts.print) return;
+      if ((!currentNote && !summaryOpen) || currentOpts.print) return;
 
       // Summary view clicks
       if (summaryOpen && dom.summary.contains(e.target)) {
         var pill = e.target.closest('[data-sfilter]');
         if (pill) {
           summaryFilter.status = pill.dataset.sfilter;
-          summaryFilter._userPickedStatus = true;
           renderSummaryView(false);
           return;
         }
@@ -1263,7 +1370,7 @@
           heading: enclosingHeading(hoveredFormula),
           quote: tex,
           formula_tex: tex
-        }, '考试重点');
+        }, '');
       }
     });
 
@@ -1283,7 +1390,7 @@
           heading: enclosingHeading(disp),
           quote: tex,
           formula_tex: tex
-        }, '考试重点');
+        }, '');
       }
     });
 
@@ -1336,6 +1443,7 @@
   /* ---- Public API hooked by note.js and native bridges ---- */
 
   window.ICSAnnotations = {
+    describe: describe,
     onNoteRendered: function (noteObj, opts) {
       ensureChrome();
       if (dom.dialog && dom.dialog.open) dom.dialog.close();
@@ -1393,7 +1501,7 @@
       currentOpts = { print: true };
       document.documentElement.classList.add('print');
       allItems = Array.isArray(items) ? items : [];
-      summaryFilter = { course: title || 'ALL', status: 'ALL', query: '', _userPickedStatus: true };
+      summaryFilter = { course: title || 'ALL', status: 'ALL', query: '', label: '', rank: 0 };
       if (title && !allItems.some(function (a) { return (a.course_title || a.course_id) === title; })) {
         summaryFilter.course = 'ALL';
       }

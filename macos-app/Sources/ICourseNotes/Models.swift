@@ -621,6 +621,16 @@ struct NoteAnnotation: Codable, Hashable, Identifiable, Sendable {
     let suffix: String?
     let formulaTex: String?
     let tag: String?
+    let priority: Int?
+    let labels: [String]?
+    var level: Int { priority ?? (tag == "考试重点" ? 1 : 0) }
+    var pending: Bool { ["待复习", "没看懂", "需要重做"].contains(tag ?? "") }
+    var displayTag: String {
+        let importance = level == 2 ? "★★ 核心" : (level == 1 ? "★ 重点" : "")
+        let status = pending ? "待复习" : (tag == "已掌握" ? "已掌握" : "")
+        return ([importance, status] + (labels ?? []).map { "#" + $0 })
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
     let note: String?
     let createdAt: Double?
     let updatedAt: Double?

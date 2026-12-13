@@ -10,6 +10,10 @@
     for (const [id, item] of Object.entries(doc.items)) {
       if (!/^[A-Za-z0-9_-]{4,64}$/.test(id) || id !== item?.id || !item.lecture_key ||
           !Number.isFinite(item.updated_at) || item.updated_at <= 0 ||
+          ('priority' in item && ![0,1,2].includes(item.priority)) ||
+          ('labels' in item && (!Array.isArray(item.labels) || item.labels.length > 5 ||
+            new Set(item.labels).size !== item.labels.length ||
+            item.labels.some(t => typeof t !== 'string' || !/^[\p{L}\p{N}_·-]{1,16}$/u.test(t)))) ||
           fields.some(key => key in item && typeof item[key] !== 'string') ||
           !Number.isFinite(item.created_at ?? 0) || !Number.isFinite(item.deleted_at ?? 0) ||
           (!item.deleted_at && (!['highlight','formula'].includes(item.kind) || typeof item.quote !== 'string'))) throw Error('Invalid annotation record');
@@ -20,7 +24,7 @@
     const main = a.updated_at - b.updated_at || Number(!!a.deleted_at) - Number(!!b.deleted_at);
     if (main) return main;
     // Compare Unicode scalars as Python does, including supplementary characters.
-    const chars = r => Array.from(JSON.stringify(fields.map(k => r[k] || '')), c => c.codePointAt(0));
+    const chars = r => Array.from(JSON.stringify([...fields.map(k => r[k] || ''), r.priority ?? '', r.labels ?? '']), c => c.codePointAt(0));
     const left = chars(a), right = chars(b);
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
       if (left[i] !== right[i]) return left[i] - right[i];

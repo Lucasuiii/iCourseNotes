@@ -503,7 +503,7 @@ class NotesMCPTests(unittest.TestCase):
         text_with = read_with['result']['content'][0]['text']
         self.assertIn('个人批注与标记: 1 条', text_with)
         self.assertIn('## 个人批注与重点标记', text_with)
-        self.assertIn('[没看懂] 重点摘录', text_with)
+        self.assertIn('[待复习] 重点摘录', text_with)
         self.assertIn('主元列唯一性证明再推一遍', text_with)
 
         read_without = self.server.handle_message({

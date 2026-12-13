@@ -171,12 +171,15 @@ class Workspace:
         existing = sys.modules.get('scripts.local_history.annotations')
         if existing is not None:
             return existing
-        candidates = (
-            self.HERE.parent / 'scripts/local_history/annotations.py',
-            self.HERE.parents[1] / 'scripts/local_history/annotations.py',
-            self.active_source() / 'scripts/local_history/annotations.py',
+        candidate = next(
+            (p for p in (
+                self.HERE.parent / 'scripts/local_history/annotations.py',
+                self.HERE.parents[1] / 'scripts/local_history/annotations.py',
+            ) if p.is_file()),
+            None,
         )
-        candidate = next((p for p in candidates if p.is_file()), candidates[-1])
+        if candidate is None:
+            candidate = self.active_source() / 'scripts/local_history/annotations.py'
         spec = importlib.util.spec_from_file_location('scripts.local_history.annotations', candidate)
         if spec is None or spec.loader is None:
             raise ImportError(f'Unable to load annotations module from {candidate}')

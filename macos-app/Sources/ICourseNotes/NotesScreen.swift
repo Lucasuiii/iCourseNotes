@@ -79,6 +79,9 @@ struct NotesScreen: View {
     @State private var loadError: String?
     @State private var report = RenderReport()
     @State private var showApproval = false
+    @AppStorage("readerCourseOrder") private var courseOrderRaw = ""
+    @State private var dragScope = UUID().uuidString
+    @State private var dropTarget: String?
     @AppStorage("noteTerm") private var chosenTerm = ""
     /// Courses the reader opened or closed by hand ("term|course" → open?), remembered across launches.
     @AppStorage("courseExpansion") private var expansionRaw = "{}"
@@ -365,13 +368,36 @@ struct NotesScreen: View {
             }
             Spacer().frame(height: 10)
         }
-        ForEach(Array(courseGroups.enumerated()), id: \.element.id) { index, group in
+        let groups = courseGroups
+        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
             VStack(alignment: .leading, spacing: 2) {
                 SidebarCourseHeading(title: group.title, courseID: group.courseID,
                                      count: group.count, expanded: group.expanded) {
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) { setCourseExpanded(!group.expanded, key: group.key) }
+                }
+                .draggable(dragScope + group.key) {
+                    Text(group.title).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .dropDestination(for: String.self) { items, _ in
+                    guard let value = items.first, value.hasPrefix(dragScope),
+                          let order = CourseOrder.moving(String(value.dropFirst(dragScope.count)),
+                                                         to: group.key, in: groups.map(\.key)) else { return false }
+                    saveCourseOrder(order)
+                    return true
+                } isTargeted: { over in
+                    if over { dropTarget = group.key }
+                    else if dropTarget == group.key { dropTarget = nil }
+                }
+                .background(dropTarget == group.key ? Color.accentColor.opacity(0.12) : .clear,
+                            in: RoundedRectangle(cornerRadius: 7))
+                .help("拖到另一门课程上调整顺序")
+                .contextMenu {
+                    Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
+                    Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
+                    Divider()
+                    Button("恢复本学期默认顺序") { saveCourseOrder([]) }
                 }
                 if group.expanded {
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -492,6 +518,20 @@ struct NotesScreen: View {
         }
     }
 
+    private var courseOrderScope: String { positionKey + "|" + activeTerm }
+
+    private func saveCourseOrder(_ ids: [String]) {
+        var order = CourseOrder(courseOrderRaw)
+        courseOrderRaw = order.save(ids, scope: courseOrderScope)
+    }
+
+    private func moveCourse(_ groups: [CourseGroup], _ index: Int, _ offset: Int) {
+        guard groups.indices.contains(index + offset) else { return }
+        var ids = groups.map(\.key)
+        ids.swapAt(index, index + offset)
+        saveCourseOrder(ids)
+    }
+
     private var courseGroups: [CourseGroup] {
         let term = activeTerm
         let rows = model.noteRows.filter { !$0.isLocal && $0.termLabel == term }
@@ -505,7 +545,7 @@ struct NotesScreen: View {
 
         let state = expansionState
         let selectedCourse = model.selectedNote.map { $0.termLabel + "|" + $0.courseTitle }
-        return courses.compactMap { course -> CourseGroup? in
+        let groups = courses.compactMap { course -> CourseGroup? in
             guard var items = byCourse[course], let first = items.first else { return nil }
             let key = term + "|" + course
             let expanded = state[key] ?? (key == selectedCourse)
@@ -513,6 +553,7 @@ struct NotesScreen: View {
             return CourseGroup(key: key, title: course, courseID: first.courseId,
                                count: items.count, expanded: expanded, notes: items)
         }
+        return CourseOrder(courseOrderRaw).sorted(groups, scope: courseOrderScope, id: \.key)
     }
 
     private func loadExpansionIfNeeded() {

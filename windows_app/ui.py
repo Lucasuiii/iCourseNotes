@@ -12,14 +12,14 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStyleFactory,
-    QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget)
+    QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineScript
 
 from windows_app.course_picker import CoursePicker
 from windows_app.hardware_ui import HardwarePanel
 from windows_app.note_features import lecture_label, search_notes, unique_path
-from windows_app.sidebar import AccountFooter, github_profile
+from windows_app.sidebar import AccountFooter, CourseTree, github_profile
 from windows_app.progress_ui import ProgressCard
 from windows_app.setup_ui import SetupDialog
 from windows_app.sync_ui import AttentionButton, SyncPanel
@@ -574,7 +574,8 @@ class MainWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._queue_search)
         panel.addWidget(self.search)
-        self.note_tree = QTreeWidget()
+        self.note_tree = CourseTree()
+        self.note_tree.reordered.connect(self._save_course_order)
         # Windows 11 draws an accent stripe on every selected branch level.
         if sys.platform == 'win32':
             tree_style = QStyleFactory.create('Fusion')
@@ -822,6 +823,13 @@ class MainWindow(QMainWindow):
                 if last and any(n.get('id') == last for n in self._notes):
                     self._open_note_id(last)
 
+    def _course_order_key(self):
+        return self._position_prefix + '/course_order/' + self.terms.currentText()
+
+    def _save_course_order(self, order):
+        self._reader_positions.setValue(self._course_order_key(), order)
+        self._fill_notes()
+
     def _fill_notes(self):
         query = self.search.text().strip().casefold()
         current_term = self.terms.currentText()
@@ -840,7 +848,13 @@ class MainWindow(QMainWindow):
         self.note_tree.clear()
         groups = {}
         group_counts = {}
-        for note in self._notes:
+        saved = self._reader_positions.value(self._course_order_key(), [], type=list) if not query else []
+        ranks = {key: i for i, key in enumerate(saved)}
+        def rank(note):
+            if note.get('source') == 'local' or note.get('control'):
+                return -1
+            return ranks.get(str(note.get('course_title') or '其他课程'), len(ranks))
+        for note in sorted(self._notes, key=rank) if ranks else self._notes:
             course = str(note.get('course_title') or '其他课程')
             title = lecture_label(note)
             if query and (self._search_matches is None or note.get('id') not in self._search_matches):
@@ -854,6 +868,9 @@ class MainWindow(QMainWindow):
                 colors = ('#ce7084', '#598be0', '#a181d1', '#dc9058', '#83a263')
                 header_item.setIcon(0, _swatch_icon(colors[sum(map(ord, course)) % len(colors)]))
                 header_item.setData(0, Qt.ItemDataRole.UserRole + 1, group)
+                if not query and not local:
+                    header_item.setData(0, CourseTree.role, group)
+                    header_item.setToolTip(0, '拖到另一门课程上调整顺序')
                 header_item.setExpanded(group not in collapsed_groups)
                 font = header_item.font(0)
                 font.setBold(True)

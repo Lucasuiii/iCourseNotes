@@ -701,16 +701,57 @@ document.addEventListener("alpine:init", () => {
         this.$nextTick?.(() => this._layoutDetailReader());
       }
     },
+    draggingCourse: null,
+    courseDropTarget: null,
+    hasManualOrder: false,
+    _courseOrderKey() {
+      return _LS + "courseOrder:" + JSON.stringify([
+        this.repoOwner.toLowerCase(), this.repoName.toLowerCase(), this.dataBranch
+      ]);
+    },
     _sortCoursesByStar(list) {
-      // Stable two-key sort: starred first (descending = pinned), then
-      // by the existing last_updated DESC the SQL already produced.
-      var starred = this.starred;
-      return list.slice().sort(function (a, b) {
-        var sa = starred.has(String(a.course_id)) ? 0 : 1;
-        var sb = starred.has(String(b.course_id)) ? 0 : 1;
-        if (sa !== sb) return sa - sb;
-        return 0;  // preserve SQL order within each group
+      let order = [];
+      try {
+        const saved = JSON.parse(localStorage.getItem(this._courseOrderKey()));
+        if (Array.isArray(saved)) order = saved;
+      } catch {}
+      const ranks = new Map(order.map((id, i) => [id, i]));
+      this.hasManualOrder = list.some(c => ranks.has(String(c.course_id)));
+      return list.slice().sort((a, b) => {
+        const first = String(a.course_id), second = String(b.course_id);
+        return Number(this.isStarred(second)) - Number(this.isStarred(first)) ||
+          (ranks.get(first) ?? ranks.size) - (ranks.get(second) ?? ranks.size);
       });
+    },
+    startCourseDrag(event, id) {
+      this.draggingCourse = String(id);
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-ics-course", "move");
+    },
+    allowCourseDrop(event, id) {
+      const from = this.draggingCourse;
+      if (from === null || from === String(id) || this.isStarred(from) !== this.isStarred(id)) return;
+      event.preventDefault();
+      this.courseDropTarget = String(id);
+    },
+    endCourseDrag() {
+      this.draggingCourse = this.courseDropTarget = null;
+    },
+    moveCourse(id, target) {
+      const from = this.courses.findIndex(c => String(c.course_id) === String(id));
+      const to = this.courses.findIndex(c => String(c.course_id) === String(target));
+      this.endCourseDrag();
+      if (from < 0 || to < 0 || from === to || this.isStarred(id) !== this.isStarred(target)) return;
+      const next = this.courses.slice();
+      next.splice(to, 0, next.splice(from, 1)[0]);
+      this.courses = next;
+      this.hasManualOrder = true;
+      try { localStorage.setItem(this._courseOrderKey(), JSON.stringify(next.map(c => String(c.course_id)))); }
+      catch { this._toast("顺序仅在本页生效", "error"); }
+    },
+    resetCourseOrder() {
+      try { localStorage.removeItem(this._courseOrderKey()); } catch {}
+      this.courses = this._sortCoursesByStar(ICS.db.getCourses());
     },
     goBack() {
       const p = this._history.pop();

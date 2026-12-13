@@ -38,6 +38,24 @@ class WindowsUiTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         return QApplication.instance() or QApplication([])
 
+    def test_course_drag_excludes_local_and_children(self):
+        app = self._qt_setup()
+        from PySide6.QtWidgets import QTreeWidgetItem
+        from windows_app.sidebar import CourseTree
+        tree = CourseTree()
+        results = []
+        tree.reordered.connect(results.append)
+        QTreeWidgetItem(tree, ['local'])
+        for key in ('A', 'B', 'C'):
+            item = QTreeWidgetItem(tree, [key])
+            item.setData(0, tree.role, key)
+            QTreeWidgetItem(item, ['lecture'])
+        self.assertFalse(tree.move_course('local', 'A'))
+        self.assertFalse(tree.move_course('lecture', 'A'))
+        self.assertTrue(tree.move_course('A', 'C'))
+        self.assertEqual(results, [['B', 'C', 'A']])
+        tree.close()
+
     def test_account_uses_cli_identity_and_survives_missing_avatar(self):
         from windows_app.sidebar import github_profile
         from subprocess import CompletedProcess
@@ -406,6 +424,18 @@ class WindowsUiTests(unittest.TestCase):
             group.setExpanded(False)
             window._fill_notes()
             self.assertFalse(window.note_tree.topLevelItem(0).isExpanded())
+
+            # Reordering changes only the sidebar, including after a rebuild.
+            window._notes.append(dict(initial_notes[0], id='data:3', course_title='分析'))
+            window._fill_notes()
+            self.assertTrue(window.note_tree.move_course('分析', '概率论'))
+            window._fill_notes()
+            self.assertEqual(window.note_tree.course_keys(), ['分析', '概率论'])
+            self.assertFalse(window.note_tree.topLevelItem(1).isExpanded())
+            window._save_course_order([])
+            self.assertEqual(window.note_tree.course_keys(), ['概率论', '分析'])
+            window._notes.pop()
+            window._fill_notes()
 
             window._open_attention({'note_id': 'local:9'})
             self.assertTrue(first_started.wait(3))

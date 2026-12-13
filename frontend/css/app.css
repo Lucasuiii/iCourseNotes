@@ -1857,3 +1857,8 @@ mark {
   }
   .prose h2, .prose h3, .prose h4 { break-after: avoid; }
 }
+
+.course-drop-target {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

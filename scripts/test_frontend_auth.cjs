@@ -58,6 +58,22 @@ for (const name of ['github.js','app.js']) w.eval(fs.readFileSync(path.join(root
   w.Alpine={data:(name,factory)=>{assert.equal(name,'app');makeApp=factory;}};
   w.document.dispatchEvent(new w.Event('alpine:init'));
   const app=makeApp();
+  const list = [1,2,3,4].map(course_id => ({course_id}));
+  app.starred.add('2');
+  app.courses = app._sortCoursesByStar(list);
+  const ids = rows => Array.from(rows, row => row.course_id);
+  app.moveCourse('1',4);
+  assert.deepEqual(ids(app.courses), [2,3,4,1]);
+  app.moveCourse(4,2);
+  assert.deepEqual(ids(app.courses), [2,3,4,1]);
+  assert.deepEqual(ids(app._sortCoursesByStar([...list,{course_id:5}])),[2,3,4,1,5]);
+  app.repoName = 'fork';
+  assert.deepEqual(ids(app._sortCoursesByStar(list)), [2,1,3,4]);
+  app.repoName = '';
+  w.ICS.db = {getCourses:()=>list};
+  app.resetCourseOrder();
+  assert.equal(app.hasManualOrder,false);
+  assert.deepEqual(ids(app.courses),[2,1,3,4]);
   const searches=[];
   w.ICS.db={searchSummaries:(...args)=>{
     searches.push(args);

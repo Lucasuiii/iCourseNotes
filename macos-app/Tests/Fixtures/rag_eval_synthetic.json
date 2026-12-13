@@ -1,0 +1,811 @@
+{
+  "schema_version": 1,
+  "status": "frozen_before_tuning",
+  "description": "Synthetic university lecture corpus and concept-grouped dev/holdout benchmark for local retrieval evaluation. Contains zero real user or course data.",
+  "lectures": [
+    {
+      "id": "d900101",
+      "sub_id": "900101",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-09-11",
+      "title": "第1讲 概率空间与古典概型",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 概率空间与古典概型\n\n## 概率论的起源与公理化\n\n### 赌博分赌本问题\n\n历史上的概率论起源于 17 世纪 Pascal 与 Fermat 关于赌博中断时如何公平分配赌注的通信讨论，即著名的点数分配问题。两人分别用递推期望与组合计数给出了等价解答，标志着古典概率思想的诞生。\n\n### Kolmogorov 公理化体系\n\n**定义（概率空间）**：设 $\\Omega$ 为样本空间，$\\mathcal{F}$ 为其上的 $\\sigma$-代数，$P: \\mathcal{F} \\to [0,1]$ 满足非负性、规范性 $P(\\Omega)=1$ 以及可列可加性，则称三元组 $(\\Omega, \\mathcal{F}, P)$ 为概率空间。\n\n## 容斥原理与配对问题\n\n### 错排问题\n\n将 $n$ 封信随机装入 $n$ 个写好地址的信封中，求至少有一封信装对的概率。设 $A_i$ 表示第 $i$ 封信装对的事件，由容斥原理可得：\n\n$$P\\left(\\bigcup_{i=1}^n A_i\\right) = \\sum_{k=1}^n (-1)^{k-1} \\binom{n}{k} \\frac{(n-k)!}{n!} = \\sum_{k=1}^n \\frac{(-1)^{k-1}}{k!}$$\n\n当 $n \\to \\infty$ 时，至少有一对配对成功的概率趋近于 $1 - e^{-1} \\approx 0.6321$。\n\n### 例题\n\n某班 10 名同学随机抽取 10 张卡片，求至少一人抽中自己卡片的概率，直接代入上式当 $n=10$ 即可。\n"
+    },
+    {
+      "id": "d900102",
+      "sub_id": "900102",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-09-18",
+      "title": "第2讲 随机变量与可测映射",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 随机变量与可测映射\n\n## 随机变量的定义与封闭性\n\n### 可测函数的基本性质\n\n**定理（复合运算封闭性）**：若 $X$ 是 $(\\Omega, \\mathcal{F})$ 上的随机变量，且 $g: \\mathbb{R} \\to \\mathbb{R}$ 是 Borel 可测函数（例如连续函数或单调函数），则复合映射 $Y = g(X)$ 仍然是随机变量。\n\n#### 证明\n\n对任意 Borel 集 $B \\in \\mathcal{B}(\\mathbb{R})$，有 $Y^{-1}(B) = X^{-1}(g^{-1}(B))$。因为 $g$ 为 Borel 可测函数，所以 $g^{-1}(B) \\in \\mathcal{B}(\\mathbb{R})$；又因 $X$ 为随机变量，故 $X^{-1}(g^{-1}(B)) \\in \\mathcal{F}$，从而 $Y$ 满足可测性条件。\n\n## 分布函数与常见分布\n\n### 分布函数（CDF）\n\n随机变量 $X$ 的累积分布函数定义为 $F_X(x) = P(X \\le x)$。CDF 具有单调不减性、右连续性，以及 $\\lim_{x\\to -\\infty} F_X(x)=0$ 与 $\\lim_{x\\to +\\infty} F_X(x)=1$。\n\n### Gamma 分布与等待时间\n\n设独立 Poisson 过程单位时间发生率为 $\\lambda$，则等到第 $r$ 次事件发生所需时间 $T_r \\sim \\mathrm{Gamma}(r, \\lambda)$。其数学期望为 $\\mathbb{E}[T_r] = \\frac{r}{\\lambda}$，方差为 $\\operatorname{Var}(T_r) = \\frac{r}{\\lambda^2}$。\n"
+    },
+    {
+      "id": "d900103",
+      "sub_id": "900103",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-10-16",
+      "title": "第3讲 独立性与乘积测度",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 独立性与乘积测度\n\n## 随机变量独立的等价刻画\n\n### 联合分布分解准则\n\n**定理（独立性的等价条件）**：随机变量 $X_1, \\dots, X_n$ 相互独立，当且仅当对所有实数 $x_1, \\dots, x_n$，联合分布函数分解为边缘分布函数的乘积：\n\n$$F(x_1, \\dots, x_n) = \\prod_{k=1}^n F_{X_k}(x_k)$$\n\n若它们具有联合密度，则亦等价于联合概率密度函数在几乎处处意义下等于边缘密度之积；此外也可通过特征函数分解 $\\varphi_{(X_1,\\dots,X_n)}(t_1,\\dots,t_n) = \\prod_{k=1}^n \\varphi_{X_k}(t_k)$ 来等价判定。\n\n## 示性函数法与占盒问题\n\n### 空盒期望\n\n将 $m$ 个小球独立等可能地随机扔进 $n$ 个盒子中，记 $I_j$ 为第 $j$ 个盒子为空的示性函数（指示函数）。每个盒子为空的概率为 $(1 - 1/n)^m$，利用期望的线性性质，平均剩余的空盒个数为：\n\n$$\\mathbb{E}\\left[\\sum_{j=1}^n I_j\\right] = n\\left(1 - \\frac{1}{n}\\right)^m$$\n\n注意这里各示性函数 $I_j$ 之间并不独立，但期望线性性依然成立，无需独立性条件。\n"
+    },
+    {
+      "id": "d900104",
+      "sub_id": "900104",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-10-23",
+      "title": "第4讲 积分极限定理与条件期望初步",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 积分极限定理与条件期望初步\n\n## 交换期望与极限的三大定理\n\n### 单调收敛定理（MCT）\n\n**定理（单调收敛定理）**：设随机变量列 $\\\\{X_n\\\\}$ 满足非负性条件 $0 \\le X_1 \\le X_2 \\le \\dots$ a.s.，且 $X_n \\uparrow X$ 几乎必然，则可以交换期望与极限：$\\lim_{n\\to\\infty} \\mathbb{E}[X_n] = \\mathbb{E}[X]$。\n\n若去掉非负性前提（例如仅要求 $X_n$ 单调递增但下界不为零且 $\\mathbb{E}[X_1^-] = +\\infty$），结论可能失效。\n\n### 控制收敛定理（DCT）\n\n**定理（Lebesgue 控制收敛定理）**：若 $X_n \\to X$ a.s.（或依概率收敛），且存在非负可积的控制随机变量 $Y$ 满足 $|X_n| \\le Y$ 与 $\\mathbb{E}[Y] < \\infty$，则 $\\mathbb{E}[X_n] \\to \\mathbb{E}[X]$，并且 $\\mathbb{E}[|X_n - X|] \\to 0$。\n\n#### 证明\n\n对非负函数列 $2Y - |X_n - X| \\ge 0$ 应用 Fatou 引理，先得 $\\limsup_{n\\to\\infty} \\mathbb{E}[|X_n - X|] \\le 0$，从而得到 $L^1$ 收敛。\n\n## 离散型条件数学期望\n\n### 给定事件与随机变量的条件期望\n\n在离散情形下，给定 $Y=y$ 时 $X$ 的条件数学期望定义为 $\\mathbb{E}[X \\mid Y=y] = \\sum_x x P(X=x \\mid Y=y)$。全期望公式给出 $\\mathbb{E}[\\mathbb{E}[X \\mid Y]] = \\mathbb{E}[X]$。\n"
+    },
+    {
+      "id": "d900105",
+      "sub_id": "900105",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-10-30",
+      "title": "第5讲 矩不等式、协方差矩阵与母函数",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 矩不等式、协方差矩阵与母函数\n\n## 常用概率不等式\n\n### Chebyshev 不等式\n\n**定理**：设随机变量 $X$ 具有有限方差 $\\operatorname{Var}(X) < \\infty$ 与均值 $\\mu = \\mathbb{E}[X]$，则对任意 $\\varepsilon > 0$：\n\n$$P(|X - \\mu| \\ge \\varepsilon) \\le \\frac{\\operatorname{Var}(X)}{\\varepsilon^2}$$\n\n#### 证明\n\n利用非负随机变量 $(X-\\mu)^2$ 与示性函数 $\\mathbf{1}_{\\{|X-\\mu| \\ge \\varepsilon\\}}$ 进行逐点放缩：$(X-\\mu)^2 \\ge \\varepsilon^2 \\mathbf{1}_{\\{|X-\\mu| \\ge \\varepsilon\\}}$，两边取数学期望即得证。\n\n### Cauchy-Schwarz 不等式\n\n对于二阶矩有限的随机变量 $X, Y \\in L^2$，有 $(\\mathbb{E}[XY])^2 \\le \\mathbb{E}[X^2]\\mathbb{E}[Y^2]$。\n\n#### 证明\n\n构造实参数 $t$ 的二次三项式 $f(t) = \\mathbb{E}[(tX + Y)^2] = t^2 \\mathbb{E}[X^2] + 2t \\mathbb{E}[XY] + \\mathbb{E}[Y^2] \\ge 0$。由于二次函数恒非负，其判别式 $\\Delta = 4(\\mathbb{E}[XY])^2 - 4\\mathbb{E}[X^2]\\mathbb{E}[Y^2] \\le 0$，即得不等式。\n\n### Jensen 不等式\n\n若 $\\varphi$ 为凸函数且 $\\mathbb{E}[|X|] < \\infty$，则 $\\varphi(\\mathbb{E}[X]) \\le \\mathbb{E}[\\varphi(X)]$。\n\n#### 证明\n\n在点 $x_0 = \\mathbb{E}[X]$ 处取凸函数 $\\varphi$ 的支撑超平面（次梯度斜率 $c$），使得对一切 $x$ 有 $\\varphi(x) \\ge \\varphi(x_0) + c(x - x_0)$，将 $x$ 替换为 $X$ 后两边取期望，线性项 $c\\mathbb{E}[X - x_0]$ 消去。\n\n## 协方差矩阵与不相关\n\n### 协方差矩阵的性质\n\n随机向量 $\\mathbf{X}$ 的协方差矩阵 $\\Sigma = \\mathbb{E}[(\\mathbf{X}-\\boldsymbol{\\mu})(\\mathbf{X}-\\boldsymbol{\\mu})^T]$ 总是对称且半正定的；当且仅当分量间不存在非平凡线性组合几乎必然为常数时，$\\Sigma$ 严格正定。\n\n### 不相关与独立性的区别\n\n若 $X, Y$ 独立且方差存在，则必有 $\\operatorname{Cov}(X, Y) = 0$（不相关）。反之不相关不一定独立！反例：设 $X \\sim N(0,1)$ 且 $Y = X^2$，则 $\\mathbb{E}[XY] = \\mathbb{E}[X^3] = 0 = \\mathbb{E}[X]\\mathbb{E}[Y]$，两者不相关但明显函数相依。\n\n### 例题\n\n设 $U \\sim \\mathrm{Unif}(-1,1)$，$V = |U|$，同样有 $\\operatorname{Cov}(U,V)=0$ 但不独立。\n\n## 概率母函数与矩母函数\n\n### 从母函数求方差\n\n对于取非负整数值的随机变量 $N$，其概率母函数为 $G_N(s) = \\mathbb{E}[s^N]$。求导并令 $s \\to 1^-$ 可得一阶矩与二阶阶乘矩：$G_N'(1) = \\mathbb{E}[N]$，$G_N''(1) = \\mathbb{E}[N(N-1)]$，从而方差公式为 $\\operatorname{Var}(N) = G_N''(1) + G_N'(1) - (G_N'(1))^2$。\n"
+    },
+    {
+      "id": "d900106",
+      "sub_id": "900106",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-11-13",
+      "title": "第6讲 条件期望的sigma代数定义与鞅",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 条件期望的 $\\sigma$-代数定义与鞅\n\n## 一般概率空间上的条件数学期望\n\n### Radon-Nikodym 刻画\n\n给定可积随机变量 $X \\in L^1$ 与子 $\\sigma$-代数 $\\mathcal{G} \\subset \\mathcal{F}$，条件数学期望 $\\mathbb{E}[X \\mid \\mathcal{G}]$ 是满足两个条件的几乎必然唯一随机变量：第一，$\\mathcal{G}$-可测性；第二，对任意 $A \\in \\mathcal{G}$ 满足积分相等：\n\n$$\\int_A \\mathbb{E}[X \\mid \\mathcal{G}] \\, dP = \\int_A X \\, dP$$\n\n这与离散情形下按事件划分求平均完全一致，同时在 $L^2$ 空间中可理解为向闭子空间 $L^2(\\mathcal{G})$ 的正交投影。\n\n## 鞅与可选停时定理\n\n### 鞅停时定理（Doob Optional Stopping）\n\n设 $\\{M_n\\}_{n\\ge 0}$ 为适应信息流 $\\{\\mathcal{F}_n\\}$ 的鞅，$\\tau$ 为停时。若 $\\tau$ 有界，或者满足 $\\mathbb{E}[\\tau] < \\infty$ 且增量有界（或 $\\{M_{\\tau \\wedge n}\\}$ 一致可积），则 $\\mathbb{E}[M_\\tau] = \\mathbb{E}[M_0]$。\n\n### 对称随机游走的首达时间\n\n在一维简单对称随机游走中，从原点出发每次以 $1/2$ 概率 $+1$ 或 $-1$。虽然在 $d=1$ 维和 $d=2$ 维下随机游走以概率 1 常返回到原点（$\\sum P(S_{2n}=0) = \\infty$），但首达原点的期望时间是无穷大；而在 $d \\ge 3$ 维空间中则为非常返（瞬过），回到原点的概率严格小于 1。\n"
+    },
+    {
+      "id": "d900107",
+      "sub_id": "900107",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-11-20",
+      "title": "第7讲 特征函数与反演公式",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 特征函数与反演公式\n\n## 特征函数的基本理论\n\n### 定义与基本性质\n\n随机变量 $X$ 的特征函数定义为复值期望：\n\n$$\\varphi_X(t) = \\mathbb{E}[e^{itX}] = \\int_{\\mathbb{R}} e^{itx} \\, dF_X(x), \\quad t \\in \\mathbb{R}$$\n\n特征函数对一切随机变量恒存在，且满足 $|\\varphi_X(t)| \\le \\varphi_X(0) = 1$ 及全实轴上的一致连续性。独立随机变量之和的特征函数等于各自特征函数的乘积。\n\n### 正态分布的特征函数\n\n若 $X \\sim N(\\mu, \\sigma^2)$，则其密度函数通过配方法积分可得 $\\varphi_X(t) = \\exp\\left(i\\mu t - \\frac{1}{2}\\sigma^2 t^2\\right)$。\n\n## 唯一性、反演与连续性定理\n\n### Lévy 连续性定理\n\n随机变量序列 $X_n$ 依分布收敛于 $X$（记作 $X_n \\xrightarrow{d} X$），当且仅当特征函数逐点收敛 $\\varphi_{X_n}(t) \\to \\varphi_X(t)$ 对一切 $t \\in \\mathbb{R}$ 成立。这一桥梁是证明中心极限定理的核心工具。\n"
+    },
+    {
+      "id": "d900108",
+      "sub_id": "900108",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-11-27",
+      "title": "第8讲 Borel-Cantelli引理与收敛模式",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# Borel-Cantelli 引理与收敛模式\n\n## Borel-Cantelli 引理\n\n### 第一 Borel-Cantelli 引理\n\n设 $\\{A_n\\}_{n\\ge 1}$ 为任意事件列，记上极限事件 $A = \\limsup_{n\\to\\infty} A_n = \\bigcap_{m=1}^\\infty \\bigcup_{n=m}^\\infty A_n$（即 $A_n$ 无穷多次发生 i.o.）。若级数收敛：\n\n$$\\sum_{n=1}^\\infty P(A_n) < \\infty$$\n\n则 $P(\\limsup_{n\\to\\infty} A_n) = 0$，该结论无需事件间任何独立性假设。\n\n### 第二 Borel-Cantelli 引理\n\n**定理条件**：若事件列 $\\{A_n\\}$ 满足两两独立（pairwise independent）且级数发散 $\\sum_{n=1}^\\infty P(A_n) = \\infty$，则 $P(A_n \\text{ i.o.}) = 1$，即事件无穷多次发生的概率为 1。\n\n若没有两两独立条件，仅级数发散不能保证以概率 1 无穷次发生（例如所有 $A_n$ 取同一概率为 $1/2$ 的事件）。\n\n## 几乎必然收敛与依概率收敛\n\n### 两种收敛的强弱关系\n\n几乎必然收敛（a.s. 收敛）蕴含依概率收敛（$\\xrightarrow{p}$），但反之不真！经典反例是区间 $[0,1]$ 上的打字机序列（滑动指示函数列）：该序列依概率收敛到 0（区间长度趋于 0），但在每一点都无穷次取到 1 和 0，因此处处不收敛，更不几乎必然收敛。不过依概率收敛必存在几乎必然收敛的子列。\n"
+    },
+    {
+      "id": "d900109",
+      "sub_id": "900109",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-12-04",
+      "title": "第9讲 一致可积与弱大数定律",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 一致可积与弱大数定律\n\n## 一致可积性（Uniform Integrability）\n\n### 一致可积的定义\n\n随机变量族 $\\{X_n\\}$ 称为一致可积（UI），如果其尾部积分一致趋于零：\n\n$$\\lim_{M \\to \\infty} \\sup_{n} \\mathbb{E}\\left[|X_n| \\mathbf{1}_{\\{|X_n| > M\\}}\\right] = 0$$\n\n注意 $L^1$ 有界性（$\\sup_n \\mathbb{E}[|X_n|] < \\infty$）是一致可积的必要条件，但并不充分；而 $L^2$ 有界（或一般的 $L^p$ 有界，$p>1$）则是比一致可积更强的充分条件，注意 $L^1$ 与 $L^2$ 收敛不可混淆。\n\n### Vitali 收敛定理\n\n**定理（Vitali）**：设 $X_n \\xrightarrow{p} X$（依概率收敛），则 $X_n \\xrightarrow{L^1} X$（一阶矩收敛）当且仅当 $\\{X_n\\}$ 一致可积。\n\n#### 证明\n\n充分性证法如下：对任意阈值 $M>0$，将 $X_n$ 与 $X$ 分别拆成截断项 $X_n^{(M)} = X_n \\mathbf{1}_{\\{|X_n|\\le M\\}}$ 与尾部余项 $X_n - X_n^{(M)}$。利用三角不等式：\n\n$$\\begin{aligned}\n\\mathbb{E}[|X_n - X|] &\\le \\mathbb{E}[|X_n^{(M)} - X^{(M)}|] + \\mathbb{E}[|X_n| \\mathbf{1}_{\\{|X_n|>M\\}}] + \\mathbb{E}[|X| \\mathbf{1}_{\\{|X|>M\\}}]\n\\end{aligned}$$\n\n先固定足够大的 $M$ 由一致可积性把后两项尾部控制小于 $\\varepsilon$，再对有界截断项利用依概率收敛及有界收敛定理令 $n \\to \\infty$ 趋于 0。\n\n## 弱大数定律（WLLN）\n\n### Khinchin 弱大数定律\n\n设 $X_1, X_2, \\dots$ 为 i.i.d. 随机变量列且一阶矩有限 $\\mathbb{E}[|X_1|] < \\infty$，记 $\\mu = \\mathbb{E}[X_1]$，样本均值 $\\bar{X}_n = \\frac{1}{n}\\sum_{k=1}^n X_k$，则 $\\bar{X}_n \\xrightarrow{p} \\mu$。\n\n#### 证明\n\n在具有有限方差 $\\sigma^2$ 的情形下，直接由 $\\operatorname{Var}(\\bar{X}_n) = \\sigma^2 / n$ 及 Chebyshev 不等式做方差放缩：$P(|\\bar{X}_n - \\mu| \\ge \\varepsilon) \\le \\frac{\\sigma^2}{n\\varepsilon^2} \\to 0$；一般 $L^1$ 情形则可借助特征函数在原点处的泰勒展开 $\\varphi_{\\bar{X}_n}(t) = (1 + i\\mu t/n + o(t/n))^n \\to e^{i\\mu t}$ 证得。\n\n### De Moivre-Laplace 中心极限定理\n\n当 $S_n \\sim B(n, p)$ 为二项分布时，标准化变量 $(S_n - np)/\\sqrt{np(1-p)}$ 依分布收敛于标准正态分布 $N(0,1)$，这是中心极限定理最早的特例。\n"
+    },
+    {
+      "id": "d900110",
+      "sub_id": "900110",
+      "course_id": "9001",
+      "course_title": "概率论与随机过程（合成）",
+      "date": "2026-12-11",
+      "title": "第10讲 强大数定律与Lindeberg中心极限定理",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 强大数定律与 Lindeberg 中心极限定理\n\n## 强大数定律（SLLN）\n\n### Kolmogorov 强大数定律\n\n**定理条件**：对于独立同分布（i.i.d.）随机变量序列 $\\{X_n\\}$，样本均值 $\\bar{X}_n \\xrightarrow{a.s.} \\mu$（几乎必然收敛）的充分必要条件是一阶绝对矩有限，即 $\\mathbb{E}[|X_1|] < \\infty$ 且 $\\mu = \\mathbb{E}[X_1]$。若方差有限但仅假设两两独立，Etemadi 证明结论同样成立。\n\n## 中心极限定理（CLT）\n\n### 独立同分布下的 Lévy-Lindeberg CLT\n\n设 $X_1, X_2, \\dots$ 独立同分布，均值 $\\mu$，有限正方差 $\\sigma^2 \\in (0, \\infty)$，则 $\\frac{\\sum_{k=1}^n (X_k - \\mu)}{\\sigma \\sqrt{n}} \\xrightarrow{d} N(0,1)$。\n\n### 独立不同分布下的 Lindeberg-Feller 中心极限定理\n\n**定理条件**：设独立但不同分布的零均值随机变量列 $\\{X_k\\}$ 满足 $\\sigma_k^2 = \\operatorname{Var}(X_k) < \\infty$，记 $s_n^2 = \\sum_{k=1}^n \\sigma_k^2 > 0$。若满足 **Lindeberg 条件**：对任意 $\\varepsilon > 0$，\n\n$$\\lim_{n\\to\\infty} \\frac{1}{s_n^2} \\sum_{k=1}^n \\mathbb{E}\\left[X_k^2 \\mathbf{1}_{\\{|X_k| > \\varepsilon s_n\\}}\\right] = 0$$\n\n则标准化和 $S_n / s_n \\xrightarrow{d} N(0,1)$。Lindeberg 条件本质上保证单个随机变量不会主导总方差。\n\n### 作业与课程事项提醒\n\n- 请复习第 9 讲与第 10 讲关于弱大数定律与强大数定律的收敛模式区别。\n"
+    },
+    {
+      "id": "d900201",
+      "sub_id": "900201",
+      "course_id": "9002",
+      "course_title": "数学分析（合成）",
+      "date": "2026-10-16",
+      "title": "第4讲 函数列的一致收敛",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 函数列的一致收敛\n\n## 一致收敛与交换极限\n\n### Weierstrass M-判别法\n\n若函数项级数 $\\sum u_n(x)$ 在集合 $E$ 上满足 $|u_n(x)| \\le M_n$ 且常数级数 $\\sum M_n < \\infty$，则该级数在 $E$ 上一致收敛。\n\n### 含参变量积分与一致可积对比\n\n在 Riemann 积分框架下，一致收敛保证闭区间上极限与积分可以交换；而在 Lebesgue 积分中，控制收敛定理与一致可积条件放宽了对一致收敛的要求，允许存在几乎处处零测例外集。\n\n### 例题\n\n考察函数列 $f_n(x) = n x e^{-n x^2}$ 在 $[0,1]$ 上的积分收敛性与逐点极限。\n"
+    },
+    {
+      "id": "d900202",
+      "sub_id": "900202",
+      "course_id": "9002",
+      "course_title": "数学分析（合成）",
+      "date": "2026-11-06",
+      "title": "第7讲 马尔可夫链与紧性初步",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 有限状态马尔可夫链与矩阵收敛\n\n## 平稳分布的存在性\n\n### 紧性与不动点证明\n\n考虑有限状态空间上的随机转移矩阵 $P$。全体概率分布向量构成的单纯形 $\\Delta = \\{\\pi \\ge 0 : \\sum_i \\pi_i = 1\\}$ 是有界闭凸集，因而是紧集。线性算子 $T(\\pi) = \\pi P$ 将 $\\Delta$ 连续映入自身。\n\n#### 证明\n\n取任意初始分布 $\\mu_0 \\in \\Delta$，构造 Cesàro 时间平均序列 $\\bar{\\mu}_N = \\frac{1}{N} \\sum_{k=0}^{N-1} \\mu_0 P^k \\in \\Delta$。利用有限维空间紧致性（Bolzano-Weierstrass 紧性论证），存在收敛子列 $\\bar{\\mu}_{N_j} \\to \\pi^*$，验证 $\\pi^* P - \\pi^* = \\lim_{j\\to\\infty} \\frac{1}{N_j}(\\mu_0 P^{N_j} - \\mu_0) = 0$，故平稳分布必然存在。\n"
+    },
+    {
+      "id": "d900301",
+      "sub_id": "900301",
+      "course_id": "9003",
+      "course_title": "数值线性代数（合成）",
+      "date": "2026-11-27",
+      "title": "第5讲 Cholesky分解与Schur补",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# Cholesky 分解与 Schur 补\n\n## 对称正定矩阵的分解\n\n### Cholesky 分解定理\n\n**定理条件**：实矩阵 $A \\in \\mathbb{R}^{n\\times n}$ 存在唯一分解 $A = L L^T$（其中 $L$ 为对角元严格正的下三角矩阵），当且仅当 $A$ 满足对称性（$A = A^T$）与正定性（对一切非零向量 $x$ 有 $x^T A x > 0$）。另一种等价写法是 $A = L_1 D L_1^T$，其中 $L_1$ 为单位下三角矩阵，$D$ 为正对角阵。\n\n### 正定分解唯一性说明\n\n若存在两组正对角元下三角分解 $L_1 L_1^T = L_2 L_2^T$，则 $L_2^{-1} L_1 = L_2^T L_1^{-T}$ 既为下三角又为上三角，故必为对角阵且正交，从而只能为单位阵 $I$，于是正定矩阵的 Cholesky 分解唯一。\n\n### Schur 补（Schur Complement）\n\n对于分块矩阵 $M = \\begin{pmatrix} A & B \\\\ C & D \\end{pmatrix}$，若 $A$ 可逆，则 $A$ 在 $M$ 中的 Schur 补定义为 $S = D - C A^{-1} B$。在高斯消元与对称正定矩阵判定中，$M$ 正定当且仅当 $A$ 正定且其 Schur 补 $S$ 正定。\n\n```python\nimport numpy as np\ndef cholesky_step(A):\n    # Compute block Schur complement S = D - C A^{-1} B\n    return np.linalg.cholesky(A)\n```\n"
+    },
+    {
+      "id": "d900302",
+      "sub_id": "900302",
+      "course_id": "9003",
+      "course_title": "数值线性代数（合成）",
+      "date": "2026-12-08",
+      "title": "第6讲 奇异值分解与样本协方差",
+      "term": "2026-fall",
+      "term_label": "2026秋",
+      "summary": "# 奇异值分解与低秩近似\n\n## 奇异值分解（SVD）\n\n### 矩阵的奇异值与 Eckart-Young 定理\n\n任意实矩阵 $A \\in \\mathbb{R}^{m\\times n}$ 都可分解为 $A = U \\Sigma V^T$，其中 $U, V$ 为正交矩阵，$\\Sigma$ 对角元为非负奇异值 $\\sigma_1 \\ge \\sigma_2 \\ge \\dots \\ge 0$。截断前 $k$ 个奇异值得到的 $A_k$ 是 Frobenius 范数与谱范数意义下的最优秩-$k$ 近似。\n\n## 样本均值方差与正态抽样分布\n\n### Cochran 定理与 t 分布\n\n当样本独立同分布抽自正态总体 $N(\\mu, \\sigma^2)$ 时，样本均值 $\\bar{X}$ 与样本方差 $S^2$ 相互独立；且 $(n-1)S^2/\\sigma^2 \\sim \\chi^2_{n-1}$，因此统计量 $\\frac{\\bar{X}-\\mu}{S/\\sqrt{n}}$ 服从自由度为 $n-1$ 的 $t$ 分布。\n"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q_dev_01",
+      "split": "dev",
+      "concept_group": "uniform_integrability",
+      "category": "exact_term",
+      "query": "一致可积",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "一致可积性（Uniform Integrability）", "一致可积的定义"],
+          "evidence_substrings": ["随机变量族 $\\{X_n\\}$ 称为一致可积（UI）", "\\mathbb{E}\\left[|X_n| \\mathbf{1}_{\\{|X_n| > M\\}}\\right]"],
+          "required_context_substrings": ["尾部积分一致趋于零", "Vitali"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_02",
+      "split": "dev",
+      "concept_group": "borel_cantelli",
+      "category": "exact_term",
+      "query": "Borel-Cantelli 引理",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900108",
+          "heading_path": ["Borel-Cantelli 引理与收敛模式", "Borel-Cantelli 引理", "第一 Borel-Cantelli 引理"],
+          "evidence_substrings": ["设 $\\{A_n\\}_{n\\ge 1}$ 为任意事件列"],
+          "required_context_substrings": ["P(A_n) < \\infty", "两两独立"]
+        },
+        {
+          "lecture_id": "d900108",
+          "heading_path": ["Borel-Cantelli 引理与收敛模式", "Borel-Cantelli 引理", "第二 Borel-Cantelli 引理"],
+          "evidence_substrings": ["两两独立（pairwise independent）"],
+          "required_context_substrings": ["两两独立"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_03",
+      "split": "dev",
+      "concept_group": "schur_complement",
+      "category": "exact_term",
+      "query": "Schur 补",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900301",
+          "heading_path": ["Cholesky 分解与 Schur 补", "对称正定矩阵的分解", "Schur 补（Schur Complement）"],
+          "evidence_substrings": ["Schur 补定义为 $S = D - C A^{-1} B$"],
+          "required_context_substrings": ["当且仅当 $A$ 正定且其 Schur 补 $S$ 正定"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_04",
+      "split": "dev",
+      "concept_group": "exchange_limit_expectation",
+      "category": "paraphrase",
+      "query": "什么时候可以交换期望和极限",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900104",
+          "heading_path": ["积分极限定理与条件期望初步", "交换期望与极限的三大定理", "单调收敛定理（MCT）"],
+          "evidence_substrings": ["可以交换期望与极限"],
+          "required_context_substrings": ["非负性条件"]
+        },
+        {
+          "lecture_id": "d900104",
+          "heading_path": ["积分极限定理与条件期望初步", "交换期望与极限的三大定理", "控制收敛定理（DCT）"],
+          "evidence_substrings": ["控制随机变量 $Y$ 满足 $|X_n| \\le Y$"],
+          "required_context_substrings": ["\\mathbb{E}[Y] < \\infty"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_05",
+      "split": "dev",
+      "concept_group": "uncorrelated_vs_independent",
+      "category": "paraphrase",
+      "query": "不相关是否一定独立",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900105",
+          "heading_path": ["矩不等式、协方差矩阵与母函数", "协方差矩阵与不相关", "不相关与独立性的区别"],
+          "evidence_substrings": ["反之不相关不一定独立"],
+          "required_context_substrings": ["$Y = X^2$"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_06",
+      "split": "dev",
+      "concept_group": "empty_boxes",
+      "category": "paraphrase",
+      "query": "把小球随机扔进盒子平均会剩几个空盒",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900103",
+          "heading_path": ["独立性与乘积测度", "示性函数法与占盒问题", "空盒期望"],
+          "evidence_substrings": ["平均剩余的空盒个数为"],
+          "required_context_substrings": ["n\\left(1 - \\frac{1}{n}\\right)^m"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_07",
+      "split": "dev",
+      "concept_group": "uniform_integrability",
+      "category": "formula",
+      "query": "\\sup_{n} \\mathbb{E}[|X_n| \\mathbf{1}_{\\{|X_n| > M\\}}] = 0",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "一致可积性（Uniform Integrability）", "一致可积的定义"],
+          "evidence_substrings": ["\\lim_{M \\to \\infty} \\sup_{n} \\mathbb{E}\\left[|X_n| \\mathbf{1}_{\\{|X_n| > M\\}}\\right] = 0"],
+          "required_context_substrings": ["一致可积（UI）"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_08",
+      "split": "dev",
+      "concept_group": "borel_cantelli",
+      "category": "formula",
+      "query": "\\sum_{n=1}^\\infty P(A_n) < \\infty",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900108",
+          "heading_path": ["Borel-Cantelli 引理与收敛模式", "Borel-Cantelli 引理", "第一 Borel-Cantelli 引理"],
+          "evidence_substrings": ["\\sum_{n=1}^\\infty P(A_n) < \\infty"],
+          "required_context_substrings": ["P(\\limsup_{n\\to\\infty} A_n) = 0"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_09",
+      "split": "dev",
+      "concept_group": "chebyshev_inequality",
+      "category": "formula",
+      "query": "P(|X - \\mu| \\ge \\varepsilon) \\le \\frac{\\operatorname{Var}(X)}{\\varepsilon^2}",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900105",
+          "heading_path": ["矩不等式、协方差矩阵与母函数", "常用概率不等式", "Chebyshev 不等式"],
+          "evidence_substrings": ["P(|X - \\mu| \\ge \\varepsilon) \\le \\frac{\\operatorname{Var}(X)}{\\varepsilon^2}"],
+          "required_context_substrings": ["\\operatorname{Var}(X) < \\infty", "\\mathbf{1}_{\\{|X-\\mu| \\ge \\varepsilon\\}}"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_10",
+      "split": "dev",
+      "concept_group": "exchange_limit_expectation",
+      "category": "theorem_condition",
+      "query": "单调收敛定理对随机变量非负性有什么要求",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900104",
+          "heading_path": ["积分极限定理与条件期望初步", "交换期望与极限的三大定理", "单调收敛定理（MCT）"],
+          "evidence_substrings": ["满足非负性条件 $0 \\le X_1 \\le X_2", "若去掉非负性前提"],
+          "required_context_substrings": ["0 \\le X_1 \\le X_2", "若去掉非负性前提"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_11",
+      "split": "dev",
+      "concept_group": "borel_cantelli",
+      "category": "theorem_condition",
+      "query": "第二 Borel-Cantelli 引理为什么要求事件列两两独立",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900108",
+          "heading_path": ["Borel-Cantelli 引理与收敛模式", "Borel-Cantelli 引理", "第二 Borel-Cantelli 引理"],
+          "evidence_substrings": ["两两独立（pairwise independent）", "若没有两两独立条件"],
+          "required_context_substrings": ["两两独立", "不能保证以概率 1 无穷次发生"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_12",
+      "split": "dev",
+      "concept_group": "cholesky_decomp",
+      "category": "theorem_condition",
+      "query": "Cholesky 分解要求矩阵满足什么对称正定条件",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900301",
+          "heading_path": ["Cholesky 分解与 Schur 补", "对称正定矩阵的分解", "Cholesky 分解定理"],
+          "evidence_substrings": ["当且仅当 $A$ 满足对称性（$A = A^T$）与正定性"],
+          "required_context_substrings": ["$A = L L^T$", "x^T A x > 0"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_13",
+      "split": "dev",
+      "concept_group": "chebyshev_inequality",
+      "category": "proof_step",
+      "query": "Chebyshev 不等式证明中如何用示性函数逐点放缩",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900105",
+          "heading_path": ["矩不等式、协方差矩阵与母函数", "常用概率不等式", "Chebyshev 不等式", "证明"],
+          "evidence_substrings": ["利用非负随机变量 $(X-\\mu)^2$ 与示性函数"],
+          "required_context_substrings": ["P(|X - \\mu| \\ge \\varepsilon) \\le \\frac{\\operatorname{Var}(X)}{\\varepsilon^2}"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_14",
+      "split": "dev",
+      "concept_group": "uniform_integrability",
+      "category": "proof_step",
+      "query": "Vitali 定理证明里如何拆成截断项与尾部余项",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "一致可积性（Uniform Integrability）", "Vitali 收敛定理", "证明"],
+          "evidence_substrings": ["将 $X_n$ 与 $X$ 分别拆成截断项"],
+          "required_context_substrings": ["X_n \\xrightarrow{p} X", "\\mathbb{E}[|X_n| \\mathbf{1}_{\\{|X_n|>M\\}}]"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_15",
+      "split": "dev",
+      "concept_group": "cauchy_schwarz",
+      "category": "proof_step",
+      "query": "Cauchy-Schwarz 不等式如何构造二次三项式判别式",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900105",
+          "heading_path": ["矩不等式、协方差矩阵与母函数", "常用概率不等式", "Cauchy-Schwarz 不等式", "证明"],
+          "evidence_substrings": ["构造实参数 $t$ 的二次三项式"],
+          "required_context_substrings": ["(\\mathbb{E}[XY])^2 \\le \\mathbb{E}[X^2]\\mathbb{E}[Y^2]"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_16",
+      "split": "dev",
+      "concept_group": "cross_uniform_convergence_vs_ui",
+      "category": "cross_lecture",
+      "query": "概率论中一致可积与 Vitali 收敛定理",
+      "scope": {"course_id": "9001", "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "一致可积性（Uniform Integrability）", "Vitali 收敛定理"],
+          "evidence_substrings": ["当且仅当 $\\{X_n\\}$ 一致可积"],
+          "required_context_substrings": ["X_n \\xrightarrow{p} X"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_17",
+      "split": "dev",
+      "concept_group": "cross_conditional_expectation",
+      "category": "cross_lecture",
+      "query": "用 Radon-Nikodym 和子 sigma 代数定义一般条件数学期望",
+      "scope": {"course_id": "9001", "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900106",
+          "heading_path": ["条件期望的 $\\sigma$-代数定义与鞅", "一般概率空间上的条件数学期望", "Radon-Nikodym 刻画"],
+          "evidence_substrings": ["给定可积随机变量 $X \\in L^1$ 与子 $\\sigma$-代数"],
+          "required_context_substrings": ["\\int_A \\mathbb{E}[X \\mid \\mathcal{G}] \\, dP = \\int_A X \\, dP"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_18",
+      "split": "dev",
+      "concept_group": "cross_clt",
+      "category": "cross_lecture",
+      "query": "二项分布正态近似的 De Moivre-Laplace 中心极限定理",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "弱大数定律（WLLN）", "De Moivre-Laplace 中心极限定理"],
+          "evidence_substrings": ["当 $S_n \\sim B(n, p)$ 为二项分布时"],
+          "required_context_substrings": ["(S_n - np)/\\sqrt{np(1-p)}"]
+        }
+      ]
+    },
+    {
+      "id": "q_dev_unans_01",
+      "split": "dev",
+      "concept_group": "unans_quantum",
+      "category": "unanswerable",
+      "query": "量子纠缠与 Bell 不等式实验验证",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": []
+    },
+    {
+      "id": "q_dev_unans_02",
+      "split": "dev",
+      "concept_group": "unans_graph",
+      "category": "unanswerable",
+      "query": "Kruskal 最小生成树并查集复杂度",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": []
+    },
+    {
+      "id": "q_dev_unans_03",
+      "split": "dev",
+      "concept_group": "unans_topology",
+      "category": "unanswerable",
+      "query": "拓扑空间中的 Urysohn 度量化引理",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": []
+    },
+    {
+      "id": "q_hold_01",
+      "split": "holdout",
+      "concept_group": "characteristic_function",
+      "category": "exact_term",
+      "query": "特征函数",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900107",
+          "heading_path": ["特征函数与反演公式", "特征函数的基本理论", "定义与基本性质"],
+          "evidence_substrings": ["随机变量 $X$ 的特征函数定义为复值期望"],
+          "required_context_substrings": ["\\varphi_X(t) = \\mathbb{E}[e^{itX}]"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_02",
+      "split": "holdout",
+      "concept_group": "martingale_stopping",
+      "category": "exact_term",
+      "query": "鞅停时定理",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900106",
+          "heading_path": ["条件期望的 $\\sigma$-代数定义与鞅", "鞅与可选停时定理", "鞅停时定理（Doob Optional Stopping）"],
+          "evidence_substrings": ["\\tau$ 为停时。若 $\\tau$ 有界"],
+          "required_context_substrings": ["\\mathbb{E}[M_\\tau] = \\mathbb{E}[M_0]"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_03",
+      "split": "holdout",
+      "concept_group": "svd_approx",
+      "category": "exact_term",
+      "query": "奇异值分解",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900302",
+          "heading_path": ["奇异值分解与低秩近似", "奇异值分解（SVD）", "矩阵的奇异值与 Eckart-Young 定理"],
+          "evidence_substrings": ["任意实矩阵 $A \\in \\mathbb{R}^{m\\times n}$ 都可分解为 $A = U \\Sigma V^T$"],
+          "required_context_substrings": ["Eckart-Young"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_04",
+      "split": "holdout",
+      "concept_group": "as_vs_in_prob",
+      "category": "paraphrase",
+      "query": "为什么 a.s. 收敛和依概率收敛不一样",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900108",
+          "heading_path": ["Borel-Cantelli 引理与收敛模式", "几乎必然收敛与依概率收敛", "两种收敛的强弱关系"],
+          "evidence_substrings": ["几乎必然收敛（a.s. 收敛）蕴含依概率收敛"],
+          "required_context_substrings": ["打字机序列"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_05",
+      "split": "holdout",
+      "concept_group": "random_walk_recurrence",
+      "category": "paraphrase",
+      "query": "随机游走回到原点的概率和维度有什么关系",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900106",
+          "heading_path": ["条件期望的 $\\sigma$-代数定义与鞅", "鞅与可选停时定理", "对称随机游走的首达时间"],
+          "evidence_substrings": ["在 $d=1$ 维和 $d=2$ 维下随机游走以概率 1 常返回到原点"],
+          "required_context_substrings": ["首达原点的期望时间是无穷大", "d \\ge 3"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_06",
+      "split": "holdout",
+      "concept_group": "gaussian_sampling_cochran",
+      "category": "paraphrase",
+      "query": "正态抽样分布和样本均值方差的独立性",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900302",
+          "heading_path": ["奇异值分解与低秩近似", "样本均值方差与正态抽样分布", "Cochran 定理与 t 分布"],
+          "evidence_substrings": ["样本均值 $\\bar{X}$ 与样本方差 $S^2$ 相互独立"],
+          "required_context_substrings": ["\\chi^2_{n-1}", "t$ 分布"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_07",
+      "split": "holdout",
+      "concept_group": "characteristic_function",
+      "category": "formula",
+      "query": "\\varphi_X(t) = \\mathbb{E}[e^{itX}]",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900107",
+          "heading_path": ["特征函数与反演公式", "特征函数的基本理论", "定义与基本性质"],
+          "evidence_substrings": ["\\varphi_X(t) = \\mathbb{E}[e^{itX}]"],
+          "required_context_substrings": ["|\\varphi_X(t)| \\le \\varphi_X(0) = 1"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_08",
+      "split": "holdout",
+      "concept_group": "conditional_expectation_rn",
+      "category": "formula",
+      "query": "\\int_A \\mathbb{E}[X \\mid \\mathcal{G}] \\, dP = \\int_A X \\, dP",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900106",
+          "heading_path": ["条件期望的 $\\sigma$-代数定义与鞅", "一般概率空间上的条件数学期望", "Radon-Nikodym 刻画"],
+          "evidence_substrings": ["\\int_A \\mathbb{E}[X \\mid \\mathcal{G}] \\, dP = \\int_A X \\, dP"],
+          "required_context_substrings": ["\\mathcal{G}$-可测性"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_09",
+      "split": "holdout",
+      "concept_group": "derangement",
+      "category": "formula",
+      "query": "\\sum_{k=1}^n \\frac{(-1)^{k-1}}{k!}",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900101",
+          "heading_path": ["概率空间与古典概型", "容斥原理与配对问题", "错排问题"],
+          "evidence_substrings": ["\\sum_{k=1}^n \\frac{(-1)^{k-1}}{k!}"],
+          "required_context_substrings": ["1 - e^{-1}"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_10",
+      "split": "holdout",
+      "concept_group": "dct_dominating",
+      "category": "theorem_condition",
+      "query": "控制收敛定理需要什么控制随机变量条件",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900104",
+          "heading_path": ["积分极限定理与条件期望初步", "交换期望与极限的三大定理", "控制收敛定理（DCT）"],
+          "evidence_substrings": ["存在非负可积的控制随机变量 $Y$ 满足 $|X_n| \\le Y$"],
+          "required_context_substrings": ["\\mathbb{E}[Y] < \\infty", "Fatou 引理"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_11",
+      "split": "holdout",
+      "concept_group": "slln_moments",
+      "category": "theorem_condition",
+      "query": "强大数定律对 i.i.d. 随机变量矩的条件",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900110",
+          "heading_path": ["强大数定律与 Lindeberg 中心极限定理", "强大数定律（SLLN）", "Kolmogorov 强大数定律"],
+          "evidence_substrings": ["充分必要条件是一阶绝对矩有限"],
+          "required_context_substrings": ["\\mathbb{E}[|X_1|] < \\infty"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_12",
+      "split": "holdout",
+      "concept_group": "lindeberg_clt",
+      "category": "theorem_condition",
+      "query": "Lindeberg-Feller 中心极限定理的 Lindeberg 条件",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900110",
+          "heading_path": ["强大数定律与 Lindeberg 中心极限定理", "中心极限定理（CLT）", "独立不同分布下的 Lindeberg-Feller 中心极限定理"],
+          "evidence_substrings": ["满足 **Lindeberg 条件**", "\\mathbb{E}\\left[X_k^2 \\mathbf{1}_{\\{|X_k| > \\varepsilon s_n\\}}\\right]"],
+          "required_context_substrings": ["单个随机变量不会主导总方差"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_13",
+      "split": "holdout",
+      "concept_group": "jensen_ineq",
+      "category": "proof_step",
+      "query": "Jensen 不等式证明如何取支撑超平面",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900105",
+          "heading_path": ["矩不等式、协方差矩阵与母函数", "常用概率不等式", "Jensen 不等式", "证明"],
+          "evidence_substrings": ["取凸函数 $\\varphi$ 的支撑超平面"],
+          "required_context_substrings": ["\\varphi(\\mathbb{E}[X]) \\le \\mathbb{E}[\\varphi(X)]"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_14",
+      "split": "holdout",
+      "concept_group": "wlln_chebyshev",
+      "category": "proof_step",
+      "query": "WLLN 弱大数定律证明中的方差放缩步骤",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "弱大数定律（WLLN）", "Khinchin 弱大数定律", "证明"],
+          "evidence_substrings": ["直接由 $\\operatorname{Var}(\\bar{X}_n) = \\sigma^2 / n$ 及 Chebyshev 不等式做方差放缩"],
+          "required_context_substrings": ["i.i.d. 随机变量列", "\\mathbb{E}[|X_1|] < \\infty"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_15",
+      "split": "holdout",
+      "concept_group": "markov_stationary_compact",
+      "category": "proof_step",
+      "query": "马尔可夫链平稳分布存在性的紧性论证",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900202",
+          "heading_path": ["有限状态马尔可夫链与矩阵收敛", "平稳分布的存在性", "紧性与不动点证明", "证明"],
+          "evidence_substrings": ["利用有限维空间紧致性（Bolzano-Weierstrass 紧性论证）"],
+          "required_context_substrings": ["全体概率分布向量构成的单纯形", "紧集"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_16",
+      "split": "holdout",
+      "concept_group": "cross_characteristic_clt",
+      "category": "cross_lecture",
+      "query": "用特征函数逐点收敛判定依分布收敛的连续性定理",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900107",
+          "heading_path": ["特征函数与反演公式", "唯一性、反演与连续性定理", "Lévy 连续性定理"],
+          "evidence_substrings": ["当且仅当特征函数逐点收敛 $\\varphi_{X_n}(t) \\to \\varphi_X(t)$"],
+          "required_context_substrings": ["证明中心极限定理的核心工具"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_17",
+      "split": "holdout",
+      "concept_group": "cross_l1_vs_l2",
+      "category": "cross_lecture",
+      "query": "一致可积与 L2 有界充分条件及 L1 收敛的关系",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "一致可积性（Uniform Integrability）", "一致可积的定义"],
+          "evidence_substrings": ["而 $L^2$ 有界（或一般的 $L^p$ 有界，$p>1$）则是比一致可积更强的充分条件"],
+          "required_context_substrings": ["Vitali", "L^1"]
+        },
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "一致可积性（Uniform Integrability）", "Vitali 收敛定理"],
+          "evidence_substrings": ["$X_n \\xrightarrow{L^1} X$（一阶矩收敛）"],
+          "required_context_substrings": ["一致可积"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_18",
+      "split": "holdout",
+      "concept_group": "cross_history_scope",
+      "category": "cross_lecture",
+      "query": "大数定律与中心极限定理",
+      "scope": {"course_id": "9001", "term": null, "before_date": "2026-12-11"},
+      "expected_targets": [
+        {
+          "lecture_id": "d900109",
+          "heading_path": ["一致可积与弱大数定律", "弱大数定律（WLLN）", "De Moivre-Laplace 中心极限定理"],
+          "evidence_substrings": ["这是中心极限定理最早的特例"],
+          "required_context_substrings": ["Khinchin 弱大数定律"]
+        }
+      ]
+    },
+    {
+      "id": "q_hold_unans_01",
+      "split": "holdout",
+      "concept_group": "unans_pde",
+      "category": "unanswerable",
+      "query": "傅里叶神经算子求解 Navier-Stokes 方程",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": []
+    },
+    {
+      "id": "q_hold_unans_02",
+      "split": "holdout",
+      "concept_group": "unans_riemann",
+      "category": "unanswerable",
+      "query": "Riemann zeta 函数非平凡零点临界线猜想",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": []
+    },
+    {
+      "id": "q_hold_unans_03",
+      "split": "holdout",
+      "concept_group": "unans_attention",
+      "category": "unanswerable",
+      "query": "Transformer 多头自注意力缩放因子原理",
+      "scope": {"course_id": null, "term": null, "before_date": null},
+      "expected_targets": []
+    }
+  ]
+}

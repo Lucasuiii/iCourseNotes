@@ -8,6 +8,7 @@ struct PassageIndex: Sendable {
         let heading: String?
         let excerpt: String
         let anchor: String
+        var matchedText: String = ""
     }
     private struct Passage: Sendable {
         let id: String
@@ -76,7 +77,13 @@ struct PassageIndex: Sendable {
         }
     }
 
-    func retrieve(_ query: String, allowed: Set<String>, titles: [String:String] = [:], limit: Int = 8) -> [Hit] {
+    var count: Int { passages.count }
+
+    func passageSnapshots() -> [(ordinal: Int, id: String, headings: [String], text: String)] {
+        passages.enumerated().map { ($0.offset, $0.element.id, $0.element.headings, $0.element.text) }
+    }
+
+    func retrieve(_ query: String, allowed: Set<String>, titles: [String:String] = [:], limit: Int = 8, perLectureLimit: Int = 2) -> [Hit] {
         let terms = Set(Self.tokens(String(query.prefix(180))))
         guard !terms.isEmpty, !allowed.isEmpty, !passages.isEmpty, limit > 0 else { return [] }
         // Compute frequencies inside the selected scope, excluding later lessons even from IDF.
@@ -132,7 +139,7 @@ struct PassageIndex: Sendable {
         var result: [Hit] = []
         for (i, _) in ranked {
             let p = passages[i]
-            guard counts[p.id, default: 0] < 2 else { continue }
+            guard counts[p.id, default: 0] < perLectureLimit else { continue }
             let center = p.text.range(of: query, options: .caseInsensitive)?.lowerBound
                 ?? terms.compactMap { p.text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
                 ?? p.text.startIndex
@@ -140,7 +147,7 @@ struct PassageIndex: Sendable {
             let excerpt = String(p.text[start...].prefix(120))
             let anchorStart = p.text.index(center, offsetBy: -8, limitedBy: p.text.startIndex) ?? p.text.startIndex
             let anchor = String(p.text[anchorStart...].prefix(32))
-            result.append(Hit(id: p.id, ordinal: i, heading: p.headings.last, excerpt: excerpt, anchor: anchor))
+            result.append(Hit(id: p.id, ordinal: i, heading: p.headings.last, excerpt: excerpt, anchor: anchor, matchedText: p.text))
             counts[p.id, default: 0] += 1
             if result.count == limit { break }
         }

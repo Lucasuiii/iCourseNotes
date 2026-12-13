@@ -18,6 +18,7 @@ struct NoteSearchResult: Identifiable, Sendable {
     let row: NoteRow
     let heading: String?
     let excerpt: String?
+    var matchedText: String? = nil
 }
 
 struct NoteSearchIndex: Sendable {
@@ -60,12 +61,19 @@ struct NoteSearchIndex: Sendable {
         passages = index
     }
 
-    func related(_ query: String, rows: [NoteRow]) -> [NoteSearchResult] {
+    var passageCount: Int { passages.count }
+
+    func dumpPassages() -> [(ordinal: Int, id: String, headings: [String], text: String)] {
+        passages.passageSnapshots()
+    }
+
+    func related(_ query: String, rows: [NoteRow], limit: Int = 8, perLectureLimit: Int = 2) -> [NoteSearchResult] {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return passages.retrieve(query, allowed: Set(byID.keys), titles: byID.mapValues(\.title)).compactMap { hit in
+        return passages.retrieve(query, allowed: Set(byID.keys), titles: byID.mapValues(\.title),
+                                 limit: limit, perLectureLimit: perLectureLimit).compactMap { hit in
             guard let row = byID[hit.id] else { return nil }
             return NoteSearchResult(ordinal: hit.ordinal, anchor: hit.anchor, row: row,
-                                    heading: hit.heading, excerpt: hit.excerpt)
+                                    heading: hit.heading, excerpt: hit.excerpt, matchedText: hit.matchedText)
         }
     }
 

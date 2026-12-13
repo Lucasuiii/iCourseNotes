@@ -1,5 +1,5 @@
 /* Personal highlights, formula understandings, anchor migration, and course summary
- * for the shared offline reader (macOS WKWebView + Windows QWebEngineView). */
+ * for the shared reader (macOS, Windows and GitHub Pages). */
 (function () {
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
   var TAGS = ['', '考试重点', '没看懂', '需要重做', '已掌握'];
@@ -23,6 +23,7 @@
   var dom = {};
 
   function post(msg) {
+    if (window.ICS.webMarks) return window.ICS.webMarks.receive(msg);
     try { window.webkit.messageHandlers.ics.postMessage(msg); } catch (e) {}
   }
 
@@ -61,7 +62,7 @@
     dom.summary.id = 'ics-annotation-summary';
     dom.summary.className = 'ics-summary-view';
     dom.summary.hidden = true;
-    document.getElementById('page').appendChild(dom.summary);
+    (document.getElementById('page') || document.getElementById('reader-page')).appendChild(dom.summary);
 
     dom.selectionBar = document.createElement('div');
     dom.selectionBar.className = 'ics-float-pill';
@@ -155,7 +156,7 @@
   }
 
   function enclosingHeading(el) {
-    var prose = document.getElementById('prose');
+    var prose = document.querySelector('#prose, #detail-prose');
     if (!prose || !prose.contains(el)) return '';
     var callout = el.closest('.callout');
     if (callout) {
@@ -250,7 +251,7 @@
   function extractSelectionAnchor() {
     var sel = window.getSelection();
     if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
-    var prose = document.getElementById('prose');
+    var prose = document.querySelector('#prose, #detail-prose');
     if (!prose) return null;
     var range = sel.getRangeAt(0);
     if (!prose.contains(range.commonAncestorContainer)) return null;
@@ -438,7 +439,7 @@
     body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
     box.appendChild(body);
 
-    if (!currentOpts.print) {
+    if (!currentOpts.print && !currentOpts.readOnly) {
       var actions = document.createElement('div');
       actions.className = 'ics-margin-actions';
       if (UNRESOLVED[ann.tag]) {
@@ -502,6 +503,7 @@
     });
     html += '</div>';
     box.innerHTML = html;
+    if (currentOpts.readOnly) box.querySelectorAll(".ics-orphan-btns").forEach(function (n) { n.remove(); });
     prose.insertBefore(box, prose.firstChild);
   }
 
@@ -526,7 +528,7 @@
   }
 
   function paintLectureAnnotations() {
-    var prose = document.getElementById('prose');
+    var prose = document.querySelector('#prose, #detail-prose');
     if (!prose || !currentNote) return;
     clearPaintedAnnotations(prose);
 
@@ -641,6 +643,7 @@
   }
 
   function upsertLocalAndPost(item) {
+    if (currentOpts.readOnly) return;
     var lkey = lectureKeyOf(currentNote, currentOpts.readerID);
     var idx = lectureItems.findIndex(function (x) { return x.id === item.id; });
     if (item.lecture_key === lkey) {
@@ -657,6 +660,7 @@
   }
 
   function deleteById(id) {
+    if (currentOpts.readOnly) return;
     lectureItems = lectureItems.filter(function (x) { return x.id !== id; });
     allItems = allItems.filter(function (x) { return x.id !== id; });
     if (activePopoverId === id) hidePopover();
@@ -692,6 +696,7 @@
   }
 
   function openPopover(id, anchorEl) {
+    if (currentOpts.readOnly) return;
     ensureChrome();
     hideSelectionBar();
     var item = lectureItems.find(function (x) { return x.id === id; });
@@ -715,6 +720,7 @@
   }
 
   function openCreateDialog(anchor, initialTag) {
+    if (currentOpts.readOnly) return;
     ensureChrome();
     hideSelectionBar();
     hidePopover();
@@ -733,6 +739,7 @@
   }
 
   function openEditDialog(id) {
+    if (currentOpts.readOnly) return;
     ensureChrome();
     hideSelectionBar();
     hidePopover();
@@ -926,7 +933,7 @@
         var quoteBlock = a.kind === 'formula'
           ? '<div class="ics-sum-quote ics-sum-formula">$$' + esc(a.formula_tex || a.quote) + '$$</div>'
           : '<div class="ics-sum-quote">「' + esc(a.quote) + '」</div>';
-        var actions = forPrint ? '' :
+        var actions = forPrint || currentOpts.readOnly ? '' :
           '<div class="ics-sum-card-actions">' +
             (UNRESOLVED[a.tag] ? '<button type="button" data-sresolve="' + esc(a.id) + '" class="ics-margin-good">✓ 已掌握</button>' : '') +
             '<button type="button" data-sedit="' + esc(a.id) + '">编辑</button>' +
@@ -997,7 +1004,7 @@
 
   function focusAnnotationInCurrentNote(request) {
     if (!request) return false;
-    var prose = document.getElementById('prose');
+    var prose = document.querySelector('#prose, #detail-prose');
     if (!prose) return false;
     var target = null;
     if (request.annotationId) {
@@ -1102,7 +1109,7 @@
 
     // Click handling in article (existing highlights, orphan rebind, summary cards)
     document.addEventListener('click', function (e) {
-      if (currentOpts.print) return;
+      if (!currentNote || currentOpts.print) return;
 
       // Summary view clicks
       if (summaryOpen && dom.summary.contains(e.target)) {
@@ -1150,7 +1157,7 @@
 
       // Rebind target click
       if (rebindItem) {
-        var disp = e.target.closest('#prose .katex-display');
+        var disp = e.target.closest(':is(#prose,#detail-prose) .katex-display');
         if (disp) {
           var tex = texOf(disp);
           var updatedF = Object.assign({}, rebindItem, {
@@ -1167,7 +1174,7 @@
           showToast('已重新挂接到该公式');
           return;
         }
-        var blk = e.target.closest('#prose p, #prose li');
+        var blk = e.target.closest(':is(#prose,#detail-prose) p, #detail-prose li, #prose li');
         if (blk && isAnnotatableBlock(blk)) {
           var selAnchor = extractSelectionAnchor();
           var map = buildCanonicalMap(blk);
@@ -1199,7 +1206,7 @@
 
     // Selection mouseup -> show highlight toolbar
     document.addEventListener('mouseup', function (e) {
-      if (currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
+      if (!currentNote || currentOpts.readOnly || currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
       if (dom.selectionBar && dom.selectionBar.contains(e.target)) return;
       if (dom.popover && dom.popover.contains(e.target)) return;
       setTimeout(function () {
@@ -1226,16 +1233,16 @@
 
     // Display formula subtle hover ghost pill (zero permanent buttons!)
     document.addEventListener('mousemove', function (e) {
-      if (!dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
+      if (!currentNote || currentOpts.readOnly || !dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
       if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target)) return;
-      var disp = e.target.closest && e.target.closest('#prose .katex-display');
+      var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');
       if (!disp) {
         hoveredFormula = null;
         dom.formulaGhost.hidden = true;
         return;
       }
       hoveredFormula = disp;
-      var prose = document.getElementById('prose');
+      var prose = document.querySelector('#prose, #detail-prose');
       var pr = prose.getBoundingClientRect();
       var dr = disp.getBoundingClientRect();
       var existingId = disp.dataset.annId;
@@ -1265,8 +1272,8 @@
 
     // Double-click display formula also opens formula understanding
     document.addEventListener('dblclick', function (e) {
-      if (currentOpts.print || summaryOpen || hiddenMode) return;
-      var disp = e.target.closest && e.target.closest('#prose .katex-display');
+      if (!currentNote || currentOpts.readOnly || currentOpts.print || summaryOpen || hiddenMode) return;
+      var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');
       if (!disp) return;
       window.getSelection().removeAllRanges();
       var existingId = disp.dataset.annId;
@@ -1334,6 +1341,7 @@
   window.ICSAnnotations = {
     onNoteRendered: function (noteObj, opts) {
       ensureChrome();
+      if (dom.dialog && dom.dialog.open) dom.dialog.close();
       cancelRebind();
       hideSelectionBar();
       hidePopover();
@@ -1402,13 +1410,16 @@
     toggleVisibility: toggleVisibility,
 
     clear: function () {
+      if (dom.dialog && dom.dialog.open) dom.dialog.close();
       cancelRebind();
       hideSelectionBar();
       hidePopover();
       if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      if (summaryOpen) closeSummary();
       currentNote = null;
       lectureItems = [];
-      if (summaryOpen) closeSummary();
+      allItems = [];
+      if (dom.summary) dom.summary.replaceChildren();
     }
   };
 })();

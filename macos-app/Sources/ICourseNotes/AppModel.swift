@@ -594,17 +594,18 @@ final class AppModel {
             ?? noteRows.first(where: { $0.subId == lectureKey })
     }
 
-    func syncNotes() async {
+    func syncNotes(includeAnnotations: Bool = false) async {
         guard !personal else { return }
         guard let bridge, !syncing else { return }
         syncing = true
         defer { syncing = false }
         do {
-            let r = try await bridge.run(["notes-sync"], as: ActionResponse.self, timeout: 400)
+            let r = try await bridge.run(includeAnnotations ? ["notes-sync", "--annotations"] : ["notes-sync"], as: ActionResponse.self, timeout: 400)
             if r.ok {
                 clearNoteCache()
                 notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
-                show("已同步 data 最新笔记")
+                if includeAnnotations { await loadAnnotations() }
+                show("笔记已同步" + (r.message.map { " · " + $0 } ?? ""))
             } else {
                 show(r.message ?? "同步失败：\(r.errorType ?? "未知")", error: true)
             }

@@ -60,17 +60,17 @@ function _isAuthenticated(bytes) {
   return GCM_MAGIC.every((byte, index) => byte === bytes[index]);
 }
 
-async function _icsDecrypt(encryptedBytes, password, iterations, requireAuthenticated = false) {
+async function _icsDecrypt(encryptedBytes, password, iterations, requireAuthenticated = false, context = "") {
   iterations = iterations || NEW_ITERATIONS;
   _checkWebCrypto();
   if (_isAuthenticated(encryptedBytes)) {
     if (encryptedBytes.length < 52) throw new Error("Truncated authenticated envelope");
     var key = await _gcmKey(password, encryptedBytes.slice(8, 24), iterations, "decrypt");
     return new Uint8Array(await window.crypto.subtle.decrypt(
-      _gcmParams(encryptedBytes.slice(24, 36)), key, encryptedBytes.slice(36)
+      _gcmParams(encryptedBytes.slice(24, 36), context), key, encryptedBytes.slice(36)
     ));
   }
-  if (requireAuthenticated) throw new Error("Expected an authenticated envelope");
+  if (requireAuthenticated || context) throw new Error("Expected an authenticated envelope");
   var headerStr = new TextDecoder().decode(encryptedBytes.slice(0, 8));
   if (headerStr !== "Salted__") {
     throw new Error("Invalid file: missing OpenSSL 'Salted__' header");

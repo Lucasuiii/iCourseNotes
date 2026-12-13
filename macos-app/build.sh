@@ -37,12 +37,13 @@ cp "$LICENSE_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM.md"
 cp -R "$HERE/web" "$APP/Contents/Resources/web"
 cp "$RENDERER" "$APP/Contents/Resources/web/render.js"
-sed 's|src="../../frontend/js/render.js"|src="render.js"|' \
+cp "$ROOT/frontend/js/annotations.js" "$ROOT/frontend/css/annotations.css" "$APP/Contents/Resources/web/"
+sed -e 's|../../frontend/js/|./|g' -e 's|../../frontend/css/|./|g' \
     "$HERE/web/note.html" > "$APP/Contents/Resources/web/note.html"
 mkdir -p "$APP/Contents/Resources/bridge/templates" "$APP/Contents/Resources/scripts/local_history"
 cp "$HERE/bridge/"*.py "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/templates/"*.py "$APP/Contents/Resources/bridge/templates/"
-cp "$ROOT/scripts/local_history/annotations.py" "$APP/Contents/Resources/scripts/local_history/annotations.py"
+cp "$ROOT/scripts/local_history/"{annotations,annotation_sync}.py "$APP/Contents/Resources/scripts/local_history/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

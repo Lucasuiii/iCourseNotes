@@ -4,12 +4,13 @@ Annotations live outside lecture Markdown/SQLite shards (`annotations.enc`), so:
 1. Old `archive:*` courses and new `data:*` / `local:*` lectures work identically
    with zero migration or modification to existing encrypted note bundles.
 2. Regenerating or revising a lecture summary never overwrites personal marks.
-3. Cloud daily GitHub Actions runs never touch `annotations.enc`; future sync
+3. Cloud daily GitHub Actions runs never touch `annotations.enc`; sync
    merges envelopes deterministically via per-ID `updated_at` and tombstones.
 """
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 import re
 import time
 import unicodedata
@@ -93,17 +94,18 @@ def _prune_tombstones(items: dict, now: float) -> dict:
 
 def save_document(store, doc: dict, *, now: float | None = None) -> dict:
     ts = float(time.time() if now is None else now)
+    # An offline replica can return after the local retention window. Keep deletion markers.
     out = {
         'schema': SCHEMA_VERSION,
         'updated_at': max(ts, float(doc.get('updated_at') or 0.0)),
-        'items': _prune_tombstones(doc.get('items') or {}, ts),
+        'items': doc.get('items') or {},
     }
     store.save(STORE_FILENAME, out)
     return out
 
 
 def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: float | None = None) -> dict:
-    """Deterministic LWW + tombstone merge for future `annotations.enc` cloud sync."""
+    """Deterministic LWW + tombstone merge for `annotations.enc` cloud sync."""
     ts = float(time.time() if now is None else now)
     a_items = (local_doc or {}).get('items') or {}
     b_items = (remote_doc or {}).get('items') or {}
@@ -120,7 +122,15 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
             continue
         key_a = (float(ra.get('updated_at') or 0.0), 1 if ra.get('deleted_at') else 0)
         key_b = (float(rb.get('updated_at') or 0.0), 1 if rb.get('deleted_at') else 0)
-        merged[ann_id] = dict(rb if key_b > key_a else ra)
+        if key_a == key_b:
+            # Stable across peers when different edits share a timestamp.
+            fields = ('lecture_key', 'kind', 'note', 'tag', 'quote', 'formula_tex', 'heading',
+                      'prefix', 'suffix', 'course_id', 'course_title', 'lecture_title', 'date', 'term_label', 'note_id')
+            merged[ann_id] = dict(max((ra, rb), key=lambda r: (
+                json.dumps([r.get(k, '') for k in fields], ensure_ascii=False, separators=(',', ':')),
+                r.get('created_at', 0), r.get('deleted_at') or 0)))
+        else:
+            merged[ann_id] = dict(rb if key_b > key_a else ra)
     latest = max(
         float((local_doc or {}).get('updated_at') or 0.0),
         float((remote_doc or {}).get('updated_at') or 0.0),

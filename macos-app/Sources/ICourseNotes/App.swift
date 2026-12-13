@@ -59,7 +59,7 @@ struct ICourseLocalApp: App {
             CommandMenu("识别") {
                 Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 if !model.personal {
-                    Button("拉取 data 笔记") { Task { await model.syncNotes() } }.keyboardShortcut("s", modifiers: [.command, .shift])
+                    Button("同步笔记与批注") { Task { await model.syncNotes(includeAnnotations: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 }
                 Divider()
                 Menu("批量导出") {

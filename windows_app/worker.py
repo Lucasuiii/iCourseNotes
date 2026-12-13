@@ -507,6 +507,9 @@ def main():
             elif command == 'sync':
                 require_remote(settings)
                 result = sync(root, settings['local_key'])
+                from scripts.local_history.annotation_sync import sync_message
+                from scripts.local_history.storage import Store as AnnotationStore
+                result['message'] = sync_message(AnnotationStore(root/'annotations', settings['local_key']))
             elif command == 'run':
                 result = run_job(root, settings, data['job'])
             elif command == 'claim':

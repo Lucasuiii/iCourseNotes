@@ -32,8 +32,6 @@ struct PassageIndex: Sendable {
         let headings: [String]
         let headingPath: String
         let role: MarkdownChunker.Role
-        let headingTokens: Set<String>
-        let bodyTokens: Set<String>
         let text: String
         let length: Int
         let isCallout: Bool
@@ -51,6 +49,7 @@ struct PassageIndex: Sendable {
     private var sizes: [String: (count: Int, length: Int)] = [:]
     private var sectionStarts: [Int] = []
     private var sectionChunks: [String: [Int]] = [:]
+    private var sectionHeadingTokens: [String: Set<String>] = [:]
     private var childSections: [String: [String]] = [:]
     private var headingTerms: [String: Set<String>] = [:]
     private var syntheticSectionSeq = 0
@@ -96,52 +95,46 @@ struct PassageIndex: Sendable {
     private static func normalizeMathExpressions(_ text: String) -> String {
         var s = text
         // Keep L^1 / L¹ and L^2 / L² distinct while folding ^/_ superscripts/subscripts onto base letter.
-        s = scriptFoldRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "$1$2")
-        s = latexMacroRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " $1 ")
+        if s.contains("^") || s.contains("_") {
+            s = scriptFoldRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "$1$2")
+        }
+        if s.contains("\\") {
+            s = latexMacroRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " $1 ")
+        }
         return s
     }
 
-    private static let rawSynonymPairs: [(alias: String, patterns: [String])] = [
-        ("__syn_as", ["a.s.", "a.s", "\\xrightarrow{a.s.}", "几乎必然"]),
-        ("__syn_ae", ["a.e.", "a.e", "几乎处处"]),
-        ("__syn_iid", ["i.i.d.", "iid", "独立同分布"]),
-        ("__syn_clt", ["clt", "中心极限定理"]),
-        ("__syn_wlln", ["wlln", "弱大数定律"]),
-        ("__syn_slln", ["slln", "强大数定律"]),
-        ("__syn_mct", ["mct", "单调收敛定理"]),
-        ("__syn_dct", ["dct", "控制收敛定理"]),
-        ("__syn_cdf", ["cdf", "累积分布函数", "分布函数"]),
-        ("__syn_ui", ["(ui)", "（ui）", "一致可积"]),
-        ("__syn_indicator", ["示性函数", "指示函数", "mathbf{1}", "mathbb{1}"]),
-        ("__syn_inprob", ["依概率收敛", "\\xrightarrow{p}", "\\stackrel{p}{\\to}"]),
-        ("__syn_indist", ["依分布收敛", "弱收敛", "\\xrightarrow{d}", "\\stackrel{d}{\\to}"]),
-        ("__syn_var", ["operatorname{var}", "var(", "方差"]),
-        ("__syn_cov", ["operatorname{cov}", "cov(", "协方差"]),
+    private static let rawSynonymPairs: [(alias: String, wordTokens: [String], substrings: [String])] = [
+        ("__syn_as", [], ["a.s.", "几乎必然", "\\xrightarrow{a.s.}"]),
+        ("__syn_ae", [], ["a.e.", "几乎处处"]),
+        ("__syn_iid", ["iid"], ["i.i.d.", "独立同分布"]),
+        ("__syn_clt", ["clt"], ["中心极限定理"]),
+        ("__syn_wlln", ["wlln"], ["弱大数定律"]),
+        ("__syn_slln", ["slln"], ["强大数定律"]),
+        ("__syn_mct", ["mct"], ["单调收敛定理"]),
+        ("__syn_dct", ["dct"], ["控制收敛定理"]),
+        ("__syn_cdf", ["cdf"], ["累积分布函数", "分布函数"]),
+        ("__syn_ui", ["ui"], ["一致可积"]),
+        ("__syn_indicator", [], ["示性函数", "指示函数", "mathbf{1}", "mathbb{1}"]),
+        ("__syn_inprob", [], ["依概率收敛", "\\xrightarrow{p}", "\\stackrel{p}{\\to}"]),
+        ("__syn_indist", [], ["依分布收敛", "弱收敛", "\\xrightarrow{d}", "\\stackrel{d}{\\to}"]),
+        ("__syn_var", ["var"], ["方差"]),
+        ("__syn_cov", ["cov"], ["协方差"]),
     ]
 
-    private static let compiledSynonyms: [(alias: String, patterns: [String], shortRegexes: [NSRegularExpression])] = rawSynonymPairs.map { entry in
-        var longPats: [String] = []
-        var regexes: [NSRegularExpression] = []
-        for pattern in entry.patterns {
-            if pattern.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == ".") }) && pattern.count <= 4 {
-                let escaped = NSRegularExpression.escapedPattern(for: pattern)
-                if let rx = try? NSRegularExpression(pattern: "(?<![a-z0-9])\(escaped)(?![a-z0-9])") {
-                    regexes.append(rx)
-                }
-            } else {
-                longPats.append(pattern)
-            }
-        }
-        return (entry.alias, longPats, regexes)
-    }
-
-    static func aliasTokens(for text: String) -> [String] {
+    static func aliasTokens(for text: String, tokenSet: Set<String>? = nil) -> [String] {
         let lower = text.precomposedStringWithCompatibilityMapping.lowercased()
-        let fullRange = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+        let wordSet = tokenSet ?? Set(tokens(lower, normalizeMath: false))
+        let hasDot = lower.contains(".")
+        let hasSlash = lower.contains("\\")
         var out: [String] = []
-        for group in compiledSynonyms {
-            if group.patterns.contains(where: { lower.contains($0) }) ||
-               group.shortRegexes.contains(where: { $0.firstMatch(in: lower, range: fullRange) != nil }) {
+        for group in rawSynonymPairs {
+            if group.wordTokens.contains(where: { wordSet.contains($0) }) ||
+               group.substrings.contains(where: { pat in
+                   if pat.contains(".") && !hasDot { return false }
+                   if pat.contains("\\") && !hasSlash { return false }
+                   return lower.contains(pat)
+               }) {
                 out.append(group.alias)
             }
         }
@@ -169,12 +162,11 @@ struct PassageIndex: Sendable {
                     syntheticSectionSeq += 1
                     let secID = "\(id)#raw\(syntheticSectionSeq)"
                     sectionChunks[secID, default: []].append(pIndex)
+                    sectionHeadingTokens[secID] = headings.reduce(into: Set<String>()) { $0.formUnion(Self.tokens($1, normalizeMath: false)) }
                     passages.append(Passage(
                         id: id, sectionID: secID, parentSectionID: nil, headingDepth: headings.count,
                         headings: headings, headingPath: headings.joined(separator: " / "),
                         role: .prose,
-                        headingTokens: headings.reduce(into: Set<String>()) { $0.formUnion(Self.tokens($1, normalizeMath: false)) },
-                        bodyTokens: Set(words),
                         text: span, length: words.count, isCallout: false
                     ))
                 }
@@ -216,21 +208,23 @@ struct PassageIndex: Sendable {
         }
         let words = Self.tokens(chunk.text, normalizeMath: useNorm)
         guard !words.isEmpty else { return }
-        let aliases = mode.usesSynonyms ? Self.aliasTokens(for: chunk.text) : []
+        let aliases = mode.usesSynonyms ? Self.aliasTokens(for: chunk.text, tokenSet: Set(words)) : []
         let pIndex = passages.count
         recordTerms(words: words, aliases: aliases, passageIndex: pIndex, id: chunk.lectureID)
 
         if !chunk.headings.isEmpty && (passages.last?.id != chunk.lectureID || passages.last?.sectionID != chunk.sectionID) {
             sectionStarts.append(pIndex)
         }
-        if sectionChunks[chunk.sectionID] == nil, let parent = chunk.parentSectionID {
-            childSections[parent, default: []].append(chunk.sectionID)
+        if sectionChunks[chunk.sectionID] == nil {
+            if let parent = chunk.parentSectionID {
+                childSections[parent, default: []].append(chunk.sectionID)
+            }
+            sectionHeadingTokens[chunk.sectionID] = chunk.headings.reduce(into: Set<String>()) {
+                $0.formUnion(Self.tokens($1, normalizeMath: useNorm))
+            }
         }
         sectionChunks[chunk.sectionID, default: []].append(pIndex)
 
-        let hTokens = chunk.headings.reduce(into: Set<String>()) {
-            $0.formUnion(Self.tokens($1, normalizeMath: useNorm))
-        }
         passages.append(Passage(
             id: chunk.lectureID,
             sectionID: chunk.sectionID,
@@ -239,8 +233,6 @@ struct PassageIndex: Sendable {
             headings: chunk.headings,
             headingPath: chunk.disambiguatedHeadingPath,
             role: chunk.role,
-            headingTokens: hTokens,
-            bodyTokens: Set(words),
             text: chunk.text,
             length: words.count,
             isCallout: chunk.isCallout
@@ -269,7 +261,7 @@ struct PassageIndex: Sendable {
         let useNorm = mode.usesStructuredChunks
         let queryPrefix = String(trimmedQuery.prefix(180))
         let terms = Set(Self.tokens(queryPrefix, normalizeMath: useNorm))
-        let queryAliases = mode.usesSynonyms ? Set(Self.aliasTokens(for: queryPrefix)) : Set<String>()
+        let queryAliases = mode.usesSynonyms ? Set(Self.aliasTokens(for: queryPrefix, tokenSet: terms)) : Set<String>()
         guard (!terms.isEmpty || !queryAliases.isEmpty), !allowed.isEmpty, !passages.isEmpty, limit > 0 else { return [] }
 
         // Compute frequencies inside the selected scope, excluding later lessons even from IDF.
@@ -329,7 +321,8 @@ struct PassageIndex: Sendable {
                 scores[i, default: 0] += 3
                 headingMatches.insert(i)
             } else if mode.usesStructuredChunks {
-                let hOverlap = passages[i].headingTokens.intersection(terms).count
+                let hTokens = sectionHeadingTokens[passages[i].sectionID] ?? []
+                let hOverlap = hTokens.intersection(terms).count
                 let hRatio = Double(hOverlap) / Double(max(1, terms.count))
                 if (hOverlap >= min(2, terms.count) && hRatio >= 0.35) || (hOverlap >= 1 && !lastHeading.isEmpty && queryPrefix.localizedCaseInsensitiveContains(lastHeading)) {
                     scores[i, default: 0] += 1.5 * hRatio
@@ -350,7 +343,9 @@ struct PassageIndex: Sendable {
             if !mode.usesStructuredChunks {
                 guard exact || headingMatches.contains(i) || primaryOverlap >= min(2, terms.count) else { continue }
             } else {
-                let combinedOverlap = p.headingTokens.union(p.bodyTokens).intersection(terms).count
+                let hTokens = sectionHeadingTokens[p.sectionID] ?? []
+                let hOverlap = hTokens.intersection(terms).count
+                let combinedOverlap = max(primaryOverlap, hOverlap) + min(primaryOverlap, hOverlap) / 2
                 let effectiveWithAliases = combinedOverlap + 2 * aliasOverlap
                 let hasStrongOverlap: Bool
                 if terms.count <= 4 {

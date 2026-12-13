@@ -342,6 +342,201 @@ def run_bge_experiment(bin_path: Path, dataset: dict, mode: str) -> dict | None:
     return {'dense': dense_raw, 'hybrid': hybrid_raw}
 
 
+def run_qwen_experiment(bin_path: Path, dataset: dict, mode: str) -> dict | None:
+    try:
+        import numpy as np
+        import torch
+        import torch.nn.functional as F
+        from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
+    except ImportError:
+        return None
+
+    device = 'mps' if torch.backends.mps.is_available() else 'cpu'
+    dtype = torch.float16 if device == 'mps' else torch.float32
+    emb_name = 'Qwen/Qwen3-Embedding-0.6B'
+    rerank_name = 'Qwen/Qwen3-Reranker-0.6B'
+
+    try:
+        emb_tok = AutoTokenizer.from_pretrained(emb_name, padding_side='left', local_files_only=True)
+        emb_model = AutoModel.from_pretrained(emb_name, dtype=dtype, local_files_only=True).to(device).eval()
+    except Exception:
+        return None
+
+    swift_raw = run_swift_eval(bin_path, dataset, mode=mode, candidate_limit=100, per_lecture_limit=100)
+    passages = swift_raw['passages']
+    lec_meta = {l['id']: l for l in dataset['lectures']}
+
+    def last_token_pool(last_hidden, mask):
+        if mask[:, -1].sum() == mask.shape[0]:
+            return last_hidden[:, -1]
+        seq_lens = mask.sum(dim=1) - 1
+        return last_hidden[torch.arange(last_hidden.shape[0], device=last_hidden.device), seq_lens]
+
+    def embed_qwen(texts: list[str], batch_size: int = 16, max_len: int = 512) -> 'np.ndarray':
+        vecs = []
+        with torch.no_grad():
+            for i in range(0, len(texts), batch_size):
+                batch = emb_tok(texts[i:i + batch_size], padding=True, truncation=True, max_length=max_len, return_tensors='pt')
+                batch = {k: v.to(device) for k, v in batch.items()}
+                out = emb_model(**batch)
+                pooled = last_token_pool(out.last_hidden_state, batch['attention_mask'])
+                normed = F.normalize(pooled.float(), p=2, dim=1).cpu().numpy()
+                vecs.append(normed)
+        if device == 'mps':
+            torch.mps.synchronize()
+        return np.vstack(vecs)
+
+    t_idx0 = time.perf_counter()
+    doc_texts = [((p.get('heading') or '') + '\n' + p['text']).strip() for p in passages]
+    doc_vecs = embed_qwen(doc_texts, batch_size=16, max_len=512)
+    index_ms = (time.perf_counter() - t_idx0) * 1000.0
+
+    task = 'Given a search query from university lecture notes, retrieve relevant passages that answer the query'
+    bm25_by_id = {r['id']: r['hits'] for r in swift_raw['results']}
+
+    def scope_allows(lid: str, scope: dict | None) -> bool:
+        if not scope:
+            return True
+        lec = lec_meta[lid]
+        if scope.get('course_id') and lec['course_id'] != scope['course_id']:
+            return False
+        if scope.get('term') and lec['term'] != scope['term']:
+            return False
+        if scope.get('before_date') and (not lec['date'] or lec['date'] >= scope['before_date']):
+            return False
+        return True
+
+    def apply_limits(ordinals: list[int]) -> list[dict]:
+        counts = collections.Counter()
+        chosen = []
+        for o in ordinals:
+            p = passages[o]
+            if counts[p['lecture_id']] >= 2:
+                continue
+            chosen.append({
+                'lecture_id': p['lecture_id'],
+                'ordinal': o,
+                'heading': p.get('heading'),
+                'anchor': p['text'][:32],
+                'excerpt': p['text'][:120],
+                'matched_text': p['text'],
+            })
+            counts[p['lecture_id']] += 1
+            if len(chosen) == 8:
+                break
+        return chosen
+
+    dense_results = []
+    hybrid_results = []
+    rrf_top20_by_id = {}
+
+    for q in dataset['questions']:
+        qt0 = time.perf_counter()
+        qv = embed_qwen([f'Instruct: {task}\nQuery:{q["query"]}'], batch_size=1, max_len=256)[0]
+        sims = doc_vecs @ qv
+        scope = q.get('scope')
+        allowed_ordinals = [i for i, p in enumerate(passages) if scope_allows(p['lecture_id'], scope)]
+        dense_top100 = sorted(allowed_ordinals, key=lambda i: float(sims[i]), reverse=True)[:100]
+        dense_ms = (time.perf_counter() - qt0) * 1000.0
+
+        bm25_ordinals = [h['ordinal'] for h in bm25_by_id[q['id']]][:100]
+        rrf_scores = collections.Counter()
+        for rank, o in enumerate(bm25_ordinals):
+            rrf_scores[o] += 1.0 / (20 + rank)
+        for rank, o in enumerate(dense_top100):
+            rrf_scores[o] += 1.0 / (20 + rank)
+        fused_ordinals = [o for o, _ in rrf_scores.most_common()]
+        rrf_top20_by_id[q['id']] = fused_ordinals[:20]
+
+        dense_results.append({'id': q['id'], 'latency_ms': dense_ms, 'hits': apply_limits(dense_top100)})
+        bm25_ms = next(r['latency_ms'] for r in swift_raw['results'] if r['id'] == q['id'])
+        hybrid_results.append({'id': q['id'], 'latency_ms': dense_ms + bm25_ms, 'hits': apply_limits(fused_ordinals)})
+
+    del emb_model
+    if device == 'mps':
+        torch.mps.empty_cache()
+
+    out = {
+        'meta': {'device': device, 'dtype': str(dtype).replace('torch.', ''), 'emb_max_len': 512},
+        'dense': {
+            'mode': f'{mode}_qwen3_emb_dense',
+            'passage_count': len(passages),
+            'index_build_ms': index_ms,
+            'peak_rss_bytes': swift_raw['peak_rss_bytes'],
+            'results': dense_results,
+        },
+        'hybrid': {
+            'mode': f'{mode}_qwen3_emb_rrf',
+            'passage_count': len(passages),
+            'index_build_ms': index_ms + swift_raw['index_build_ms'],
+            'peak_rss_bytes': swift_raw['peak_rss_bytes'],
+            'results': hybrid_results,
+        },
+    }
+
+    try:
+        rerank_tok = AutoTokenizer.from_pretrained(rerank_name, padding_side='left', local_files_only=True)
+        rerank_model = AutoModelForCausalLM.from_pretrained(rerank_name, dtype=dtype, local_files_only=True).to(device).eval()
+    except Exception:
+        return out
+
+    token_false_id = rerank_tok.convert_tokens_to_ids('no')
+    token_true_id = rerank_tok.convert_tokens_to_ids('yes')
+    rerank_head_weight = rerank_model.lm_head.weight[[token_false_id, token_true_id], :].detach().contiguous()
+    prefix = '<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n'
+    suffix = '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
+    prefix_tokens = rerank_tok.encode(prefix, add_special_tokens=False)
+    suffix_tokens = rerank_tok.encode(suffix, add_special_tokens=False)
+    rerank_max_len = 768
+    rerank_task = 'Given a web search query, retrieve relevant passages that answer the query'
+
+    rerank_results = []
+    for q in dataset['questions']:
+        cands = rrf_top20_by_id[q['id']]
+        base_lat = next(r['latency_ms'] for r in hybrid_results if r['id'] == q['id'])
+        if not cands:
+            rerank_results.append({'id': q['id'], 'latency_ms': base_lat, 'hits': []})
+            continue
+        rt0 = time.perf_counter()
+        pairs = [
+            f"<Instruct>: {rerank_task}\n<Query>: {q['query']}\n<Document>: {((passages[o].get('heading') or '') + ' ' + passages[o]['text']).strip()}"
+            for o in cands
+        ]
+        tok_in = rerank_tok(
+            pairs, padding=False, truncation='longest_first',
+            return_attention_mask=False, max_length=rerank_max_len - len(prefix_tokens) - len(suffix_tokens),
+        )
+        tok_in['input_ids'] = [prefix_tokens + ele + suffix_tokens for ele in tok_in['input_ids']]
+        probs = []
+        with torch.no_grad():
+            for i in range(0, len(cands), 4):
+                mb = rerank_tok.pad(
+                    {'input_ids': tok_in['input_ids'][i:i + 4]},
+                    padding=True,
+                    return_tensors='pt',
+                )
+                mb = {k: v.to(device) for k, v in mb.items()}
+                hidden = rerank_model.model(**mb).last_hidden_state[:, -1, :]
+                pair_scores = F.linear(hidden, rerank_head_weight)
+                mb_probs = F.log_softmax(pair_scores.float(), dim=1)[:, 1].exp().cpu().tolist()
+                probs.extend(mb_probs)
+        if device == 'mps':
+            torch.mps.synchronize()
+        rerank_ms = (time.perf_counter() - rt0) * 1000.0
+        reranked = [o for o, _ in sorted(zip(cands, probs), key=lambda x: x[1], reverse=True)]
+        rerank_results.append({'id': q['id'], 'latency_ms': base_lat + rerank_ms, 'hits': apply_limits(reranked)})
+
+    out['meta']['rerank_max_len'] = rerank_max_len
+    out['rerank'] = {
+        'mode': f'{mode}_qwen3_rerank20',
+        'passage_count': len(passages),
+        'index_build_ms': index_ms + swift_raw['index_build_ms'],
+        'peak_rss_bytes': swift_raw['peak_rss_bytes'],
+        'results': rerank_results,
+    }
+    return out
+
+
 def format_row(label: str, s: dict, split: str = 'all') -> str:
     m = s[split]
     n = m['answered_total']
@@ -360,6 +555,7 @@ def main() -> int:
     ap.add_argument('--fixture', type=Path, default=DEFAULT_FIXTURE)
     ap.add_argument('--modes', nargs='+', default=['baseline_bm25'])
     ap.add_argument('--bge', action='store_true')
+    ap.add_argument('--qwen', action='store_true')
     ap.add_argument('--json-out', type=Path)
     args = ap.parse_args()
 
@@ -385,6 +581,20 @@ def main() -> int:
                 all_scored.append(score_run(dataset, bge_runs['hybrid'], baseline_map=baseline_scored))
             else:
                 print('BGE-small-zh-v1.5: 未测（模型或 onnxruntime 依赖不可用）')
+
+        if args.qwen:
+            qwen_mode = args.modes[-1]
+            qwen_runs = run_qwen_experiment(bin_path, dataset, mode=qwen_mode)
+            if qwen_runs:
+                print('Qwen3 hardware/config:', qwen_runs['meta'])
+                all_scored.append(score_run(dataset, qwen_runs['dense'], baseline_map=baseline_scored))
+                all_scored.append(score_run(dataset, qwen_runs['hybrid'], baseline_map=baseline_scored))
+                if 'rerank' in qwen_runs:
+                    all_scored.append(score_run(dataset, qwen_runs['rerank'], baseline_map=baseline_scored))
+                else:
+                    print('Qwen3-Reranker-0.6B: 未测（本机缓存未就绪）')
+            else:
+                print('Qwen3-Embedding-0.6B: 未测（本机缓存或 torch/transformers 依赖不可用）')
 
     for split in ('dev', 'holdout', 'all'):
         print(f'\n=== Split: {split} ===')

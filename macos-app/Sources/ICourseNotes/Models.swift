@@ -623,6 +623,7 @@ struct NoteAnnotation: Codable, Hashable, Identifiable, Sendable {
     let tag: String?
     let priority: Int?
     let labels: [String]?
+    let links: [String]?
     var level: Int { priority ?? (tag == "考试重点" ? 1 : 0) }
     var pending: Bool { ["待复习", "没看懂", "需要重做"].contains(tag ?? "") }
     var displayTag: String {

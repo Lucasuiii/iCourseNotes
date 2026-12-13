@@ -1,0 +1,166 @@
+/* Only outgoing IDs are stored. Backlinks are derived from live records. */
+window.ICS = window.ICS || {};
+ICS.annotationLinks = (() => {
+  function caption(a) {
+    const label = String(a.heading || a.note || a.quote || a.formula_tex || '').replace(/\s+/g,' ').slice(0,55);
+    return [a.course_title, a.date, label].filter(Boolean).join(' · ') || '未命名批注';
+  }
+  function graph(items) {
+    const records = new Map(items.filter(a => a && !a.deleted_at).map(a => [a.id,a]));
+    const incoming = new Map();
+    for (const a of records.values()) {
+      for (const id of a.links || []) {
+        if (!records.has(id) || id === a.id) continue;
+        if (!incoming.has(id)) incoming.set(id, []);
+        incoming.get(id).push(a.id);
+      }
+    }
+    function related(a) {
+      const ids = new Set([...(a.links || []), ...(incoming.get(a.id) || [])]);
+      ids.delete(a.id);
+      return [...ids].map(id => records.get(id)).filter(Boolean);
+    }
+    return {records, incoming, related};
+  }
+
+  function terms(text) {
+    const tokens = new Set();
+    for (const word of text.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[a-z0-9]+/gu) || []) {
+      if (/^[a-z0-9]/.test(word)) {
+        if (word.length > 1) tokens.add(word);
+      } else {
+        for (let i=1; i<word.length; i++) tokens.add(word.slice(i-1,i+1));
+      }
+    }
+    return tokens;
+  }
+  function rank(records, source, query) {
+    const q = query.trim().toLowerCase();
+    const text = a => [a.heading,a.note,a.quote,...(a.labels || [])].join(' ');
+    const keys = terms(q || text(source));
+    const results = [];
+    for (const a of records) {
+      const body = text(a);
+      const exact = q && [a.course_title,a.date,body].join(' ').toLowerCase().includes(q);
+      const words = terms(body);
+      let overlap = 0;
+      for (const word of keys) if (words.has(word)) overlap++;
+      const common = (source.labels || []).filter(t => (a.labels || []).includes(t)).length;
+      const score = (exact ? 3 : 0) + overlap / Math.sqrt((keys.size || 1)*(words.size || 1)) + (q ? 0 : common);
+      if (q && !score) continue;
+      results.push({a, score, same: !!source.course_id && a.course_id === source.course_id});
+    }
+    return results.sort((x,y) => y.score-x.score || Number(y.same)-Number(x.same) ||
+      (y.a.updated_at || 0)-(x.a.updated_at || 0));
+  }
+  function button(text, click) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = text;
+    el.onclick = event => {event.stopPropagation(); click();};
+    return el;
+  }
+
+  function picker(root, source, items, note) {
+    const {records, incoming} = graph(items);
+    const chosen = new Set((source.links || []).filter(id => records.has(id)));
+    const back = new Set(incoming.get(source.id) || []);
+    root.innerHTML = '<div class="ics-chosen"></div><button type="button" class="ics-add-link" aria-expanded="false">＋ 关联批注</button>' +
+      '<div class="ics-link-panel" hidden><input type="search" placeholder="搜索课程、摘录或批注" aria-label="搜索关联批注"><div class="ics-link-results"></div></div>';
+    const selected = root.querySelector('.ics-chosen');
+    const toggle = root.querySelector('.ics-add-link');
+    const panel = root.querySelector('.ics-link-panel');
+    const search = panel.querySelector('input');
+    const results = panel.querySelector('.ics-link-results');
+    function draw() {
+      selected.replaceChildren();
+      for (const id of chosen) {
+        const remove = button('↗ ' + caption(records.get(id)) + '  ×', () => {chosen.delete(id); draw();});
+        remove.title = '解除关联 · ' + caption(records.get(id));
+        selected.append(remove);
+      }
+      for (const id of back) {
+        if (chosen.has(id)) continue;
+        const line = document.createElement('div');
+        line.textContent = '↙ 来自 ' + caption(records.get(id));
+        line.title = '在来源批注中解除关联';
+        selected.append(line);
+      }
+      if (!panel.hidden) suggest();
+    }
+    function show(open) {
+      panel.hidden = !open;
+      toggle.textContent = open ? '收起关联' : '＋ 关联批注';
+      toggle.setAttribute('aria-expanded', String(open));
+      if (open) {search.value = ''; suggest(); search.focus();}
+    }
+    function suggest(limit = 12) {
+      results.replaceChildren();
+      if (chosen.size >= 32) {results.textContent = '每条批注最多关联 32 条'; return;}
+      const available = [...records.values()].filter(a => a.id !== source.id && !chosen.has(a.id) && !back.has(a.id));
+      const ranked = rank(available, {...source,note:note.value}, search.value);
+      if (!ranked.length) {results.textContent = '没有匹配的其他批注'; return;}
+      const group = document.createElement('small');
+      group.textContent = search.value ? '搜索结果' : ranked[0].score > 0 ? '相关批注' : '其他批注';
+      results.append(group);
+      let suggestions = true;
+      for (const {a,score} of ranked.slice(0,limit)) {
+        if (!search.value && !score && suggestions && ranked[0].score > 0) {
+          const other = document.createElement('small');
+          other.textContent = '其他批注';
+          results.append(other);
+          suggestions = false;
+        }
+        const row = button(caption(a), () => {chosen.add(a.id); show(false); draw(); note.focus();});
+        const snippet = document.createElement('span');
+        snippet.textContent = (a.quote || a.note || '').slice(0,100);
+        row.append(snippet);
+        row.title = caption(a);
+        results.append(row);
+      }
+      if (ranked.length > limit) {
+        results.append(button('显示更多', () => {
+          const top = results.scrollTop;
+          suggest(limit + 12);
+          results.scrollTop = top;
+        }));
+      }
+    }
+    toggle.onclick = () => show(panel.hidden);
+    search.oninput = () => suggest();
+    search.onkeydown = event => {
+      if (event.isComposing || event.metaKey || event.ctrlKey) return;
+      if (event.key === 'Enter' || event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Enter') results.querySelector('button')?.click();
+        else {show(false); note.focus();}
+      }
+    };
+    note.oninput = event => {
+      const end = note.selectionStart;
+      if (!event.isComposing && end >= 2 && note.value.slice(end-2,end) === '[[') {
+        note.setRangeText('',end-2,end,'end');
+        show(true);
+      }
+    };
+    draw();
+    return () => [...chosen];
+  }
+
+  function attach(container, source, related, navigate) {
+    if (!related.length) return;
+    const details = document.createElement('details');
+    details.className = 'ics-links';
+    details.addEventListener('click', event => event.stopPropagation());
+    const summary = document.createElement('summary');
+    summary.textContent = '关联 ' + related.length;
+    details.append(summary);
+    for (const a of related) {
+      const arrow = (source.links || []).includes(a.id) ? '↗ ' : '↙ ';
+      details.append(button(arrow + caption(a), () => navigate(a)));
+    }
+    container.append(details);
+  }
+  return {graph, picker, attach, rank};
+})();

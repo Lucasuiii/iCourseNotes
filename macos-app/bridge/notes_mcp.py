@@ -668,7 +668,7 @@ class NotesRepository:
                 'kind': rec.get('kind') or 'highlight',
                 'heading': rec.get('heading') or '',
                 'tag': t, 'priority': ann_mod.priority_of(rec), 'labels': rec.get('labels', []),
-                'display_tag': ann_mod.display_tag(rec),
+                'display_tag': ann_mod.display_tag(rec), 'links': rec.get('links', []),
                 'quote': rec.get('quote') or '',
                 'formula_tex': rec.get('formula_tex') or '',
                 'note': rec.get('note') or '',

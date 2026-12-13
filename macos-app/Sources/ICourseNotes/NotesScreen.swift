@@ -66,6 +66,8 @@ struct NotesScreen: View {
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var searchInCourse = false
+    @State private var relatedPassages = false
+    @State private var historyAnchor: NoteRow?
     @State private var searchResults: [NoteSearchResult] = []
     @State private var completedSearch: SearchKey?
     @State private var searchMessage: String?
@@ -93,6 +95,8 @@ struct NotesScreen: View {
         let courseID: String?
         let term: String?
         let revision: Int
+        let related: Bool
+        let before: String?
     }
 
     private struct ReaderLoadKey: Equatable {
@@ -111,9 +115,10 @@ struct NotesScreen: View {
     }
 
     private var searchKey: SearchKey {
-        let course = searchInCourse ? model.selectedNote : nil
+        let course = searchInCourse ? (historyAnchor ?? model.selectedNote) : nil
         return SearchKey(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
-                         courseID: course?.courseId, term: course?.term, revision: model.noteSearchRevision)
+                         courseID: course?.courseId, term: course?.term, revision: model.noteSearchRevision,
+                         related: relatedPassages, before: historyAnchor?.date)
     }
 
     private var positionKey: String { ReaderPosition.storageKey(model.bridge?.projectRoot) }
@@ -274,6 +279,7 @@ struct NotesScreen: View {
                 }
             }
         }
+        .onChange(of: query) { _, value in if value.isEmpty { historyAnchor = nil } }
         .task(id: searchKey) { await search(searchKey) }
         .task(id: readerLoadKey) { [request = readerLoadKey] in await load(request) }
         .onChange(of: model.selectedNote) { _, row in
@@ -304,20 +310,29 @@ struct NotesScreen: View {
             try await Task.sleep(for: .milliseconds(220))
             let index = try await model.noteSearchIndex()
             guard !Task.isCancelled, key == searchKey else { return }
-            searchResults = index.search(key.query, rows: searchRows(key))
+            let rows = searchRows(key)
+            let matches = await Task.detached(priority: .userInitiated) {
+                key.related ? index.related(key.query, rows: rows) : index.search(key.query, rows: rows)
+            }.value
+            guard !Task.isCancelled, key == searchKey else { return }
+            searchResults = matches
             searchMessage = index.omitted > 0 ? "部分笔记正文暂时无法读取" : nil
             completedSearch = key
         } catch {
             guard !Task.isCancelled, key == searchKey else { return }
             searchResults = searchRows(key).filter { NoteSearchIndex.metadataMatches($0, query: key.query) }
                 .map { NoteSearchResult(row: $0, heading: nil, excerpt: nil) }
-            searchMessage = "暂时无法搜索正文"
+            searchMessage = "暂时无法搜索正文，仅列出标题匹配"
             completedSearch = key
         }
     }
 
     private func searchRows(_ key: SearchKey) -> [NoteRow] {
-        model.noteRows.filter { key.courseID == nil || ($0.courseId == key.courseID && $0.term == key.term) }
+        model.noteRows.filter { row in
+            guard key.courseID == nil || (row.courseId == key.courseID && row.term == key.term) else { return false }
+            guard let before = key.before else { return true }
+            return !row.date.isEmpty && row.date < before
+        }
     }
 
     private func open(_ result: NoteSearchResult) {
@@ -326,7 +341,7 @@ struct NotesScreen: View {
                                          position: ReaderPosition.load(current.id, key: positionKey))
         }
         readerRequest = result.excerpt.map { _ in
-            ReaderRequest(noteID: result.row.id, query: searchKey.query, heading: result.heading)
+            ReaderRequest(noteID: result.row.id, query: result.anchor ?? searchKey.query, heading: result.heading)
         }
         model.selectedNote = result.row
     }
@@ -467,11 +482,23 @@ struct NotesScreen: View {
                 }
             }
             if !searchKey.query.isEmpty {
+                Picker("匹配方式", selection: $relatedPassages) {
+                    Text("原文搜索").tag(false)
+                    Text("相关段落").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
                 Picker("搜索范围", selection: $searchInCourse) {
                     Text("全部笔记").tag(false)
                     if model.selectedNote != nil { Text("当前课程").tag(true) }
                 }
                 .pickerStyle(.segmented).labelsHidden()
+                .onChange(of: searchInCourse) { _, _ in historyAnchor = nil }
+                if searchInCourse, let row = historyAnchor ?? model.selectedNote, !row.date.isEmpty {
+                    Toggle("仅看 " + row.date + " 之前", isOn: Binding(
+                        get: { historyAnchor != nil },
+                        set: { historyAnchor = $0 ? row : nil }))
+                    .toggleStyle(.checkbox).font(.caption)
+                }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
@@ -612,6 +639,10 @@ struct NotesScreen: View {
                                 guard let target = model.findRowForAnnotation(lectureKey: lectureKey, noteId: noteId) else {
                                     model.show("未在本机库中找到对应课次笔记", error: true)
                                     return
+                                }
+                                if let current = model.selectedNote, current.id != target.id, searchReturn == nil {
+                                    searchReturn = ReaderRequest(noteID: current.id,
+                                        position: ReaderPosition.load(current.id, key: positionKey))
                                 }
                                 summaryViewOpen = false
                                 syncToolbarBridge()

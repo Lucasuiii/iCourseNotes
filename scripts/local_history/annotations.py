@@ -127,7 +127,7 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
             fields = ('lecture_key', 'kind', 'note', 'tag', 'quote', 'formula_tex', 'heading',
                       'prefix', 'suffix', 'course_id', 'course_title', 'lecture_title', 'date', 'term_label', 'note_id')
             merged[ann_id] = dict(max((ra, rb), key=lambda r: (
-                json.dumps([r.get(k, '') for k in fields] + [r.get('priority', ''), r.get('labels', '')], ensure_ascii=False, separators=(',', ':')),
+                json.dumps([r.get(k, '') for k in fields] + [r.get('priority', ''), r.get('labels', ''), r.get('links', '')], ensure_ascii=False, separators=(',', ':')),
                 r.get('created_at', 0), r.get('deleted_at') or 0)))
         else:
             merged[ann_id] = dict(rb if key_b > key_a else ra)
@@ -150,6 +150,11 @@ def priority_of(record):
 def validate_metadata(record):
     priority = priority_of(record)
     labels = record.get('labels', [])
+    links = record.get('links', [])
+    if (not isinstance(links, list) or len(links) > 32
+            or any(not isinstance(link, str) or not _ID_RE.fullmatch(link) for link in links)
+            or record.get('id') in links or len(set(links)) != len(links)):
+        raise ValueError('Invalid annotation links')
     if type(priority) is not int or not 0 <= priority <= 2:
         raise ValueError('Invalid annotation priority')
     if (not isinstance(labels, list) or len(labels) > 5
@@ -184,7 +189,7 @@ def sanitize_record(payload: dict, *, existing: dict | None = None, now: float |
     if tag not in VALID_TAGS:
         raise ValueError('Invalid annotation tag')
 
-    metadata = {**(existing or {}), **payload}
+    metadata = {**(existing or {}), **payload, 'id': raw_id}
     validate_metadata(metadata)
     lecture_key = canonical_lecture_key(
         sub_id=payload.get('lecture_key') or payload.get('sub_id') or (existing or {}).get('lecture_key'),
@@ -220,6 +225,7 @@ def sanitize_record(payload: dict, *, existing: dict | None = None, now: float |
         'tag': tag,
         'priority': priority_of(metadata),
         'labels': metadata.get('labels', []),
+        'links': metadata.get('links', []),
         'note': note_text,
         'created_at': created_at,
         'updated_at': updated_at,

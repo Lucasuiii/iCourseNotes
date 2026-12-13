@@ -375,3 +375,23 @@ html.print .ics-margin-actions {
 .ics-web-controls button { padding:5px 12px; font-size:13px; }
 .ics-web-controls button:disabled { opacity:.55; }
 #reader-page #content[hidden], #ics-annotation-summary[hidden] { display:none !important; }
+
+/* Links stay collapsed while reading. The editor only expands on demand. */
+.ics-links, .ics-link-picker { font: 12px/1.55 var(--sans); color: var(--muted); }
+.ics-links summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.ics-links button, .ics-link-picker button {
+  padding: 2px 0; color: var(--accent); font: inherit; background: none;
+  cursor: pointer; border: 0; text-align: left; overflow-wrap: anywhere;
+}
+.ics-links button, .ics-chosen > * { display: block; width: 100%; }
+.ics-chosen { max-height: 95px; overflow-y: auto; }
+.ics-links button:hover, .ics-chosen button:hover, .ics-add-link:hover { text-decoration: underline; }
+.ics-link-panel input {
+  width: 100%; box-sizing: border-box; border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--card); color: var(--text); padding: 6px 8px; font: 13px var(--sans);
+}
+.ics-link-results { max-height: min(24vh, 180px); overflow-y: auto; padding-top: 5px; }
+.ics-link-results button { display: block; width: 100%; color: var(--text); padding: 5px 6px; border-radius: 5px; }
+.ics-link-results button:hover, .ics-link-results button:focus { background: var(--accent-soft); }
+.ics-link-results span { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ics-links { margin-top: 4px; }

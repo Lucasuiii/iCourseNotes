@@ -10,6 +10,9 @@
     for (const [id, item] of Object.entries(doc.items)) {
       if (!/^[A-Za-z0-9_-]{4,64}$/.test(id) || id !== item?.id || !item.lecture_key ||
           !Number.isFinite(item.updated_at) || item.updated_at <= 0 ||
+          ('links' in item && (!Array.isArray(item.links) || item.links.length > 32 ||
+            new Set(item.links).size !== item.links.length || item.links.includes(id) ||
+            item.links.some(link => typeof link !== 'string' || !/^[A-Za-z0-9_-]{4,64}$/.test(link)))) ||
           ('priority' in item && ![0,1,2].includes(item.priority)) ||
           ('labels' in item && (!Array.isArray(item.labels) || item.labels.length > 5 ||
             new Set(item.labels).size !== item.labels.length ||
@@ -24,7 +27,7 @@
     const main = a.updated_at - b.updated_at || Number(!!a.deleted_at) - Number(!!b.deleted_at);
     if (main) return main;
     // Compare Unicode scalars as Python does, including supplementary characters.
-    const chars = r => Array.from(JSON.stringify([...fields.map(k => r[k] || ''), r.priority ?? '', r.labels ?? '']), c => c.codePointAt(0));
+    const chars = r => Array.from(JSON.stringify([...fields.map(k => r[k] || ''), r.priority ?? '', r.labels ?? '', r.links ?? '']), c => c.codePointAt(0));
     const left = chars(a), right = chars(b);
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
       if (left[i] !== right[i]) return left[i] - right[i];

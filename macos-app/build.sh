@@ -37,7 +37,7 @@ cp "$LICENSE_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM.md"
 cp -R "$HERE/web" "$APP/Contents/Resources/web"
 cp "$RENDERER" "$APP/Contents/Resources/web/render.js"
-cp "$ROOT/frontend/js/annotations.js" "$ROOT/frontend/css/annotations.css" "$APP/Contents/Resources/web/"
+cp "$ROOT/frontend/js/annotation-links.js" "$ROOT/frontend/js/annotations.js" "$ROOT/frontend/css/annotations.css" "$APP/Contents/Resources/web/"
 sed -e 's|../../frontend/js/|./|g' -e 's|../../frontend/css/|./|g' \
     "$HERE/web/note.html" > "$APP/Contents/Resources/web/note.html"
 mkdir -p "$APP/Contents/Resources/bridge/templates" "$APP/Contents/Resources/scripts/local_history"

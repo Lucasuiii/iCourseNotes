@@ -16,6 +16,16 @@ class NoteAnnotationsTests(unittest.TestCase):
         self.key = 'unit-test-annotations-encryption-key-32+'
         self.store = Store(self.root / 'annotations', self.key)
 
+    def test_links_survive_partial_edits_and_merge(self):
+        a = annotations.upsert_item(self.store, dict(id='ann_a', lecture_key='12', quote='重点', links=['ann_b']))
+        b = annotations.upsert_item(self.store, dict(id='ann_a', note='补充'))
+        self.assertEqual(b['links'], ['ann_b'])
+        left, right = [{'items': {'ann_a': dict(a, links=ids)}} for ids in (['ann_b'], ['ann_c'])]
+        self.assertEqual(annotations.merge_documents(left, right), annotations.merge_documents(right, left))
+        for links in (['ann_a'], ['ann_b', 'ann_b'], [1], 'ann_b', ['<invalid>'], ['ann_'+str(i) for i in range(33)]):
+            with self.assertRaises(ValueError):
+                annotations.upsert_item(self.store, dict(id='ann_a', links=links))
+
     def test_priority_labels_and_review_are_independent(self):
         record = annotations.upsert_item(self.store, dict(
             lecture_key='77', quote='摘录', tag='需要重做', priority=2, labels=['证明', '期末']))

@@ -37,6 +37,8 @@
   var toastTimer = 0;
 
   var dom = {};
+  const links = window.ICS.annotationLinks;
+  let graph = links.graph([]);
 
   function post(msg) {
     if (window.ICS.webMarks) return window.ICS.webMarks.receive(msg);
@@ -138,6 +140,7 @@
         '<textarea id="ics-modal-input" rows="2" autofocus aria-label="我的批注" placeholder="写下你的理解（选填）"></textarea>' +
         '<div class="ics-label-field"><input id="ics-labels" aria-label="自定义标签" placeholder="＋ 标签，用空格分隔" autocomplete="off" maxlength="180">' +
           '<div id="ics-label-suggestions"></div></div>' +
+        '<div class="ics-link-picker"></div>' +
         '<div class="ics-ann-foot">' +
           '<button type="button" id="ics-modal-del" class="ics-btn-danger" hidden>删除标记</button>' +
           '<div class="ics-ann-foot-right">' +
@@ -447,7 +450,7 @@
 
   function buildMarginNoteEl(ann) {
     var box = document.createElement('div');
-    var isLong = !currentOpts.print && (ann.note || '').length > 110;
+    var isLong = !currentOpts.print && !graph.related(ann).length && (ann.note || '').length > 110;
     box.className = 'ics-margin-note' + (isLong ? ' ics-collapsed' : '');
     box.dataset.annId = ann.id;
     box.dataset.tag = statusOf(ann);
@@ -457,6 +460,7 @@
     var prefix = describe(ann) ? '<strong class="ics-margin-tag">' + esc(describe(ann)) + '</strong>' : '';
     var text = ann.note ? '<span class="ics-note-text">' + esc(ann.note) + '</span>' : '';
     body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
+    if (!currentOpts.print) links.attach(body, ann, graph.related(ann), navigateToMark);
     box.appendChild(body);
 
     if (!currentOpts.print && !currentOpts.readOnly) {
@@ -548,6 +552,7 @@
   }
 
   function paintLectureAnnotations() {
+    graph = links.graph(allItems);
     var prose = document.querySelector('#prose, #detail-prose');
     if (!prose || !currentNote) return;
     clearPaintedAnnotations(prose);
@@ -588,7 +593,7 @@
           math.dataset.tag = statusOf(ann);
           math.dataset.rank = priorityOf(ann);
         }
-        if (ann.note || describe(ann)) {
+        if (ann.note || describe(ann) || (!currentOpts.print && graph.related(ann).length)) {
           var mn = buildMarginNoteEl(ann);
           mn.classList.add('ics-formula-note');
           fm.el.insertAdjacentElement('afterend', mn);
@@ -600,7 +605,7 @@
           return;
         }
         matchedHighlights.push({ block: hit.bm.el, start: hit.start, end: hit.end, ann: ann });
-        if (ann.note) {
+        if (ann.note || (!currentOpts.print && graph.related(ann).length)) {
           var arr = blockNotes.get(hit.bm.el) || [];
           arr.push(ann);
           blockNotes.set(hit.bm.el, arr);
@@ -806,6 +811,7 @@
     const labels = document.getElementById('ics-labels');
     labels.value = (item.labels || []).map(label => '#' + label).join(' ');
     labels.setCustomValidity('');
+    modalState.selectedLinks = links.picker(dom.dialog.querySelector('.ics-link-picker'), item, allItems, input);
     renderRank();
     suggestLabels();
     dom.dialog.showModal();
@@ -1022,6 +1028,11 @@
     }
 
     dom.summary.innerHTML = headerHtml + controlsHtml + cardsHtml;
+    const related = links.graph(allItems);
+    if (!forPrint) dom.summary.querySelectorAll('.ics-sum-card').forEach(card => {
+      const item = related.records.get(card.dataset.sid);
+      if (item) links.attach(card, item, related.related(item), navigateToMark);
+    });
     window.ICS.render.activateKaTeX(dom.summary);
 
     if (forPrint) {
@@ -1078,6 +1089,16 @@
   }
 
   /* ---- Jump & Flash ---- */
+
+  function navigateToMark(ann) {
+    if (currentNote && ann.lecture_key === lectureKeyOf(currentNote, currentOpts.readerID)) {
+      if (summaryOpen) closeSummary();
+      if (!focusAnnotationInCurrentNote({annotationId: ann.id})) showToast('原文位置已变化，请重新挂接批注');
+      return;
+    }
+    post({type: 'openAnnotationTarget', annotationId: ann.id, lectureKey: ann.lecture_key,
+      noteId: ann.note_id || '', courseId: ann.course_id || '', heading: ann.heading || '', quote: ann.quote || ''});
+  }
 
   function focusAnnotationInCurrentNote(request) {
     if (!request) return false;
@@ -1150,6 +1171,14 @@
     });
 
     // Dialog events
+    dom.dialog.addEventListener('close', () => {
+      if (dom.dialog.open) return;
+      modalState = null;
+      dom.dialog.querySelector('.ics-link-picker').replaceChildren();
+      const note = document.getElementById('ics-modal-input');
+      note.oninput = null;
+      note.value = '';
+    });
     const field = document.getElementById('ics-labels');
     field.oninput = () => { field.setCustomValidity(''); suggestLabels(); };
     dom.dialog.querySelectorAll('[data-rank]').forEach(btn => {
@@ -1208,6 +1237,7 @@
           note: noteVal
         });
       }
+      saved.links = modalState.selectedLinks();
       dom.dialog.close();
       upsertLocalAndPost(saved);
     });
@@ -1234,21 +1264,7 @@
         if (card) {
           var ann = allItems.find(function (x) { return x.id === card.dataset.sid; });
           if (!ann) return;
-          var curKey = lectureKeyOf(currentNote, currentOpts.readerID);
-          if (currentNote && ann.lecture_key === curKey) {
-            closeSummary();
-            setTimeout(function () { focusAnnotationInCurrentNote({ annotationId: ann.id }); }, 40);
-          } else {
-            post({
-              type: 'openAnnotationTarget',
-              annotationId: ann.id,
-              lectureKey: ann.lecture_key,
-              noteId: ann.note_id || '',
-              courseId: ann.course_id || '',
-              heading: ann.heading || '',
-              quote: ann.quote || ''
-            });
-          }
+          navigateToMark(ann);
         }
         return;
       }
@@ -1524,7 +1540,9 @@
       currentNote = null;
       lectureItems = [];
       allItems = [];
+      graph = links.graph([]);
       if (dom.summary) dom.summary.replaceChildren();
+      if (dom.dialog) dom.dialog.querySelector('.ics-link-picker').replaceChildren();
     }
   };
 })();

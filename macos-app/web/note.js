@@ -139,6 +139,7 @@
 
   function tocHeadingText(node) {
     var copy = node.cloneNode(true);
+    copy.querySelectorAll('.ics-inline-tag,.ics-margin-note').forEach(el => el.remove());
     copy.querySelectorAll('.katex').forEach(function (formula) {
       formula.replaceWith(document.createTextNode(prettyTex(texOf(formula))));
     });
@@ -147,6 +148,7 @@
 
   function blockText(node) {
     var copy = node.cloneNode(true);
+    copy.querySelectorAll('.ics-inline-tag,.ics-margin-note').forEach(el => el.remove());
     copy.querySelectorAll('.katex').forEach(function (formula) {
       formula.replaceWith(document.createTextNode(texOf(formula)));
     });

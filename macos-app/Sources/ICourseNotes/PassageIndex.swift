@@ -11,7 +11,7 @@ struct PassageIndex: Sendable {
     }
     private struct Passage: Sendable {
         let id: String
-        let heading: String?
+        let headings: [String]
         let text: String
         let length: Int
     }
@@ -22,6 +22,7 @@ struct PassageIndex: Sendable {
     private var passages: [Passage] = []
     private var postings: [String: [Posting]] = [:]
     private var sizes: [String: (count: Int, length: Int)] = [:]
+    private var sectionStarts: [Int] = []
     private var headingTerms: [String: Set<String>] = [:]
 
     // Character pairs preserve technical Chinese vocabulary without a network dictionary.
@@ -47,9 +48,9 @@ struct PassageIndex: Sendable {
         return output
     }
 
-    mutating func add(id: String, heading: String?, text: String) {
+    mutating func add(id: String, headings: [String], text: String) {
         guard !text.isEmpty else { return }
-        if let heading {
+        for heading in headings {
             headingTerms[id, default: []].formUnion(Self.tokens(heading))
         }
         var start = text.startIndex
@@ -65,14 +66,17 @@ struct PassageIndex: Sendable {
                 }
                 sizes[id, default: (0,0)].length += words.count
                 sizes[id, default: (0,0)].count += 1
-                passages.append(Passage(id: id, heading: heading, text: span, length: words.count))
+                if !headings.isEmpty && (passages.last?.id != id || passages.last?.headings != headings) {
+                    sectionStarts.append(passages.count)
+                }
+                passages.append(Passage(id: id, headings: headings, text: span, length: words.count))
             }
             if end == text.endIndex { break }
             start = text.index(end, offsetBy: -40)
         }
     }
 
-    func retrieve(_ query: String, allowed: Set<String>, limit: Int = 8) -> [Hit] {
+    func retrieve(_ query: String, allowed: Set<String>, titles: [String:String] = [:], limit: Int = 8) -> [Hit] {
         let terms = Set(Self.tokens(String(query.prefix(180))))
         guard !terms.isEmpty, !allowed.isEmpty, !passages.isEmpty, limit > 0 else { return [] }
         // Compute frequencies inside the selected scope, excluding later lessons even from IDF.
@@ -80,8 +84,13 @@ struct PassageIndex: Sendable {
         let n = Double(scope.reduce(0) { $0 + $1.count })
         guard n > 0 else { return [] }
         let mean = Double(scope.reduce(0) { $0 + $1.length }) / n
-        let coverage = Dictionary(uniqueKeysWithValues: allowed.map { id in
-            (id, Double(terms.intersection(headingTerms[id] ?? []).count) / Double(terms.count))
+        func coverage(_ words: Set<String>) -> Double {
+            Double(terms.intersection(words).count) / Double(terms.count)
+        }
+        let lectureBoost = Dictionary(uniqueKeysWithValues: allowed.map { id in
+            let breadth = coverage(headingTerms[id] ?? [])
+            let title = coverage(Set(Self.tokens(titles[id] ?? "")))
+            return (id, 2 * breadth * breadth + 0.35 * title)
         })
         var scores: [Int: Double] = [:]
         var overlaps: [Int: Int] = [:]
@@ -96,14 +105,26 @@ struct PassageIndex: Sendable {
                 overlaps[hit.index, default: 0] += 1
             }
         }
+        // A theorem may be named only in the heading. Return its first passage
+        // rather than promoting every paragraph in the section.
+        var headingMatches = Set<Int>()
+        for i in sectionStarts where allowed.contains(passages[i].id) {
+            if passages[i].headings.last?.localizedCaseInsensitiveContains(query) == true {
+                scores[i, default: 0] += 3
+                headingMatches.insert(i)
+            }
+        }
         // Prefer an exact phrase and a matching section, then diversify across lectures.
         var ranked: [(index: Int, score: Double)] = []
         for (i, score) in scores {
             let p = passages[i]
             let exact = p.text.localizedCaseInsensitiveContains(query)
-            guard exact || overlaps[i, default: 0] >= min(2, terms.count) else { continue }
-            let local = Double(terms.intersection(Self.tokens(p.heading ?? "")).count) / Double(terms.count)
-            let boost = 1 + 2 * pow(coverage[p.id] ?? 0, 2) + 0.6 * local
+            guard exact || headingMatches.contains(i) || overlaps[i, default: 0] >= min(2, terms.count) else { continue }
+            // Relative depth works for notes beginning at ### as well as #.
+            var boost = 1 + (lectureBoost[p.id] ?? 0)
+            for (heading, weight) in zip(p.headings.reversed(), [1.2, 0.6, 0.3]) {
+                boost += weight * coverage(Set(Self.tokens(heading)))
+            }
             ranked.append((i, (score + (exact ? 6 : 0)) * boost))
         }
         ranked.sort { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
@@ -119,7 +140,7 @@ struct PassageIndex: Sendable {
             let excerpt = String(p.text[start...].prefix(120))
             let anchorStart = p.text.index(center, offsetBy: -8, limitedBy: p.text.startIndex) ?? p.text.startIndex
             let anchor = String(p.text[anchorStart...].prefix(32))
-            result.append(Hit(id: p.id, ordinal: i, heading: p.heading, excerpt: excerpt, anchor: anchor))
+            result.append(Hit(id: p.id, ordinal: i, heading: p.headings.last, excerpt: excerpt, anchor: anchor))
             counts[p.id, default: 0] += 1
             if result.count == limit { break }
         }

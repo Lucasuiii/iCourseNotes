@@ -35,7 +35,7 @@ struct NoteSearchIndex: Sendable {
         omitted = corpus.omitted
         var index = PassageIndex()
         entries = Dictionary(corpus.entries.map { entry in
-            var heading: String?
+            var path: [(depth: Int, title: String)] = []
             let lines = entry.summary.split(whereSeparator: \.isNewline).compactMap { raw -> Line? in
                 let source = raw.trimmingCharacters(in: .whitespaces)
                 guard !source.isEmpty, !source.hasPrefix("<"), !source.hasPrefix("![") else { return nil }
@@ -45,10 +45,15 @@ struct NoteSearchIndex: Sendable {
                  .replacingOccurrences(of: "**", with: "")
                  .replacingOccurrences(of: "`", with: "")
                  .replacingOccurrences(of: "$", with: "")
-                let isHeading = source.hasPrefix("#") && text != source
-                if isHeading { heading = text }
-                if !isHeading { index.add(id: entry.id, heading: heading, text: text) }
-                return Line(heading: heading, text: text, isHeading: isHeading)
+                let depth = source.prefix { $0 == "#" }.count
+                let isHeading = (1...6).contains(depth) && source.dropFirst(depth).first?.isWhitespace == true
+                if isHeading {
+                    while let last = path.last, last.depth >= depth { path.removeLast() }
+                    path.append((depth, text))
+                } else {
+                    index.add(id: entry.id, headings: path.map(\.title), text: text)
+                }
+                return Line(heading: path.last?.title, text: text, isHeading: isHeading)
             }
             return (entry.id, lines.filter(\.isHeading) + lines.filter { !$0.isHeading })
         }, uniquingKeysWith: { first, _ in first })
@@ -57,7 +62,7 @@ struct NoteSearchIndex: Sendable {
 
     func related(_ query: String, rows: [NoteRow]) -> [NoteSearchResult] {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return passages.retrieve(query, allowed: Set(byID.keys)).compactMap { hit in
+        return passages.retrieve(query, allowed: Set(byID.keys), titles: byID.mapValues(\.title)).compactMap { hit in
             guard let row = byID[hit.id] else { return nil }
             return NoteSearchResult(ordinal: hit.ordinal, anchor: hit.anchor, row: row,
                                     heading: hit.heading, excerpt: hit.excerpt)

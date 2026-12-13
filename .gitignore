@@ -61,3 +61,6 @@ _shard_inspect/
 .env.local
 .venv-local/
 .venv-windows/
+
+# macOS Finder metadata
+.DS_Store

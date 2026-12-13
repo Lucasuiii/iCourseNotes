@@ -115,7 +115,7 @@ class BatchBackendTests(unittest.TestCase):
                  'mlx_qwen3_asr.tokenizer':SimpleNamespace(_TokenizerHolder=holder,join_text_parts=lambda parts,language:''.join(parts))}
         outputs=[{'text':'术语：矩阵、行列式、线性方程组、线性相关、线性无关','truncated':False},
                  {'text':'正常讲解','truncated':False}]
-        with patch.dict('sys.modules',modules), patch('scripts.local_history.mlx_batch.decode_pair',return_value=outputs), \
+        with patch.dict('sys.modules',modules), patch('scripts.local_history.mlx_batch.decode_batch',return_value=outputs), \
              patch('src.ai.qwen_segmentation.split_inference_audio',side_effect=split):
             result=obj._initial_pair(waves,deadline=time.monotonic()+60)
         self.assertEqual([(c['start_sample'],c['end_sample']) for c in result[0]['child_chunks']],[(0,4),(4,8)])
@@ -125,6 +125,48 @@ class BatchBackendTests(unittest.TestCase):
         self.assertTrue(result[0]['context_echo'])
         self.assertTrue(result[0]['truncated'])
         self.assertFalse(result[1]['context_echo'])
+
+    def test_length_pairing_restores_order_within_the_original_block(self):
+        obj = MLXBatchTranscriber('/unused')
+        obj._model = object()
+        waves = [np.arange(12, dtype='float32'), np.arange(4, dtype='float32')]
+        chunks = [[(waves[0][:1], 0), (waves[0][1:6], 1), (waves[0][6:], 6)], [(waves[1], 0)]]
+        holder = SimpleNamespace(get=lambda path: object())
+        modules = {'mlx_qwen3_asr': SimpleNamespace(transcribe=None),
+                   'mlx_qwen3_asr.tokenizer': SimpleNamespace(
+                       _TokenizerHolder=holder, join_text_parts=lambda parts, language: ''.join(parts))}
+        def decode(model, tokenizer, clips, **options):
+            return [dict(text=str(len(clip)), truncated=False) for clip in clips]
+        with patch.dict('sys.modules', modules), \
+                patch('scripts.local_history.mlx_batch.decode_batch', side_effect=decode), \
+                patch('src.ai.qwen_segmentation.split_inference_audio', side_effect=chunks):
+            result = obj._initial_pair(waves, deadline=time.monotonic()+60)
+        self.assertEqual([row['text'] for row in result], ['156', '4'])
+        self.assertEqual([c['start_sample'] for c in result[0]['child_chunks']], [0, 1, 6])
+
+    def test_wide_decoder_keeps_checkpoint_size_and_restores_lane_order(self):
+        from scripts.local_history.providers import create_transcriber
+        obj = create_transcriber('mlx', '/unused', batch_size=8)
+        self.assertEqual(obj.batch_size, 2)
+        obj._model = object()
+        holder = SimpleNamespace(get=lambda path: object())
+        modules = {'mlx_qwen3_asr': SimpleNamespace(transcribe=None),
+                   'mlx_qwen3_asr.tokenizer': SimpleNamespace(
+                       _TokenizerHolder=holder, join_text_parts=lambda parts, language: ''.join(parts))}
+        waves = [np.arange(10, dtype='float32'), np.arange(10, 20, dtype='float32')]
+        def split(wave):
+            return [(wave[i:i+2], i) for i in range(0, 10, 2)]
+        def decode(model, tokenizer, clips, **options):
+            return [dict(text=chr(65 + int(c[0])), truncated=False) for c in clips]
+        with patch.dict('sys.modules', modules), \
+                patch('scripts.local_history.mlx_batch.decode_batch', side_effect=decode) as batch, \
+                patch('src.ai.qwen_segmentation.split_inference_audio', side_effect=split):
+            result = obj._initial_pair(waves, deadline=time.monotonic()+60)
+        self.assertEqual([len(c.args[2]) for c in batch.call_args_list], [8, 2])
+        self.assertEqual([r['text'] for r in result], ['ACEGI', 'KMOQS'])
+        for backend, width in [('mlx', 4), ('torch_cuda', 8), ('unknown', 1), ('mlx', True)]:
+            with self.assertRaises(ValueError):
+                create_transcriber(backend, '.', batch_size=width)
 
     def test_native_failure_propagates_without_retry(self):
         obj,blocks,load=self.backend([])

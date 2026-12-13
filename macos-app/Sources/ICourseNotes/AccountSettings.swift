@@ -1,11 +1,14 @@
 import SwiftUI
 
 struct AccountSettings: View {
+    @Environment(AppUpdates.self) private var updates
+    @State private var options = RecognitionOptions()
+    @State private var savedOptions = RecognitionOptions()
     let model: AppModel
     var onboarding = false
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断"
+        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
         var icon: String {
             switch self {
             case .welcome: "sun.horizon"
@@ -14,6 +17,7 @@ struct AccountSettings: View {
             case .campus: "graduationcap"
             case .courses: "books.vertical"
             case .resources: "waveform"
+            case .updates: "arrow.triangle.2.circlepath"
             case .health: "internaldrive"
             case .api: "sparkles"
             }
@@ -27,7 +31,8 @@ struct AccountSettings: View {
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
             case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
-            case .api: "选择默认服务，或为不同任务指定模型。"
+            case .api: "选择本机识别模式和摘要服务，保存后用于新任务。"
+            case .updates: "从官方 GitHub Releases 获取 macOS 正式版。"
             }
         }
     }
@@ -43,7 +48,7 @@ struct AccountSettings: View {
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
         if onboarding { return [.welcome, .campus, .courses, .api, .resources, .ready] }
-        return personal ? [.workspace, .campus, .courses, .api, .resources, .ready, .health] : [.workspace, .campus, .courses, .api, .health]
+        return personal ? [.workspace, .campus, .courses, .api, .resources, .ready, .health, .updates] : [.workspace, .campus, .courses, .api, .health, .updates]
     }
     private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
@@ -69,7 +74,8 @@ struct AccountSettings: View {
     @State private var confirmReset = false
     @State private var confirmCampusReload = false
     @State private var confirmSwitch = false
-    private var changed: Bool { ai != savedAI || draft != saved || followCloud != savedFollowCloud || courses != savedCourses || provider != savedProvider }
+    private var workspaceChanged: Bool { ai != savedAI || draft != saved || followCloud != savedFollowCloud || courses != savedCourses }
+    private var changed: Bool { workspaceChanged || provider != savedProvider || options != savedOptions }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -147,11 +153,14 @@ struct AccountSettings: View {
                                 Text(page.hint).foregroundStyle(.secondary)
                             }
                         }
-                        if let bridge = model.bridge {
+                        if page == .updates {
+                            card { UpdatePanel(updates: updates, model: model, hasChanges: changed) }
+                        } else if let bridge = model.bridge {
                             switch page {
                             case .welcome: welcome
                             case .ready: readiness
                             case .workspace: workspace(bridge)
+                            case .updates: EmptyView()
                             case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
                             case .api: api
@@ -179,7 +188,7 @@ struct AccountSettings: View {
                             Text("请先在主窗口关联已安装的 iCourseNotes 运行环境。")
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
-                }.id(page).disabled(busy || (!loaded && page != .health))
+                }.id(page).disabled(busy || (!loaded && page != .health && page != .updates) || (updates.progress != nil && page != .updates))
                 Divider()
                 HStack {
                     if busy { ProgressView().controlSize(.small) }
@@ -193,8 +202,10 @@ struct AccountSettings: View {
                         if step > 0 { Button("上一步") { page = pages[step-1]; message = "" } }
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
+                    } else if page == .updates {
+                        Text("更新偏好自动保存").foregroundStyle(.secondary)
                     } else if loaded {
-                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; catalog = [:]; checks = [:]; message = "" }
+                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; options = savedOptions; catalog = [:]; checks = [:]; message = "" }
                             .disabled(!changed)
                         Button("保存") { perform(.save) }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!changed)
@@ -389,7 +400,20 @@ struct AccountSettings: View {
 
     private var api: some View {
         Group {
-            Picker("默认方式", selection: $provider) {
+            card {
+                Label("本机语音识别", systemImage: "waveform").font(.headline)
+                if let bridge = model.bridge, let helper = try? bridge.helper("local_history/providers.py"),
+                   FileManager.default.fileExists(atPath: helper.path) {
+                    Picker("Qwen BF16", selection: $options.lowMemory) {
+                        Text("八路 · 默认").tag(false)
+                        Text("双路 · 省内存").tag(true)
+                    }.pickerStyle(.segmented)
+                    Text("最多并行解码八个片段。暂停的任务继续沿用原模式。").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。").foregroundStyle(.secondary)
+                }
+            }
+            Picker("课程摘要", selection: $provider) {
                 Text("API 服务").tag(SummaryProvider.deepSeek)
                 Text("Antigravity").tag(SummaryProvider.gemini)
             }.pickerStyle(.segmented)
@@ -411,7 +435,16 @@ struct AccountSettings: View {
             } else {
                 card {
                     Label("Gemini · Antigravity", systemImage: "sparkles").font(.headline)
-                    Text("已安装并登录 agy 时，可在识别页直接选择，无需填写 API Key。").foregroundStyle(.secondary)
+                    HStack {
+                        Picker("摘要模型", selection: $options.gemini) {
+                            ForEach(GeminiModel.allCases) { Text($0.title).tag($0) }
+                        }
+                        .onChange(of: options.gemini) { _, _ in options.normalize() }
+                        Picker("思考档位", selection: $options.effort) {
+                            ForEach(options.gemini.efforts) { Text($0.title).tag($0) }
+                        }
+                    }
+                    Text("需在本机安装并登录 agy，无需填写 API Key。").foregroundStyle(.secondary)
                 }
             }
             Label("密钥按工作区存入本机钥匙串。切换默认服务后，请保存再开始识别。", systemImage: "lock.shield")
@@ -511,7 +544,7 @@ struct AccountSettings: View {
             }
             finishAfterSave = true
             perform(.save)
-        case .workspace, .health: break
+        case .workspace, .health, .updates: break
         }
         failed = false
     }
@@ -520,6 +553,15 @@ struct AccountSettings: View {
 
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
+        if action == .save && !onboarding && !workspaceChanged {
+            options.save()
+            savedOptions = options
+            UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+            savedProvider = provider
+            failed = false
+            message = "已保存，下次启动任务时生效。"
+            return
+        }
         let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
         let settings = ai
         let values = draft
@@ -607,6 +649,7 @@ struct AccountSettings: View {
                     message = values == draft ? "没有可补充的凭据。" : "已填入，请检查后保存。"
                 default:
                     if case .save = action {
+                        options.save()
                         UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
                     }
                     if case .save = action, personal || followCloud != savedFollowCloud || courses != savedCourses {
@@ -615,6 +658,8 @@ struct AccountSettings: View {
                         model.selection = []
                     }
                     if action == .reset { catalog = [:] }
+                    savedOptions = RecognitionOptions()
+                    options = savedOptions
                     savedProvider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
                     provider = savedProvider
                     savedAI = try AISettings.read(result)

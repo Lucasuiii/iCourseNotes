@@ -74,7 +74,7 @@ def transcribe_pending(transcriber, plan, audio, rows, save, deadline, *, allow_
                        timeout_remaining=None):
     """Use the shared PCM runner under the Mac's deadline and batch schedule."""
     size = getattr(type(transcriber), 'batch_size', 1)
-    if size not in (1, 2):
+    if type(size) is not int or size not in (1, 2):
         raise ValueError('Unsupported local batch size')
     return recognize_pcm_blocks(transcriber, plan, audio, rows, save,
                                 timeout_remaining=timeout_remaining or (lambda: budget(deadline)),
@@ -230,11 +230,15 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
     from src.runtime.audio_preparation import configure_audio_downloader
     configure_audio_downloader(scheduler.audio_downloader, audio_mode=manifest['audio_acquisition'])
     size=manifest.get('mlx_batch_size',1)
-    if size not in (1,2): raise ValueError('Unsupported frozen batch size')
+    from scripts.local_history.providers import supports_batch
+    if not supports_batch(manifest['backend'].get('kind'), size):
+        raise ValueError('Unsupported frozen batch size')
     if transcriber_factory is None:
-        from scripts.local_history.backends import MLXTranscriber, MLXBatchTranscriber
-        transcriber_factory = MLXBatchTranscriber if size == 2 else MLXTranscriber
-    transcriber = transcriber_factory(manifest['model_path'])
+        from scripts.local_history.providers import create_transcriber
+        transcriber = create_transcriber(manifest['backend']['kind'], manifest['model_path'], batch_size=size,
+                                         identity=manifest['backend'])
+    else:
+        transcriber = transcriber_factory(manifest['model_path'])
     db = None if transcript_only else Database(str(root/'candidate.db'))
     vpn = client = None
     try:

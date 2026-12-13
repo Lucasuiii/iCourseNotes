@@ -217,8 +217,32 @@ enum GeminiEffort: String, CaseIterable, Identifiable {
     var title: String { self == .xhigh ? "Extra" : rawValue.capitalized }
 }
 
+struct RecognitionOptions: Equatable {
+    var lowMemory: Bool
+    var gemini: GeminiModel
+    var effort: GeminiEffort
+
+    init(defaults: UserDefaults = .standard) {
+        lowMemory = defaults.bool(forKey: "qwenLowMemory")
+        gemini = defaults.string(forKey: "recognitionGeminiModel").flatMap(GeminiModel.init(rawValue:)) ?? .hydrogen
+        effort = defaults.string(forKey: "recognitionGeminiEffort").flatMap(GeminiEffort.init(rawValue:)) ?? .medium
+        normalize()
+    }
+
+    mutating func normalize() {
+        if !gemini.efforts.contains(effort) { effort = .medium }
+    }
+
+    func save(defaults: UserDefaults = .standard) {
+        defaults.set(lowMemory, forKey: "qwenLowMemory")
+        defaults.set(gemini.rawValue, forKey: "recognitionGeminiModel")
+        defaults.set(effort.rawValue, forKey: "recognitionGeminiEffort")
+    }
+}
+
 struct InventoryResponse: Decodable {
     let temporaryCourses: Bool?
+    let supportsEightLanes: Bool?
     let ok: Bool
     let control: String?
     let today: String?

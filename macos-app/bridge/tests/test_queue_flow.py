@@ -21,6 +21,9 @@ p.add_argument('--transcript-only', action='store_true')
 p.add_argument('command'); p.add_argument('rest', nargs='*'); a, _ = p.parse_known_args()
 key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') == '1' else Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
+assert a.mlx_batch_size == ('2' if tag == '2-22' else '8')
+if a.command == 'plan':
+    s.save('manifest.enc', {'mlx_batch_size': int(a.mlx_batch_size)})
 Path(a.env_file).read_text()
 if a.command != 'run': sys.exit(0)
 progress = s.read('progress.enc') if s.exists('progress.enc') else {'lectures': {}}
@@ -69,6 +72,7 @@ def main():
         shutil.copy(SOURCE/'scripts/local_history/storage.py', src/'scripts/local_history/storage.py')
         (src/'scripts/__init__.py').write_text(''); (src/'scripts/local_history/__init__.py').write_text('')
         (src/'scripts/local_history_refresh.py').write_text(FAKE_REFRESH)
+        (src/'scripts/local_history/providers.py').touch()
         (src/'src').symlink_to(SOURCE/'src', target_is_directory=True)
         (src/'.local-history-refresh').mkdir(); (root/'key').write_text('test-key-not-secret-'+'0'*32)
         (src/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(root/'key'), 'env_files': []}))
@@ -83,9 +87,13 @@ def main():
         # Two prepared lectures in one queue, built the way cmd_start renders templates.
         sys.path.insert(0, str(root/'local-app/bridge')); os.environ['FAKE_TAG'] = 'x'
         q = work/'local-latest-new-test'; q.mkdir()
+        sys.path.insert(0, str(SOURCE))
+        from scripts.local_history.storage import Store
         targets = []
         for cid, sid in [('1', '11'), ('2', '22')]:
             r = work/f'local-latest-{cid}-{sid}-test'; r.mkdir(); (r/'repo').symlink_to(src)
+            Store(r/('lecture-'+sid), (root/'key').read_text()).save(
+                'manifest.enc', {'mlx_batch_size': 8 if sid == '11' else 2})
             text = (APP/'bridge/templates/app_run_once.py').read_text()
             for k, v in {'@@RUN_NAME@@': r.name, '@@COURSE_ID@@': cid, '@@SUB_ID@@': sid, '@@DAY@@': '2026-10-30', '@@COURSE_TITLE@@': 'T'+cid}.items():
                 text = text.replace(k, v)

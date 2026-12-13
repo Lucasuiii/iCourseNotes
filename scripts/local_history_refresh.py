@@ -394,7 +394,7 @@ def doctor(args):
         good = good and all(result[k] for k in ('alignment_dependencies',
                                                'alignment_model_exists','homework_vision_provider'))
     result['mlx_batch_size']=getattr(args,'mlx_batch_size',1)
-    if result['mlx_batch_size']==2:
+    if result['mlx_batch_size'] > 1:
         result['batch_runtime_compatible']=not missing and importlib.metadata.version('mlx-qwen3-asr')=='0.4.4'
         good=good and result['batch_runtime_compatible']
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -407,8 +407,8 @@ def main(argv=None):
     parser.add_argument('--key-file', type=Path, help='单行数据库加密密钥文件')
     parser.add_argument('--run-dir', type=Path, default=REPO/'.local-history-refresh/current')
     parser.add_argument('--model', type=Path, default=Path.home()/'Library/Application Support/iCourseQwen/models/qwen3-asr-1.7b-bf16')
-    parser.add_argument('--mlx-batch-size',type=int,choices=(1,2),default=1,
-                        help='单模型原始块调度；2启用双路解码并保留单路容错')
+    parser.add_argument('--mlx-batch-size',type=int,choices=(1,2,8),default=1,
+                        help='Qwen 解码路数，双路和八路均保留两个原始块的断点调度')
     parser.add_argument('--vad-model', type=Path, default=REPO/'silero_vad.onnx')
     parser.add_argument('--cloud-review', action='store_true', default=True,
                         help='兼容旧命令；允许识别缺口的有界补救')

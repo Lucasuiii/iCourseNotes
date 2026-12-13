@@ -45,6 +45,15 @@ class RetryRuleTests(unittest.TestCase):
         self.b.store(control/f'lecture-{sid}').save(f'1-{sid}.enc', state)
         return {'course_id': '1', 'sub_id': sid, 'course_title': '课程', 'date': '2026-11-04', 'control': str(control)}
 
+    def test_qwen_width_for_new_queues(self):
+        (self.queue/'inventory.json').write_text(json.dumps({'mode':'direct'}))
+        self.assertFalse(bridge_queue.summarize_inventory(self.b, self.queue)['supports_eight_lanes'])
+        (self.queue/'repo').symlink_to(REPO, target_is_directory=True)
+        self.assertTrue(bridge_queue.summarize_inventory(self.b, self.queue)['supports_eight_lanes'])
+        self.assertEqual(bridge_queue.qwen_decode_width(REPO, {}), 8)
+        self.assertEqual(bridge_queue.qwen_decode_width(REPO, {'ICOURSE_QWEN_LOW_MEMORY': '1'}), 2)
+        self.assertEqual(bridge_queue.qwen_decode_width(self.root, {}), 2)
+
     def test_status_with_aliased_work_directory(self):
         b = self.b
         b.WORK.rename(self.root/'tasks')

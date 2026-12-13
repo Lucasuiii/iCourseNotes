@@ -1,5 +1,6 @@
 """Per-workspace paths, storage and process boundaries shared by bridge commands."""
 import contextlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -167,13 +168,22 @@ class Workspace:
         return self.store(self.STATE / 'annotations')
 
     def annotations_module(self):
-        source = self.HERE.parents[1]
-        if not (source / 'scripts/local_history/annotations.py').is_file():
-            source = self.active_source()
-        if str(source) not in sys.path:
-            sys.path.insert(0, str(source))
-        from scripts.local_history import annotations
-        return annotations
+        existing = sys.modules.get('scripts.local_history.annotations')
+        if existing is not None:
+            return existing
+        candidates = (
+            self.HERE.parent / 'scripts/local_history/annotations.py',
+            self.HERE.parents[1] / 'scripts/local_history/annotations.py',
+            self.active_source() / 'scripts/local_history/annotations.py',
+        )
+        candidate = next((p for p in candidates if p.is_file()), candidates[-1])
+        spec = importlib.util.spec_from_file_location('scripts.local_history.annotations', candidate)
+        if spec is None or spec.loader is None:
+            raise ImportError(f'Unable to load annotations module from {candidate}')
+        module = importlib.util.module_from_spec(spec)
+        sys.modules['scripts.local_history.annotations'] = module
+        spec.loader.exec_module(module)
+        return module
 
     def provider_env(self):
         """Load the configured private env files for GitHub/data access; nothing is printed."""

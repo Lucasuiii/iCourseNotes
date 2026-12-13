@@ -1,8 +1,5 @@
 """Reviewed replacements: encrypted backup, fresh merge, one forward-only push."""
-from contextlib import closing
 import os
-from pathlib import Path
-import sqlite3
 import subprocess
 import tempfile
 
@@ -37,7 +34,8 @@ def prepare_database(store, manifest, review, database):
 def apply(store, manifest, review, approval_hash):
     if any(t.get("preview_only") for t in manifest["targets"]):
         raise ValueError("New-lecture previews cannot publish through historical apply")
-    from scripts.production_db import command, auth_env, load_remote
+    from scripts.production_db import auth_env, checkout_revision, command, load_remote
+    from scripts.verify_db_equivalence import verify_equivalent
     from src.data.sharder import replace_shards, load_index, reassemble_database
     if policy.digest(review) != approval_hash:
         raise ValueError('Approval fingerprint does not match the reviewed result')
@@ -60,9 +58,7 @@ def apply(store, manifest, review, approval_hash):
         if not prepare_database(store, manifest, review, database):
             return revision
         checkout = root/'checkout'
-        command(['git', 'init', '-q', str(checkout)])
-        command(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=checkout, env=env)
-        command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
+        checkout_revision(url, revision, checkout, branch='data', cmd=command, read=command, env=env)
         # Preserve the latest formal subscription metadata while re-encoding;
         # this entry is authorized to replace notes, not change subscriptions.
         subscribed = os.environ.pop('SUBSCRIBED_COURSE_IDS', None)
@@ -75,12 +71,7 @@ def apply(store, manifest, review, approval_hash):
         index = load_index(str(checkout/'data/icourse-index.enc'), os.environ['DB_ENCRYPTION_KEY'])
         reassemble_database(index, str(checkout/'data/shards'), str(restored), os.environ['DB_ENCRYPTION_KEY'])
         # Verify the entire plaintext database survived encryption/sharding.
-        with closing(sqlite3.connect(database)) as left, closing(sqlite3.connect(restored)) as right:
-            for table in ('courses', 'lectures', 'ppt_pages', 'all_courses', 'meta'):
-                a = sorted(left.execute('SELECT * FROM '+table).fetchall(), key=repr)
-                b = sorted(right.execute('SELECT * FROM '+table).fetchall(), key=repr)
-                if a != b:
-                    raise ValueError('Encrypted database readback differs from replacement')
+        verify_equivalent(str(database), str(restored))
         command(['git', 'add', '-A', 'data'], cwd=checkout)
         command(['git', '-c', 'user.name=local-history-refresh', '-c',
                  'user.email=local-history-refresh@users.noreply.github.com', 'commit', '-q', '-m',

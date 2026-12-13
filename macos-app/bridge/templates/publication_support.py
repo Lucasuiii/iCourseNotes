@@ -61,9 +61,16 @@ def publish_snapshot(f, database, before, base, label, *, receipt=False):
     f.validate_database(str(database))
     f.durable_backup(database, label+'-candidate')
     with publication_checkout(f, label) as checkout:
-        f.command(['git', 'init', '-q', str(checkout)])
-        f.command(['git', 'fetch', '-q', '--depth=1', f.URL, base], cwd=checkout, env=f.auth_env())
-        f.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
+        try:
+            from scripts.production_db import checkout_revision
+        except ImportError:
+            checkout_revision = None
+        if checkout_revision is not None:
+            checkout_revision(f.URL, base, checkout, branch='data', cmd=f.command, read=f.command, env=f.auth_env())
+        else:
+            f.command(['git', 'init', '-q', str(checkout)])
+            f.command(['git', 'fetch', '-q', '--depth=1', f.URL, base], cwd=checkout, env=f.auth_env())
+            f.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
         prev_data = checkout/'data.prev'
         if prev_data.exists():
             shutil.rmtree(prev_data)

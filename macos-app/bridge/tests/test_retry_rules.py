@@ -47,6 +47,8 @@ class RetryRuleTests(unittest.TestCase):
 
     def test_qwen_width_for_new_queues(self):
         (self.queue/'inventory.json').write_text(json.dumps({'mode':'direct'}))
+        self.assertFalse(bridge_queue.summarize_inventory(self.b, self.queue)['supports_eight_lanes'])
+        (self.queue/'repo').symlink_to(REPO, target_is_directory=True)
         self.assertTrue(bridge_queue.summarize_inventory(self.b, self.queue)['supports_eight_lanes'])
         self.assertEqual(bridge_queue.qwen_decode_width(REPO, {}), 8)
         self.assertEqual(bridge_queue.qwen_decode_width(REPO, {'ICOURSE_QWEN_LOW_MEMORY': '1'}), 2)

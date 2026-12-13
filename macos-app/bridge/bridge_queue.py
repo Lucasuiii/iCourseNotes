@@ -347,7 +347,7 @@ def summarize_inventory(b: Workspace, control):
                                      for r in c['lectures'] if r.get('date', '') <= inv.get('today', '9999')][:12]})
     return {'ok': True, 'control': str(control), 'today': inv.get('today'), 'mode': b.safe_code(inv.get('mode')),
             'baseline_revision': b.safe_code(inv.get('baseline_revision')), 'started': started,
-            'supports_eight_lanes': supports_eight_lanes(b.active_source()),
+            'supports_eight_lanes': supports_eight_lanes(control / 'repo'),
             'temporary_courses': source.get('temporary_courses', False), 'scanned_at': (control / 'inventory.json').stat().st_mtime, 'ready': ready, 'deferred': deferred, 'courses': courses}
 
 

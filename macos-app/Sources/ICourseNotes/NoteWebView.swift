@@ -53,6 +53,7 @@ struct ReaderRequest: Encodable {
     let noteID: String
     var query: String? = nil
     var heading: String? = nil
+    var annotationId: String? = nil
     var position: ReaderPosition? = nil
 }
 
@@ -68,10 +69,21 @@ struct NoteWebView: NSViewRepresentable {
     let accent: String
     let isActive: Bool
     let tocToggleSignal: Int
+    let summaryToggleSignal: Int
+    let visibilityToggleSignal: Int
+    let annotationsJSON: String
+    let annotationsVersion: Int
+    let summaryCourseHint: String?
     let neighbors: ReaderNeighbors
     @Binding var report: RenderReport
     let onNavigate: (ReaderDirection) -> Void
     let onTocDrawerChange: (Bool, Bool) -> Void
+    let onAnnotationUpsert: ([String: Any]) -> Void
+    let onAnnotationDelete: (String) -> Void
+    let onOpenAnnotationTarget: (String, String, String, String?, String?) -> Void
+    let onSummaryViewChange: (Bool) -> Void
+    let onAnnotationsVisibilityChange: (Bool) -> Void
+    let onExportAnnotationSummary: (String, String, String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -111,6 +123,9 @@ struct NoteWebView: NSViewRepresentable {
         var shownScale: Double?
         var shownAccent: String?
         var lastTocToggleSignal: Int = 0
+        var lastSummaryToggleSignal: Int = 0
+        var lastVisibilityToggleSignal: Int = 0
+        var shownAnnotationsVersion: Int?
         var shownNeighbors: ReaderNeighbors?
         private var keyboardMonitor: Any?
 
@@ -128,6 +143,9 @@ struct NoteWebView: NSViewRepresentable {
                 if let view = responder as? NSView, view === web || view.isDescendant(of: web) { return event }
                 let key: String
                 switch event.keyCode {
+                case 46 where !event.isARepeat:
+                    web.evaluateJavaScript("ICSApp.toggleAnnotationsVisible()")
+                    return nil
                 case 123: key = "ArrowLeft"
                 case 124: key = "ArrowRight"
                 case 125: key = "ArrowDown"
@@ -158,23 +176,39 @@ struct NoteWebView: NSViewRepresentable {
                 lastTocToggleSignal = parent.tocToggleSignal
                 web.evaluateJavaScript("ICSApp.toggleToc()")
             }
+            if parent.visibilityToggleSignal != lastVisibilityToggleSignal {
+                lastVisibilityToggleSignal = parent.visibilityToggleSignal
+                web.evaluateJavaScript("ICSApp.toggleAnnotationsVisible()")
+            }
             let noteChanged = parent.noteID != shownNoteID || parent.payloadVersion != shownPayloadVersion
             let request = parent.request.flatMap { $0.noteID == parent.noteID && $0.id != shownRequest ? $0 : nil }
             if noteChanged {
                 previousNoteID = shownNoteID
                 shownNoteID = parent.noteID
                 shownPayloadVersion = parent.payloadVersion
+                shownAnnotationsVersion = parent.annotationsVersion
                 if let id = parent.noteID, let data = parent.payload,
                    let json = String(data: data, encoding: .utf8) {
                     let location = ReaderPosition.load(id, key: parent.positionKey)
                     if let request { shownRequest = request.id }
-                    web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request))})")
+                    web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON)})")
                 } else {
                     web.evaluateJavaScript("ICSApp.clear()")
                 }
-            } else if let request, parent.payload != nil {
-                shownRequest = request.id
-                web.evaluateJavaScript("ICSApp.openLocation(\(encode(request)))")
+            } else {
+                if parent.annotationsVersion != shownAnnotationsVersion {
+                    shownAnnotationsVersion = parent.annotationsVersion
+                    web.evaluateJavaScript("ICSApp.setAnnotations(\(parent.annotationsJSON))")
+                }
+                if let request, parent.payload != nil {
+                    shownRequest = request.id
+                    web.evaluateJavaScript("ICSApp.openLocation(\(encode(request)))")
+                }
+            }
+            if parent.summaryToggleSignal != lastSummaryToggleSignal {
+                lastSummaryToggleSignal = parent.summaryToggleSignal
+                let hint = parent.summaryCourseHint ?? "ALL"
+                web.evaluateJavaScript("ICSApp.toggleAnnotationsSummary(\(parent.annotationsJSON), {course:\(encode(hint))})")
             }
             if noteChanged || parent.neighbors != shownNeighbors {
                 shownNeighbors = parent.neighbors
@@ -194,8 +228,42 @@ struct NoteWebView: NSViewRepresentable {
             switch body["type"] as? String {
             case "ready":
                 ready = true; shownPayloadVersion = nil; shownNoteID = nil; shownRequest = nil
-                shownScale = nil; shownAccent = nil; shownNeighbors = nil
-                lastTocToggleSignal = parent.tocToggleSignal; apply()
+                shownScale = nil; shownAccent = nil; shownNeighbors = nil; shownAnnotationsVersion = nil
+                lastTocToggleSignal = parent.tocToggleSignal
+                lastSummaryToggleSignal = parent.summaryToggleSignal
+                lastVisibilityToggleSignal = parent.visibilityToggleSignal
+                apply()
+            case "annotationUpsert":
+                if let item = body["item"] as? [String: Any] {
+                    DispatchQueue.main.async { self.parent.onAnnotationUpsert(item) }
+                }
+            case "annotationDelete":
+                if let id = body["id"] as? String {
+                    DispatchQueue.main.async { self.parent.onAnnotationDelete(id) }
+                }
+            case "openAnnotationTarget":
+                let annId = body["annotationId"] as? String ?? ""
+                let lkey = body["lectureKey"] as? String ?? ""
+                let nid = body["noteId"] as? String ?? ""
+                let heading = body["heading"] as? String
+                let quote = body["quote"] as? String
+                DispatchQueue.main.async {
+                    self.parent.onOpenAnnotationTarget(annId, lkey, nid, heading, quote)
+                }
+            case "summaryViewChanged":
+                let open = body["open"] as? Bool ?? false
+                DispatchQueue.main.async { self.parent.onSummaryViewChange(open) }
+            case "annotationsVisibility":
+                let hidden = body["hidden"] as? Bool ?? false
+                DispatchQueue.main.async { self.parent.onAnnotationsVisibilityChange(hidden) }
+            case "exportAnnotationSummary":
+                let format = body["format"] as? String ?? "markdown"
+                let title = body["title"] as? String ?? "课程标记与疑点汇总"
+                let rawItems = body["items"] ?? []
+                if let data = try? JSONSerialization.data(withJSONObject: rawItems),
+                   let json = String(data: data, encoding: .utf8) {
+                    DispatchQueue.main.async { self.parent.onExportAnnotationSummary(format, title, json) }
+                }
             case "tocDrawer":
                 let active = body["active"] as? Bool ?? false
                 let open = body["open"] as? Bool ?? false

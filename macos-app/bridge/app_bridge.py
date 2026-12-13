@@ -17,6 +17,7 @@ if here not in sys.path:
     sys.path.insert(0, here)
 
 from bridge_runtime import Workspace, Refused
+import bridge_annotations
 import bridge_cloud
 import bridge_external
 import bridge_mcp
@@ -62,6 +63,9 @@ COMMANDS = {
     'mcp-status': bridge_mcp.cmd_mcp_status,
     'mcp-install': bridge_mcp.cmd_mcp_install,
     'mcp-uninstall': bridge_mcp.cmd_mcp_uninstall,
+    'annotations-list': bridge_annotations.cmd_annotations_list,
+    'annotations-upsert': bridge_annotations.cmd_annotations_upsert,
+    'annotations-delete': bridge_annotations.cmd_annotations_delete,
 }
 
 
@@ -107,6 +111,11 @@ def main():
     sub.add_parser('mcp-status')
     s = sub.add_parser('mcp-install'); s.add_argument('--agent', default='all')
     s = sub.add_parser('mcp-uninstall'); s.add_argument('--agent', default='all')
+    s = sub.add_parser('annotations-list')
+    s.add_argument('--lecture-key'); s.add_argument('--course'); s.add_argument('--tag')
+    s.add_argument('--unresolved-only', action='store_true')
+    sub.add_parser('annotations-upsert')
+    s = sub.add_parser('annotations-delete'); s.add_argument('--id', required=True)
     args = p.parse_args()
     routes = os.environ.pop('ICOURSE_AI_ROUTES', None)
     try:
@@ -115,7 +124,8 @@ def main():
             workspace.ENV['ICOURSE_AI_ROUTES'] = routes
         if workspace.PERSONAL and args.command not in {
             'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'edit-queue', 'notes-list', 'note',
-            'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary'
+            'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary',
+            'annotations-list', 'annotations-upsert', 'annotations-delete',
         }:
             raise Refused('个人工作区不连接 GitHub，也不发布笔记。')
         COMMANDS[args.command](workspace, args)

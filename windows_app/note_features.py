@@ -64,7 +64,8 @@ def unique_path(directory, note, suffix, used):
     return Path(directory) / name
 
 
-def write_markdown(note, path):
+def write_markdown(note, path, *, annotations=None, include_annotations=True):
+    from scripts.local_history.annotations import append_markdown_annotations
     from src.pipeline.summary_figures import FIGURE_REF
 
     path = Path(path)
@@ -88,4 +89,7 @@ def write_markdown(note, path):
         return f'![{caption}](figures/{asset.name})'
 
     summary = FIGURE_REF.sub(replace, note['summary'])
-    path.write_text(summary+'\n', encoding='utf-8')
+    output = summary + '\n'
+    if include_annotations and annotations:
+        output = append_markdown_annotations(output, annotations)
+    path.write_text(output, encoding='utf-8')

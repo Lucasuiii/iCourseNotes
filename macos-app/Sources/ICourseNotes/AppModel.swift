@@ -107,6 +107,11 @@ final class AppModel {
     var exporting: (done: Int, total: Int, label: String)?
     var showBatchExport = false
     var showBatchMarkdownExport = false
+    private(set) var annotations: [NoteAnnotation] = []
+    private(set) var annotationsVersion = 0
+    var exportIncludeAnnotations: Bool = (UserDefaults.standard.object(forKey: "exportIncludeAnnotations") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(exportIncludeAnnotations, forKey: "exportIncludeAnnotations") }
+    }
     @ObservationIgnored private var pdfExporter: PDFExporter?
     var exporter: PDFExporter {
         if let pdfExporter { return pdfExporter }
@@ -521,9 +526,11 @@ final class AppModel {
 
     func loadNotes(syncIfEmpty: Bool = true) async {
         guard let bridge else { return }
+        async let annotationsLoad: Void = loadAnnotations()
         do {
             let previousSync = notes?.syncedAt
             let fresh = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
+            _ = await annotationsLoad
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             if notes != fresh {
                 notes = fresh
@@ -531,9 +538,60 @@ final class AppModel {
             if previousSync != fresh.syncedAt { clearNoteCache() }
             if !personal && syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
         } catch {
+            _ = await annotationsLoad
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             show(error.localizedDescription, error: true)
         }
+    }
+
+    func loadAnnotations() async {
+        guard let bridge else { return }
+        if let res = try? await bridge.run(["annotations-list"], as: AnnotationsListResponse.self, timeout: 25),
+           res.ok, let list = res.annotations,
+           self.bridge?.projectRoot == bridge.projectRoot {
+            if annotations != list {
+                annotations = list
+                annotationsVersion &+= 1
+            }
+        }
+    }
+
+    func upsertAnnotation(_ raw: [String: Any]) async {
+        guard let bridge, let payload = try? JSONSerialization.data(withJSONObject: raw) else { return }
+        do {
+            let res = try await bridge.run(["annotations-upsert"], input: payload, as: AnnotationUpsertResponse.self, timeout: 25)
+            guard res.ok, let saved = res.annotation else { return }
+            if let idx = annotations.firstIndex(where: { $0.id == saved.id }) {
+                annotations[idx] = saved
+            } else {
+                annotations.append(saved)
+            }
+        } catch {
+            show("保存批注失败：\(error.localizedDescription)", error: true)
+        }
+    }
+
+    func deleteAnnotation(id: String) async {
+        guard let bridge else { return }
+        annotations.removeAll { $0.id == id }
+        do {
+            let _ = try await bridge.run(["annotations-delete", "--id", id], as: ActionResponse.self, timeout: 25)
+        } catch {
+            show("删除批注失败：\(error.localizedDescription)", error: true)
+            await loadAnnotations()
+        }
+    }
+
+    func annotations(for row: NoteRow) -> [NoteAnnotation] {
+        annotations.filter { $0.lectureKey == row.subId }
+    }
+
+    func findRowForAnnotation(lectureKey: String, noteId: String) -> NoteRow? {
+        if !noteId.isEmpty, let exact = noteRows.first(where: { $0.id == noteId }) {
+            return exact
+        }
+        return noteRows.first(where: { !$0.isLocal && $0.subId == lectureKey })
+            ?? noteRows.first(where: { $0.subId == lectureKey })
     }
 
     func syncNotes() async {

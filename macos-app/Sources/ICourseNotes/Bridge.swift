@@ -84,8 +84,8 @@ struct Bridge: Sendable {
         return bundledEngine
     }
 
-    func run<T: Decodable>(_ args: [String], as type: T.Type, timeout: TimeInterval = 120) async throws -> T {
-        let data = try await raw(args, timeout: timeout)
+    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120) async throws -> T {
+        let data = try await raw(args, input: input, timeout: timeout)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         do {
@@ -138,7 +138,7 @@ struct Bridge: Sendable {
         return try JSONDecoder().decode(T.self, from: result)
     }
 
-    func raw(_ args: [String], timeout: TimeInterval) async throws -> Data {
+    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval) async throws -> Data {
         let python = python, script = script, root = projectRoot
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -190,7 +190,9 @@ struct Bridge: Sendable {
                     return
                 }
                 p.environment = env
+                let inp = input != nil ? Pipe() : nil
                 let out = Pipe(), err = Pipe()
+                if let inp { p.standardInput = inp }
                 p.standardOutput = out
                 p.standardError = err
                 var collected = Data()
@@ -200,7 +202,13 @@ struct Bridge: Sendable {
                     lock.lock(); collected.append(d); lock.unlock()
                 }
                 err.fileHandleForReading.readabilityHandler = { h in _ = h.availableData }
-                do { try p.run() } catch {
+                do {
+                    try p.run()
+                    if let inp, let input {
+                        try? inp.fileHandleForWriting.write(contentsOf: input)
+                        try? inp.fileHandleForWriting.close()
+                    }
+                } catch {
                     cont.resume(throwing: BridgeError(message: "无法启动 Python 环境：\(python.path)"))
                     return
                 }

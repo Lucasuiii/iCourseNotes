@@ -162,6 +162,19 @@ class Workspace:
         self.STATE.mkdir(mode=0o700, exist_ok=True)
         return self.store(self.STATE / 'imported-notes')
 
+    def annotations_store(self):
+        self.STATE.mkdir(mode=0o700, exist_ok=True)
+        return self.store(self.STATE / 'annotations')
+
+    def annotations_module(self):
+        source = self.HERE.parents[1]
+        if not (source / 'scripts/local_history/annotations.py').is_file():
+            source = self.active_source()
+        if str(source) not in sys.path:
+            sys.path.insert(0, str(source))
+        from scripts.local_history import annotations
+        return annotations
+
     def provider_env(self):
         """Load the configured private env files for GitHub/data access; nothing is printed."""
         source = str(self.active_source())

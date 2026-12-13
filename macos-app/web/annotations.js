@@ -1,0 +1,1414 @@
+/* Personal highlights, formula understandings, anchor migration, and course summary
+ * for the shared offline reader (macOS WKWebView + Windows QWebEngineView). */
+(function () {
+  var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
+  var TAGS = ['', '考试重点', '没看懂', '需要重做', '已掌握'];
+  var UNRESOLVED = { '没看懂': true, '需要重做': true };
+
+  var currentNote = null;
+  var currentOpts = {};
+  var lectureItems = [];
+  var allItems = [];
+  var hiddenMode = false;
+  var summaryOpen = false;
+  var summaryFilter = { course: 'ALL', status: 'UNRESOLVED', query: '' };
+
+  var pendingAnchor = null;
+  var activePopoverId = null;
+  var modalState = null;
+  var rebindItem = null;
+  var hoveredFormula = null;
+  var toastTimer = 0;
+
+  var dom = {};
+
+  function post(msg) {
+    try { window.webkit.messageHandlers.ics.postMessage(msg); } catch (e) {}
+  }
+
+  function texOf(el) {
+    if (!el) return '';
+    var a = el.querySelector('annotation[encoding="application/x-tex"]');
+    return a ? a.textContent.trim() : (el.textContent || '').trim();
+  }
+
+  function normSpace(s) {
+    return String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+  }
+
+  function normFormula(s) {
+    return String(s || '').normalize('NFKC').replace(/\s+/g, '');
+  }
+
+  function lectureKeyOf(noteObj, readerID) {
+    if (noteObj && noteObj.sub_id) return String(noteObj.sub_id).trim();
+    var nid = String((noteObj && noteObj.id) || readerID || '').trim();
+    if (!nid) return '';
+    var prefixes = ['data:', 'archive:', 'external:'];
+    for (var i = 0; i < prefixes.length; i++) {
+      if (nid.indexOf(prefixes[i]) === 0) return nid.slice(prefixes[i].length);
+    }
+    if (nid.length > 1 && 'dgl'.indexOf(nid[0]) >= 0 && /^\d+$/.test(nid.slice(1))) return nid.slice(1);
+    if (nid.indexOf('aarchive-') === 0) return nid.slice(1);
+    return nid;
+  }
+
+  function ensureChrome() {
+    if (dom.ready) return;
+    dom.ready = true;
+
+    dom.summary = document.createElement('section');
+    dom.summary.id = 'ics-annotation-summary';
+    dom.summary.className = 'ics-summary-view';
+    dom.summary.hidden = true;
+    document.getElementById('page').appendChild(dom.summary);
+
+    dom.selectionBar = document.createElement('div');
+    dom.selectionBar.className = 'ics-float-pill';
+    dom.selectionBar.hidden = true;
+    dom.selectionBar.innerHTML =
+      '<button type="button" data-act="hl" class="ics-pill-accent">高亮</button>' +
+      '<span class="ics-pill-sep">|</span>' +
+      '<button type="button" data-act="tag" data-tag="考试重点">重点</button>' +
+      '<button type="button" data-act="tag" data-tag="没看懂" class="ics-pill-warn">没看懂</button>' +
+      '<button type="button" data-act="tag" data-tag="需要重做">需重做</button>' +
+      '<button type="button" data-act="note" class="ics-pill-primary">+ 批注</button>';
+    document.body.appendChild(dom.selectionBar);
+
+    dom.popover = document.createElement('div');
+    dom.popover.className = 'ics-float-pill';
+    dom.popover.hidden = true;
+    dom.popover.innerHTML =
+      '<button type="button" data-ptag="">仅高亮</button>' +
+      '<button type="button" data-ptag="考试重点">重点</button>' +
+      '<button type="button" data-ptag="没看懂">没看懂</button>' +
+      '<button type="button" data-ptag="需要重做">需重做</button>' +
+      '<button type="button" data-ptag="已掌握">✓ 已掌握</button>' +
+      '<span class="ics-pill-sep">|</span>' +
+      '<button type="button" data-pop="edit">✎ 批注</button>' +
+      '<button type="button" data-pop="del" class="ics-pill-danger" title="Backspace / Delete">删除</button>';
+    document.body.appendChild(dom.popover);
+
+    dom.formulaGhost = document.createElement('button');
+    dom.formulaGhost.type = 'button';
+    dom.formulaGhost.className = 'ics-formula-ghost';
+    dom.formulaGhost.hidden = true;
+    document.body.appendChild(dom.formulaGhost);
+
+    dom.rebindBanner = document.createElement('div');
+    dom.rebindBanner.className = 'ics-rebind-toast';
+    dom.rebindBanner.hidden = true;
+    document.body.appendChild(dom.rebindBanner);
+
+    dom.toast = document.createElement('div');
+    dom.toast.className = 'ics-mini-toast';
+    dom.toast.hidden = true;
+    document.body.appendChild(dom.toast);
+
+    dom.dialog = document.createElement('dialog');
+    dom.dialog.className = 'ics-ann-dialog';
+    dom.dialog.innerHTML =
+      '<form method="dialog" class="ics-ann-form">' +
+        '<div class="ics-ann-head">' +
+          '<h3 id="ics-modal-title">个人批注</h3>' +
+          '<button type="button" data-close="1" class="ics-ann-close">关闭</button>' +
+        '</div>' +
+        '<div id="ics-modal-quote" class="ics-ann-quote"></div>' +
+        '<div class="ics-ann-field">' +
+          '<div class="ics-ann-label">标记状态</div>' +
+          '<div id="ics-modal-tags" class="ics-ann-tags"></div>' +
+        '</div>' +
+        '<div class="ics-ann-field">' +
+          '<div class="ics-ann-label">我的理解（可留空，仅作高亮或状态标记）</div>' +
+          '<textarea id="ics-modal-input" rows="3" placeholder="记下推导直觉、条件边界或考前提醒…"></textarea>' +
+        '</div>' +
+        '<div class="ics-ann-foot">' +
+          '<button type="button" id="ics-modal-del" class="ics-btn-danger" hidden>删除标记</button>' +
+          '<div class="ics-ann-foot-right">' +
+            '<button type="button" data-close="1" class="ics-btn-ghost">取消</button>' +
+            '<button type="submit" class="ics-btn-solid">保存</button>' +
+          '</div>' +
+        '</div>' +
+      '</form>';
+    document.body.appendChild(dom.dialog);
+
+    bindEvents();
+  }
+
+  function showToast(text) {
+    ensureChrome();
+    clearTimeout(toastTimer);
+    dom.toast.textContent = text;
+    dom.toast.hidden = false;
+    toastTimer = setTimeout(function () { dom.toast.hidden = true; }, 1600);
+  }
+
+  /* ---- Canonical block text & range mapping (supports inline KaTeX & bold terms) ---- */
+
+  function isAnnotatableBlock(el) {
+    if (!el || !el.matches) return false;
+    if (!el.matches('p, li')) return false;
+    if (el.closest('.ics-margin-note, .ics-orphan-box, .note-neighbors, .appendix, #ics-annotation-summary')) return false;
+    if (el.querySelector('.summary-figure-button, .katex-display')) return false;
+    if (el.tagName === 'LI' && el.querySelector(':scope > p')) return false;
+    return true;
+  }
+
+  function enclosingHeading(el) {
+    var prose = document.getElementById('prose');
+    if (!prose || !prose.contains(el)) return '';
+    var callout = el.closest('.callout');
+    if (callout) {
+      var ch = callout.querySelector(':scope > h3');
+      if (ch) return normSpace(ch.textContent);
+    }
+    var headings = Array.from(prose.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+    var last = '';
+    for (var i = 0; i < headings.length; i++) {
+      var h = headings[i];
+      if (h.closest('.callout') && !callout) continue;
+      var rel = h.compareDocumentPosition(el);
+      if (rel & Node.DOCUMENT_POSITION_FOLLOWING) {
+        var clone = h.cloneNode(true);
+        clone.querySelectorAll('.katex').forEach(function (k) { k.replaceWith(document.createTextNode(texOf(k))); });
+        last = normSpace(clone.textContent);
+      } else {
+        break;
+      }
+    }
+    return last;
+  }
+
+  function buildCanonicalMap(block) {
+    var tokens = [];
+    var chunks = [];
+    var pos = 0;
+
+    function walk(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        var val = node.data;
+        if (!val) return;
+        tokens.push({ kind: 'text', node: node, start: pos, end: pos + val.length, text: val });
+        chunks.push(val);
+        pos += val.length;
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      if (node.matches('.ics-inline-tag, .ics-margin-note, .katex-display, ul, ol, button, .summary-figure-button')) return;
+      if (node.classList.contains('katex')) {
+        var tex = '$' + texOf(node) + '$';
+        tokens.push({ kind: 'math', el: node, start: pos, end: pos + tex.length, text: tex });
+        chunks.push(tex);
+        pos += tex.length;
+        return;
+      }
+      for (var c = node.firstChild; c; c = c.nextSibling) walk(c);
+    }
+
+    walk(block);
+    return { fullText: chunks.join(''), tokens: tokens };
+  }
+
+  function boundaryToCharOffset(block, map, container, offset, isEnd) {
+    var el = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+    var katex = el && el.closest && el.closest('.katex');
+    if (katex && block.contains(katex)) {
+      for (var i = 0; i < map.tokens.length; i++) {
+        if (map.tokens[i].kind === 'math' && map.tokens[i].el === katex) {
+          return isEnd ? map.tokens[i].end : map.tokens[i].start;
+        }
+      }
+    }
+    if (container.nodeType === Node.TEXT_NODE) {
+      for (var j = 0; j < map.tokens.length; j++) {
+        if (map.tokens[j].kind === 'text' && map.tokens[j].node === container) {
+          return map.tokens[j].start + Math.max(0, Math.min(offset, container.data.length));
+        }
+      }
+    }
+    // Element boundary fallback: locate first/last token inside or before child offset
+    var probe = document.createRange();
+    try {
+      probe.setStart(block, 0);
+      probe.setEnd(container, offset);
+    } catch (e) {
+      return isEnd ? map.fullText.length : 0;
+    }
+    var lastEnd = 0;
+    for (var k = 0; k < map.tokens.length; k++) {
+      var tk = map.tokens[k];
+      var targetNode = tk.kind === 'math' ? tk.el : tk.node;
+      try {
+        if (probe.comparePoint(targetNode, 0) >= 0) {
+          lastEnd = tk.kind === 'math' ? tk.end : tk.end;
+        }
+      } catch (e) {}
+    }
+    return lastEnd;
+  }
+
+  function extractSelectionAnchor() {
+    var sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    var prose = document.getElementById('prose');
+    if (!prose) return null;
+    var range = sel.getRangeAt(0);
+    if (!prose.contains(range.commonAncestorContainer)) return null;
+
+    var startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    var endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    var startBlock = startEl && startEl.closest('p, li');
+    var endBlock = endEl && endEl.closest('p, li');
+    if (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock)) return null;
+
+    var map = buildCanonicalMap(startBlock);
+    var s = boundaryToCharOffset(startBlock, map, range.startContainer, range.startOffset, false);
+    var e = boundaryToCharOffset(startBlock, map, range.endContainer, range.endOffset, true);
+    if (s > e) { var tmp = s; s = e; e = tmp; }
+    while (s < e && /\s/.test(map.fullText[s])) s++;
+    while (e > s && /\s/.test(map.fullText[e - 1])) e--;
+    var quote = map.fullText.slice(s, e);
+    if (quote.length < 2) return null;
+
+    return {
+      kind: 'highlight',
+      block: startBlock,
+      heading: enclosingHeading(startBlock),
+      quote: quote,
+      prefix: map.fullText.slice(Math.max(0, s - 24), s),
+      suffix: map.fullText.slice(e, Math.min(map.fullText.length, e + 24)),
+      rect: range.getBoundingClientRect()
+    };
+  }
+
+  /* ---- DOM Highlight Painting (non-destructive to KaTeX & strong.lead) ---- */
+
+  function clearPaintedAnnotations(prose) {
+    if (!prose) return;
+    prose.querySelectorAll('.ics-inline-tag, .ics-margin-note, .ics-orphan-box').forEach(function (n) { n.remove(); });
+    prose.querySelectorAll('.ics-user-hl-math').forEach(function (k) {
+      k.classList.remove('ics-user-hl-math', 'ics-active-mark');
+      delete k.dataset.annId;
+      delete k.dataset.tag;
+    });
+    prose.querySelectorAll('mark.ics-user-hl').forEach(function (m) {
+      var parent = m.parentNode;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+  }
+
+  function findHighlightMatch(blocksMeta, ann) {
+    var quote = ann.quote || '';
+    if (!quote) return null;
+    var best = null;
+    var bestScore = -1;
+    var wantHeading = normSpace(ann.heading);
+
+    // Tier 1: Exact canonical substring match
+    for (var i = 0; i < blocksMeta.length; i++) {
+      var bm = blocksMeta[i];
+      var from = 0;
+      while (from <= bm.map.fullText.length) {
+        var idx = bm.map.fullText.indexOf(quote, from);
+        if (idx < 0) break;
+        var score = 10;
+        if (wantHeading && bm.heading === wantHeading) score += 50;
+        if (ann.prefix) {
+          var pre = bm.map.fullText.slice(Math.max(0, idx - ann.prefix.length), idx);
+          if (pre === ann.prefix) score += 20;
+          else if (pre.slice(-8) === ann.prefix.slice(-8)) score += 8;
+        }
+        if (ann.suffix) {
+          var suf = bm.map.fullText.slice(idx + quote.length, idx + quote.length + ann.suffix.length);
+          if (suf === ann.suffix) score += 20;
+          else if (suf.slice(0, 8) === ann.suffix.slice(0, 8)) score += 8;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = { bm: bm, start: idx, end: idx + quote.length, fuzzy: false };
+        }
+        from = idx + 1;
+      }
+    }
+    if (best) return best;
+
+    // Tier 2: Whitespace-normalized or prefix+suffix fuzzy match within same heading
+    var compactQuote = quote.replace(/\s+/g, '');
+    if (compactQuote.length >= 6) {
+      for (var j = 0; j < blocksMeta.length; j++) {
+        var bm2 = blocksMeta[j];
+        if (wantHeading && bm2.heading && bm2.heading !== wantHeading) continue;
+        // Map compact indices back to fullText indices
+        var charIndices = [];
+        var compactChars = [];
+        for (var c = 0; c < bm2.map.fullText.length; c++) {
+          if (!/\s/.test(bm2.map.fullText[c])) {
+            charIndices.push(c);
+            compactChars.push(bm2.map.fullText[c]);
+          }
+        }
+        var compactFull = compactChars.join('');
+        var cIdx = compactFull.indexOf(compactQuote);
+        if (cIdx >= 0) {
+          var realStart = charIndices[cIdx];
+          var realEnd = charIndices[cIdx + compactQuote.length - 1] + 1;
+          return { bm: bm2, start: realStart, end: realEnd, fuzzy: true };
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyHighlightRange(block, start, end, ann) {
+    var map = buildCanonicalMap(block);
+    var lastPainted = null;
+    for (var i = 0; i < map.tokens.length; i++) {
+      var tk = map.tokens[i];
+      if (tk.end <= start || tk.start >= end) continue;
+      if (tk.kind === 'math') {
+        tk.el.classList.add('ics-user-hl-math');
+        if (activePopoverId === ann.id) tk.el.classList.add('ics-active-mark');
+        tk.el.dataset.annId = ann.id;
+        tk.el.dataset.tag = ann.tag || '';
+        lastPainted = tk.el;
+      } else if (tk.kind === 'text') {
+        var localStart = Math.max(0, start - tk.start);
+        var localEnd = Math.min(tk.node.data.length, end - tk.start);
+        if (localStart >= localEnd) continue;
+        var targetNode = tk.node;
+        if (localEnd < targetNode.data.length) targetNode.splitText(localEnd);
+        if (localStart > 0) targetNode = targetNode.splitText(localStart);
+        var mark = document.createElement('mark');
+        mark.className = 'ics-user-hl' + (activePopoverId === ann.id ? ' ics-active-mark' : '');
+        mark.dataset.annId = ann.id;
+        mark.dataset.tag = ann.tag || '';
+        targetNode.parentNode.insertBefore(mark, targetNode);
+        mark.appendChild(targetNode);
+        lastPainted = mark;
+      }
+    }
+    if (lastPainted && ann.tag) {
+      var badge = document.createElement('span');
+      badge.className = 'ics-inline-tag';
+      badge.dataset.annId = ann.id;
+      badge.dataset.tag = ann.tag;
+      badge.textContent = '[' + ann.tag + ']';
+      lastPainted.insertAdjacentElement('afterend', badge);
+    }
+  }
+
+  function findFormulaMatch(formulasMeta, ann) {
+    var want = normFormula(ann.formula_tex || ann.quote);
+    if (!want) return null;
+    var wantHeading = normSpace(ann.heading);
+    var first = null;
+    for (var i = 0; i < formulasMeta.length; i++) {
+      var fm = formulasMeta[i];
+      if (fm.norm === want) {
+        if (!wantHeading || fm.heading === wantHeading) return fm;
+        if (!first) first = fm;
+      }
+    }
+    if (first) return first;
+    // Fuzzy prefix/substring fallback for slightly reformatted TeX
+    if (want.length >= 10) {
+      var probe = want.slice(0, Math.min(24, Math.floor(want.length * 0.7)));
+      for (var j = 0; j < formulasMeta.length; j++) {
+        var fm2 = formulasMeta[j];
+        if (wantHeading && fm2.heading && fm2.heading !== wantHeading) continue;
+        if (fm2.norm.indexOf(probe) >= 0 || want.indexOf(fm2.norm.slice(0, 18)) >= 0) return fm2;
+      }
+    }
+    return null;
+  }
+
+  function buildMarginNoteEl(ann) {
+    var box = document.createElement('div');
+    var isLong = !currentOpts.print && (ann.note || '').length > 110;
+    box.className = 'ics-margin-note' + (isLong ? ' ics-collapsed' : '');
+    box.dataset.annId = ann.id;
+    box.dataset.tag = ann.tag || '';
+
+    var body = document.createElement('div');
+    body.className = 'ics-margin-body';
+    var prefix = ann.tag ? '<strong class="ics-margin-tag">' + esc(ann.tag) + '</strong>' : '';
+    var text = ann.note ? esc(ann.note) : '<span class="ics-margin-empty">已标记此公式</span>';
+    body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
+    box.appendChild(body);
+
+    if (!currentOpts.print) {
+      var actions = document.createElement('div');
+      actions.className = 'ics-margin-actions';
+      if (UNRESOLVED[ann.tag]) {
+        var resolveBtn = document.createElement('button');
+        resolveBtn.type = 'button';
+        resolveBtn.className = 'ics-margin-btn ics-margin-good';
+        resolveBtn.textContent = '✓ 已掌握';
+        resolveBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          quickUpdateTag(ann.id, '已掌握');
+        });
+        actions.appendChild(resolveBtn);
+      }
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'ics-margin-btn';
+      editBtn.textContent = '编辑';
+      editBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openEditDialog(ann.id);
+      });
+      actions.appendChild(editBtn);
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'ics-margin-btn ics-margin-del';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        deleteById(ann.id);
+      });
+      actions.appendChild(delBtn);
+      box.appendChild(actions);
+
+      box.addEventListener('click', function () {
+        if (box.classList.contains('ics-collapsed')) {
+          box.classList.remove('ics-collapsed');
+        } else {
+          openEditDialog(ann.id);
+        }
+      });
+    }
+    return box;
+  }
+
+  function renderOrphanBox(prose, orphans) {
+    if (!orphans.length || currentOpts.print) return;
+    var box = document.createElement('section');
+    box.className = 'ics-orphan-box';
+    var html = '<div class="ics-orphan-title">笔记正文已更新，有 ' + orphans.length + ' 条原批注待重新挂接（不会丢失）：</div><div class="ics-orphan-list">';
+    orphans.forEach(function (o) {
+      var tag = o.tag ? '<span class="ics-orphan-tag">[' + esc(o.tag) + ']</span> ' : '';
+      html += '<div class="ics-orphan-row" data-oid="' + esc(o.id) + '">' +
+        '<div class="ics-orphan-main">' + tag + '「' + esc((o.quote || '').slice(0, 80)) + '」' +
+          (o.note ? '<div class="ics-orphan-note">' + esc(o.note) + '</div>' : '') +
+        '</div>' +
+        '<div class="ics-orphan-btns">' +
+          '<button type="button" data-rebind="' + esc(o.id) + '">挂接到正文</button>' +
+          '<button type="button" data-odel="' + esc(o.id) + '" class="ics-btn-danger">删除</button>' +
+        '</div></div>';
+    });
+    html += '</div>';
+    box.innerHTML = html;
+    prose.insertBefore(box, prose.firstChild);
+  }
+
+  function updateHeaderCountChip() {
+    var headMeta = document.querySelector('#content .note-meta');
+    if (!headMeta || currentOpts.print) return;
+    var old = headMeta.querySelector('.ics-meta-ann-chip');
+    if (old) old.remove();
+    if (!lectureItems.length) return;
+    var unresolved = lectureItems.filter(function (x) { return UNRESOLVED[x.tag]; }).length;
+    var span = document.createElement('span');
+    span.className = 'ics-meta-ann-chip';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ics-meta-ann-btn';
+    btn.textContent = lectureItems.length + ' 条个人标记' + (unresolved ? '（' + unresolved + ' 待解决）' : '');
+    btn.addEventListener('click', function () {
+      openSummary(allItems.length ? allItems : lectureItems, { course: (currentNote && currentNote.course_title) || 'ALL' });
+    });
+    span.appendChild(btn);
+    headMeta.appendChild(span);
+  }
+
+  function paintLectureAnnotations() {
+    var prose = document.getElementById('prose');
+    if (!prose || !currentNote) return;
+    clearPaintedAnnotations(prose);
+
+    if (currentOpts.print && currentOpts.includeAnnotations === false) return;
+    if (!lectureItems.length) {
+      updateHeaderCountChip();
+      return;
+    }
+
+    var blocks = Array.from(prose.querySelectorAll('p, li')).filter(isAnnotatableBlock);
+    var blocksMeta = blocks.map(function (el) {
+      return { el: el, heading: enclosingHeading(el), map: buildCanonicalMap(el) };
+    });
+
+    var formulas = Array.from(prose.querySelectorAll('.katex-display'));
+    var formulasMeta = formulas.map(function (el) {
+      var tex = texOf(el);
+      return { el: el, tex: tex, norm: normFormula(tex), heading: enclosingHeading(el) };
+    });
+
+    var orphans = [];
+    var blockNotes = new Map();
+    var matchedHighlights = [];
+
+    lectureItems.forEach(function (ann) {
+      if (ann.kind === 'formula') {
+        var fm = findFormulaMatch(formulasMeta, ann);
+        if (!fm) {
+          orphans.push(ann);
+          return;
+        }
+        fm.el.dataset.annId = ann.id;
+        if (ann.note || ann.tag) {
+          var mn = buildMarginNoteEl(ann);
+          mn.classList.add('ics-formula-note');
+          fm.el.insertAdjacentElement('afterend', mn);
+        }
+      } else {
+        var hit = findHighlightMatch(blocksMeta, ann);
+        if (!hit) {
+          orphans.push(ann);
+          return;
+        }
+        matchedHighlights.push({ block: hit.bm.el, start: hit.start, end: hit.end, ann: ann });
+        if (ann.note) {
+          var arr = blockNotes.get(hit.bm.el) || [];
+          arr.push(ann);
+          blockNotes.set(hit.bm.el, arr);
+        }
+      }
+    });
+
+    // Paint highlights per block from right to left so character offsets in remaining prefix stay stable
+    var byBlock = new Map();
+    matchedHighlights.forEach(function (h) {
+      var list = byBlock.get(h.block) || [];
+      list.push(h);
+      byBlock.set(h.block, list);
+    });
+    byBlock.forEach(function (list, block) {
+      list.sort(function (a, b) { return b.start - a.start; });
+      var lastStart = Infinity;
+      list.forEach(function (item) {
+        // Avoid nested corrupting splits on overlapping ranges; paint non-overlapping cleanly
+        var end = Math.min(item.end, lastStart);
+        if (item.start < end) {
+          applyHighlightRange(block, item.start, end, item.ann);
+          lastStart = item.start;
+        }
+      });
+    });
+
+    blockNotes.forEach(function (notes, block) {
+      var anchor = block;
+      notes.forEach(function (ann) {
+        var mn = buildMarginNoteEl(ann);
+        if (block.tagName === 'LI') {
+          block.appendChild(mn);
+        } else {
+          anchor.insertAdjacentElement('afterend', mn);
+          anchor = mn;
+        }
+      });
+    });
+
+    renderOrphanBox(prose, orphans);
+    updateHeaderCountChip();
+  }
+
+  /* ---- CRUD & Sync with Native Host ---- */
+
+  function makePayload(fields) {
+    var lkey = lectureKeyOf(currentNote, currentOpts.readerID);
+    return {
+      id: fields.id || ('ann_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8)),
+      lecture_key: fields.lecture_key || lkey,
+      note_id: fields.note_id || String(currentOpts.readerID || (currentNote && currentNote.id) || ''),
+      course_id: fields.course_id || String((currentNote && currentNote.course_id) || ''),
+      course_title: fields.course_title || String((currentNote && currentNote.course_title) || ''),
+      lecture_title: fields.lecture_title || String((currentNote && currentNote.title) || ''),
+      date: fields.date || String((currentNote && currentNote.date) || ''),
+      term_label: fields.term_label || String((currentNote && currentNote.term_label) || ''),
+      kind: fields.kind || 'highlight',
+      heading: fields.heading || '',
+      quote: fields.quote || '',
+      prefix: fields.prefix || '',
+      suffix: fields.suffix || '',
+      formula_tex: fields.formula_tex || '',
+      tag: fields.tag || '',
+      note: fields.note || ''
+    };
+  }
+
+  function upsertLocalAndPost(item) {
+    var lkey = lectureKeyOf(currentNote, currentOpts.readerID);
+    var idx = lectureItems.findIndex(function (x) { return x.id === item.id; });
+    if (item.lecture_key === lkey) {
+      if (idx >= 0) lectureItems[idx] = item;
+      else lectureItems.push(item);
+    }
+    var gIdx = allItems.findIndex(function (x) { return x.id === item.id; });
+    if (gIdx >= 0) allItems[gIdx] = item;
+    else allItems.push(item);
+
+    post({ type: 'annotationUpsert', item: item });
+    paintLectureAnnotations();
+    if (summaryOpen) renderSummaryView();
+  }
+
+  function deleteById(id) {
+    lectureItems = lectureItems.filter(function (x) { return x.id !== id; });
+    allItems = allItems.filter(function (x) { return x.id !== id; });
+    if (activePopoverId === id) hidePopover();
+    post({ type: 'annotationDelete', id: id });
+    paintLectureAnnotations();
+    if (summaryOpen) renderSummaryView();
+  }
+
+  function quickUpdateTag(id, nextTag) {
+    var target = allItems.find(function (x) { return x.id === id; }) ||
+                 lectureItems.find(function (x) { return x.id === id; });
+    if (!target) return;
+    var updated = Object.assign({}, target, { tag: nextTag, updated_at: Date.now() / 1000 });
+    upsertLocalAndPost(updated);
+  }
+
+  /* ---- Floating Popovers & Dialog ---- */
+
+  function positionFloating(el, rect) {
+    el.hidden = false;
+    var w = el.offsetWidth || 310;
+    var h = el.offsetHeight || 36;
+    var left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + rect.width / 2 - w / 2));
+    var top = rect.top - h - 10;
+    if (top < 10) top = Math.min(window.innerHeight - h - 10, rect.bottom + 10);
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+  }
+
+  function hideSelectionBar() {
+    if (dom.selectionBar) dom.selectionBar.hidden = true;
+    pendingAnchor = null;
+  }
+
+  function openPopover(id, anchorEl) {
+    ensureChrome();
+    hideSelectionBar();
+    var item = lectureItems.find(function (x) { return x.id === id; });
+    if (!item) return;
+    activePopoverId = id;
+    paintLectureAnnotations();
+
+    dom.popover.querySelectorAll('[data-ptag]').forEach(function (btn) {
+      btn.classList.toggle('active', (item.tag || '') === btn.dataset.ptag);
+    });
+    var live = document.querySelector('[data-ann-id="' + CSS.escape(id) + '"]') || anchorEl;
+    if (live) positionFloating(dom.popover, live.getBoundingClientRect());
+  }
+
+  function hidePopover() {
+    if (!dom.popover) return;
+    var had = activePopoverId !== null;
+    activePopoverId = null;
+    dom.popover.hidden = true;
+    if (had && !summaryOpen) paintLectureAnnotations();
+  }
+
+  function openCreateDialog(anchor, initialTag) {
+    ensureChrome();
+    hideSelectionBar();
+    hidePopover();
+    modalState = {
+      mode: 'create',
+      kind: anchor.kind,
+      heading: anchor.heading,
+      quote: anchor.quote,
+      prefix: anchor.prefix || '',
+      suffix: anchor.suffix || '',
+      formula_tex: anchor.formula_tex || '',
+      tag: initialTag || '',
+      note: ''
+    };
+    presentDialog();
+  }
+
+  function openEditDialog(id) {
+    ensureChrome();
+    hideSelectionBar();
+    hidePopover();
+    var item = allItems.find(function (x) { return x.id === id; }) ||
+               lectureItems.find(function (x) { return x.id === id; });
+    if (!item) return;
+    modalState = { mode: 'edit', item: item, tag: item.tag || '', note: item.note || '' };
+    presentDialog();
+  }
+
+  function presentDialog() {
+    var isFormula = (modalState.mode === 'edit' ? modalState.item.kind : modalState.kind) === 'formula';
+    document.getElementById('ics-modal-title').textContent = isFormula ? '公式理解' : '个人批注';
+    var q = modalState.mode === 'edit' ? (modalState.item.formula_tex || modalState.item.quote) : (modalState.formula_tex || modalState.quote);
+    document.getElementById('ics-modal-quote').textContent = q;
+    var input = document.getElementById('ics-modal-input');
+    input.value = modalState.note || '';
+    document.getElementById('ics-modal-del').hidden = modalState.mode !== 'edit';
+    renderDialogTags();
+    dom.dialog.showModal();
+    setTimeout(function () { input.focus(); }, 20);
+  }
+
+  function renderDialogTags() {
+    var wrap = document.getElementById('ics-modal-tags');
+    wrap.innerHTML = '';
+    TAGS.forEach(function (t) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ics-tag-choice' + (modalState.tag === t ? ' active' : '');
+      b.textContent = t || '仅高亮';
+      b.addEventListener('click', function () {
+        modalState.tag = t;
+        renderDialogTags();
+      });
+      wrap.appendChild(b);
+    });
+  }
+
+  /* ---- Rebind Mode for Orphaned Annotations ---- */
+
+  function startRebind(id) {
+    var item = lectureItems.find(function (x) { return x.id === id; });
+    if (!item) return;
+    rebindItem = item;
+    dom.rebindBanner.innerHTML =
+      '<span>正在重新挂接：「' + esc((item.quote || '').slice(0, 28)) + '…」— 请划选新文字或点击目标段落/公式</span>' +
+      '<button type="button" id="ics-cancel-rebind">取消 (Esc)</button>';
+    dom.rebindBanner.hidden = false;
+    document.getElementById('ics-cancel-rebind').onclick = cancelRebind;
+  }
+
+  function cancelRebind() {
+    rebindItem = null;
+    if (dom.rebindBanner) dom.rebindBanner.hidden = true;
+  }
+
+  /* ---- Course Summary View (Inside Reader, Warm-Paper + KaTeX) ---- */
+
+  function openSummary(items, options) {
+    ensureChrome();
+    hideSelectionBar();
+    hidePopover();
+    dom.formulaGhost.hidden = true;
+    if (Array.isArray(items)) allItems = items.slice();
+    if (options && options.course) summaryFilter.course = options.course;
+    if (options && options.status) summaryFilter.status = options.status;
+
+    summaryOpen = true;
+    var content = document.getElementById('content');
+    var empty = document.getElementById('empty');
+    var toc = document.getElementById('toc');
+    if (content) content.hidden = true;
+    if (empty) empty.hidden = true;
+    if (toc) toc.hidden = true;
+    dom.summary.hidden = false;
+    renderSummaryView(!!(options && options.print));
+    if (!(options && options.print)) window.scrollTo(0, 0);
+  }
+
+  function closeSummary() {
+    if (!summaryOpen) return;
+    summaryOpen = false;
+    if (dom.summary) dom.summary.hidden = true;
+    var content = document.getElementById('content');
+    var empty = document.getElementById('empty');
+    var toc = document.getElementById('toc');
+    if (currentNote) {
+      if (content) content.hidden = false;
+      if (toc && document.querySelectorAll('#prose h1, #prose h2, #prose h3, #prose h4').length) toc.hidden = false;
+      paintLectureAnnotations();
+    } else if (empty) {
+      empty.hidden = false;
+    }
+    post({ type: 'summaryViewChanged', open: false });
+  }
+
+  function filteredSummaryItems() {
+    var q = normSpace(summaryFilter.query).toLowerCase();
+    return allItems.filter(function (a) {
+      if (!a || a.deleted_at) return false;
+      var cTitle = a.course_title || a.course_id || '未命名课程';
+      if (summaryFilter.course !== 'ALL' && cTitle !== summaryFilter.course && a.course_id !== summaryFilter.course) return false;
+      var t = a.tag || '';
+      if (summaryFilter.status === 'UNRESOLVED' && !UNRESOLVED[t]) return false;
+      if (summaryFilter.status !== 'ALL' && summaryFilter.status !== 'UNRESOLVED' && t !== summaryFilter.status) return false;
+      if (q) {
+        var hay = normSpace([a.course_title, a.lecture_title, a.heading, a.quote, a.note, a.tag].join(' ')).toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderSummaryView(forPrint) {
+    var courses = [];
+    allItems.forEach(function (a) {
+      if (!a || a.deleted_at) return;
+      var c = a.course_title || a.course_id || '未命名课程';
+      if (courses.indexOf(c) < 0) courses.push(c);
+    });
+    courses.sort();
+    if (summaryFilter.course !== 'ALL' && courses.indexOf(summaryFilter.course) < 0) {
+      summaryFilter.course = 'ALL';
+    }
+
+    var unresolvedTotal = allItems.filter(function (a) {
+      if (!a || a.deleted_at) return false;
+      var c = a.course_title || a.course_id || '未命名课程';
+      if (summaryFilter.course !== 'ALL' && c !== summaryFilter.course) return false;
+      return UNRESOLVED[a.tag || ''];
+    }).length;
+
+    // If user opens summary and there are 0 unresolved items, default to ALL so it doesn't look empty
+    if (summaryFilter.status === 'UNRESOLVED' && unresolvedTotal === 0 && !summaryFilter._userPickedStatus) {
+      summaryFilter.status = 'ALL';
+    }
+
+    var items = filteredSummaryItems();
+    var titleText = summaryFilter.course === 'ALL' ? '全部课程标记汇总' : (summaryFilter.course + ' · 标记汇总');
+
+    var headerHtml =
+      '<header class="note-head">' +
+        '<div class="note-kicker">跨课复习索引</div>' +
+        '<h1 class="note-title">' + esc(titleText) + '</h1>' +
+        '<div class="note-meta">' +
+          '<span>当前筛选 ' + items.length + ' 条</span>' +
+          '<span>待解决 ' + unresolvedTotal + ' 条</span>' +
+        '</div>' +
+      '</header>';
+
+    var controlsHtml = forPrint ? '' :
+      '<div class="ics-sum-toolbar">' +
+        '<div class="ics-sum-row">' +
+          '<select id="ics-sum-course" class="ics-sum-select">' +
+            '<option value="ALL">全部课程（' + courses.length + ' 门）</option>' +
+            courses.map(function (c) {
+              return '<option value="' + esc(c) + '"' + (summaryFilter.course === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+            }).join('') +
+          '</select>' +
+          '<input id="ics-sum-search" type="search" class="ics-sum-search" placeholder="搜索摘录、公式或批注…" value="' + esc(summaryFilter.query) + '">' +
+          '<div class="ics-sum-spacer"></div>' +
+          (currentNote ? '<button type="button" id="ics-sum-back" class="ics-sum-btn">← 返回正文</button>' : '') +
+        '</div>' +
+        '<div class="ics-sum-row">' +
+          '<div class="ics-sum-pills">' +
+            [
+              { k: 'UNRESOLVED', label: '待解决 (' + unresolvedTotal + ')' },
+              { k: 'ALL', label: '全部' },
+              { k: '考试重点', label: '考试重点' },
+              { k: '没看懂', label: '没看懂' },
+              { k: '需要重做', label: '需要重做' },
+              { k: '已掌握', label: '✓ 已掌握' }
+            ].map(function (p) {
+              return '<button type="button" data-sfilter="' + esc(p.k) + '" class="ics-sum-pill' + (summaryFilter.status === p.k ? ' active' : '') + '">' + esc(p.label) + '</button>';
+            }).join('') +
+          '</div>' +
+          '<div class="ics-sum-spacer"></div>' +
+          '<button type="button" id="ics-sum-export-md" class="ics-sum-btn" ' + (!items.length ? 'disabled' : '') + '>导出清单 Markdown…</button>' +
+          '<button type="button" id="ics-sum-export-pdf" class="ics-sum-btn" ' + (!items.length ? 'disabled' : '') + '>导出清单 PDF…</button>' +
+        '</div>' +
+      '</div>';
+
+    var cardsHtml = '';
+    if (!items.length) {
+      cardsHtml = '<div class="ics-sum-empty">当前筛选条件下暂无个人标记。在任意课程笔记中划选文字或点击公式旁批注即可添加。</div>';
+    } else {
+      cardsHtml = '<div class="ics-sum-list">' + items.map(function (a) {
+        var lecInfo = [a.course_title || a.course_id, a.date, a.lecture_title].filter(Boolean).join(' · ');
+        var secInfo = a.heading ? ' · ' + a.heading : '';
+        var quoteBlock = a.kind === 'formula'
+          ? '<div class="ics-sum-quote ics-sum-formula">$$' + esc(a.formula_tex || a.quote) + '$$</div>'
+          : '<div class="ics-sum-quote">「' + esc(a.quote) + '」</div>';
+        var actions = forPrint ? '' :
+          '<div class="ics-sum-card-actions">' +
+            (UNRESOLVED[a.tag] ? '<button type="button" data-sresolve="' + esc(a.id) + '" class="ics-margin-good">✓ 已掌握</button>' : '') +
+            '<button type="button" data-sedit="' + esc(a.id) + '">编辑</button>' +
+            '<button type="button" data-sdel="' + esc(a.id) + '" class="ics-margin-del">删除</button>' +
+          '</div>';
+        return '<article class="ics-sum-card" data-sid="' + esc(a.id) + '">' +
+          '<div class="ics-sum-card-head">' +
+            '<span class="ics-sum-course-label">' + esc(lecInfo + secInfo) + '</span>' +
+            '<div class="ics-sum-head-right">' +
+              (a.tag ? '<span class="ics-sum-tag" data-tag="' + esc(a.tag) + '">' + esc(a.tag) + '</span>' : '') +
+              actions +
+            '</div>' +
+          '</div>' +
+          quoteBlock +
+          (a.note ? '<div class="ics-sum-note">' + esc(a.note) + '</div>' : '') +
+        '</article>';
+      }).join('') + '</div>';
+    }
+
+    dom.summary.innerHTML = headerHtml + controlsHtml + cardsHtml;
+    window.ICS.render.activateKaTeX(dom.summary);
+
+    if (forPrint) {
+      post({ type: 'printReady', katexErrors: dom.summary.querySelectorAll('.katex-error').length, figures: 0 });
+      return;
+    }
+
+    post({ type: 'summaryViewChanged', open: true });
+
+    var cSel = document.getElementById('ics-sum-course');
+    if (cSel) cSel.onchange = function () { summaryFilter.course = cSel.value; renderSummaryView(false); };
+    var sInp = document.getElementById('ics-sum-search');
+    if (sInp) sInp.oninput = function () {
+      summaryFilter.query = sInp.value;
+      var pos = sInp.selectionStart;
+      renderSummaryView(false);
+      var nextInp = document.getElementById('ics-sum-search');
+      if (nextInp) { nextInp.focus(); try { nextInp.setSelectionRange(pos, pos); } catch (e) {} }
+    };
+    var backBtn = document.getElementById('ics-sum-back');
+    if (backBtn) backBtn.onclick = closeSummary;
+
+    var expMd = document.getElementById('ics-sum-export-md');
+    if (expMd) expMd.onclick = function () {
+      post({
+        type: 'exportAnnotationSummary',
+        format: 'markdown',
+        title: titleText,
+        course: summaryFilter.course === 'ALL' ? '' : summaryFilter.course,
+        status: summaryFilter.status,
+        items: items
+      });
+    };
+    var expPdf = document.getElementById('ics-sum-export-pdf');
+    if (expPdf) expPdf.onclick = function () {
+      post({
+        type: 'exportAnnotationSummary',
+        format: 'pdf',
+        title: titleText,
+        course: summaryFilter.course === 'ALL' ? '' : summaryFilter.course,
+        status: summaryFilter.status,
+        items: items
+      });
+    };
+  }
+
+  /* ---- Jump & Flash ---- */
+
+  function focusAnnotationInCurrentNote(request) {
+    if (!request) return false;
+    var prose = document.getElementById('prose');
+    if (!prose) return false;
+    var target = null;
+    if (request.annotationId) {
+      target = prose.querySelector('[data-ann-id="' + CSS.escape(request.annotationId) + '"]');
+    }
+    if (!target) return false;
+    var y = window.scrollY + target.getBoundingClientRect().top - 90;
+    window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    var flashEl = target.closest('p, li, .katex-display') || target;
+    flashEl.classList.remove('ics-flash-hit');
+    void flashEl.offsetWidth;
+    flashEl.classList.add('ics-flash-hit');
+    return true;
+  }
+
+  /* ---- Event Wiring ---- */
+
+  function bindEvents() {
+    // Selection toolbar buttons
+    dom.selectionBar.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    dom.selectionBar.addEventListener('click', function (e) {
+      var btn = e.target.closest('button');
+      if (!btn || !pendingAnchor) return;
+      var act = btn.dataset.act;
+      if (act === 'hl' || act === 'tag') {
+        var item = makePayload({
+          kind: 'highlight',
+          heading: pendingAnchor.heading,
+          quote: pendingAnchor.quote,
+          prefix: pendingAnchor.prefix,
+          suffix: pendingAnchor.suffix,
+          tag: btn.dataset.tag || '',
+          note: ''
+        });
+        window.getSelection().removeAllRanges();
+        hideSelectionBar();
+        upsertLocalAndPost(item);
+      } else if (act === 'note') {
+        var anchorCopy = Object.assign({}, pendingAnchor);
+        window.getSelection().removeAllRanges();
+        openCreateDialog(anchorCopy, '');
+      }
+    });
+
+    // Inline popover buttons on existing highlight
+    dom.popover.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    dom.popover.addEventListener('click', function (e) {
+      var tagBtn = e.target.closest('[data-ptag]');
+      if (tagBtn && activePopoverId) {
+        var id = activePopoverId;
+        hidePopover();
+        quickUpdateTag(id, tagBtn.dataset.ptag);
+        return;
+      }
+      var popBtn = e.target.closest('[data-pop]');
+      if (!popBtn || !activePopoverId) return;
+      var targetId = activePopoverId;
+      if (popBtn.dataset.pop === 'del') {
+        deleteById(targetId);
+      } else if (popBtn.dataset.pop === 'edit') {
+        openEditDialog(targetId);
+      }
+    });
+
+    // Dialog events
+    dom.dialog.addEventListener('click', function (e) {
+      if (e.target === dom.dialog || e.target.closest('[data-close]')) dom.dialog.close();
+    });
+    document.getElementById('ics-modal-del').addEventListener('click', function () {
+      if (modalState && modalState.mode === 'edit') {
+        var id = modalState.item.id;
+        dom.dialog.close();
+        deleteById(id);
+      }
+    });
+    dom.dialog.querySelector('form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!modalState) return;
+      var noteVal = document.getElementById('ics-modal-input').value.trim();
+      var saved;
+      if (modalState.mode === 'edit') {
+        saved = Object.assign({}, modalState.item, {
+          tag: modalState.tag,
+          note: noteVal,
+          updated_at: Date.now() / 1000
+        });
+      } else {
+        saved = makePayload({
+          kind: modalState.kind,
+          heading: modalState.heading,
+          quote: modalState.quote,
+          prefix: modalState.prefix,
+          suffix: modalState.suffix,
+          formula_tex: modalState.formula_tex,
+          tag: modalState.tag,
+          note: noteVal
+        });
+      }
+      dom.dialog.close();
+      upsertLocalAndPost(saved);
+    });
+
+    // Click handling in article (existing highlights, orphan rebind, summary cards)
+    document.addEventListener('click', function (e) {
+      if (currentOpts.print) return;
+
+      // Summary view clicks
+      if (summaryOpen && dom.summary.contains(e.target)) {
+        var pill = e.target.closest('[data-sfilter]');
+        if (pill) {
+          summaryFilter.status = pill.dataset.sfilter;
+          summaryFilter._userPickedStatus = true;
+          renderSummaryView(false);
+          return;
+        }
+        var resBtn = e.target.closest('[data-sresolve]');
+        if (resBtn) { e.stopPropagation(); quickUpdateTag(resBtn.dataset.sresolve, '已掌握'); return; }
+        var edBtn = e.target.closest('[data-sedit]');
+        if (edBtn) { e.stopPropagation(); openEditDialog(edBtn.dataset.sedit); return; }
+        var dlBtn = e.target.closest('[data-sdel]');
+        if (dlBtn) { e.stopPropagation(); deleteById(dlBtn.dataset.sdel); return; }
+        var card = e.target.closest('.ics-sum-card');
+        if (card) {
+          var ann = allItems.find(function (x) { return x.id === card.dataset.sid; });
+          if (!ann) return;
+          var curKey = lectureKeyOf(currentNote, currentOpts.readerID);
+          if (currentNote && ann.lecture_key === curKey) {
+            closeSummary();
+            setTimeout(function () { focusAnnotationInCurrentNote({ annotationId: ann.id }); }, 40);
+          } else {
+            post({
+              type: 'openAnnotationTarget',
+              annotationId: ann.id,
+              lectureKey: ann.lecture_key,
+              noteId: ann.note_id || '',
+              courseId: ann.course_id || '',
+              heading: ann.heading || '',
+              quote: ann.quote || ''
+            });
+          }
+        }
+        return;
+      }
+
+      // Orphan box actions
+      var rebindBtn = e.target.closest('[data-rebind]');
+      if (rebindBtn) { startRebind(rebindBtn.dataset.rebind); return; }
+      var odelBtn = e.target.closest('[data-odel]');
+      if (odelBtn) { deleteById(odelBtn.dataset.odel); return; }
+
+      // Rebind target click
+      if (rebindItem) {
+        var disp = e.target.closest('#prose .katex-display');
+        if (disp) {
+          var tex = texOf(disp);
+          var updatedF = Object.assign({}, rebindItem, {
+            kind: 'formula',
+            heading: enclosingHeading(disp),
+            quote: tex,
+            formula_tex: tex,
+            prefix: '',
+            suffix: '',
+            updated_at: Date.now() / 1000
+          });
+          cancelRebind();
+          upsertLocalAndPost(updatedF);
+          showToast('已重新挂接到该公式');
+          return;
+        }
+        var blk = e.target.closest('#prose p, #prose li');
+        if (blk && isAnnotatableBlock(blk)) {
+          var selAnchor = extractSelectionAnchor();
+          var map = buildCanonicalMap(blk);
+          var nextQuote = selAnchor ? selAnchor.quote : map.fullText.slice(0, Math.min(48, map.fullText.length));
+          var updatedP = Object.assign({}, rebindItem, {
+            kind: 'highlight',
+            heading: enclosingHeading(blk),
+            quote: nextQuote,
+            prefix: selAnchor ? selAnchor.prefix : '',
+            suffix: selAnchor ? selAnchor.suffix : '',
+            updated_at: Date.now() / 1000
+          });
+          window.getSelection().removeAllRanges();
+          cancelRebind();
+          upsertLocalAndPost(updatedP);
+          showToast('已重新挂接到该段落');
+          return;
+        }
+      }
+
+      // Existing highlight click -> open lightweight inline popover
+      var hl = e.target.closest('.ics-user-hl, .ics-user-hl-math, .ics-inline-tag');
+      if (hl && hl.dataset.annId && !hiddenMode) {
+        var sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        openPopover(hl.dataset.annId, hl);
+      }
+    });
+
+    // Selection mouseup -> show highlight toolbar
+    document.addEventListener('mouseup', function (e) {
+      if (currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
+      if (dom.selectionBar && dom.selectionBar.contains(e.target)) return;
+      if (dom.popover && dom.popover.contains(e.target)) return;
+      setTimeout(function () {
+        var anchor = extractSelectionAnchor();
+        if (!anchor) {
+          hideSelectionBar();
+          return;
+        }
+        hidePopover();
+        pendingAnchor = anchor;
+        positionFloating(dom.selectionBar, anchor.rect);
+      }, 10);
+    });
+
+    document.addEventListener('mousedown', function (e) {
+      if (dom.selectionBar && !dom.selectionBar.hidden && !dom.selectionBar.contains(e.target)) {
+        hideSelectionBar();
+      }
+      if (dom.popover && !dom.popover.hidden && !dom.popover.contains(e.target) &&
+          !e.target.closest('.ics-user-hl, .ics-user-hl-math, .ics-inline-tag')) {
+        hidePopover();
+      }
+    });
+
+    // Display formula subtle hover ghost pill (zero permanent buttons!)
+    document.addEventListener('mousemove', function (e) {
+      if (!dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
+      if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target)) return;
+      var disp = e.target.closest && e.target.closest('#prose .katex-display');
+      if (!disp) {
+        hoveredFormula = null;
+        dom.formulaGhost.hidden = true;
+        return;
+      }
+      hoveredFormula = disp;
+      var prose = document.getElementById('prose');
+      var pr = prose.getBoundingClientRect();
+      var dr = disp.getBoundingClientRect();
+      var existingId = disp.dataset.annId;
+      dom.formulaGhost.textContent = existingId ? '✎ 编辑理解' : '✎ 批注';
+      dom.formulaGhost.hidden = false;
+      var gw = dom.formulaGhost.offsetWidth || 64;
+      dom.formulaGhost.style.left = Math.min(window.innerWidth - gw - 10, Math.round(pr.right - gw)) + 'px';
+      dom.formulaGhost.style.top = Math.round(dr.top + dr.height / 2 - 13) + 'px';
+    }, { passive: true });
+
+    dom.formulaGhost.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (!hoveredFormula) return;
+      var existingId = hoveredFormula.dataset.annId;
+      if (existingId && lectureItems.some(function (x) { return x.id === existingId; })) {
+        openEditDialog(existingId);
+      } else {
+        var tex = texOf(hoveredFormula);
+        openCreateDialog({
+          kind: 'formula',
+          heading: enclosingHeading(hoveredFormula),
+          quote: tex,
+          formula_tex: tex
+        }, '考试重点');
+      }
+    });
+
+    // Double-click display formula also opens formula understanding
+    document.addEventListener('dblclick', function (e) {
+      if (currentOpts.print || summaryOpen || hiddenMode) return;
+      var disp = e.target.closest && e.target.closest('#prose .katex-display');
+      if (!disp) return;
+      window.getSelection().removeAllRanges();
+      var existingId = disp.dataset.annId;
+      if (existingId && lectureItems.some(function (x) { return x.id === existingId; })) {
+        openEditDialog(existingId);
+      } else {
+        var tex = texOf(disp);
+        openCreateDialog({
+          kind: 'formula',
+          heading: enclosingHeading(disp),
+          quote: tex,
+          formula_tex: tex
+        }, '考试重点');
+      }
+    });
+
+    window.addEventListener('scroll', function () {
+      if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      if (dom.selectionBar && !dom.selectionBar.hidden) hideSelectionBar();
+      if (dom.popover && !dom.popover.hidden && activePopoverId) {
+        var live = document.querySelector('[data-ann-id="' + CSS.escape(activePopoverId) + '"]');
+        if (live) positionFloating(dom.popover, live.getBoundingClientRect());
+        else hidePopover();
+      }
+    }, { passive: true });
+
+    // Keyboard shortcuts: Backspace/Delete deletes active mark; M toggles immersive mode; Esc closes overlays
+    window.addEventListener('keydown', function (e) {
+      if (e.isComposing || (dom.dialog && dom.dialog.open)) return;
+      var inField = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]');
+      if (e.key === 'Escape') {
+        if (rebindItem) { cancelRebind(); e.preventDefault(); return; }
+        if (activePopoverId) { hidePopover(); e.preventDefault(); return; }
+        if (summaryOpen && currentNote) { closeSummary(); e.preventDefault(); return; }
+      }
+      if (inField) return;
+      if (activePopoverId && (e.key === 'Backspace' || e.key === 'Delete')) {
+        e.preventDefault();
+        deleteById(activePopoverId);
+        return;
+      }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'm' || e.key === 'M')) {
+        if (!currentNote || summaryOpen || currentOpts.print) return;
+        var sel = window.getSelection();
+        if (sel && !sel.isCollapsed) return;
+        e.preventDefault();
+        toggleVisibility();
+      }
+    });
+  }
+
+  function toggleVisibility(force) {
+    hiddenMode = typeof force === 'boolean' ? force : !hiddenMode;
+    document.documentElement.classList.toggle('hide-annotations', hiddenMode);
+    hideSelectionBar();
+    hidePopover();
+    if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+    post({ type: 'annotationsVisibility', hidden: hiddenMode });
+    showToast(hiddenMode ? '已暂时隐藏个人批注（按 M 恢复）' : '已显示个人批注');
+    return hiddenMode;
+  }
+
+  /* ---- Public API hooked by note.js and native bridges ---- */
+
+  window.ICSAnnotations = {
+    onNoteRendered: function (noteObj, opts) {
+      ensureChrome();
+      cancelRebind();
+      hideSelectionBar();
+      hidePopover();
+      if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      if (summaryOpen) {
+        summaryOpen = false;
+        dom.summary.hidden = true;
+        post({ type: 'summaryViewChanged', open: false });
+      }
+      currentNote = noteObj;
+      currentOpts = opts || {};
+      var lkey = lectureKeyOf(noteObj, currentOpts.readerID);
+      if (Array.isArray(currentOpts.allAnnotations)) {
+        allItems = currentOpts.allAnnotations.filter(function (x) { return x && !x.deleted_at; });
+      }
+      if (Array.isArray(currentOpts.annotations)) {
+        lectureItems = currentOpts.annotations.filter(function (x) { return x && !x.deleted_at; });
+      } else {
+        lectureItems = allItems.filter(function (x) { return x.lecture_key === lkey; });
+      }
+      paintLectureAnnotations();
+      if (currentOpts.request && currentOpts.request.annotationId) {
+        setTimeout(function () { focusAnnotationInCurrentNote(currentOpts.request); }, 60);
+      }
+    },
+
+    setAnnotations: function (items) {
+      ensureChrome();
+      allItems = Array.isArray(items) ? items.filter(function (x) { return x && !x.deleted_at; }) : [];
+      if (currentNote) {
+        var lkey = lectureKeyOf(currentNote, currentOpts.readerID);
+        lectureItems = allItems.filter(function (x) { return x.lecture_key === lkey; });
+        if (!summaryOpen) paintLectureAnnotations();
+      }
+      if (summaryOpen) renderSummaryView(false);
+    },
+
+    openSummary: function (items, options) {
+      openSummary(items, options || {});
+    },
+
+    closeSummary: closeSummary,
+
+    toggleSummary: function (items, options) {
+      if (summaryOpen) closeSummary();
+      else openSummary(items, options || {});
+    },
+
+    loadSummaryForPrint: function (items, title) {
+      ensureChrome();
+      currentNote = null;
+      currentOpts = { print: true };
+      document.documentElement.classList.add('print');
+      allItems = Array.isArray(items) ? items : [];
+      summaryFilter = { course: title || 'ALL', status: 'ALL', query: '', _userPickedStatus: true };
+      if (title && !allItems.some(function (a) { return (a.course_title || a.course_id) === title; })) {
+        summaryFilter.course = 'ALL';
+      }
+      openSummary(allItems, { print: true, course: summaryFilter.course, status: 'ALL' });
+      var h1 = dom.summary.querySelector('.note-title');
+      if (h1 && title) h1.textContent = title;
+    },
+
+    focusAnnotation: focusAnnotationInCurrentNote,
+
+    toggleVisibility: toggleVisibility,
+
+    clear: function () {
+      cancelRebind();
+      hideSelectionBar();
+      hidePopover();
+      if (dom.formulaGhost) dom.formulaGhost.hidden = true;
+      currentNote = null;
+      lectureItems = [];
+      if (summaryOpen) closeSummary();
+    }
+  };
+})();

@@ -9,7 +9,7 @@ import sys
 
 from PySide6.QtCore import QMarginsF, QObject, QRunnable, QSettings, QThreadPool, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPageLayout, QPageSize, QPainter, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QStyleFactory,
     QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget)
@@ -151,6 +151,9 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             scale = 1.0
         self._reader_scale = max(0.8, min(1.4, round(scale, 2)))
+        self._include_annotations_export = bool(prefs.get('include_annotations_export', True))
+        self._annotations = []
+        self._pending_annotation_request = None
         self._sidebar_visible = True
         self._sidebar_width = 296 if sys.platform == 'win32' else 252
         self._system_dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
@@ -248,6 +251,7 @@ class MainWindow(QMainWindow):
             'surface': self._surface,
             'accent': self._accent,
             'reader_scale': self._reader_scale,
+            'include_annotations_export': self._include_annotations_export,
         }
         try:
             self._prefs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -602,6 +606,10 @@ class MainWindow(QMainWindow):
         self.toc_button = _button('目录', self._toggle_toc, object_name='ghostButton', tooltip='展开或收起当前笔记目录')
         self.toc_button.setEnabled(False)
         row.addWidget(self.toc_button)
+        self.summary_button = _button('标记汇总', self._toggle_annotations_summary, object_name='ghostButton', tooltip='按课程汇总所有重点标记与疑点')
+        row.addWidget(self.summary_button)
+        self.ann_vis_button = _button('隐去批注', self._toggle_annotations_visible, object_name='ghostButton', tooltip='暂时隐藏或恢复显示个人批注 (M)')
+        row.addWidget(self.ann_vis_button)
         self.scale_down_button = _button('A-', lambda: self._adjust_scale(-0.08), object_name='ghostButton', tooltip='缩小阅读字号')
         self.scale_reset_button = _button(f'{round(self._reader_scale * 100)}%', self._reset_scale, object_name='ghostButton', tooltip='重置默认字号')
         self.scale_up_button = _button('A+', lambda: self._adjust_scale(0.08), object_name='ghostButton', tooltip='放大阅读字号')
@@ -611,6 +619,11 @@ class MainWindow(QMainWindow):
         row.addStretch()
         self.approve_button = _button('审核通过', self.approve)
         row.addWidget(self.approve_button)
+        self.export_ann_check = QCheckBox('含批注')
+        self.export_ann_check.setChecked(self._include_annotations_export)
+        self.export_ann_check.setToolTip('导出 PDF 或 Markdown 时附带个人高亮与批注')
+        self.export_ann_check.toggled.connect(self._set_export_annotations)
+        row.addWidget(self.export_ann_check)
         self.batch_button = _button('批量导出…', self.batch_export)
         row.addWidget(self.batch_button)
         self.pdf_button = _button('导出 PDF…', self.export_pdf)
@@ -670,6 +683,19 @@ class MainWindow(QMainWindow):
         if self._reader_ready and self._note_payload is not None:
             self.reader.page().runJavaScript('ICSApp.toggleToc()')
 
+    def _toggle_annotations_summary(self):
+        if self._reader_ready:
+            anns = json.dumps(self._annotations, ensure_ascii=True)
+            self.reader.page().runJavaScript(f'ICSApp.toggleAnnotationsSummary({anns}, {{course:"ALL"}})')
+
+    def _toggle_annotations_visible(self):
+        if self._reader_ready and self._note_payload is not None:
+            self.reader.page().runJavaScript('ICSApp.toggleAnnotationsVisible()')
+
+    def _set_export_annotations(self, checked: bool):
+        self._include_annotations_export = bool(checked)
+        self._save_ui_preferences()
+
     def _adjust_scale(self, delta):
         self._reader_scale = max(0.8, min(1.4, round(self._reader_scale + delta, 2)))
         self._save_ui_preferences()
@@ -709,8 +735,17 @@ class MainWindow(QMainWindow):
                     position = json.loads(position) if position else None
                 except (TypeError, ValueError):
                     position = None
-                request = {'query': self.search.text().strip()} if self.search.text().strip() else None
-                options = json.dumps({'readerID': self._selected_note, 'position': position, 'request': request}, ensure_ascii=True)
+                if self._pending_annotation_request is not None:
+                    request = self._pending_annotation_request
+                    self._pending_annotation_request = None
+                else:
+                    request = {'query': self.search.text().strip()} if self.search.text().strip() else None
+                options = json.dumps({
+                    'readerID': self._selected_note,
+                    'position': position,
+                    'request': request,
+                    'allAnnotations': self._annotations,
+                }, ensure_ascii=True)
                 ids = self._neighbors()
                 neighbors = json.dumps({direction: next((str(n.get('title') or n.get('date') or '') for n in self._notes if n.get('id') == ident), None) for direction, ident in ids.items()}, ensure_ascii=True)
                 self.reader.page().runJavaScript(
@@ -730,11 +765,21 @@ class MainWindow(QMainWindow):
         self._notes_refresh_queued = False
         generation = self._notes_generation
 
-        def done(notes):
+        def fetch_all():
+            notes = self.controller.list_notes()
+            list_anns = getattr(self.controller, 'list_annotations', None)
+            anns = list_anns() if callable(list_anns) else []
+            return notes, anns
+
+        def done(bundle):
+            notes, anns = bundle
             self._notes_in_flight = False
             stale = generation != self._notes_generation
             queued = self._notes_refresh_queued
             if not stale:
+                self._annotations = list(anns or [])
+                if self._reader_ready:
+                    self.reader.page().runJavaScript(f'ICSApp.setAnnotations({json.dumps(self._annotations, ensure_ascii=True)})')
                 self._notes_loaded(notes, generation=generation)
             if queued or stale:
                 self._start_notes_refresh()
@@ -746,7 +791,7 @@ class MainWindow(QMainWindow):
             if queued or stale:
                 self._start_notes_refresh()
 
-        self._call(self.controller.list_notes, done, on_error=failed)
+        self._call(fetch_all, done, on_error=failed)
 
     def _notes_loaded(self, notes, *, generation=None):
         if generation is not None and generation != self._notes_generation:
@@ -888,8 +933,85 @@ class MainWindow(QMainWindow):
                     ident = self._neighbors().get(message.get('direction'))
                     if ident:
                         self._open_note_id(ident)
+                elif message.get('type') == 'annotationUpsert':
+                    item = message.get('item')
+                    if isinstance(item, dict):
+                        self._on_annotation_upsert(item)
+                elif message.get('type') == 'annotationDelete':
+                    aid = message.get('id')
+                    if isinstance(aid, str) and aid:
+                        self._on_annotation_delete(aid)
+                elif message.get('type') == 'openAnnotationTarget':
+                    self._on_open_annotation_target(message)
+                elif message.get('type') == 'summaryViewChanged':
+                    self.summary_button.setText('返回正文' if message.get('open') else '标记汇总')
+                elif message.get('type') == 'annotationsVisibility':
+                    self.ann_vis_button.setText('显示批注' if message.get('hidden') else '隐去批注')
+                elif message.get('type') == 'exportAnnotationSummary':
+                    self._on_export_annotation_summary(message)
 
         self.reader.page().runJavaScript('JSON.stringify(window._icsMessages ? window._icsMessages.splice(0) : [])', received)
+
+    def _on_annotation_upsert(self, item: dict):
+        aid = item.get('id')
+        if aid:
+            self._annotations = [a for a in self._annotations if a.get('id') != aid] + [item]
+        fn = getattr(self.controller, 'upsert_annotation', None)
+        if callable(fn):
+            def synced(saved):
+                if isinstance(saved, dict) and saved.get('id'):
+                    self._annotations = [a for a in self._annotations if a.get('id') != saved['id']] + [saved]
+            self._call(lambda payload=dict(item): fn(payload), synced, error=False)
+
+    def _on_annotation_delete(self, ann_id: str):
+        self._annotations = [a for a in self._annotations if a.get('id') != ann_id]
+        fn = getattr(self.controller, 'delete_annotation', None)
+        if callable(fn):
+            self._call(lambda ident=ann_id: fn(ident), error=False)
+
+    def _on_open_annotation_target(self, message: dict):
+        lkey = str(message.get('lectureKey') or '')
+        nid = str(message.get('noteId') or '')
+        target = None
+        if nid:
+            target = next((n for n in self._notes if n.get('id') == nid), None)
+        if target is None and lkey:
+            target = next((n for n in self._notes if n.get('id') == f'data:{lkey}' or str(n.get('sub_id') or '') == lkey), None)
+        if not target:
+            self.statusBar().showMessage('未在本机笔记库中找到对应课次', 5000)
+            return
+        req = {
+            'annotationId': message.get('annotationId') or '',
+            'heading': message.get('heading') or '',
+            'query': message.get('quote') or '',
+        }
+        if self._selected_note == target['id'] and self._reader_ready:
+            self.reader.page().runJavaScript(
+                f'ICSApp.closeAnnotationsSummary(); ICSApp.openLocation({json.dumps(req, ensure_ascii=True)})'
+            )
+        else:
+            self._pending_annotation_request = req
+            self._open_note_id(target['id'])
+
+    def _on_export_annotation_summary(self, message: dict):
+        fmt = message.get('format') or 'markdown'
+        title = str(message.get('title') or '课程标记与疑点汇总')
+        items = message.get('items') if isinstance(message.get('items'), list) else list(self._annotations)
+        if not items:
+            return
+        if fmt == 'pdf':
+            if self._batch:
+                QMessageBox.information(self, '导出清单', '已有导出正在进行。')
+                return
+            path, _ = QFileDialog.getSaveFileName(self, '导出标记汇总 PDF', f'{title}.pdf', 'PDF (*.pdf)')
+            if path:
+                self._start_export([({'id': '__summary__'}, path)], 'SummaryPDF', summary_print=(items, title))
+        else:
+            path, _ = QFileDialog.getSaveFileName(self, '导出标记汇总 Markdown', f'{title}.md', 'Markdown (*.md)')
+            if path:
+                from scripts.local_history.annotations import render_summary_markdown
+                Path(path).write_text(render_summary_markdown(items, title=title), encoding='utf-8')
+                self.statusBar().showMessage('已导出标记汇总 Markdown', 5000)
 
     def _open_note_id(self, note_id):
         self._pending_open_note = None
@@ -1144,7 +1266,13 @@ class MainWindow(QMainWindow):
             return
         path, _ = QFileDialog.getSaveFileName(self, '导出 Markdown', '笔记.md', 'Markdown (*.md)')
         if path:
-            self._call(lambda: self.controller.export_markdown(note_id, path), lambda _: self.statusBar().showMessage('已导出 Markdown', 5000))
+            inc = self._include_annotations_export
+            def do_export():
+                try:
+                    return self.controller.export_markdown(note_id, path, include_annotations=inc)
+                except TypeError:
+                    return self.controller.export_markdown(note_id, path)
+            self._call(do_export, lambda _: self.statusBar().showMessage('已导出 Markdown', 5000))
 
     def batch_export(self):
         from PySide6.QtWidgets import QAbstractItemView, QDialog
@@ -1209,6 +1337,10 @@ class MainWindow(QMainWindow):
         select_row.setSpacing(8)
         select_row.addWidget(_button('全选', lambda: [listing.item(i).setCheckState(Qt.CheckState.Checked) for i in range(listing.count())]))
         select_row.addWidget(_button('取消全选', lambda: [listing.item(i).setCheckState(Qt.CheckState.Unchecked) for i in range(listing.count())]))
+        include_ann = QCheckBox('包含个人高亮与批注')
+        include_ann.setChecked(self._include_annotations_export)
+        select_row.addSpacing(12)
+        select_row.addWidget(include_ann)
         select_row.addStretch()
         layout.addLayout(select_row)
         outer.addWidget(body, 1)
@@ -1240,11 +1372,20 @@ class MainWindow(QMainWindow):
         used = set()
         suffix = '.md' if kind.currentIndex() == 0 else '.pdf'
         entries = [(n, str(unique_path(directory, n, suffix, used))) for n in rows]
-        self._start_export(entries, kind.currentText())
+        self._start_export(entries, kind.currentText(), include_annotations=include_ann.isChecked())
 
-    def _start_export(self, entries, kind):
-        self._batch = {'entries': entries, 'index': 0, 'errors': [], 'kind': kind, 'view': None}
-        if kind == 'PDF':
+    def _start_export(self, entries, kind, *, include_annotations=None, summary_print=None):
+        inc = self._include_annotations_export if include_annotations is None else bool(include_annotations)
+        self._batch = {
+            'entries': entries,
+            'index': 0,
+            'errors': [],
+            'kind': kind,
+            'view': None,
+            'include_annotations': inc,
+            'summary_print': summary_print,
+        }
+        if kind in ('PDF', 'SummaryPDF'):
             self.pdf_button.setEnabled(False)
             view = QWebEngineView(self)
             view.page().pdfPrintingFinished.connect(self._batch_pdf_done)
@@ -1288,13 +1429,33 @@ class MainWindow(QMainWindow):
                 batch['index'] += 1
                 self._batch_next()
 
-            self._call(lambda: self.controller.export_markdown(note['id'], path), done, error=False, on_error=failed)
+            inc = batch['include_annotations']
+            def run_md():
+                try:
+                    return self.controller.export_markdown(note['id'], path, include_annotations=inc)
+                except TypeError:
+                    return self.controller.export_markdown(note['id'], path)
+
+            self._call(run_md, done, error=False, on_error=failed)
+        elif batch['kind'] == 'SummaryPDF':
+            items, title = batch['summary_print']
+            items_js = json.dumps(items, ensure_ascii=True)
+            title_js = json.dumps(title, ensure_ascii=True)
+            batch['view'].page().runJavaScript(
+                f'window._printReady=false; ICSApp.loadAnnotationsSummaryForPrint({items_js}, {title_js})'
+            )
+            self._wait_batch_print(batch, path, 0)
         else:
             def loaded(payload):
                 if self._batch is not batch:
                     return
+                from scripts.local_history.annotations import canonical_lecture_key
+                inc = batch['include_annotations']
+                lkey = canonical_lecture_key(sub_id=(payload or {}).get('sub_id'), note_id=note['id'])
+                anns = [a for a in self._annotations if a.get('lecture_key') == lkey] if inc else []
                 data = json.dumps(payload, ensure_ascii=True)
-                batch['view'].page().runJavaScript(f'window._printReady=false; ICSApp.load({data}, {{print:true}})')
+                opts = json.dumps({'print': True, 'includeAnnotations': inc, 'annotations': anns}, ensure_ascii=True)
+                batch['view'].page().runJavaScript(f'window._printReady=false; ICSApp.load({data}, {opts})')
                 self._wait_batch_print(batch, path, 0)
 
             def failed():

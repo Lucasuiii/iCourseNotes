@@ -52,13 +52,30 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
 
     /// Writes one note to `url` as an A4 PDF. The page is captured slice by slice with
     /// WebKit's vector PDF output; slices end at paragraph/formula/figure boundaries.
-    func export(_ payload: Data, to url: URL, transcript: Bool) async throws {
+    func export(_ payload: Data, to url: URL, transcript: Bool,
+                annotations: [NoteAnnotation] = [], includeAnnotations: Bool = true) async throws {
         await waitReady()
         guard let json = String(data: payload, encoding: .utf8) else { throw BridgeError(message: "笔记数据无效") }
+        let annsJSON = includeAnnotations ? NoteAnnotation.encodeSnakeCase(annotations) : "[]"
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             printContinuation = c
-            web.evaluateJavaScript("ICSApp.load(\(json), {print: true, transcript: \(transcript)})")
+            web.evaluateJavaScript("ICSApp.load(\(json), {print: true, transcript: \(transcript), includeAnnotations: \(includeAnnotations), annotations: \(annsJSON)})")
         }
+        try await captureSlices(to: url, footer: footerText(payload))
+    }
+
+    /// Writes a filtered personal annotation summary checklist as a paginated A4 PDF with KaTeX math.
+    func exportAnnotationsSummary(itemsJSON: String, title: String, to url: URL) async throws {
+        await waitReady()
+        let titleData = (try? JSONEncoder().encode(title)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"标记汇总\""
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            printContinuation = c
+            web.evaluateJavaScript("ICSApp.loadAnnotationsSummaryForPrint(\(itemsJSON), \(titleData))")
+        }
+        try await captureSlices(to: url, footer: title)
+    }
+
+    private func captureSlices(to url: URL, footer: String) async throws {
         try? await Task.sleep(for: .milliseconds(120))
         let scale = (page.width - 2 * margin.side) / web.frame.width
         let sliceHeight = (page.height - margin.top - margin.bottom) / scale
@@ -69,7 +86,6 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
         var box = CGRect(origin: .zero, size: page)
         guard let consumer = CGDataConsumer(data: out as CFMutableData),
               let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { throw BridgeError(message: "无法创建 PDF") }
-        let footer = footerText(payload)
         let total = cuts.count - 1
         for i in 0..<total {
             let config = WKPDFConfiguration()
@@ -109,6 +125,8 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
 
     /// Exports many notes; `merged` produces one PDF with bookmarks, otherwise one file per lecture in `folder`.
     func exportBatch(_ items: [Item], folder: URL?, merged: URL?, transcript: Bool,
+                     includeAnnotations: Bool = true,
+                     annotationsByLecture: [String: [NoteAnnotation]] = [:],
                      progress: (Int) -> Void) async throws -> [URL] {
         var written: [URL] = []
         let tmp = FileManager.default.temporaryDirectory.appending(path: "icoursenotes-export-\(UUID().uuidString)")
@@ -118,7 +136,9 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
             progress(i)
             let name = Self.fileName(item.row)
             let target = merged == nil ? folder!.appending(path: name) : tmp.appending(path: "\(i).pdf")
-            try await export(item.payload, to: target, transcript: transcript)
+            let anns = annotationsByLecture[item.row.subId] ?? []
+            try await export(item.payload, to: target, transcript: transcript,
+                             annotations: anns, includeAnnotations: includeAnnotations)
             written.append(target)
         }
         progress(items.count)

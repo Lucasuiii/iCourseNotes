@@ -12,6 +12,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from scripts.local_history import annotations as annotations_mod
 from scripts.local_history.storage import Store
 from windows_app.library import list_remote, read_remote
 from windows_app.note_features import write_markdown
@@ -28,6 +29,7 @@ class Controller:
         self.web_root = ROOT / 'macos-app/web'
         self._key = self.work.load()['local_key']
         self._store = Store(self.workspace / 'queue', self._key)
+        self._annotations_store = Store(self.workspace / 'annotations', self._key)
         self._ownership = self._store.lock()
         try:
             self._ownership.__enter__()
@@ -531,5 +533,32 @@ class Controller:
         with self._idle_operation('sync'), self._cache_lock:
             return self._request('sync')
 
-    def export_markdown(self, note_id, path):
-        write_markdown(self.read_note(note_id), path)
+    def list_annotations(self, *, lecture_key=None, course=None, tag=None, unresolved_only=False):
+        return annotations_mod.list_active(
+            self._annotations_store,
+            lecture_key=lecture_key,
+            course=course,
+            tag=tag,
+            unresolved_only=unresolved_only,
+        )
+
+    def upsert_annotation(self, payload):
+        return annotations_mod.upsert_item(self._annotations_store, payload)
+
+    def delete_annotation(self, ann_id):
+        return annotations_mod.delete_item(self._annotations_store, ann_id)
+
+    def annotations_for_note(self, note_id, note=None):
+        sub_id = (note or {}).get('sub_id')
+        lkey = annotations_mod.canonical_lecture_key(sub_id=sub_id, note_id=note_id)
+        return self.list_annotations(lecture_key=lkey)
+
+    def export_markdown(self, note_id, path, *, include_annotations=True):
+        note = self.read_note(note_id)
+        anns = self.annotations_for_note(note_id, note) if include_annotations else []
+        write_markdown(note, path, annotations=anns, include_annotations=include_annotations)
+
+    def export_annotations_markdown(self, path, *, items=None, title='课程标记与疑点汇总'):
+        records = self.list_annotations() if items is None else items
+        text = annotations_mod.render_summary_markdown(records, title=title)
+        Path(path).write_text(text, encoding='utf-8')

@@ -18,7 +18,10 @@ struct NoteSearchResult: Identifiable, Sendable {
     let row: NoteRow
     let heading: String?
     let excerpt: String?
+    var headingPath: String = ""
+    var sectionID: String = ""
     var matchedText: String? = nil
+    var expandedText: String? = nil
 }
 
 struct NoteSearchIndex: Sendable {
@@ -29,13 +32,20 @@ struct NoteSearchIndex: Sendable {
     }
 
     let omitted: Int
+    let mode: RetrievalMode
     private let passages: PassageIndex
     private let entries: [String: [Line]]
 
-    init(_ corpus: NoteSearchCorpus) {
-        omitted = corpus.omitted
-        var index = PassageIndex()
+    init(_ corpus: NoteSearchCorpus, mode: RetrievalMode = .structuredSynonymsBM25) {
+        self.omitted = corpus.omitted
+        self.mode = mode
+        var index = PassageIndex(mode: mode)
         entries = Dictionary(corpus.entries.map { entry in
+            if mode.usesStructuredChunks {
+                for chunk in MarkdownChunker.chunk(id: entry.id, markdown: entry.summary) {
+                    index.add(chunk: chunk)
+                }
+            }
             var path: [(depth: Int, title: String)] = []
             let lines = entry.summary.split(whereSeparator: \.isNewline).compactMap { raw -> Line? in
                 let source = raw.trimmingCharacters(in: .whitespaces)
@@ -51,7 +61,7 @@ struct NoteSearchIndex: Sendable {
                 if isHeading {
                     while let last = path.last, last.depth >= depth { path.removeLast() }
                     path.append((depth, text))
-                } else {
+                } else if !mode.usesStructuredChunks {
                     index.add(id: entry.id, headings: path.map(\.title), text: text)
                 }
                 return Line(heading: path.last?.title, text: text, isHeading: isHeading)
@@ -73,7 +83,9 @@ struct NoteSearchIndex: Sendable {
                                  limit: limit, perLectureLimit: perLectureLimit).compactMap { hit in
             guard let row = byID[hit.id] else { return nil }
             return NoteSearchResult(ordinal: hit.ordinal, anchor: hit.anchor, row: row,
-                                    heading: hit.heading, excerpt: hit.excerpt, matchedText: hit.matchedText)
+                                    heading: hit.heading, excerpt: hit.excerpt,
+                                    headingPath: hit.headingPath, sectionID: hit.sectionID,
+                                    matchedText: hit.matchedText, expandedText: hit.expandedText)
         }
     }
 

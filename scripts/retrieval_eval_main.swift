@@ -42,6 +42,7 @@ private struct EvalHit: Encodable {
     let anchor: String?
     let excerpt: String?
     let matchedText: String?
+    let expandedText: String?
 }
 
 private struct EvalQueryResult: Encodable {
@@ -118,8 +119,9 @@ struct RetrievalEvalMain {
         )
     }
 
+    let mode = RetrievalMode(rawValue: input.mode ?? "") ?? .baselineBM25
     let t0 = DispatchTime.now().uptimeNanoseconds
-    let index = NoteSearchIndex(corpus)
+    let index = NoteSearchIndex(corpus, mode: mode)
     let t1 = DispatchTime.now().uptimeNanoseconds
     let indexMs = Double(t1 - t0) / 1_000_000.0
 
@@ -151,7 +153,8 @@ struct RetrievalEvalMain {
                 heading: $0.heading,
                 anchor: $0.anchor,
                 excerpt: $0.excerpt,
-                matchedText: $0.matchedText
+                matchedText: $0.matchedText,
+                expandedText: $0.expandedText
             )
         }
         results.append(EvalQueryResult(id: q.id, latencyMs: avgMs, hits: mapped))

@@ -59,7 +59,9 @@ final class AppModel {
     var notes: NotesList? {
         didSet {
             rebuildNoteCaches()
+            noteSearchTask?.cancel()
             noteSearchTask = nil
+            noteSearchTaskKey = nil
             noteSearchRevision += 1
         }
     }
@@ -69,6 +71,7 @@ final class AppModel {
     private(set) var noteSearchRevision = 0
     @ObservationIgnored private var lastPollAt: Double = 0
     @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
+    @ObservationIgnored private var noteSearchTaskKey: (projectRoot: URL, revision: Int)?
     @ObservationIgnored private var noteDocumentCache: [NoteRow.ID: NoteDocument] = [:]
     @ObservationIgnored private var noteCacheOrder: [NoteRow.ID] = []
     @ObservationIgnored private var inFlightNoteLoads: [NoteRow.ID: (id: UUID, task: Task<NoteDocument, Error>)] = [:]
@@ -135,6 +138,10 @@ final class AppModel {
         pollTask?.cancel()
         pollRefresh?.task.cancel()
         cloudTask?.cancel()
+        noteSearchTask?.cancel()
+        noteSearchTask = nil
+        noteSearchTaskKey = nil
+        noteSearchRevision += 1
         macmon.stop()
         bridge = nil
     }
@@ -183,6 +190,10 @@ final class AppModel {
         pollTask?.cancel()
         pollRefresh?.task.cancel()
         pollRefresh = nil
+        noteSearchTask?.cancel()
+        noteSearchTask = nil
+        noteSearchTaskKey = nil
+        noteSearchRevision += 1
         lastPollAt = 0
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.configured)
@@ -679,18 +690,39 @@ final class AppModel {
     }
 
     func noteSearchIndex() async throws -> NoteSearchIndex {
-        if let noteSearchTask { return try await noteSearchTask.value }
         guard let bridge else { throw BridgeError(message: "未找到项目目录") }
+        let root = bridge.projectRoot
         let revision = noteSearchRevision
-        let task = Task.detached {
+        if let noteSearchTask,
+           let key = noteSearchTaskKey,
+           key.projectRoot == root,
+           key.revision == revision {
+            let index = try await noteSearchTask.value
+            guard self.bridge?.projectRoot == root, self.noteSearchRevision == revision else {
+                throw CancellationError()
+            }
+            return index
+        }
+        noteSearchTask?.cancel()
+        let task = Task.detached(priority: .userInitiated) {
             let corpus = try await bridge.run(["notes-search-corpus"], as: NoteSearchCorpus.self, timeout: 90)
+            try Task.checkCancellation()
             guard corpus.ok else { throw BridgeError(message: "无法读取本机笔记") }
             return NoteSearchIndex(corpus)
         }
         noteSearchTask = task
-        do { return try await task.value }
-        catch {
-            if revision == noteSearchRevision { noteSearchTask = nil }
+        noteSearchTaskKey = (root, revision)
+        do {
+            let index = try await task.value
+            guard self.bridge?.projectRoot == root, self.noteSearchRevision == revision else {
+                throw CancellationError()
+            }
+            return index
+        } catch {
+            if self.bridge?.projectRoot == root && self.noteSearchRevision == revision {
+                noteSearchTask = nil
+                noteSearchTaskKey = nil
+            }
             throw error
         }
     }

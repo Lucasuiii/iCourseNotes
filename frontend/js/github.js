@@ -1,7 +1,7 @@
 /**
  * GitHub API client for reading/writing the encrypted database.
  *
- * Read:  raw.githubusercontent.com (binary, no base64 overhead for 57MB file)
+ * Read:  Git Trees and raw blob responses (no base64 overhead)
  * Write: Git Data API (blobs → tree → commit → update ref) for large files
  */
 
@@ -33,22 +33,6 @@ function _detectRepo() {
   return null;
 }
 
-async function _getLatestCommitSha(owner, repo, branch, token) {
-  const res = await fetch(
-    `${_GH_API}/repos/${owner}/${repo}/git/ref/heads/${branch}`,
-    { headers: _ghHeaders(token) }
-  );
-  if (res.status === 404) {
-    throw new Error(`Branch '${branch}' not found. Has the workflow run at least once?`);
-  }
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`GitHub API error ${res.status}: ${body}`);
-  }
-  const data = await res.json();
-  return data.object.sha;
-}
-
 async function _fetchBlobBytes(owner, repo, blobSha, token) {
   const res = await fetch(
     `${_GH_API}/repos/${owner}/${repo}/git/blobs/${blobSha}`,
@@ -65,27 +49,14 @@ async function _fetchBlobBytes(owner, repo, blobSha, token) {
 }
 
 async function _fetchShardManifest(owner, repo, branch, token) {
-  // Walk the data branch tree to find icourse-index.enc + every shard file.
-  // Returns:
-  //   { commitSha, format: "sharded" | "legacy",
-  //     index?: { sha, name },          // sharded only
-  //     shards?: [{ name, sha, size }], // sharded only
-  //     legacy?: { name, sha, compressed } }  // legacy only
-  const commitSha = await _getLatestCommitSha(owner, repo, branch, token);
-
-  const commitRes = await fetch(
-    `${_GH_API}/repos/${owner}/${repo}/git/commits/${commitSha}`,
-    { headers: _ghHeaders(token) }
-  );
-  if (!commitRes.ok) throw new Error(`Failed to get commit: ${commitRes.status}`);
-  const treeSha = (await commitRes.json()).tree.sha;
-
+  // A branch tree already contains the immutable blob IDs for one snapshot.
   const treeRes = await fetch(
-    `${_GH_API}/repos/${owner}/${repo}/git/trees/${treeSha}?recursive=1`,
-    { headers: _ghHeaders(token) }
+    `${_GH_API}/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+    { headers: _ghHeaders(token), cache: "no-cache" }
   );
   if (!treeRes.ok) throw new Error(`Failed to get tree: ${treeRes.status}`);
-  const tree = (await treeRes.json()).tree;
+  const { tree, truncated } = await treeRes.json();
+  if (truncated) throw new Error("GitHub 返回的文件清单不完整。");
 
   const indexEntry = tree.find((e) => e.path === "data/icourse-index.enc");
   if (indexEntry) {
@@ -98,7 +69,6 @@ async function _fetchShardManifest(owner, repo, branch, token) {
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
     return {
-      commitSha,
       format: "sharded",
       index: { sha: indexEntry.sha, name: "icourse-index.enc" },
       shards,
@@ -111,7 +81,6 @@ async function _fetchShardManifest(owner, repo, branch, token) {
   const legacy = gz || raw;
   if (!legacy) throw new Error("Database not found on data branch.");
   return {
-    commitSha,
     format: "legacy",
     legacy: {
       name: legacy.path.slice("data/".length),
@@ -407,7 +376,6 @@ async function _triggerExportWorkflow(
 
 window.ICS.github = {
   detectRepo: _detectRepo,
-  getLatestCommitSha: _getLatestCommitSha,
   fetchBlobBytes: _fetchBlobBytes,
   fetchShardManifest: _fetchShardManifest,
   triggerExportWorkflow: _triggerExportWorkflow,

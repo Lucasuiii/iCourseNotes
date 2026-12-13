@@ -26,20 +26,7 @@ async function _gunzip(compressedBytes) {
   return result;
 }
 
-/* ── Session-only cache for decrypted shards ──
-   Decrypted course data must not survive a browser session. Content-addressed
-   cache keys still avoid duplicate work within the current page lifetime.
-*/
-var _sessionBlobCache = new Map();
 var _legacyIdbName = "ics_cache_v2";
-
-async function _cacheGet(key) {
-  return _sessionBlobCache.get(key) || null;
-}
-
-async function _cachePut(key, value) {
-  _sessionBlobCache.set(key, value);
-}
 
 /* ── Credential helpers (sessionStorage only) ── */
 const _LS = "ics_";
@@ -406,36 +393,27 @@ const _DETAIL_VIEW_LABEL = {
 };
 
 /* ── Sharded loading helpers ── */
-async function _loadShard(owner, repo, entry, shardMeta, authenticated, password, token) {
-  // Returns { bytes, downloaded: bool } — downloaded=true means we hit
-  // the network; false means an in-session cache hit.
-  var expectedHash = shardMeta.sha256;
-  if ((authenticated || expectedHash !== undefined) && !/^[0-9a-f]{64}$/.test(expectedHash || "")) {
+async function _checkDigest(bytes, expected) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") === expected;
+}
+
+async function _fetchShard(owner, repo, entry, meta, cache, token) {
+  const expected = meta.sha256;
+  if ((cache || expected !== undefined) && !/^[0-9a-f]{64}$/.test(expected || "")) {
     throw new Error("Invalid shard digest for " + entry.name);
   }
-  var cacheKey = authenticated
-    ? "authenticated-shard:" + expectedHash
-    : "legacy-shard:" + entry.sha + ":" + (expectedHash || "no-digest");
-  var cached = await _cacheGet(cacheKey);
-  if (cached) return { bytes: cached, downloaded: false };
-
-  var encBytes = await ICS.github.fetchBlobBytes(owner, repo, entry.sha, token);
-  if (expectedHash) {
-    var digest = new Uint8Array(await window.crypto.subtle.digest("SHA-256", encBytes));
-    var digestHex = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
-    if (digestHex !== expectedHash) throw new Error("Shard digest mismatch: " + entry.name);
+  // A blob SHA locates the candidate. Only the fresh, authenticated index can
+  // authorize its contents. Corruption falls back to one network fetch.
+  const hit = await cache?.read(entry.sha);
+  if (hit instanceof Uint8Array && await _checkDigest(hit, expected)) {
+    return { bytes: hit, cached: true };
   }
-  var gzipped = await ICS.crypto.decrypt(
-    encBytes, password, ICS.crypto.NEW_ITERATIONS, authenticated,
-  );
-  if (!ICS.crypto.isGzip(gzipped)) {
-    throw new Error(
-      "Shard '" + entry.name + "' decrypted to non-gzip bytes — wrong key?"
-    );
+  const bytes = await ICS.github.fetchBlobBytes(owner, repo, entry.sha, token);
+  if (expected && !await _checkDigest(bytes, expected)) {
+    throw new Error("Shard digest mismatch: " + entry.name);
   }
-  var dbBytes = await _gunzip(gzipped);
-  await _cachePut(cacheKey, dbBytes);
-  return { bytes: dbBytes, downloaded: true };
+  return { bytes, cached: false };
 }
 
 async function _fetchAndDecryptIndex(owner, repo, indexSha, password, token) {
@@ -455,48 +433,47 @@ async function _fetchAndDecryptIndex(owner, repo, indexSha, password, token) {
   return index;
 }
 
-async function _loadFromShardManifest(manifest, owner, repo, password, token, progress) {
-  // 0) Reuse the merged DB only inside this browser session.
-  var mergedKey = "merged:" + manifest.commitSha;
-  var cachedMerged = await _cacheGet(mergedKey);
-  if (cachedMerged) {
-    await ICS.db.initDB(cachedMerged);
-    return;
+async function _loadFromShardManifest(manifest, index, owner, repo, branch, password, token, progress) {
+  const cache = ICS.cipherCache.scope(owner, repo, branch);
+  const authenticated = index.version === 5;
+  const entries = index.shards.map(meta => {
+    const entry = manifest.shards.find(s => s.name === meta.name);
+    if (!entry) throw new Error("Shard listed in index but missing from tree: " + meta.name);
+    return entry;
+  });
+  // Bound the download window, not just the number of network requests.
+  // Only one inflated SQLite file needs to be held alongside the working DB.
+  const pending = [];
+  let next = 0, hits = 0;
+  function fill() {
+    while (next < entries.length && pending.length < 4) {
+      const i = next++;
+      pending.push(_fetchShard(owner, repo, entries[i], index.shards[i], authenticated ? cache : null, token)
+        .catch(error => ({error})));
+    }
   }
-
-  // 1) Load the encrypted index and retain plaintext only for this session.
-  var index = await _cacheGet("index:v2:" + manifest.index.sha);
-  if (!index) {
-    index = await _fetchAndDecryptIndex(
-      owner, repo, manifest.index.sha, password, token,
-    );
-    await _cachePut("index:v2:" + manifest.index.sha, index);
-  }
-
-  // 2) Pull every shard — skip only in-session cache hits.
+  fill();
+  progress("正在初始化笔记库…");
   await ICS.db.initEmpty();
-  var total = (index.shards || []).length;
-  var downloaded = 0;
-  for (var i = 0; i < total; i++) {
-    var shardMeta = index.shards[i];
-    var entry = manifest.shards.find(function (s) { return s.name === shardMeta.name; });
-    if (!entry) {
-      throw new Error("Shard listed in index but missing from tree: " + shardMeta.name);
-    }
-    var result = await _loadShard(owner, repo, entry, shardMeta, index.version === 5, password, token);
-    if (result.downloaded) {
-      downloaded++;
-      if (progress) progress(downloaded, total, shardMeta.name);
-    }
-    await ICS.db.attachShard(result.bytes);
+  for (const [i, entry] of entries.entries()) {
+    const count = (i + 1) + "/" + entries.length;
+    progress("正在读取分片 " + count + " · 已命中缓存 " + hits + " 个");
+    const result = await pending.shift();
+    if ("error" in result) throw result.error;
+    fill();
+    if (result.cached) hits++;
+    progress((result.cached ? "正在解密本地缓存 " : "正在解密下载内容 ") + count);
+    const compressed = await ICS.crypto.decrypt(
+      result.bytes, password, ICS.crypto.NEW_ITERATIONS, authenticated,
+    );
+    if (!ICS.crypto.isGzip(compressed)) throw new Error("Invalid compressed shard: " + entry.name);
+    const write = authenticated && !result.cached ? cache.write(entry.sha, result.bytes) : null;
+    const bytes = await _gunzip(compressed);
+    progress("正在合并笔记 " + count);
+    await ICS.db.attachShard(bytes);
+    await write;
   }
-  if (progress && downloaded === 0) progress(0, total, "");
-
-  // 3) Cache the merged DB in memory for refreshes within this page session.
-  try {
-    var merged = ICS.db.exportDB();
-    await _cachePut(mergedKey, merged);
-  } catch (e) { /* non-critical — silently skip */ }
+  await cache.prune(authenticated ? entries.map(entry => entry.sha) : []);
 }
 
 async function _loadFromLegacyBlob(manifest, owner, repo, secrets, token) {
@@ -536,7 +513,7 @@ document.addEventListener("alpine:init", () => {
     searchCourseOpen: false,
     searchPage: 1, searchHasMore: false,
     searchDomains: { summary: true, transcript: true, ocr: true },
-    commitSha: null,
+    cacheEnabled: ICS.cipherCache?.enabled() ?? false,
     setup: { token: "", dbkey: "" },
     setupError: "", setupTesting: false,
     settingsForm: {}, showSecrets: {},
@@ -618,50 +595,55 @@ document.addEventListener("alpine:init", () => {
       await this._loadDB(creds);
     },
 
-    async _loadDB(creds) {
+    async _loadDB(creds, fromSetup = false) {
       if (this.marksDirty) { this._toast("请先同步批注再重新加载", "error"); return; }
       ICS.webMarks?.reset();
       this.view = "loading"; this.error = null;
+      const {repoOwner: owner, repoName: repo, dataBranch: branch} = this;
       try {
-        this.loadingMsg = "Connecting to GitHub API...";
-        var manifest = await ICS.github.fetchShardManifest(
-          this.repoOwner, this.repoName, this.dataBranch, creds.token,
-        );
-        this.commitSha = manifest.commitSha;
-
+        const password = ICS.crypto.buildStoragePassword(creds);
+        this.loadingMsg = "正在检查云端版本…";
+        const manifest = await ICS.github.fetchShardManifest(owner, repo, branch, creds.token);
         if (manifest.format === "sharded") {
-          this.loadingMsg = "Preparing decryption key...";
-          var pw = ICS.crypto.buildStoragePassword(creds);
-
-          this.loadingMsg = "Loading index...";
-          var self = this;
-          await _loadFromShardManifest(
-            manifest, this.repoOwner, this.repoName, pw, creds.token,
-            function (i, n, name) {
-              if (i === 0) {
-                self.loadingMsg = "All " + n + " shards unchanged — instant load.";
-              } else {
-                self.loadingMsg = "Downloading shard " + i + "/" + n
-                  + " (" + name + ")...";
-              }
-            },
-          );
+          this.loadingMsg = "正在验证密钥和笔记索引…";
+          const index = await _fetchAndDecryptIndex(owner, repo, manifest.index.sha, password, creds.token);
+          await _loadFromShardManifest(manifest, index, owner, repo, branch, password, creds.token,
+            message => { this.loadingMsg = message; });
         } else {
-          this.loadingMsg = "Downloading + decrypting legacy database...";
-          await _loadFromLegacyBlob(
-            manifest, this.repoOwner, this.repoName, creds, creds.token,
-          );
+          this.loadingMsg = "正在下载并解密旧版数据库…";
+          await _loadFromLegacyBlob(manifest, owner, repo, creds, creds.token);
         }
 
         this.courses = this._sortCoursesByStar(ICS.db.getCourses());
         this.sidebarLecturesMap = {};
-        await ICS.webMarks?.connect(this, creds);
+        if (fromSetup) {
+          _saveCreds(creds);
+          _saveSettings({owner, repo, branch});
+        }
         this._clearTocUi();
         this.view = "courses";
+        void ICS.webMarks?.connect(this, creds);
+        return true;
       } catch (e) {
-        this.error = e.message;
-        this.view = "error";
+        const message = e.name === "OperationError" ? "解密失败，请检查数据库密钥或重新加载。" : e.message;
+        if (fromSetup) this.setupError = message;
+        else this.error = message;
+        this.view = fromSetup ? "setup" : "error";
+        return false;
       }
+    },
+
+    async setCacheEnabled(value) {
+      this.cacheEnabled = ICS.cipherCache.setEnabled(value);
+      if (!value) await this.clearCipherCache();
+      else if (!this.cacheEnabled) this._toast("浏览器不允许保存缓存偏好", "error");
+    },
+
+    async clearCipherCache() {
+      try {
+        await ICS.cipherCache.clear();
+        this._toast("已清除本机密文缓存", "success");
+      } catch { this._toast("无法清除缓存，请检查浏览器存储权限", "error"); }
     },
 
     navigate(view, params) {
@@ -1537,7 +1519,7 @@ document.addEventListener("alpine:init", () => {
 
     async refresh() {
       const c = _loadCreds();
-      if (c) { await this._loadDB(c); this._toast("Refreshed", "success"); }
+      if (c && await this._loadDB(c)) this._toast("已刷新", "success");
     },
 
     async unlockFromForm(event) {
@@ -1552,42 +1534,7 @@ document.addEventListener("alpine:init", () => {
     async testAndSave() {
       if (this.setupTesting) return;
       this.setupTesting = true; this.setupError = "";
-      try {
-        var manifest = await ICS.github.fetchShardManifest(
-          this.repoOwner, this.repoName, this.dataBranch, this.setup.token,
-        );
-        if (manifest.format === "sharded") {
-          // Probe the index decryption to validate creds before we save.
-          var pw = ICS.crypto.buildStoragePassword(this.setup);
-          var indexEnc = await ICS.github.fetchBlobBytes(
-            this.repoOwner, this.repoName, manifest.index.sha, this.setup.token,
-          );
-          var indexPt = await ICS.crypto.decrypt(
-            indexEnc, pw, ICS.crypto.NEW_ITERATIONS,
-          );
-          if (!ICS.crypto.isJsonObj(indexPt)) {
-            throw new Error("凭据验证失败：索引解密结果不像 JSON。");
-          }
-        } else {
-          var encBytes = await ICS.github.fetchBlobBytes(
-            this.repoOwner, this.repoName, manifest.legacy.sha, this.setup.token,
-          );
-          var legacyValidator = manifest.legacy.compressed
-            ? ICS.crypto.isGzip
-            : ICS.crypto.isSqlite;
-          var legacyPlaintext = await ICS.crypto.decrypt(
-            encBytes, ICS.crypto.buildStoragePassword(this.setup),
-            ICS.crypto.NEW_ITERATIONS,
-          );
-          if (!legacyValidator(legacyPlaintext)) {
-            throw new Error("凭据验证失败：数据库解密结果无效。");
-          }
-        }
-        _saveCreds({ ...this.setup });
-        _saveSettings({ owner: this.repoOwner, repo: this.repoName, branch: this.dataBranch });
-        this.commitSha = manifest.commitSha;
-        await this._loadDB({ ...this.setup });
-      } catch (e) { this.setupError = e.message; }
+      try { await this._loadDB({ ...this.setup }, true); }
       finally { this.setupTesting = false; }
     },
 
@@ -1617,11 +1564,8 @@ document.addEventListener("alpine:init", () => {
     },
     async saveSettingsAndReload() {
       if (this.marksDirty) { this._toast("请先同步批注再切换设置", "error"); return; }
-      _saveCreds({ ...this.settingsForm });
-      _saveSettings({ owner: this.repoOwner, repo: this.repoName, branch: this.dataBranch });
-      this._toast("Saved. Reloading...", "success");
-      const c = _loadCreds();
-      if (c) await this._loadDB(c);
+      this.setup = { ...this.settingsForm };
+      await this.testAndSave();
     },
     clearAllData() {
       if (!confirm(this.marksDirty ? "尚有未同步批注。确认放弃并清除凭据？" : "Clear all saved credentials?")) return;
@@ -1636,7 +1580,8 @@ document.addEventListener("alpine:init", () => {
       for (var key of Object.keys(sessionStorage)) {
         if (key.startsWith(_LS + "lastSubscribed:")) sessionStorage.removeItem(key);
       }
-      _sessionBlobCache.clear();
+      this.settingsForm = {};
+      ICS.db.close();
       try { indexedDB.deleteDatabase(_legacyIdbName); } catch (e) {}
       this._clearTocUi();
       this.sidebarLecturesMap = {};

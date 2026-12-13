@@ -39,7 +39,8 @@ class FrontendSessionPrivacyTests(unittest.TestCase):
         self.assertIn('localStorage.removeItem(_LS + "creds")', APP)
 
     def test_decrypted_database_cache_is_memory_only(self):
-        self.assertIn("var _sessionBlobCache = new Map()", APP)
+        self.assertNotIn("ICS.db.exportDB()", APP)
+        self.assertNotIn("indexedDB.open(", APP)
         self.assertNotIn("function _idbPut", APP)
         self.assertNotIn("function _idbGet", APP)
         self.assertIn("indexedDB.deleteDatabase(_legacyIdbName)", APP)

@@ -6,7 +6,7 @@
   <title>iCourseNotes</title>
 
   <!-- Tailwind CSS -->
-  <link rel="stylesheet" href="css/tailwind.css?v=20261211">
+  <link rel="stylesheet" href="css/tailwind.css?v=cipher-cache-1">
 
   <!-- KaTeX CSS -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" integrity="sha384-zh0CIslj+VczCZtlzBcjt5ppRcsAmDnRem7ESsYwWwg3m/OaJ2l4x7YBZl9Kxxib" crossorigin="anonymous">
@@ -283,7 +283,7 @@
   <!-- ─── LOADING ─── -->
   <div x-show="view === 'loading'" class="flex flex-col items-center justify-center h-[62vh] gap-4 px-4">
     <div class="spinner"></div>
-    <p class="ed-muted text-sm" x-text="loadingMsg"></p>
+    <p class="ed-muted text-sm" role="status" x-text="loadingMsg"></p>
   </div>
 
   <!-- ─── ERROR ─── -->
@@ -345,6 +345,10 @@
             <p class="text-xs ed-faint mt-1">在本机解密，密钥不会上传。可使用系统密码管理器填充。</p>
           </div>
 
+          <label class="flex items-center gap-2 text-xs ed-muted">
+            <input type="checkbox" :checked="cacheEnabled" @change="setCacheEnabled($event.target.checked)">
+            在此设备缓存加密分片，加快下次打开
+          </label>
           <button type="submit" :disabled="setupTesting"
                   class="ed-btn ed-btn-primary w-full py-2.5 text-sm">
             <div x-show="setupTesting" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
@@ -556,7 +560,7 @@
     <div id="reader-pane" class="reader-pane">
       <div id="reader-page" class="reader-page">
         <div class="ics-web-controls" x-show="currentLecture">
-          <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.summary()">批注汇总</button>
+          <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.summary()" :disabled="marksBusy">批注汇总</button>
           <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.sync()" :disabled="marksBusy || dataBranch !== 'data'"
                   x-text="marksBusy ? '同步中…' : marksDirty ? '加密并同步批注' : '刷新批注'"></button>
           <span role="status" class="text-xs ed-muted" x-text="marksMessage"></span>
@@ -1078,6 +1082,15 @@
         </div>
       </div>
 
+      <div class="ed-card p-4">
+          <label class="flex items-center gap-2 text-xs ed-muted">
+            <input type="checkbox" :checked="cacheEnabled" @change="setCacheEnabled($event.target.checked)">
+            在此设备缓存加密分片，加快下次打开
+          </label>
+          <p class="text-xs ed-faint mt-1">仅缓存密文。关闭时自动清除，共享设备建议关闭。</p>
+          <button type="button" @click="clearCipherCache()" class="ed-btn ed-btn-outline text-xs mt-2">清除本机缓存</button>
+      </div>
+
       <button type="button" @click="saveSettingsAndReload()"
               class="ed-btn ed-btn-primary w-full py-2.5 text-sm">
         保存并重新加载
@@ -1214,7 +1227,7 @@
 
     <div class="ed-alert-info px-5 py-2.5 text-xs leading-relaxed space-y-1">
       <label class="flex gap-2 items-center">
-        <input type="checkbox" x-model="includeMarks">本机导出包含个人批注（Markdown 与 PDF）
+        <input type="checkbox" x-model="includeMarks" :disabled="marksBusy">本机导出包含个人批注（Markdown 与 PDF）
       </label>
       <p>下载 Markdown：保留公式；有配图时下载 ZIP，解压后图片与笔记一起使用。</p>
       <p>独立 PDF：一次生成每节各一个文件，直接下载，无需 ZIP、管理授权或邮件。浏览器询问时请允许多个下载。</p>
@@ -1273,16 +1286,17 @@
 <script src="https://cdn.jsdelivr.net/npm/libsodium-wrappers@0.7.15/dist/modules/libsodium-wrappers.min.js" integrity="sha384-ybNIPiJO6EYWqgjFY6vMafI6c5AdcUKPozTk0hSkZU22suZVE7PN8E/doGFiPiM0" crossorigin="anonymous"></script>
 <!-- App scripts (defer, in order, before Alpine) -->
 <script defer src="js/crypto.js?v=20261213-annotations"></script>
-<script defer src="js/github.js?v=20261211-request-ledger"></script>
+<script defer src="js/github.js?v=cipher-cache-1"></script>
 <script defer src="js/schema.js"></script>
-<script defer src="js/db.js?v=20261211-wasm-integrity"></script>
+<script defer src="js/db.js?v=cipher-cache-1"></script>
 <script defer src="js/render.js?v=20261012-export"></script>
 <script defer src="js/export.js?v=20261013-separate"></script>
 <script defer src="js/pdf-download.js?v=20261013-separate"></script>
 <script defer src="js/annotations.js?v=2"></script>
 <script defer src="js/annotation-sync.js?v=1"></script>
-<script defer src="js/web-marks.js?v=1"></script>
-<script defer src="js/app.js?v=20261213-annotations"></script>
+<script defer src="js/web-marks.js?v=cipher-cache-1"></script>
+<script defer src="js/cipher-cache.js?v=1"></script>
+<script defer src="js/app.js?v=cipher-cache-1"></script>
 <!-- Alpine.js LAST — auto-starts after all defer scripts -->
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js" integrity="sha384-5/joNqFnRyVWzXp99bHot6RHG+EksGp+USSgZwPar7T9SD9PKKER37n/8bXBAZGd" crossorigin="anonymous"></script>
 

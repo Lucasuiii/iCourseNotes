@@ -129,8 +129,8 @@ async function checkSubscriptions() {
   window.document.dispatchEvent(new window.Event('alpine:init'));
   const app = factory();
   app.repoOwner = 'Owner'; app.repoName = 'Repository';
-  let metadataReads = 0;
-  window.ICS.db = { getAllCoursesTerms: () => [], getMeta: () => { metadataReads++; return 'old-1,old-2'; } };
+  let metadataReads = 0, closed = false;
+  window.ICS.db = { close: () => { closed = true; }, getAllCoursesTerms: () => [], getMeta: () => { metadataReads++; return 'old-1,old-2'; } };
   for (const name of ['_go','_refreshSubscribedCache','_refreshSingleRunCache','_refreshDeptCache','rebuildSubsFiltered','_toast']) app[name] = () => {};
   window.sessionStorage.setItem('ics_creds', JSON.stringify({token:'synthetic-token'}));
   const writes = [];
@@ -157,6 +157,7 @@ async function checkSubscriptions() {
   assert.deepEqual(Array.from(app.subscribedIds), ['old-1','old-2'], 'invalid cache must fall back to metadata');
   window.confirm = () => true;
   app.clearAllData();
+  assert.ok(closed);
   assert.equal(Object.keys(window.sessionStorage).filter(k => k.startsWith('ics_lastSubscribed:')).length, 0);
 }
 checkSubscriptions().then(() => {

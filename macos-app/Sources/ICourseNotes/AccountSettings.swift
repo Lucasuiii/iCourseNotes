@@ -488,6 +488,7 @@ struct AccountSettings: View {
         case "otp_invalid": "密钥格式有误，请填写 Base32 绑定密钥。"
         case "otp_cancelled": "已取消或超时，请重新登录。"
         case "otp_rejected": "动态码未通过，请检查系统时间并使用最新动态码。"
+        case "captcha_required": "学校要求图形验证码，请先在浏览器完成一次 UIS 登录。"
         case "rejected": item == .campus ? "认证失败，请检查学号和密码" : "密钥无效，请检查 API Key"
         case "denied": "当前密钥无访问权限"
         case "limited": "请求过于频繁，请稍后重试"

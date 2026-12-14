@@ -227,7 +227,7 @@ STARTUP_ERROR_CODES = frozenset({
     'authentication_rejected', 'password_method_missing', 'service_redirect_untrusted',
     'service_http_rejected', 'public_key_missing', 'login_token_missing',
     'cas_ticket_missing', 'ticket_destination_untrusted', 'media_auth_cancelled',
-    'aac_deadline', 'request_limit', 'index_byte_limit', 'index_memory_limit',
+    'captcha_required', 'aac_deadline', 'request_limit', 'index_byte_limit', 'index_memory_limit',
     'full_track_payload_limit', 'packet_coverage_incomplete', 'aac_decoder_failed',
     'aac_pcm_endpoint_mismatch', 'aac_producer_failed', 'multipart_unsupported',
     'missing_or_extra_part', 'unexpected_or_duplicate_part', 'invalid_multipart_boundary'})

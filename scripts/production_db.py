@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from scripts.validate_db import validate_database
@@ -139,6 +141,23 @@ def _git_cache_path(url: str) -> Path | None:
     return base / (hashlib.sha256(url.encode('utf-8')).hexdigest()[:16] + '.git')
 
 
+def _rmtree_force(path: Path) -> None:
+    """Remove a Git directory tree, clearing Windows read-only object attributes."""
+    def _clear_readonly(func, target, _exc):
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            pass
+
+    if not path.exists():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_readonly)
+    else:
+        shutil.rmtree(path, onerror=_clear_readonly)
+
+
 def _init_cache_repo(cache_repo: Path, cmd_fn) -> None:
     if os.name != 'nt':
         cache_repo.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -156,7 +175,7 @@ def _ensure_cache_revision(cache_repo: Path, url: str, revision: str, *, read_fn
                 raise ValueError('missing cache HEAD')
             cmd_fn(['git', 'rev-parse', '--git-dir'], cwd=str(cache_repo))
         except (OSError, ValueError, subprocess.CalledProcessError):
-            shutil.rmtree(cache_repo, ignore_errors=True)
+            _rmtree_force(cache_repo)
             _init_cache_repo(cache_repo, cmd_fn)
         try:
             cmd_fn(['git', 'cat-file', '-e', f'{revision}^{{commit}}'], cwd=str(cache_repo))
@@ -168,7 +187,7 @@ def _ensure_cache_revision(cache_repo: Path, url: str, revision: str, *, read_fn
                     cwd=str(cache_repo), env=env)
         except subprocess.CalledProcessError:
             # Recover automatically from corrupted cache metadata/shallow state on non-timeout errors.
-            shutil.rmtree(cache_repo, ignore_errors=True)
+            _rmtree_force(cache_repo)
             _init_cache_repo(cache_repo, cmd_fn)
             read_fn(['git', 'fetch', '-q', '--depth=1', url, f'+{revision}:refs/heads/cached'],
                     cwd=str(cache_repo), env=env)
@@ -190,21 +209,21 @@ def checkout_revision(url: str, revision: str | None, checkout, *, branch: str =
         try:
             _ensure_cache_revision(cache_repo, url, revision, read_fn=read_fn, cmd_fn=cmd_fn, env=env)
             cmd_fn(['git', 'init', '-q', str(checkout)])
-            (checkout / '.git' / 'objects' / 'info' / 'alternates').write_text(
-                (cache_repo / 'objects').resolve().as_posix() + '\n', encoding='utf-8'
+            (checkout / '.git' / 'objects' / 'info' / 'alternates').write_bytes(
+                ((cache_repo / 'objects').resolve().as_posix() + '\n').encode('utf-8')
             )
             shallow = cache_repo / 'shallow'
             if shallow.is_file():
                 shallow_lines = set(shallow.read_text(encoding='utf-8', errors='ignore').splitlines())
                 if revision in shallow_lines:
-                    (checkout / '.git' / 'shallow').write_text(revision + '\n', encoding='utf-8')
+                    (checkout / '.git' / 'shallow').write_bytes((revision + '\n').encode('utf-8'))
             cmd_fn(['git', 'update-ref', f'refs/heads/{branch}', revision], cwd=str(checkout))
             cmd_fn(['git', 'checkout', '-q', '-f', branch], cwd=str(checkout))
             return
         except subprocess.TimeoutExpired:
             raise
         except (OSError, subprocess.CalledProcessError):
-            shutil.rmtree(checkout, ignore_errors=True)
+            _rmtree_force(checkout)
     cmd_fn(['git', 'init', '-q', str(checkout)])
     read_fn(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=str(checkout), env=env)
     cmd_fn(['git', 'checkout', '-q', '-b', branch, 'FETCH_HEAD'], cwd=str(checkout))
@@ -256,7 +275,7 @@ def load_data_revision(destination, revision, *, read=None):
             except subprocess.TimeoutExpired:
                 raise
             except (OSError, subprocess.CalledProcessError):
-                shutil.rmtree(cache_repo, ignore_errors=True)
+                _rmtree_force(cache_repo)
                 command(['git', 'init', '-q', tmp])
                 read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
                 repo_dir, ref = Path(tmp), 'FETCH_HEAD'

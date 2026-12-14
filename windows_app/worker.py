@@ -112,6 +112,7 @@ def current_courses(settings):
             'otp_required': '请在设置中填写已绑定的二次验证密钥。',
             'otp_rejected': '二次验证失败，请检查密钥和系统时间。',
             'otp_invalid': '请检查二次验证密钥格式。',
+            'captcha_required': '学校要求输入图形验证码，请先在浏览器完成一次 UIS 登录。',
         }.get(status, '无法读取本学期课表，请检查校园网络或使用默认订阅。'))
     return rows
 

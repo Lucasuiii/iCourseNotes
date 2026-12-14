@@ -61,6 +61,7 @@ private struct EvalOutput: Encodable {
 }
 
 private struct PassageDump: Encodable {
+    let path: [String]
     let ordinal: Int
     let lectureId: String
     let heading: String?
@@ -168,7 +169,7 @@ struct RetrievalEvalMain {
         peakRssBytes: currentPeakRSS(),
         results: results,
         passages: index.dumpPassages().map {
-            PassageDump(ordinal: $0.ordinal, lectureId: $0.id, heading: $0.headings.last, text: $0.text, expandedText: $0.expandedText)
+            PassageDump(path: $0.headings, ordinal: $0.ordinal, lectureId: $0.id, heading: $0.headings.last, text: $0.text, expandedText: $0.expandedText)
         }
     )
     let encoder = JSONEncoder()

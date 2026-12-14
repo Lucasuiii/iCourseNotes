@@ -829,8 +829,10 @@
       var a = allItems[i];
       if (!a || a.deleted_at || !a.id || seenIds.has(a.id)) continue;
       if (scope === 'course') {
-        var sameCourse = (curCourseId && a.course_id === curCourseId) || (curCourseTitle && a.course_title === curCourseTitle);
-        if (!sameCourse) continue;
+        var sameCourse = curCourseId && a.course_id
+          ? String(a.course_id) === curCourseId
+          : curCourseTitle && a.course_title === curCourseTitle;
+        if (!sameCourse || (currentNote.term_label && a.term_label && a.term_label !== currentNote.term_label)) continue;
       }
       if (beforeOnly && curDate) {
         if (!a.date || a.date >= curDate) continue;

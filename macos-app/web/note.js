@@ -469,7 +469,7 @@
     if (!needle) return null;
     var prose = document.getElementById('prose');
     if (!prose) return null;
-    var section = null, firstMatch = null, headingMatch = null;
+    var section = null, matches = [], headings = [];
     var expected = normalized(request.heading);
     var blocks = prose.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th');
     for (var block of blocks) {
@@ -477,14 +477,13 @@
       var value = normalized(blockText(block));
       if (/^H[1-6]$/.test(block.tagName)) {
         section = value;
-        if (expected && section === expected) headingMatch = block;
+        if (expected && section === expected) headings.push(block);
       }
       if (!value.includes(needle)) continue;
-      if (section === expected || !expected) return { node: block, exact: true };
-      if (!firstMatch) firstMatch = block;
+      if (section === expected || !expected) matches.push(block);
     }
-    if (firstMatch) return { node: firstMatch, exact: true };
-    if (headingMatch) return { node: headingMatch, exact: false };
+    if (matches.length === 1) return { node: matches[0], exact: true };
+    if (headings.length === 1) return { node: headings[0], exact: false };
     return null;
   }
 
@@ -515,6 +514,8 @@
       }
     } else if (searchVisit && window.ICSAnnotations && window.ICSAnnotations.showToast) {
       window.ICSAnnotations.showToast('未能在当前正文中定位该段落');
+      searchVisit = false;
+      if (!position) { restoration = null; return; }
     }
     var apply = function () {
       if (restoration !== apply) return;

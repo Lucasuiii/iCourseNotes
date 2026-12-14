@@ -115,6 +115,11 @@ const DOMPurify = require('dompurify');
     },
   ];
 
+  annotations.push(
+    { ...annotations[1], id: 'anotherCourse', course_id: 'c99', note: '同名异课' },
+    { ...annotations[1], id: 'anotherTerm', term_label: '2025秋', note: '同名异学期' }
+  );
+
   // 1. Without relatedLookup capability (Windows / Pages): button stays hidden.
   w.ICSApp.load(note1, { readerID: 'd1', allAnnotations: annotations });
   const prose = w.document.getElementById('prose');
@@ -218,6 +223,8 @@ const DOMPurify = require('dompurify');
   const lookupMsg3 = posted.find(m => m.type === 'lookupRelated');
   w.ICSApp.receiveRelatedResults({ requestId: lookupMsg3.requestId, sourceNoteId: 'd1', ok: true, notes: [] });
   // Self-hit and deleted annotations excluded; cross-lecture annotation rendered safely.
+  assert(!pop.textContent.includes('同名异课'));
+  assert(!pop.textContent.includes('同名异学期'));
   assert(!pop.textContent.includes('自身批注应过滤'));
   assert(!pop.textContent.includes('一致可积已删除'));
   assert(pop.textContent.includes('<script>alert(1)</script>关联笔记'));
@@ -236,6 +243,10 @@ const DOMPurify = require('dompurify');
 
   w.ICSApp.openLocation({ noteId: 'd1', query: '不存在的段落句子XYZ', heading: '例题' });
   const toast = w.document.querySelector('.ics-mini-toast');
+  assert(!w.document.querySelector('.search-hit'), 'ambiguous fallback must not pick an arbitrary section');
+  assert(toast.textContent.includes('未能'));
+  w.ICSApp.openLocation({ noteId: 'd1', query: '第一道例题讨论一致可积', heading: '定义' });
+  assert.equal(w.document.querySelector('.search-hit').textContent, '定义');
   assert(toast && !toast.hidden && toast.textContent.includes('已定位到对应章节'));
 
   w.ICSApp.openLocation({ noteId: 'd1', position: { heading: '定义', index: 1, offset: 120, fraction: 0.4 } });

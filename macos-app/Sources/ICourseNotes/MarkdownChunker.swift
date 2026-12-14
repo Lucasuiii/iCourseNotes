@@ -25,6 +25,7 @@ struct MarkdownChunker: Sendable {
         let role: Role
         let sourceRange: Range<String.Index>
         let text: String
+        var preview: String? = nil
         let anchor: String
         let isCallout: Bool
     }
@@ -72,7 +73,7 @@ struct MarkdownChunker: Sendable {
             }
         }
 
-        func emitChunk(role: Role, range: Range<String.Index>, text: String) {
+        func emitChunk(role: Role, range: Range<String.Index>, text: String, preview: String? = nil) {
             let cleaned = collapseSpaces(text)
             guard !cleaned.isEmpty else { return }
             let anchor = String(cleaned.prefix(32))
@@ -86,6 +87,7 @@ struct MarkdownChunker: Sendable {
                 role: role,
                 sourceRange: range,
                 text: cleaned,
+                preview: preview == cleaned ? nil : preview,
                 anchor: anchor,
                 isCallout: currentIsCallout()
             ))
@@ -101,12 +103,13 @@ struct MarkdownChunker: Sendable {
             let last = pendingLines[pendingLines.count - 1]
             let fullRange = first.range.lowerBound..<last.range.upperBound
             let joinedRaw = pendingLines.map { String($0.trimmed) }.joined(separator: " ")
-            let cleanedFull = cleanMarkdown(joinedRaw)
+            let preview = cleanMarkdown(joinedRaw, keepMath: true)
+            let cleanedFull = collapseSpaces(cleanMathDelimiters(preview))
             guard !cleanedFull.isEmpty else { return }
 
             let role = classifyRole(headings: currentHeadings(), text: cleanedFull, isList: pendingIsList, isCallout: currentIsCallout())
             if cleanedFull.count <= targetChunkChars {
-                emitChunk(role: role, range: fullRange, text: cleanedFull)
+                emitChunk(role: role, range: fullRange, text: cleanedFull, preview: preview)
                 return
             }
 
@@ -114,12 +117,12 @@ struct MarkdownChunker: Sendable {
             let segments = segmentInlineMath(joinedRaw, baseStart: first.range.lowerBound)
             let pieces = splitSegments(segments, fallbackRange: fullRange)
             if pieces.isEmpty {
-                emitChunk(role: role, range: fullRange, text: cleanedFull)
+                emitChunk(role: role, range: fullRange, text: cleanedFull, preview: preview)
             } else {
                 for piece in pieces {
                     let text = cleanMarkdown(piece.raw)
                     if !text.isEmpty {
-                        emitChunk(role: role, range: piece.range, text: text)
+                        emitChunk(role: role, range: piece.range, text: text, preview: cleanMarkdown(piece.raw, keepMath: true))
                     }
                 }
             }
@@ -171,7 +174,7 @@ struct MarkdownChunker: Sendable {
                 let slice = lines[idx...displayEnd].map { String($0.trimmed) }.joined(separator: " ")
                 let cleaned = cleanMathDelimiters(slice)
                 let range = line.range.lowerBound..<lines[displayEnd].range.upperBound
-                emitChunk(role: .formula, range: range, text: cleaned)
+                emitChunk(role: .formula, range: range, text: cleaned, preview: "$$" + cleaned + "$$")
                 idx = displayEnd + 1
                 continue
             }
@@ -336,13 +339,13 @@ struct MarkdownChunker: Sendable {
     private static let linkTextRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#)
     private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
 
-    static func cleanMarkdown(_ raw: String) -> String {
+    static func cleanMarkdown(_ raw: String, keepMath: Bool = false) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let fullRange1 = NSRange(s.startIndex..<s.endIndex, in: s)
         s = headingStripRegex.stringByReplacingMatches(in: s, range: fullRange1, withTemplate: "")
         let fullRange2 = NSRange(s.startIndex..<s.endIndex, in: s)
         s = linkTextRegex.stringByReplacingMatches(in: s, range: fullRange2, withTemplate: "$1")
-        s = cleanMathDelimiters(s)
+        if !keepMath { s = cleanMathDelimiters(s) }
         s = s.replacingOccurrences(of: "**", with: "")
         s = s.replacingOccurrences(of: "`", with: "")
         return collapseSpaces(s)

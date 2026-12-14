@@ -2,6 +2,17 @@ import XCTest
 @testable import ICourseNotes
 
 final class PassageIndexTests: XCTestCase {
+    func testMathPreviewRetainsDelimitersWithoutChangingAnchors() {
+        let row = NoteRow(subId: "1", courseId: "1", courseTitle: "概率论", date: "2026-12-01",
+                          title: "期望", source: .data, status: nil, figures: nil, emailed: false)
+        let summary = #"由期望公式 $\frac{1}{n}\sum X_i$ 可知。"#
+        let index = NoteSearchIndex(NoteSearchCorpus(ok: true, entries: [.init(id: row.id, summary: summary)], omitted: 0))
+        let hit = index.related("期望公式", rows: [row]).first
+        XCTAssertEqual(hit?.excerpt, summary)
+        XCTAssertEqual(index.search("期望公式", rows: [row]).first?.excerpt, summary)
+        XCTAssertFalse(hit?.anchor?.contains("$") ?? true)
+    }
+
     func testReaderReferences() {
         XCTAssertEqual(NoteRow.readerID("data:42"), "d42")
         XCTAssertEqual(NoteRow.readerID("d42"), "d42")

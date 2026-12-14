@@ -393,7 +393,7 @@ html.print .ics-margin-actions {
 .ics-link-results { max-height: min(24vh, 180px); overflow-y: auto; padding-top: 5px; }
 .ics-link-results button { display: block; width: 100%; color: var(--text); padding: 5px 6px; border-radius: 5px; }
 .ics-link-results button:hover, .ics-link-results button:focus { background: var(--accent-soft); }
-.ics-link-results span { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ics-link-results button > span { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ics-links { margin-top: 4px; }
 
 /* Related content lightweight floating popover */
@@ -496,7 +496,7 @@ html.print .ics-related-popover {
 
 .ics-link-tabs { display:flex; gap:12px; margin:5px 0 8px; }
 .ics-link-tabs button[aria-pressed="true"] { color:var(--accent); font-weight:600; border-bottom:1px solid currentColor; }
-.ics-links button span { display:block; color:var(--muted); font-size:12px; line-height:1.55; }
+.ics-links button > span { display:block; color:var(--muted); font-size:12px; line-height:1.55; }
 .ics-links button:disabled { cursor:default; text-decoration:none; }
 .ics-link-picker:has(.ics-link-tabs) .ics-add-link[aria-expanded="true"] { float:right; margin-top:5px; color:var(--muted); }
 .ics-link-picker .ics-link-tabs button[aria-pressed="false"] { color:var(--muted); }

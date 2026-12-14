@@ -13,8 +13,9 @@ ICS.retrieval = (() => {
     return /^(?:data|mac-local):(\d+)$/.exec(canonical(id))?.[1] || '';
   }
   const normalize = text => String(text || '').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
-  const clean = text => text.replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1')
-    .replace(/^(?:>\s*|[-+*]\s+|\d+\.\s+)/,'').replace(/\*\*|[$\x60]/g,'').trim();
+  const display = text => text.replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1')
+    .replace(/^(?:>\s*|[-+*]\s+|\d+\.\s+)/,'').replace(/\*\*|\x60/g,'').trim();
+  const clean = text => display(text).replace(/\$|\\[()[\]]/g,'');
   const aliases = [/a\.s\.|几乎必然/, /i\.i\.d\.|\biid\b|独立同分布/, /\bclt\b|中心极限定理/,
     /\bwlln\b|弱大数定律/, /\bslln\b|强大数定律/, /\bdct\b|控制收敛定理/, /\bmct\b|单调收敛定理/];
   function tokens(text) {
@@ -31,13 +32,13 @@ ICS.retrieval = (() => {
     const parts = [], headings = [], topics = new Set();
     let first = true, lines = [], end = '';
     function emit(raw) {
-      const text = clean(raw);
+      const preview = display(raw), text = clean(raw);
       if (!text) return;
       const words = tokens(text);
       if (!words.length) return;
       const tf = new Map();
       for (const word of words) tf.set(word,(tf.get(word)||0)+1);
-      parts.push({text, tf, size:words.length, first, headings:headings.slice()});
+      parts.push({text, preview:preview === text ? null : preview, tf, size:words.length, first, headings:headings.slice()});
       first = false;
     }
     for (const line of row.summary.split(/\r?\n/)) {
@@ -144,7 +145,8 @@ ICS.retrieval = (() => {
         const offset = p.text.length <= 120 ? 0 : Math.max(0,p.text.toLowerCase().indexOf(query)-30);
         const excerpt = Array.from(p.text.slice(offset)).slice(0,120).join('');
         notes.push({noteId:row.id,courseTitle:row.course_title,lectureTitle:row.title,date:row.date,
-          heading,sameLecture,excerpt:fullText ? p.text : excerpt,anchor:Array.from(excerpt).slice(0,32).join('')});
+          heading,sameLecture,excerpt:fullText ? p.text : p.preview || excerpt,
+          anchor:Array.from(excerpt).slice(0,32).join('')});
         counts.set(row.id,count+1);
         if (notes.length===8) break;
       }

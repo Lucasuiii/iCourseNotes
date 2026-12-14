@@ -624,7 +624,7 @@ struct NotesScreen: View {
                     .padding(.horizontal, 8).padding(.vertical, 6)
             }
             ForEach(searchResults) { result in
-                SidebarSearchRow(result: result, selected: model.selectedNote == result.row, accent: model.accent) {
+                SidebarSearchRow(result: result, query: searchKey.query, selected: model.selectedNote == result.row, accent: model.accent) {
                     open(result)
                 }
             }
@@ -945,6 +945,7 @@ private struct SidebarNoteButton: View {
 
 private struct SidebarSearchRow: View {
     let result: NoteSearchResult
+    let query: String
     let selected: Bool
     let accent: AppAccent
     let action: () -> Void
@@ -960,7 +961,7 @@ private struct SidebarSearchRow: View {
                 Text([shortDate(result.row.date), result.heading ?? sessionLabel(result.row.title, date: result.row.date)]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let excerpt = result.excerpt { Text(excerpt).font(.caption).lineLimit(3) }
+                if let excerpt = result.excerpt { SearchExcerpt(text: excerpt, query: query) }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 6)

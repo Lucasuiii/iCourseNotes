@@ -1887,7 +1887,10 @@ document.addEventListener("alpine:init", () => {
     renderMd(s, figures) { return ICS.render.renderMarkdown(s, figures); },
     activateKaTeX(el) { ICS.render.activateKaTeX(el); },
     snippet(s, n) { return ICS.render.plainSnippet(s, n); },
-    highlight(text, q) { return _highlightSnippet(text, q); },
+    searchPreview(el, text, query) {
+      if (/[$]|\\[([]/.test(text || "")) ICS.render.mathPreview(el, text, query);
+      else el.innerHTML = _highlightSnippet(text, query);
+    },
     relTime(s) { return _relativeTime(s); },
   }));
 });

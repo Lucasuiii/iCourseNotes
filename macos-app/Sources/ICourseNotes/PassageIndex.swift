@@ -33,6 +33,7 @@ struct PassageIndex: Sendable {
         let headingPath: String
         let role: MarkdownChunker.Role
         let text: String
+        var preview: String? = nil
         let length: Int
         let isCallout: Bool
     }
@@ -269,6 +270,7 @@ struct PassageIndex: Sendable {
             headingPath: chunk.disambiguatedHeadingPath,
             role: chunk.role,
             text: chunk.text,
+            preview: chunk.preview,
             length: words.count,
             isCallout: chunk.isCallout
         ))
@@ -416,7 +418,7 @@ struct PassageIndex: Sendable {
                 ?? terms.compactMap { p.text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
                 ?? p.text.startIndex
             let start = p.text.index(center, offsetBy: -30, limitedBy: p.text.startIndex) ?? p.text.startIndex
-            let excerpt = String(p.text[start...].prefix(120))
+            let excerpt = p.preview ?? String(p.text[start...].prefix(120))
             let anchorStart = p.text.index(center, offsetBy: -8, limitedBy: p.text.startIndex) ?? p.text.startIndex
             let anchor = String(p.text[anchorStart...].prefix(32))
             let expanded = mode.usesStructuredChunks ? expandedContext(for: i) : p.text

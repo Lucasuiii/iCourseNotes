@@ -867,7 +867,7 @@
     title.textContent = '相关内容';
     var qChip = document.createElement('span');
     qChip.className = 'ics-related-query';
-    qChip.textContent = st.displayQuery;
+    ICS.render.mathPreview(qChip, st.anchor.kind === 'formula' ? '$' + (st.anchor.formula_tex || st.query) + '$' : st.displayQuery);
     qChip.title = st.query;
     titleWrap.append(title, qChip);
 
@@ -965,7 +965,7 @@
 
           var excerpt = document.createElement('div');
           excerpt.className = 'ics-related-excerpt';
-          excerpt.textContent = item.excerpt || '';
+          ICS.render.mathPreview(excerpt, item.excerpt, st.query);
 
           rowBtn.append(meta, excerpt);
           rowBtn.onclick = function () {
@@ -1009,8 +1009,8 @@
 
           var snippet = document.createElement('div');
           snippet.className = 'ics-related-excerpt';
-          var qText = a.quote || a.formula_tex || '';
-          snippet.textContent = a.note ? (qText + ' — ' + a.note) : qText;
+          var qText = a.formula_tex ? '$' + a.formula_tex + '$' : a.quote || '';
+          ICS.render.mathPreview(snippet, a.note ? (qText + ' — ' + a.note) : qText);
 
           rowBtn.append(meta, snippet);
           rowBtn.onclick = function () {

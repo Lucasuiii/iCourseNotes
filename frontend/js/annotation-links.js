@@ -130,12 +130,12 @@ ICS.annotationLinks = (() => {
         const ref = {
           note_id:ICS.retrieval.canonical(hit.noteId), heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
           caption:clip([hit.courseTitle,hit.date,hit.heading || hit.lectureTitle].filter(Boolean).join(' · '),300),
-          excerpt:clip(hit.excerpt,200)
+          excerpt:Array.from(hit.excerpt || '').length <= 200 ? hit.excerpt || '' : clip(hit.anchor,128)
         };
         if (passages.some(p => ICS.retrieval.canonical(p.note_id) === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
         const row = button(ref.caption, () => { passages.push(ref); show(false); draw(); note.focus(); });
         const excerpt = document.createElement('span');
-        excerpt.textContent = ref.excerpt;
+        ICS.render.mathPreview(excerpt, hit.excerpt, search.value);
         row.append(excerpt);
         row.title = ref.excerpt;
         results.append(row);
@@ -193,7 +193,7 @@ ICS.annotationLinks = (() => {
         }
         const row = button(caption(a), () => {chosen.add(a.id); show(false); draw(); note.focus();});
         const snippet = document.createElement('span');
-        snippet.textContent = (a.quote || a.note || '').slice(0,100);
+        ICS.render.mathPreview(snippet, a.formula_tex ? '$'+a.formula_tex+'$' : a.quote || a.note);
         row.append(snippet);
         row.title = caption(a);
         row.dataset.linkId = a.id;
@@ -247,7 +247,7 @@ ICS.annotationLinks = (() => {
       const row = button('§ ' + ref.caption, () => openPassage?.(ref));
       row.disabled = !openPassage;
       const excerpt = document.createElement('span');
-      excerpt.textContent = ref.excerpt;
+      ICS.render.mathPreview(excerpt, ref.excerpt);
       row.append(excerpt);
       details.append(row);
     }

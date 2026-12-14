@@ -194,13 +194,14 @@ const DOMPurify = require('dompurify');
       courseTitle: '概率论（合成）',
       date: '2026-12-04',
       heading: '例题',
-      excerpt: '<img src=x onerror=alert(1)> 第二道例题讨论独立同分布目标锚点',
+      excerpt: '<img src=x onerror=alert(1)> $x^2$ 第二道例题讨论独立同分布目标锚点',
       anchor: '第二道例题讨论独立同分布目标锚点',
       sameLecture: true,
     }],
   });
   assert.equal(pop.hidden, false);
   assert(!pop.querySelector('script') && !pop.querySelector('img'), 'untrusted HTML must render as plain text');
+  assert(pop.querySelector('.ics-related-excerpt .katex'));
   assert(pop.textContent.includes('本讲其他段落'), 'same-lecture hit must be labeled');
 
   // Click note result -> openRelatedTarget with returnPosition and zero annotation writes.
@@ -286,8 +287,9 @@ const DOMPurify = require('dompurify');
   const lookup = posted.at(-1);
   assert.equal(lookup.scope, 'all');
   w.ICSApp.receiveRelatedResults({requestId:lookup.requestId,sourceNoteId:'d1',ok:true,
-    notes:[{noteId:'d2',courseTitle:'课程',date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script>'}]});
+    notes:[{noteId:'d2',courseTitle:'课程',date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script> $x^2$'}]});
   assert(!$('.ics-link-results script'));
+  assert($('.ics-link-results .katex'));
   $('.ics-link-results button').click();
   assert(!posted.some(m => m.type === 'annotationUpsert'));
   $('dialog form').requestSubmit();

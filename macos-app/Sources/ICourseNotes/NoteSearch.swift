@@ -68,6 +68,7 @@ struct NoteSearchIndex: Sendable {
     private struct Line: Sendable {
         let heading: String?
         let text: String
+        let preview: String?
         let isHeading: Bool
     }
 
@@ -104,12 +105,12 @@ struct NoteSearchIndex: Sendable {
             let lines = entry.summary.split(whereSeparator: \.isNewline).compactMap { raw -> Line? in
                 let source = raw.trimmingCharacters(in: .whitespaces)
                 guard !source.isEmpty, !source.hasPrefix("<"), !source.hasPrefix("![") else { return nil }
-                let text = source.replacingOccurrences(
+                let display = source.replacingOccurrences(
                     of: #"^(?:#{1,6}|>|[-+]|\d+\.)\s+"#, with: "", options: .regularExpression
                 ).replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
                  .replacingOccurrences(of: "**", with: "")
                  .replacingOccurrences(of: "`", with: "")
-                 .replacingOccurrences(of: "$", with: "")
+                let text = display.replacingOccurrences(of: "$", with: "")
                 let depth = source.prefix { $0 == "#" }.count
                 let isHeading = (1...6).contains(depth) && source.dropFirst(depth).first?.isWhitespace == true
                 if isHeading {
@@ -118,7 +119,7 @@ struct NoteSearchIndex: Sendable {
                 } else if !mode.usesStructuredChunks {
                     index.add(id: entry.id, headings: path.map(\.title), text: text)
                 }
-                return Line(heading: path.last?.title, text: text, isHeading: isHeading)
+                return Line(heading: path.last?.title, text: text, preview: display == text && !display.contains("\\") ? nil : display, isHeading: isHeading)
             }
             linesByID[entry.id] = lines.filter(\.isHeading) + lines.filter { !$0.isHeading }
         }
@@ -214,7 +215,7 @@ struct NoteSearchIndex: Sendable {
                 let start = line.text.index(range.lowerBound, offsetBy: -26, limitedBy: line.text.startIndex) ?? line.text.startIndex
                 let end = line.text.index(range.upperBound, offsetBy: 42, limitedBy: line.text.endIndex) ?? line.text.endIndex
                 let excerpt = (start == line.text.startIndex ? "" : "…") + line.text[start..<end] + (end == line.text.endIndex ? "" : "…")
-                return NoteSearchResult(row: row, heading: line.heading, excerpt: excerpt)
+                return NoteSearchResult(row: row, heading: line.heading, excerpt: line.preview ?? excerpt)
             }
             return Self.metadataMatches(row, query: query) ? NoteSearchResult(row: row, heading: nil, excerpt: nil) : nil
         }

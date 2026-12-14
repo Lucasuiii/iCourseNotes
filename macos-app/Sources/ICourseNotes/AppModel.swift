@@ -622,13 +622,16 @@ final class AppModel {
             ?? noteRows.first(where: { $0.subId == lectureKey })
     }
 
-    func syncNotes(includeAnnotations: Bool = false) async {
+    func syncNotes(includeAnnotations: Bool = false, shareTitles: Bool = false) async {
         guard !personal else { return }
         guard let bridge, !syncing else { return }
         syncing = true
         defer { syncing = false }
         do {
-            let r = try await bridge.run(includeAnnotations ? ["notes-sync", "--annotations"] : ["notes-sync"], as: ActionResponse.self, timeout: 400)
+            var args = ["notes-sync"]
+            if includeAnnotations { args.append("--annotations") }
+            if shareTitles { args.append("--share-titles") }
+            let r = try await bridge.run(args, as: ActionResponse.self, timeout: 400)
             if r.ok {
                 clearNoteCache()
                 notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)

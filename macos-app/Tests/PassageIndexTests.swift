@@ -2,6 +2,13 @@ import XCTest
 @testable import ICourseNotes
 
 final class PassageIndexTests: XCTestCase {
+    func testReaderReferences() {
+        XCTAssertEqual(NoteRow.readerID("data:42"), "d42")
+        XCTAssertEqual(NoteRow.readerID("d42"), "d42")
+        XCTAssertEqual(NoteRow.readerID("archive:archive-42"), "aarchive-42")
+        XCTAssertEqual(NoteRow.readerID("local:42"), "local:42")
+    }
+
     func testRelatedPassagesKeepOriginalAnchorsAndScope() {
         var index = PassageIndex()
         let content = "一致可积加上依概率收敛，可以推出一阶矩收敛。"

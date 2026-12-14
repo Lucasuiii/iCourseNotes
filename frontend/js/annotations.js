@@ -800,7 +800,7 @@
 
   function configureSelectionBarForAnchor(anchor) {
     var showRelated = currentOpts.relatedLookup === true;
-    var formulaOnly = !!(anchor && anchor.formulaOnly);
+    var formulaOnly = currentOpts.readOnly || !!(anchor && anchor.formulaOnly);
     dom.selectionBar.querySelectorAll('[data-act="hl"], [data-act="tag"], [data-act="note"], .ics-ann-sep').forEach(function (el) {
       el.hidden = formulaOnly;
     });
@@ -1116,7 +1116,7 @@
 
   function openPassage(ref) {
     if (summaryOpen) closeSummary();
-    post({type:'openRelatedTarget', noteId:ref.note_id, heading:ref.heading, anchor:ref.anchor,
+    post({type:'openRelatedTarget', noteId:ICS.retrieval.canonical(ref.note_id), heading:ref.heading, anchor:ref.anchor,
       returnPosition:window.ICSApp?.currentPosition?.()});
   }
 
@@ -1752,7 +1752,7 @@
 
     // Selection mouseup -> show highlight toolbar
     document.addEventListener('mouseup', function (e) {
-      if (!currentNote || currentOpts.readOnly || currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
+      if (!currentNote || (currentOpts.readOnly && !currentOpts.relatedLookup) || currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
       if (dom.selectionBar && dom.selectionBar.contains(e.target)) return;
       if (dom.popover && dom.popover.contains(e.target)) return;
       if (dom.relatedPopover && dom.relatedPopover.contains(e.target)) return;
@@ -1786,7 +1786,7 @@
 
     // Display formula subtle hover ghost pill (zero permanent buttons!)
     document.addEventListener('mousemove', function (e) {
-      if (!currentNote || currentOpts.readOnly || !dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
+      if (!currentNote || (currentOpts.readOnly && !currentOpts.relatedLookup) || !dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
       if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target) ||
           (dom.formulaLookup && (e.target === dom.formulaLookup || dom.formulaLookup.contains(e.target)))) return;
       var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');
@@ -1801,8 +1801,8 @@
       var dr = disp.getBoundingClientRect();
       var existingId = disp.dataset.annId;
       dom.formulaGhost.textContent = existingId ? '✎ 编辑理解' : '✎ 批注';
-      dom.formulaGhost.hidden = false;
-      var gw = dom.formulaGhost.offsetWidth || 64;
+      dom.formulaGhost.hidden = !!currentOpts.readOnly;
+      var gw = currentOpts.readOnly ? 0 : dom.formulaGhost.offsetWidth || 64;
       var ghostLeft = Math.min(window.innerWidth - gw - 10, Math.round(pr.right - gw));
       var ghostTop = Math.round(dr.top + dr.height / 2 - 13);
       dom.formulaGhost.style.left = ghostLeft + 'px';

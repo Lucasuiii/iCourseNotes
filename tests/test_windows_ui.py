@@ -138,6 +138,9 @@ class WindowsUiTests(unittest.TestCase):
                 return [{'id':'data:1', 'date':'2026-12-02', 'title':'离线笔记',
                          'course_title':'样例课程', 'term_label':'秋季学期'}]
 
+            def related_corpus(self, catalog):
+                return [dict(row, **self.read_note(row['id'])) for row in catalog]
+
             def read_note(self, _):
                 return {'title':'离线笔记', 'summary':'**样例正文** $x^2$', 'date':'2026-12-02',
                         'course_title':'样例课程', 'source':'data'}
@@ -174,6 +177,17 @@ class WindowsUiTests(unittest.TestCase):
                 'document.querySelector(".prose").textContent.includes("样例正文")', live.append)
             self.assertTrue(_wait_until(app, lambda: bool(live), timeout=15))
             self.assertEqual(live, [True])
+            window.reader.page().runJavaScript(
+                'window.ICSAnnotations.receiveRelatedResults = r => window.testHit = r.notes[0]?.noteId;'
+                'window.webkit.messageHandlers.ics.postMessage({type:"lookupRelated",requestId:"test",'
+                'sourceNoteId:"data:1",query:"样例正文",scope:"all"})')
+            hits = []
+
+            def has_hit():
+                window.reader.page().runJavaScript('window.testHit', hits.append)
+                return 'data:1' in hits
+
+            self.assertTrue(_wait_until(app, has_hit))
             window.reader.page().runJavaScript(
                 'window.webkit.messageHandlers.ics.postMessage({type:"position",readerID:"data:1",position:{offset:33}})')
             position_key = window._position_prefix+'/data:1'

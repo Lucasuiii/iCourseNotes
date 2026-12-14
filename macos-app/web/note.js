@@ -462,29 +462,9 @@
     post({type: 'position', readerID: opts.readerID, position: currentPosition()});
   }
 
-  function normalized(s) { return String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim(); }
 
   function findBlock(request) {
-    var needle = normalized(request.query);
-    if (!needle) return null;
-    var prose = document.getElementById('prose');
-    if (!prose) return null;
-    var section = null, matches = [], headings = [];
-    var expected = normalized(request.heading);
-    var blocks = prose.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th');
-    for (var block of blocks) {
-      if (block.matches('li, blockquote') && block.querySelector('p')) continue;
-      var value = normalized(blockText(block));
-      if (/^H[1-6]$/.test(block.tagName)) {
-        section = value;
-        if (expected && section === expected) headings.push(block);
-      }
-      if (!value.includes(needle)) continue;
-      if (section === expected || !expected) matches.push(block);
-    }
-    if (matches.length === 1) return { node: matches[0], exact: true };
-    if (headings.length === 1) return { node: headings[0], exact: false };
-    return null;
+    return ICS.retrieval.locate(document.getElementById('prose'), request);
   }
 
   function flashElement(el) {

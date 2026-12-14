@@ -34,6 +34,27 @@ class AnnotationSyncTests(unittest.TestCase):
         self.remote = Remote()
         self.payload = dict(lecture_key='702', quote='独立同分布', course_title='概率论', tag='没看懂')
 
+    def test_share_only_published_titles_on_demand(self):
+        import json
+        from scripts.local_history import title_sync as titles
+        row = dict(course_id='1', date='2026-12-11', title='第2节', sub_id='702')
+        item = dict(row, topic='中心极限定理', private='excluded')
+        self.mac.save('titles.enc', dict(schema=1, items={'702':item, 'archive-1':item, '703':item}))
+        rows = [row]
+        self.assertEqual(titles.sync(self.mac, self.key, self.remote, rows), 0)
+        self.assertEqual(self.remote.writes, 0)
+        self.assertEqual(titles.sync(self.mac, self.key, self.remote, rows, publish=True), 1)
+        data = json.loads(titles.decrypt(self.remote.blob, self.key, aad=titles.PATH.encode()))
+        self.assertEqual(data['items'], {'702': {k:item[k] for k in titles.FIELDS}})
+        self.assertEqual(titles.sync(self.win, self.key, self.remote, rows), 1)
+        shared = titles.read_titles(self.win, 'shared-titles.enc')
+        self.assertEqual(titles.overlay(row, shared)['title'], item['topic'])
+        self.assertEqual(titles.overlay(dict(row,title='新标题'), shared)['title'], '新标题')
+        with self.assertRaises(ValueError):
+            titles.sync(self.win, self.key+'x', self.remote, rows, publish=True)
+        self.assertEqual(titles.read_titles(self.win, 'shared-titles.enc'), shared)
+        self.assertEqual(self.remote.writes, 1)
+
     def test_round_trip_deletion_and_noop(self):
         item = marks.upsert_item(self.mac, self.payload)
         cloud.sync(self.mac, self.key, self.remote)

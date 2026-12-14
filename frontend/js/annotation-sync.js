@@ -75,17 +75,33 @@
   }
   function repository(owner, repo, token, key) {
     if (!/^[\w-]+$/.test(owner) || !/^[\w.-]+$/.test(repo) || /^\.{1,2}$/.test(repo)) throw Error('Invalid repository');
-    const url = 'https://api.github.com/repos/' + owner + '/' + repo + '/contents/' + path;
+    const root = 'https://api.github.com/repos/' + owner + '/' + repo + '/contents/';
+    const url = root + path;
     const headers = _ghHeaders(token);
-    async function read() {
-      const res = await fetch(url + '?ref=data', {headers, cache:'no-store'});
-      if (res.status === 404) return {doc:empty()};
+    async function readFile(filename) {
+      const res = await fetch(root + filename + '?ref=data', {headers, cache:'no-store'});
+      if (res.status === 404) return {};
       if (!res.ok) throw Error('Annotation read failed');
       const meta = await res.json();
       if (meta.type !== 'file' || !/^[0-9a-f]{40}$/.test(meta.sha) || !(meta.size > 0 && meta.size <= maxBytes)) throw Error('Invalid annotation file');
       const bytes = meta.content ? Uint8Array.from(atob(meta.content), c => c.charCodeAt(0))
         : await ICS.github.fetchBlobBytes(owner, repo, meta.sha, token);
-      return {sha:meta.sha, doc:await decode(bytes, key)};
+      if (bytes.length > maxBytes) throw Error('Oversized metadata');
+      return {sha:meta.sha, bytes};
+    }
+    async function read() {
+      const {sha,bytes} = await readFile(path);
+      return {sha,doc:bytes ? await decode(bytes,key) : empty()};
+    }
+    async function titles() {
+      const filename = 'metadata/titles.enc';
+      const {bytes} = await readFile(filename);
+      if (!bytes) return {};
+      const plain = await ICS.crypto.decrypt(bytes,key,undefined,true,filename);
+      const doc = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(plain));
+      if (doc?.schema !== 1 || !doc.items || typeof doc.items !== 'object' || Array.isArray(doc.items))
+        throw Error('Invalid titles');
+      return doc.items;
     }
     async function sync(local) {
       for (let i=0; i<3; i++) {
@@ -101,7 +117,7 @@
       }
       throw Error('Concurrent annotation writes');
     }
-    return {read,sync};
+    return {read,sync,titles};
   }
   window.ICS.annotationSync = {merge, decode, encode, empty, repository};
 })();

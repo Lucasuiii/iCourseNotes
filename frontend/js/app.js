@@ -648,7 +648,11 @@ document.addEventListener("alpine:init", () => {
 
     navigate(view, params) {
       params = params || {};
-      this._history.push({ view: this.view, courseId: this.currentCourse?.course_id, lectureId: this.currentLecture?.sub_id });
+      this._history.push({
+        view: this.view, courseId: this.currentCourse?.course_id, lectureId: this.currentLecture?.sub_id,
+        scroll: this.view === "detail" ? window.scrollY : 0,
+        mainScroll: this.view === "detail" ? document.querySelector("main")?.scrollTop : 0
+      });
       this._go(view, params);
     },
     _go(view, params) {
@@ -755,7 +759,15 @@ document.addEventListener("alpine:init", () => {
     },
     goBack() {
       const p = this._history.pop();
-      if (p) this._go(p.view, { courseId: p.courseId, subId: p.lectureId });
+      if (p) {
+        this._go(p.view, { courseId: p.courseId, subId: p.lectureId });
+        if (p.view === "detail") this.$nextTick(() => requestAnimationFrame(() => {
+          if (this.view !== "detail" || this.currentLecture?.sub_id !== p.lectureId) return;
+          window.scrollTo(0, p.scroll || 0);
+          const main = document.querySelector("main");
+          if (main) main.scrollTop = p.mainScroll || 0;
+        }));
+      }
       else this._go("courses");
     },
 

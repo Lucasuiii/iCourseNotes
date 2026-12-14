@@ -128,11 +128,11 @@ ICS.annotationLinks = (() => {
       for (const hit of notes) {
         if (!hit.noteId || !hit.anchor?.trim()) continue;
         const ref = {
-          note_id:hit.noteId, heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
+          note_id:ICS.retrieval.canonical(hit.noteId), heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
           caption:clip([hit.courseTitle,hit.date,hit.heading || hit.lectureTitle].filter(Boolean).join(' · '),300),
           excerpt:clip(hit.excerpt,200)
         };
-        if (passages.some(p => p.note_id === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
+        if (passages.some(p => ICS.retrieval.canonical(p.note_id) === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
         const row = button(ref.caption, () => { passages.push(ref); show(false); draw(); note.focus(); });
         const excerpt = document.createElement('span');
         excerpt.textContent = ref.excerpt;

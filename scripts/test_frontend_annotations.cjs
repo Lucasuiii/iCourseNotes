@@ -14,7 +14,7 @@ const DOMPurify = require('dompurify');
   Object.assign(w,{TextDecoder,TextEncoder,marked,DOMPurify:DOMPurify(w),scrollTo(){}});
   const js = file => w.eval(fs.readFileSync(file,'utf8'));
   for (const file of ['katex.min','auto-render.min']) js('macos-app/web/vendor/katex/'+file+'.js');
-  for (const file of ['crypto','github','render','export','annotation-links','annotations','annotation-sync','web-marks']) js('frontend/js/'+file+'.js');
+  for (const file of ['crypto','github','retrieval','db','render','export','annotation-links','annotations','annotation-sync','web-marks']) js('frontend/js/'+file+'.js');
   const {annotationSync:api,webMarks:marks} = w.ICS;
   const key = 'annotation-interop-only-fake-key-0123456789';
   const py = (source,input='') => execFileSync(process.env.PYTHON || 'python3',['-c',
@@ -29,8 +29,13 @@ const DOMPurify = require('dompurify');
   await assert.rejects(api.decode(bytes,key+'x'));
   const deleted={id:'ann_a',lecture_key:'77',updated_at:1,deleted_at:1};
   assert.equal(api.merge(doc,{items:{ann_a:deleted}}).items.ann_a.deleted_at,1);
+  const titles={77:{title:'第一节',course_id:'1',date:'2026-12-11',topic:'中心极限定理'}};
+  const metadata=py("from src.data.crypto_box import encrypt\nprint(base64.b64encode(encrypt(sys.stdin.buffer.read(),key,aad=b'metadata/titles.enc')).decode())",JSON.stringify({schema:1,items:titles}));
   let puts=0,conflict=false;
   w.fetch = async (url,options) => {
+    if (url.endsWith('/contents/metadata/titles.enc?ref=data')) {
+      return {ok:true,json:async()=>({sha:'a'.repeat(40),type:'file',size:Buffer.from(metadata,'base64').length,content:metadata})};
+    }
     assert(url.startsWith('https://api.github.com/repos/fork/notes/contents/annotations/annotations.enc'));
     if (options.method==='PUT') {
       puts++;
@@ -48,6 +53,8 @@ const DOMPurify = require('dompurify');
     }
     return {ok:true,json:async()=>({sha:'a'.repeat(40),type:'file',size:Buffer.from(blob,'base64').length,content:blob})};
   };
+  assert.deepEqual(JSON.parse(JSON.stringify(await api.repository('fork','notes','',key).titles())),titles);
+  await assert.rejects(api.repository('fork','notes','',key+'x').titles());
   const app={repoOwner:'fork',repoName:'notes',dataBranch:'data',view:'courses',_toast(){},$nextTick(){}};
   const row={sub_id:'77',course_title:'课程',summary:'概率论与随机变量\n\n$$x^2$$'};
   const prose=w.document.querySelector('#detail-prose');
@@ -59,6 +66,21 @@ const DOMPurify = require('dompurify');
   assert(prose.querySelector('.ics-user-hl'));
   assert(prose.textContent.includes('公式理解'));
   assert(!prose.querySelector('.ics-margin-actions'));
+  app.currentLecture = row;
+  const replies = [];
+  const receive = w.ICSAnnotations.receiveRelatedResults;
+  w.ICSAnnotations.receiveRelatedResults = r => replies.push(r);
+  w.ICS.db.relatedCorpus = () => [{id:'data:78',summary:'独立随机变量',course_id:'1'}];
+  marks.receive({type:'lookupRelated',sourceNoteId:'data:77',query:'随机变量',scope:'all',requestId:'read'});
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(replies[0].notes[0].noteId,'data:78');
+  w.ICSAnnotations.receiveRelatedResults = receive;
+  w.ICS.db.getLecture = id => ({sub_id:id,summary:'独立随机变量'});
+  let target;
+  app.navigate = (view, params) => { target = params.subId; };
+  marks.receive({type:'openRelatedTarget',noteId:'d78',anchor:'独立随机变量'});
+  assert.equal(target,'78');
+  app.currentLecture = null;
   marks.receive({type:'annotationDelete',id:'ann_a'});
   await marks.sync();
   assert.equal(puts,0);

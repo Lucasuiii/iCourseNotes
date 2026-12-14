@@ -25,6 +25,8 @@
   function reset() {
     if (session) session.app.marksBusy = false;
     session = null;
+    ICS.retrieval.reset();
+    ICS.db.setTitles({});
     window.ICSAnnotations.clear();
     document.querySelector('#ics-annotation-summary')?.replaceChildren();
   }
@@ -41,6 +43,19 @@
     }
     try {
       s.remote = protocol.repository(app.repoOwner,app.repoName,token,ICS.crypto.buildStoragePassword(creds));
+      s.remote.titles().then(items => {
+        if (session !== s) return;
+        ICS.db.setTitles(items);
+        const sidebar = {};
+        for (const cid of Object.keys(app.sidebarLecturesMap || {})) sidebar[cid] = ICS.db.getLectures(cid);
+        app.sidebarLecturesMap = sidebar;
+        if (app.currentCourse) app.lectures = ICS.db.getLectures(app.currentCourse.course_id);
+        if (app.currentLecture) {
+          const updated = ICS.db.getLecture(app.currentLecture.sub_id);
+          if (updated) app.currentLecture.sub_title = updated.sub_title;
+        }
+        s.indexed = false;
+      }).catch(() => { /* Optional titles never block note access. */ });
       await sync();
     } catch { app.marksMessage = '批注不可用，请检查仓库和密钥'; }
   }
@@ -68,9 +83,23 @@
   function render(row) {
     if (!session || !row) return;
     window.ICSAnnotations.onNoteRendered({...row, title:row.sub_title, id:'data:'+row.sub_id},
-      {readOnly:!session.app.marksEditable, allAnnotations:active(), request:session.focus});
+      {readerID:'data:'+row.sub_id, relatedLookup:true,
+       readOnly:!session.app.marksEditable, allAnnotations:active(), request:session.focus});
+    if (session.jump) {
+      if (session.jump.sid === String(row.sub_id)) locate(session.app,session.jump);
+      session.jump = null;
+    }
     session.rendered = true;
     session.focus = null;
+  }
+  function locate(app, request) {
+    const hit = ICS.retrieval.locate(document.getElementById('detail-prose'), request);
+    if (!hit) return app._toast('原文位置已变化，请查看引用摘录','error');
+    hit.node.scrollIntoView({block:'center'});
+    hit.node.classList.remove('ics-flash-hit');
+    void hit.node.offsetWidth;
+    hit.node.classList.add('ics-flash-hit');
+    if (!hit.exact) app._toast('未找到原段落，已定位到章节');
   }
   function receive(msg) {
     if (!session) return;
@@ -81,6 +110,22 @@
       if (!msg.items.length) return app._toast('当前筛选下没有标记','error');
       if (msg.format === 'markdown') return ICS.exports.downloadMarkdown(course,rows);
       return ICS.pdfDownloads.download(course,rows).catch(() => app._toast('PDF 导出失败','error'));
+    }
+    if (msg.type === 'lookupRelated') {
+      if (msg.sourceNoteId !== 'data:'+app.currentLecture?.sub_id) return;
+      const load = !msg.annotationsOnly && !s.indexed;
+      ICS.retrieval.respond(msg,load ? ICS.db.relatedCorpus() : null);
+      if (load) s.indexed = true;
+      return;
+    }
+    if (msg.type === 'openRelatedTarget') {
+      const sid = ICS.retrieval.published(msg.noteId);
+      if (!sid || !ICS.db.getLecture(sid)?.summary) return app._toast('该课次尚未发布到当前仓库','error');
+      window.ICSAnnotations.closeSummary();
+      if (sid === String(app.currentLecture?.sub_id)) return locate(app,msg);
+      s.jump = {...msg,sid};
+      app.navigate('detail',{subId:sid});
+      return;
     }
     if (msg.type === 'openAnnotationTarget') {
       if (!ICS.db.getLecture(msg.lectureKey)) return app._toast('该笔记尚未同步到网页','error');

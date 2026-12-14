@@ -423,8 +423,9 @@ struct NotesScreen: View {
     }
 
     private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?, returnPosition: ReaderPosition?) {
-        guard let target = model.noteRows.first(where: { $0.id == noteId })
-            ?? (noteId.hasPrefix("l") ? model.noteRows.first(where: { $0.id == "d" + noteId.dropFirst() }) : nil) else {
+        let localID = NoteRow.readerID(noteId)
+        guard let target = model.noteRows.first(where: { $0.id == localID })
+            ?? (localID.hasPrefix("l") && !localID.contains(":") ? model.noteRows.first(where: { $0.id == "d" + localID.dropFirst() }) : nil) else {
             model.show("未在本机库中找到对应笔记", error: true)
             return
         }

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from scripts.local_history import annotations as annotations_mod
 from scripts.local_history.storage import Store
-from windows_app.library import list_remote, read_remote
+from windows_app.library import list_remote, read_remote, remote_summaries
 from windows_app.note_features import write_markdown
 from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
 from windows_app.telemetry import HardwareSampler
@@ -390,6 +390,16 @@ class Controller:
         if job is None:
             raise ClientError('本机笔记不存在。')
         return job
+
+    def related_corpus(self, catalog):
+        with self._cache_lock:
+            rows = remote_summaries(self.workspace, self._key)
+        for row in catalog:
+            if row['id'].startswith('local:'):
+                rows.append(dict(row, summary=self.read_note(row['id'])['summary']))
+        return [dict(id=row['id'], course_id=str(row.get('course_id') or ''), term=row.get('term_label'),
+                     date=row.get('date'), course_title=row.get('course_title'), title=row.get('title'),
+                     summary=row['summary']) for row in rows if row.get('summary')]
 
     def read_note(self, note_id):
         if str(note_id).startswith('data:'):

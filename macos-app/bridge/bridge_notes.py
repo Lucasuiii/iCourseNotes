@@ -127,6 +127,8 @@ def cmd_notes_sync(b: Workspace, args):
     if getattr(args, 'annotations', False):
         b.annotations_module()
         result['message'] = b.annotations_module('annotation_sync').sync_message(b.annotations_store())
+        titles = b.annotations_module('title_sync')
+        result['message'] += ' · ' + titles.sync_message(b.notes_store(), getattr(args, 'share_titles', False))
     b.out({'ok': True, **result})
 
 
@@ -233,26 +235,13 @@ def list_with_local_editions(b: Workspace, storage, index):
 def local_titles(b: Workspace):
     """Display-only titles live beside the cache, outside replaceable lecture generations."""
     store = b.notes_store()
-    if not store.exists('titles.enc'):
-        return {}
-    from cryptography.exceptions import InvalidTag
-    try:
-        doc = store.read('titles.enc')
-    except (InvalidTag, OSError, ValueError):
-        return {}  # A damaged optional overlay must not prevent reading original notes.
-    if not isinstance(doc, dict) or doc.get('schema') != 1 or not isinstance(doc.get('items'), dict):
-        return {}
-    return doc['items']
+    from scripts.local_history.title_sync import read_titles
+    return {**read_titles(store, 'shared-titles.enc'), **read_titles(store, 'titles.enc')}
 
 
 def with_local_title(row, titles):
-    entry = titles.get(str(row.get('sub_id')))
-    if not isinstance(entry, dict) or any(str(row.get(k)) != str(entry.get(k)) for k in ('course_id', 'date', 'title')):
-        return row  # A newer title from the synchronized note takes precedence.
-    topic = entry.get('topic')
-    if not isinstance(topic, str) or not 2 <= len(topic) <= 20 or not topic.isprintable():
-        return row
-    return dict(row, title=topic)
+    from scripts.local_history.title_sync import overlay
+    return overlay(row, titles)
 
 
 def cmd_notes_list(b: Workspace, args):

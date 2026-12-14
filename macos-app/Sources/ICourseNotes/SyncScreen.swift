@@ -79,7 +79,14 @@ struct SyncScreen: View {
                     HStack { if model.syncing { ProgressView().controlSize(.small) }; Text(model.syncing ? "同步中" : "同步笔记与批注") }
                 }
                 .buttonStyle(.borderedProminent).disabled(model.syncing)
-                .help("拉取笔记，将本机批注加密后与当前仓库双向合并。")
+                .help("拉取笔记和共享标题，将本机批注加密后与当前仓库双向合并。")
+                Menu {
+                    Button("加密共享已发布课次的历史标题并同步") {
+                        Task { await model.syncNotes(includeAnnotations: true, shareTitles: true); await model.checkRemote() }
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).fixedSize().disabled(model.syncing)
+                .help("仅补充当前仓库中缺少的标题，不上传本地导入的课程。")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

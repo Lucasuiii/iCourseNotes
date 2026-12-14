@@ -17,6 +17,34 @@ const _INVALID_TERMS_EXACT = ["25"];
 
 const _SQL_CDN = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0";
 let _db = null;
+let _sharedTitles = new Map();
+
+function _validTopic(topic) {
+  return typeof topic === 'string' && Array.from(topic).length >= 2 &&
+    Array.from(topic).length <= 20 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(topic);
+}
+
+function _applyTitle(row) {
+  try {
+    const topic = JSON.parse(row.review || 'null')?.lecture_title;
+    if (_validTopic(topic)) row.sub_title = topic;
+  } catch { /* Malformed review metadata leaves the original title intact. */ }
+  delete row.review;
+  const item = _sharedTitles.get(String(row.sub_id));
+  if (item && item.course_id === String(row.course_id) && item.date === row.date &&
+      item.title === row.sub_title && _validTopic(item.topic)) {
+    row.sub_title = item.topic;
+  }
+  return row;
+}
+
+function _relatedCorpus() {
+  return _queryAll("SELECT l.sub_id,l.sub_title,l.course_id,c.title AS course_title,l.date,l.summary, " +
+    "(SELECT value FROM meta WHERE key='summary_review:' || l.sub_id) AS review " +
+    "FROM lectures l JOIN courses c ON c.course_id=l.course_id WHERE l.deleted_at IS NULL AND l.summary != ''")
+    .map(_applyTitle)
+    .map(row => ({...row, id:'data:'+row.sub_id, title:row.sub_title, course_id:String(row.course_id)}));
+}
 const _SQL_WASM_INTEGRITY = "sha384-R/MwdqDq6/VfWyY+p8u2RAFr+3gVOgzxeJqDeDxCnpQaVqOc9tEFLu4wdQfoDpb5";
 let _sqlPromise = null;
 
@@ -69,6 +97,8 @@ async function _initEmpty() {
 }
 
 function _close() {
+  _sharedTitles.clear();
+  ICS.retrieval?.reset();
   if (_db) _db.close();
   _db = null;
 }
@@ -209,7 +239,8 @@ function _lectureOrderKey(subTitle) {
 
 function _getLectures(courseId) {
   const rows = _queryAll(`
-    SELECT sub_id, sub_title, date, summary, processed_at,
+    SELECT sub_id, course_id, sub_title, date, summary, processed_at,
+           (SELECT value FROM meta WHERE key='summary_review:' || lectures.sub_id) AS review,
            error_stage, error_msg, summary_model, transcript
     FROM lectures WHERE course_id = ? AND deleted_at IS NULL
   `, [courseId]);
@@ -230,13 +261,14 @@ function _getLectures(courseId) {
   return rows.map((r) => {
     r.state = _deriveState(r);
     delete r.transcript;
-    return r;
+    return _applyTitle(r);
   });
 }
 
 function _getLecture(subId) {
   const rows = _queryAll(`
-    SELECT l.*, c.title AS course_title, c.teacher
+    SELECT l.*, c.title AS course_title, c.teacher,
+           (SELECT value FROM meta WHERE key='summary_review:' || l.sub_id) AS review
     FROM lectures l JOIN courses c ON l.course_id = c.course_id
     WHERE l.sub_id = ? AND l.deleted_at IS NULL
   `, [subId]);
@@ -248,7 +280,7 @@ function _getLecture(subId) {
       String(figures.sub_id) === String(subId) && String(figures.course_id) === String(rows[0].course_id)
       ? figures.figures : [];
   } catch (e) { rows[0].summary_figures = []; }
-  return rows[0];
+  return _applyTitle(rows[0]);
 }
 
 function _getPptPages(subId) {
@@ -317,7 +349,8 @@ function _searchSummaries(query, courseIds, page, pageSize, domains) {
 
   // Fetch pageSize+1 rows to detect whether a next page exists
   var rows = _queryAll(`
-    SELECT l.sub_id, l.sub_title, l.summary, l.transcript,
+    SELECT l.sub_id, l.sub_title, l.date, l.summary, l.transcript,
+           (SELECT value FROM meta WHERE key='summary_review:' || l.sub_id) AS review,
            ${pptSql} AS ppt_text,
            l.course_id, c.title AS course_title,
            ${caseSql} AS hit_field
@@ -328,7 +361,7 @@ function _searchSummaries(query, courseIds, page, pageSize, domains) {
 
   var hasMore = rows.length > pageSize;
   if (hasMore) rows.pop();
-  return { results: rows, page: page, hasMore: hasMore };
+  return { results: rows.map(_applyTitle), page: page, hasMore: hasMore };
 }
 
 function _invalidTermExclusion() {
@@ -469,6 +502,8 @@ function _getMeta(key) {
 
 window.ICS.db = {
   initDB: _initFromBytes,
+  setTitles(items) { _sharedTitles = new Map(Object.entries(items)); },
+  relatedCorpus: _relatedCorpus,
   initEmpty: _initEmpty,
   attachShard: _attachShard,
   close: _close,

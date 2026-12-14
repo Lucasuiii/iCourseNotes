@@ -4,7 +4,6 @@ import math
 import sys
 from pathlib import Path
 
-REVISION = "e61197ed45024b0ed8a2d74b80b4d909f1255473"
 PREFIX = ("<|im_start|>system\nJudge whether the Document meets the requirements based on the Query "
           'and the Instruct provided. Note that the answer can only be "yes" or "no".'
           "<|im_end|>\n<|im_start|>user\n")
@@ -79,12 +78,7 @@ class Reranker:
 
 
 def serve():
-    from huggingface_hub.constants import HF_HUB_CACHE
-
-    folder = Path(HF_HUB_CACHE) / "models--Qwen--Qwen3-Reranker-0.6B" / "snapshots" / REVISION
-    if not (folder / "model.safetensors").is_file():
-        return
-    model = Reranker(folder)
+    model = Reranker(Path(sys.argv[1]))
     for line in sys.stdin:
         request = json.loads(line)
         docs = request["documents"]

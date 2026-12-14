@@ -17,7 +17,7 @@ final class RelatedReranker: @unchecked Sendable {
         guard items.count >= 2, !Task.isCancelled else { return items }
         let request = ["query": query, "documents": items.prefix(3).map(\.rankText)] as [String: Any]
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return items }
-        let pending = DispatchWorkItem {}
+        let pending = Progress(totalUnitCount: 1)
         return await withTaskCancellationHandler {
             await perform(items, data: data, bridge: bridge, pending: pending)
         } onCancel: {
@@ -26,7 +26,7 @@ final class RelatedReranker: @unchecked Sendable {
     }
 
     private func perform(_ items: [RelatedNoteItem], data: Data, bridge: Bridge,
-                         pending: DispatchWorkItem) async -> [RelatedNoteItem] {
+                         pending: Progress) async -> [RelatedNoteItem] {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard !pending.isCancelled else { continuation.resume(returning: items); return }
@@ -59,10 +59,16 @@ final class RelatedReranker: @unchecked Sendable {
             root = bridge.projectRoot
             process.executableURL = bridge.python
             let script = bridge.script.deletingLastPathComponent().appending(path: "related_reranker.py")
-            process.arguments = ["-I", "-B", script.path]
-            var env = ProcessInfo.processInfo.environment.filter {
-                ["HOME", "TMPDIR", "PATH", "LANG", "HF_HOME", "HF_HUB_CACHE"].contains($0.key)
-            }
+            let environment = ProcessInfo.processInfo.environment
+            let hf = environment["HF_HOME"] ?? NSHomeDirectory() + "/.cache/huggingface"
+            let hub = environment["HF_HUB_CACHE"] ?? hf + "/hub"
+            let snapshot = "e61197ed45024b0ed8a2d74b80b4d909f1255473"
+            let folder = hub + "/models--Qwen--Qwen3-Reranker-0.6B/snapshots/" + snapshot
+            guard ["config.json", "tokenizer.json", "model.safetensors"].allSatisfy({
+                FileManager.default.isReadableFile(atPath: folder + "/" + $0)
+            }) else { throw CocoaError(.fileNoSuchFile) }
+            process.arguments = ["-I", "-B", script.path, folder]
+            var env = environment.filter { ["HOME", "TMPDIR", "PATH", "LANG"].contains($0.key) }
             env["HF_HUB_OFFLINE"] = "1"
             process.environment = env
             process.standardInput = input

@@ -61,8 +61,11 @@ struct PassageIndex: Sendable {
 
     var count: Int { passages.count }
 
-    func passageSnapshots() -> [(ordinal: Int, id: String, headings: [String], text: String)] {
-        passages.enumerated().map { ($0.offset, $0.element.id, $0.element.headings, $0.element.text) }
+    func passageSnapshots() -> [(ordinal: Int, id: String, headings: [String], text: String, expandedText: String)] {
+        passages.enumerated().map { i, passage in
+            (i, passage.id, passage.headings, passage.text,
+             mode.usesStructuredChunks ? expandedContext(for: i) : passage.text)
+        }
     }
 
     // Character pairs preserve technical Chinese vocabulary without a network dictionary.

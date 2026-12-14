@@ -31,6 +31,11 @@ struct RelatedNoteItem: Encodable, Sendable, Equatable {
     let excerpt: String
     let anchor: String
     let sameLecture: Bool
+    // Model input never crosses into the web view.
+    let rankText: String
+    enum CodingKeys: String, CodingKey {
+        case noteId, courseTitle, lectureTitle, date, heading, excerpt, anchor, sameLecture
+    }
 }
 
 struct RelatedLookupResponse: Encodable, Sendable {
@@ -104,7 +109,7 @@ struct NoteSearchIndex: Sendable {
 
     var passageCount: Int { passages.count }
 
-    func dumpPassages() -> [(ordinal: Int, id: String, headings: [String], text: String)] {
+    func dumpPassages() -> [(ordinal: Int, id: String, headings: [String], text: String, expandedText: String)] {
         passages.passageSnapshots()
     }
 
@@ -171,7 +176,8 @@ struct NoteSearchIndex: Sendable {
                 heading: hitHeading,
                 excerpt: hit.excerpt ?? "",
                 anchor: hit.anchor ?? "",
-                sameLecture: sameLecture
+                sameLecture: sameLecture,
+                rankText: hitHeading + " " + String((hit.matchedText ?? hit.excerpt ?? "").prefix(4096))
             ))
             if out.count == limit { break }
         }

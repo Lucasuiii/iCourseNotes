@@ -65,6 +65,7 @@ private struct PassageDump: Encodable {
     let lectureId: String
     let heading: String?
     let text: String
+    let expandedText: String
 }
 
 private func currentPeakRSS() -> UInt64 {
@@ -167,7 +168,7 @@ struct RetrievalEvalMain {
         peakRssBytes: currentPeakRSS(),
         results: results,
         passages: index.dumpPassages().map {
-            PassageDump(ordinal: $0.ordinal, lectureId: $0.id, heading: $0.headings.last, text: $0.text)
+            PassageDump(ordinal: $0.ordinal, lectureId: $0.id, heading: $0.headings.last, text: $0.text, expandedText: $0.expandedText)
         }
     )
     let encoder = JSONEncoder()

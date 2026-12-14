@@ -373,18 +373,24 @@ struct NotesScreen: View {
         let expectedNote = model.selectedNote
         guard let expectedNote, expectedNote.id == request.sourceNoteId else { return }
         let rowsSnapshot = model.noteRows
+        let lookupRevision = model.noteSearchRevision
         relatedLookupTask = Task {
             do {
                 let index = try await model.noteSearchIndex()
                 guard !Task.isCancelled,
                       model.bridge?.projectRoot == workspace,
                       model.selectedNote?.id == expectedNote.id else { return }
-                let items = await Task.detached(priority: .userInitiated) {
+                var items = await Task.detached(priority: .userInitiated) {
                     index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote)
                 }.value
+                if !Task.isCancelled, let bridge = model.bridge, bridge.projectRoot == workspace,
+                   model.activeLecture == nil, model.currentQueue?.coordinatorAlive != true {
+                    items = await RelatedReranker.shared.rank(items, query: request.query, bridge: bridge)
+                }
                 guard !Task.isCancelled,
                       model.bridge?.projectRoot == workspace,
                       model.selectedNote?.id == expectedNote.id else { return }
+                guard model.noteSearchRevision == lookupRevision else { throw CancellationError() }
                 relatedLookupResponse = RelatedLookupResponse(
                     token: UUID(),
                     requestId: request.requestId,

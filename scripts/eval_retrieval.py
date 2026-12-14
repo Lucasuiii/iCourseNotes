@@ -298,6 +298,7 @@ def run_bge_experiment(bin_path: Path, dataset: dict, mode: str) -> dict | None:
                     'anchor': p['text'][:32],
                     'excerpt': p['text'][:120],
                     'matched_text': p['text'],
+                    'expanded_text': p['expanded_text'],
                 })
                 counts[p['lecture_id']] += 1
                 if len(chosen) == 8:
@@ -420,6 +421,7 @@ def run_qwen_experiment(bin_path: Path, dataset: dict, mode: str) -> dict | None
                 'anchor': p['text'][:32],
                 'excerpt': p['text'][:120],
                 'matched_text': p['text'],
+                'expanded_text': p['expanded_text'],
             })
             counts[p['lecture_id']] += 1
             if len(chosen) == 8:

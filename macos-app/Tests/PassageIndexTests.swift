@@ -174,12 +174,14 @@ final class PassageIndexTests: XCTestCase {
         let corpus = NoteSearchCorpus(ok: true, entries: [.init(id: "d4", summary: md)], omitted: 0)
         let row = NoteRow(subId: "4", courseId: "1", courseTitle: "概率论", date: "2026-10-30",
                           title: "矩不等式", source: .data, status: nil, figures: nil, emailed: false)
-        let hits = NoteSearchIndex(corpus).related("Chebyshev 不等式证明", rows: [row])
+        let index = NoteSearchIndex(corpus)
+        let hits = index.related("Chebyshev 不等式证明", rows: [row])
         XCTAssertFalse(hits.isEmpty)
         let top = hits[0]
         XCTAssertLessThanOrEqual(top.excerpt?.count ?? 0, 120)
         XCTAssertLessThanOrEqual(top.anchor?.count ?? 0, 32)
         let expanded = top.expandedText ?? ""
+        XCTAssertEqual(index.dumpPassages().first { $0.ordinal == top.ordinal }?.expandedText, expanded)
         XCTAssertTrue(expanded.contains("\\operatorname{Var}(X)"))
         XCTAssertTrue(expanded.contains("两边取期望即得证"))
         XCTAssertFalse(expanded.contains("特征函数与反演公式"))
@@ -309,5 +311,14 @@ final class PassageIndexTests: XCTestCase {
         let allItems = idx.lookupRelated(allReq, rows: rows, sourceRow: rows[0])
         XCTAssertTrue(allItems.contains { $0.noteId == "d4" })
         XCTAssertTrue(allItems.contains { $0.noteId == "d3" })
+    }
+
+    func testRerankingOnlyPermutesThreeAndRejectsInvalidReplies() {
+        let items = [1, 2, 3, 4]
+        XCTAssertEqual(RelatedReranker.reordered(items, by: [2, 0, 1]), [3, 1, 2, 4])
+        XCTAssertEqual(RelatedReranker.reordered([1, 2], by: [1, 0]), [2, 1])
+        for order in [[0,0,1], [3,1,0], [0,1], []] {
+            XCTAssertEqual(RelatedReranker.reordered(items, by: order), items)
+        }
     }
 }

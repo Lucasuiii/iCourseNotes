@@ -252,10 +252,27 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if active and allow_active_actions:
             print('按本次授权继续本地登录；同时运行的 Actions：'+', '.join(active), flush=True)
         stage('authentication')
-        mode=state.get('access_mode') or choose_access_mode(manifest.get('campus_access','auto'))
-        state['access_mode']=mode;save()
+        requested_access = manifest.get('campus_access', 'auto')
+        mode = state.get('access_mode') or choose_access_mode(requested_access)
+        state['access_mode'] = mode; save()
+        import requests
         from src.api.webvpn import WebVPNSession
-        vpn = initial_authenticated_session(factory=partial(WebVPNSession,access_mode=mode))
+        try:
+            vpn = initial_authenticated_session(factory=partial(WebVPNSession, access_mode=mode))
+        except Exception as exc:
+            diag = getattr(exc, 'auth_failure_diagnostics', None)
+            if isinstance(diag, dict):
+                can_reprobe = diag.get('precredential_failure') is True
+            else:
+                can_reprobe = isinstance(exc, (requests.RequestException, OSError))
+            if requested_access != 'auto' or not can_reprobe:
+                raise
+            fallback_mode = choose_access_mode('auto')
+            if fallback_mode == mode:
+                raise
+            mode = fallback_mode
+            state['access_mode'] = mode; save()
+            vpn = initial_authenticated_session(factory=partial(WebVPNSession, access_mode=mode))
         client = create_media_client(vpn, access_mode=mode)
         stage('source_selection')
         detail = client.get_course_detail(course)

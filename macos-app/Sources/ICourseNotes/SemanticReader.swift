@@ -7,6 +7,10 @@ final class SemanticReader: @unchecked Sendable {
     private let queue = DispatchQueue(label: "reader.embedding", qos: .utility)
     private let lock = NSLock()
     private var busy = false
+    private var building: UUID?
+    static let finished = Notification.Name("ICourseSemanticCatalogReady")
+
+    func isBuilding(_ id: UUID) -> Bool { lock.withLock { building == id } }
 
     private func reserve() -> Bool {
         lock.withLock {
@@ -39,9 +43,15 @@ final class SemanticReader: @unchecked Sendable {
                 self.expiry = release
                 self.queue.asyncAfter(deadline: .now() + 600, execute: release)
                 guard let worker = self.worker, worker.key == key, worker.process.isRunning else {
+                    self.lock.withLock { self.building = key.catalog }
                     resume.resume(returning: [])
                     self.worker = nil
                     self.worker = try? Worker(key, bridge, folder, index.embeddingTexts(rows: rows))
+                    self.lock.withLock { self.building = nil }
+                    let ready = self.worker != nil
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: Self.finished, object: key.catalog, userInfo: ["ready":ready])
+                    }
                     return
                 }
                 do {

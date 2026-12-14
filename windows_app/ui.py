@@ -922,20 +922,25 @@ class MainWindow(QMainWindow):
             if generation != self._search_generation:
                 return
             matches, omitted = result
-            if not matches and self._reader_ready:
+            self._search_matches = dict(matches)
+            self._fill_notes()
+            if self._reader_ready:
                 def accept(raw):
                     if generation != self._search_generation:
                         return
                     suggestions = json.loads(raw or '[]')
-                    self._search_matches = {r['id']: '近似 · ' + r['excerpt'] for r in suggestions}
-                    self._fill_notes()
-                    label = '近似匹配' if suggestions else '找到'
-                    self.statusBar().showMessage(f'{label} {len(suggestions)} 条' + (f' · {omitted} 条无法读取' if omitted else ''), 8000)
+                    combined = dict(matches)
+                    for hit in suggestions:
+                        combined.setdefault(hit['id'], '相关概念 · ' + hit['excerpt'])
+                    if len(combined) > len(matches):
+                        self._search_matches = combined
+                        self._fill_notes()
+                    self.statusBar().showMessage(f'找到 {len(combined)} 条' + (f' · {omitted} 条无法读取' if omitted else ''), 8000)
 
                 def suggest(corpus):
                     if generation == self._search_generation:
                         self.reader.page().runJavaScript(
-                            f'JSON.stringify(ICS.retrieval.spelling({json.dumps(query)}, {json.dumps(corpus)}))', accept)
+                            f'JSON.stringify(ICS.retrieval.conceptMatches({json.dumps(query)}, {json.dumps(corpus)}))', accept)
 
                 def expand(enabled):
                     if generation != self._search_generation:
@@ -948,8 +953,6 @@ class MainWindow(QMainWindow):
 
                 self.reader.page().runJavaScript(f'ICS.retrieval.mayExpand({json.dumps(query)})', expand)
                 return
-            self._search_matches = dict(matches)
-            self._fill_notes()
             self.statusBar().showMessage(f'找到 {len(matches)} 条' + (f' · {omitted} 条无法读取' if omitted else ''), 8000)
 
         self._call(lambda: search_notes(self.controller, rows, query), done)

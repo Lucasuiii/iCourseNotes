@@ -28,59 +28,104 @@ ICS.retrieval = (() => {
     aliases.forEach((re,i) => { if (re.test(s)) words.push('@'+i); });
     return words;
   }
-  // These names are often transliterated in Chinese courses. Only use an
-  // alternative when that spelling actually occurs in the selected corpus.
-  const names = new Map([
-    ['黎曼','riemann'], ['柯西','cauchy'], ['勒贝格','lebesgue'], ['拉普拉斯','laplace'],
-    ['傅里叶','fourier'], ['泰勒','taylor'], ['贝叶斯','bayes'], ['马尔可夫','markov'],
+  // A concept can have several source spellings. Query-only variants are
+  // never written to notes or used as jump anchors.
+  const concepts = [
+    ['黎曼','riemann'], ['柯西','cauchy'],
+    ['勒贝格','lebesgue','拉贝格','勒貝格','勒贝克'],
+    ['拉普拉斯','laplace'], ['傅里叶','fourier','傅立叶'], ['泰勒','taylor'],
+    ['贝叶斯','bayes','贝叶士'], ['马尔可夫','markov','马尔科夫'],
     ['泊松','poisson'], ['高斯','gauss'], ['欧拉','euler'], ['拉格朗日','lagrange']
-  ]);
-  const namePattern = new RegExp([...names.keys()].join('|'),'g');
-  const vocabulary = text => normalize(text).match(new RegExp('\\b[a-z]{5,28}\\b|' + namePattern.source,'g')) || [];
+  ];
+  const chinese = concepts.flat().filter(name => !/^[a-z]/.test(name));
+  const termPattern = new RegExp('\\b[a-z]{5,28}\\b|' + chinese.join('|'),'gi');
+  const vocabulary = text => normalize(text).match(termPattern) || [];
+  // Require both a distinctive construction and its purpose, not just
+  // "积分" or "面积". The corpus still has to contain the named concept.
+  function describedConcept(q) {
+    if ((/值域|函数值|纵轴/.test(q) && /分层|分割|切成|划分/.test(q) && /积分|面积/.test(q)) ||
+        (/简单函数/.test(q) && /从下|下方|单调逼近/.test(q) && /积分|面积/.test(q))) return 'lebesgue';
+    if (/矩形|长方形/.test(q) && /逼近|近似|越来越窄/.test(q) && /面积|积分/.test(q)) return 'riemann';
+    return '';
+  }
   function mayExpand(query) {
-    return /[a-z]{5}/i.test(query) || [...names.keys()].some(name=>query.includes(name));
+    return !/[\\$^_={}]/.test(query) && (vocabulary(query).length > 0 || !!describedConcept(query));
   }
 
-  // Shared with the native reader via JavaScriptCore. Never rewrite LaTeX,
-  // symbols or an exact term. Two-edit repairs must agree on both ends.
-  function resolve(query, vocabulary) {
-    if (/[\\$^_={}]/.test(query)) return query;
-    const words = new Set(vocabulary);
-    if (!words.size) return query;
-    function distance(a,b) {
-      let row = Array.from({length:b.length+1}, (_,j)=>j);
-      for (let i=1; i<=a.length; i++) {
-        const next = [i];
-        for (let j=1; j<=b.length; j++)
-          next.push(Math.min(row[j]+1,next[j-1]+1,row[j-1]+Number(a[i-1]!==b[j-1])));
-        row = next;
-      }
-      return row[b.length];
+  function distance(a,b) {
+    let row = Array.from({length:b.length+1}, (_,j)=>j);
+    for (let i=1; i<=a.length; i++) {
+      const next = [i];
+      for (let j=1; j<=b.length; j++)
+        next.push(Math.min(row[j]+1,next[j-1]+1,row[j-1]+Number(a[i-1]!==b[j-1])));
+      row = next;
     }
-    const translated = query.replace(namePattern, name =>
-      words.has(name) || !words.has(names.get(name)) ? name : names.get(name));
-    return translated.replace(/\b[a-z]{5,28}\b/gi, original => {
-      const term = original.toLowerCase();
-      if (words.has(term)) return original;
-      let best = 3, match = null;
-      const alternatives = new Map([...names].filter(([cn,en])=>words.has(cn) && !words.has(en)).map(([cn,en])=>[en,cn]));
-      for (const word of [...words,...alternatives.keys()]) {
-        if (word[0] !== term[0] || Math.abs(word.length-term.length)>2) continue;
-        const d = distance(word,term);
-        if (d === 2 && (term.length<6 || word.slice(0,2)!==term.slice(0,2) || word.at(-1)!==term.at(-1))) continue;
-        if (d < best) { best=d; match=word; }
-        else if (d === best) match=null;
-      }
-      return alternatives.get(match) || match || original;
-    });
+    return row[b.length];
   }
+
+  // Never guess when an English name is ambiguous. Tolerate a trailing
+  // plural only on long names with a strong shared prefix.
+  function closest(term, candidates) {
+    let best = 3, match = null;
+    for (const word of candidates) {
+      if (word[0] !== term[0] || Math.abs(word.length-term.length)>2) continue;
+      const d = distance(word,term);
+      if (d === 2 && (term.length<6 || word.slice(0,2)!==term.slice(0,2) ||
+          (word.at(-1)!==term.at(-1) && !(term.endsWith('s') && term.slice(0,4)===word.slice(0,4))))) continue;
+      if (d < best) { best=d; match=word; }
+      else if (d === best) match=null;
+    }
+    return match;
+  }
+
+  function variants(query, availableWords) {
+    if (!mayExpand(query)) return [query];
+    const words = new Set(availableWords);
+    const groups = concepts.filter(group => group.some(name => words.has(name)));
+    const described = describedConcept(query);
+    const subject = groups.find(group => group.includes(described));
+    if (subject && !vocabularyHasName(query)) return subject.filter(name => words.has(name));
+    // A name alone cannot answer a multi-part question. Leave longer
+    // requests intact for normal passage scoring and the semantic reader.
+    const context = query.replace(new RegExp(termPattern.source, 'i'), ' ');
+    if (tokens(context).length > 4) return [query];
+    const candidates = new Set([...words, ...groups.map(group=>group[1])]);
+    const matches = [];
+    const first = query.replace(termPattern, original => {
+      const term = original.toLowerCase();
+      let group = groups.find(g => g.includes(term));
+      const word = group || words.has(term) ? term : closest(term,candidates);
+      if (!word) return original;
+      group ||= groups.find(g=>g.includes(word));
+      const chosen = words.has(term) ? original : group?.find(name=>words.has(name)) || word;
+      if (group) matches.push([chosen,group]);
+      return chosen;
+    });
+    const all = new Set([first]);
+    for (const [chosen,group] of matches) {
+      for (const name of group) {
+        if (name !== chosen.toLowerCase() && words.has(name)) all.add(first.replace(chosen,name));
+      }
+    }
+    return [...all];
+  }
+  function vocabularyHasName(query) {
+    return vocabulary(query).some(term=>concepts.some(group=>group.includes(term)));
+  }
+  function resolve(query, words) { return variants(query, words)[0]; }
 
   // The cosine thresholds are for the pinned quantized BGE encoder only.
   // Preserve the first three lexical candidates for the existing reranker.
   function blend(query, lexical, dense) {
     if (!dense.length || /[\\$^_={}]/.test(query)) return lexical;
     const [first,second] = dense;
-    if (!lexical.length && (first[1]<0.70 || (second && first[1]-second[1]<0.04))) return [];
+    if (!lexical.length) {
+      // Longer descriptions may have little literal overlap. Only admit a
+      // lower cosine when it clearly separates from a real runner-up.
+      const margin = second ? first[1] - second[1] : 0;
+      if (query.length >= 8 && first[1] >= 0.60 && margin >= 0.10) return [first[0]];
+      if (first[1] < 0.70 || (second && margin < 0.04)) return [];
+    }
     const head = lexical.slice(0,3);
     const seen = new Set(head);
     for (const [i,score] of dense) {
@@ -92,22 +137,19 @@ ICS.retrieval = (() => {
     return [...seen, ...lexical.filter(i=>!seen.has(i))];
   }
 
-  // Literal search has priority. Only a unique correction can open the
-  // fallback, and it must occur in the current course/domain selection.
-  function spelling(query, rows) {
+  // Only search the selected corpus. The caller keeps literal hits first.
+  function conceptMatches(query, rows) {
     const input = normalize(query).slice(0,180);
     const vocab = new Set();
     for (const row of rows) {
-      for (const word of vocabulary(row.summary)) vocab.add(word);
+      for (const word of vocabulary([row.title,row.summary].join(" "))) vocab.add(word);
     }
-    const corrected = resolve(input, vocab);
-    if (corrected === input) return [];
-    const terms = vocabulary(corrected).filter(word=>!input.includes(word));
-    if (!terms.length) return [];
+    const choices = variants(input, vocab).filter(choice=>choice!==input);
     return rows.flatMap(row=>{
-      const text = row.summary || '';
-      const offset = text.toLowerCase().indexOf(terms[0]);
-      if (offset < 0 || !terms.every(word => text.toLowerCase().includes(word))) return [];
+      const text = [row.title,row.summary].filter(Boolean).join(' ');
+      const corrected = choices.find(choice => vocabulary(choice).every(word => text.toLowerCase().includes(word)));
+      if (!corrected) return [];
+      const offset = text.toLowerCase().indexOf(vocabulary(corrected)[0]);
       return [{id:row.id, excerpt:text.slice(Math.max(0,offset-24),offset+80), corrected}];
     });
   }
@@ -180,7 +222,19 @@ ICS.retrieval = (() => {
         (scope !== 'course' || (row.course_id === src.course_id && row.term === src.term)) &&
         (!beforeOnly || (row.date && src.date && row.date < src.date)));
       const input = normalize(request.query).slice(0,180);
-      const query = mayExpand(input) ? resolve(input,eligible.flatMap(d=>[...d.words])) : input;
+      const choices = mayExpand(input) ? variants(input,eligible.flatMap(d=>[...d.words])) : [input];
+      const seen = new Set(), results = [];
+      for (const query of choices) {
+        for (const hit of this.rankVariant(request,eligible,input,query)) {
+          if (seen.has(hit.p)) continue;
+          seen.add(hit.p);
+          results.push(hit);
+        }
+      }
+      return results;
+    }
+    rankVariant(request, eligible, input, query) {
+      const {sourceNoteId} = request;
       const repairs = vocabulary(query).filter(word=>!input.includes(word));
       const terms = [...new Set(tokens(query))];
       if (!terms.length) return [];
@@ -284,5 +338,5 @@ ICS.retrieval = (() => {
     }
     if (current === session) window.ICSAnnotations.receiveRelatedResults(reply);
   }
-  return {canonical,published,Index,locate,reset,respond,resolve,blend,spelling,mayExpand,vocabulary};
+  return {canonical,published,Index,locate,reset,respond,resolve,variants,blend,conceptMatches,mayExpand,vocabulary};
 })();

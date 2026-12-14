@@ -34,12 +34,30 @@ const {Index, canonical, published, respond, reset} = ICS.retrieval;
   assert.deepEqual(ICS.retrieval.blend('问题',[],[[4,.62]]), []);
   assert.deepEqual(ICS.retrieval.blend('问题',[],[[4,.78],[5,.77]]), []);
   assert.deepEqual(ICS.retrieval.blend('问题',[0,1,2,3],[[5,.85],[2,.84]]), [0,1,2,5,3]);
-  assert.deepEqual(ICS.retrieval.spelling('Rimaan积分',[{id:'x',summary:'Riemann积分'}]).map(x=>x.id), ['x']);
-  assert.deepEqual(ICS.retrieval.spelling('Riemann积分',[{id:'x',summary:'Riemann积分'}]), []);
+  assert.deepEqual(ICS.retrieval.conceptMatches('Rimaan积分',[{id:'x',summary:'Riemann积分'}]).map(x=>x.id), ['x']);
+  assert.deepEqual(ICS.retrieval.conceptMatches('Riemann积分',[{id:'x',summary:'Riemann积分'}]), []);
   assert.equal(ICS.retrieval.resolve('Rimaan积分',['黎曼']), '黎曼积分');
   assert.equal(ICS.retrieval.resolve('黎曼积分',['riemann']), 'riemann积分');
   assert.equal(ICS.retrieval.resolve('黎曼积分',['riemann','黎曼']), '黎曼积分');
   assert.deepEqual(index.search({query:'黎曼积分'}).map(x=>x.noteId), ['data:1']);
+  const integral = [
+    {...rows[0],summary:'## Lebesgue integral\n取非负简单函数积分的上确界。'},
+    {...rows[1],summary:'勒贝格积分与可测函数。'},
+    {...rows[3],summary:'欧拉积分。'}
+  ];
+  await index.update(integral);
+  for (const query of ['勒贝格','lebeagues','拉贝格','Lebesgue','对值域分层来算面积']) {
+    const results = index.search({query});
+    assert.deepEqual(results.map(x=>x.noteId).sort(),['data:1','data:2'],query);
+    assert(results.every(x=>integral.some(r=>r.summary.includes(x.anchor))));
+    assert.equal(index.search({query,scope:'course',sourceNoteId:'data:4'}).length,0);
+  }
+  const fullQuestion = '如何证明勒贝格积分在乘积空间中的换序定理';
+  assert.deepEqual(ICS.retrieval.variants(fullQuestion,['勒贝格','lebesgue']), [fullQuestion]);
+  assert.deepEqual(ICS.retrieval.conceptMatches(fullQuestion,integral), []);
+  assert.deepEqual(ICS.retrieval.conceptMatches('拉贝格',integral).map(r=>r.id), ['data:1','data:2']);
+  assert.deepEqual(ICS.retrieval.blend('为什么多次扔钱币会一半正面',[],[[3,.62],[5,.41]]), [3]);
+  assert.deepEqual(ICS.retrieval.blend('为什么多次扔钱币会一半正面',[],[[3,.62],[5,.59]]), []);
   const replies = [];
   global.ICSAnnotations = {receiveRelatedResults:r=>replies.push(r)};
   const pending = respond(req, rows);

@@ -141,9 +141,6 @@
 html, body { margin: 0; background: var(--bg); color: var(--text); overflow-anchor: none; }
 body { font: calc(17.5px * var(--scale))/1.95 var(--sans); letter-spacing: .012em; -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--select); }
-/* WebKit can paint to the edge of the reader between blocks. In that case draw text glyph ranges. */
-.custom-selection ::selection { background: rgba(0, 0, 0, .004); }
-::highlight(reader-selection) { background: var(--select); }
 .katex, .katex * { -webkit-user-select: all; user-select: all; }
 .katex::selection, .katex *::selection { background: transparent; }
 .katex .katex-mathml { -webkit-user-select: none; user-select: none; }

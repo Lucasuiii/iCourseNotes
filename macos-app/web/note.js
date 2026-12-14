@@ -564,10 +564,6 @@
     return a ? a.textContent.trim() : el.textContent;
   }
   var selectedMath = new Set();
-  var hasTextHighlight = false;
-  var customSelection = !!(window.CSS && CSS.highlights && window.Highlight);
-  document.documentElement.classList.toggle('custom-selection', customSelection);
-
   function readerSelection() {
     var selection = getSelection();
     if (!selection || !selection.rangeCount || selection.isCollapsed) return null;
@@ -578,47 +574,6 @@
     return range.collapsed ? null : range;
   }
 
-  function highlightText(range) {
-    if (!customSelection) return;
-    if (!range) {
-      if (hasTextHighlight) {
-        CSS.highlights.delete('reader-selection');
-        hasTextHighlight = false;
-      }
-      return;
-    }
-    var highlight = new Highlight();
-    var root = range.commonAncestorContainer;
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    var text = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
-    var skipCache = new Map();
-    for (; text; text = walker.nextNode()) {
-      var parent = text.parentElement;
-      if (!parent || !range.intersectsNode(text)) continue;
-      var skip = skipCache.get(parent);
-      if (skip === undefined) {
-        skip = !!parent.closest('.katex, button, .note-neighbors') ||
-               getComputedStyle(parent).webkitUserSelect === 'none';
-        skipCache.set(parent, skip);
-      }
-      if (skip) continue;
-      var start = text === range.startContainer ? range.startOffset : 0;
-      var end = text === range.endContainer ? range.endOffset : text.length;
-      if (start >= end) continue;
-      var glyphs = document.createRange();
-      glyphs.setStart(text, start);
-      glyphs.setEnd(text, end);
-      highlight.add(glyphs);
-    }
-    if (highlight.size) {
-      CSS.highlights.set('reader-selection', highlight);
-      hasTextHighlight = true;
-    } else if (hasTextHighlight) {
-      CSS.highlights.delete('reader-selection');
-      hasTextHighlight = false;
-    }
-  }
-
   function markSelectedMath() {
     var range = readerSelection();
     if (!range) {
@@ -626,7 +581,6 @@
         selectedMath.forEach(function (k) { k.classList.remove('selected'); });
         selectedMath = new Set();
       }
-      highlightText(null);
       return;
     }
     var scope = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
@@ -639,11 +593,16 @@
     selectedMath.forEach(function (k) { if (!next.has(k)) k.classList.remove('selected'); });
     next.forEach(function (k) { if (!selectedMath.has(k)) k.classList.add('selected'); });
     selectedMath = next;
-    highlightText(range);
   }
   // selectionchange is not always sent when a click collapses the selection; resync after input too.
-  document.addEventListener('selectionchange', markSelectedMath);
-  ['mouseup', 'keyup'].forEach(function (t) { addEventListener(t, function () { setTimeout(markSelectedMath, 0); }); });
+  let selectionFrame;
+  function updateMathSelection() {
+    cancelAnimationFrame(selectionFrame);
+    if (getSelection()?.isCollapsed) markSelectedMath();
+    else selectionFrame = requestAnimationFrame(markSelectedMath);
+  }
+  document.addEventListener('selectionchange', updateMathSelection);
+  ['mouseup', 'keyup'].forEach(t => addEventListener(t, updateMathSelection));
   document.addEventListener('copy', function (e) {
     var original = readerSelection();
     if (!original || !e.clipboardData) return;

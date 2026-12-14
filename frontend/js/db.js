@@ -359,13 +359,14 @@ function _searchSummaries(query, courseIds, page, pageSize, domains) {
     ORDER BY l.processed_at DESC, l.sub_id DESC LIMIT ? OFFSET ?
   `, params.concat([pageSize + 1, offset]));
 
-  if (page === 1 && !rows.length && matchSummary && ICS.retrieval.mayExpand(q)) {
+  if (page === 1 && rows.length < pageSize && matchSummary && ICS.retrieval.mayExpand(q)) {
     const allowed = new Set((courseIds || []).map(String));
     const corpus = _relatedCorpus().filter(row => !allowed.size || allowed.has(row.course_id));
     const byID = new Map(corpus.map(row => [row.id,row]));
-    const suggestions = ICS.retrieval.spelling(q,corpus).slice(0,pageSize);
-    return {results:suggestions.map(hit => ({...byID.get(hit.id), hit_field:'summary',
-      summary:hit.excerpt, corrected:hit.corrected})), page, hasMore:false};
+    const shown = new Set(rows.map(row => 'data:'+row.sub_id));
+    const suggestions = ICS.retrieval.conceptMatches(q,corpus).filter(hit=>!shown.has(hit.id)).slice(0,pageSize-rows.length);
+    return {results:rows.map(_applyTitle).concat(suggestions.map(hit => ({...byID.get(hit.id), hit_field:'summary',
+      summary:hit.excerpt, corrected:hit.corrected}))), page, hasMore:false};
   }
   var hasMore = rows.length > pageSize;
   if (hasMore) rows.pop();

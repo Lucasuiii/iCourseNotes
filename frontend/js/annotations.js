@@ -1148,7 +1148,19 @@
     renderRelatedPopover();
   }
 
+  let selectionTimer;
+  function clearReaderSelection() {
+    const selection = window.getSelection();
+    const root = document.querySelector('#content, #detail-prose');
+    if (!root || !selection?.rangeCount || selection.isCollapsed ||
+        !selection.getRangeAt(0).intersectsNode(root)) return false;
+    selection.removeAllRanges();
+    hideSelectionBar();
+    return true;
+  }
+
   function hideSelectionBar() {
+    clearTimeout(selectionTimer);
     if (dom.selectionBar) dom.selectionBar.hidden = true;
     pendingAnchor = null;
   }
@@ -1778,28 +1790,38 @@
       }
     });
 
-    // Selection mouseup -> show highlight toolbar
-    document.addEventListener('mouseup', function (e) {
-      if (!currentNote || (currentOpts.readOnly && !currentOpts.relatedLookup) || currentOpts.print || summaryOpen || hiddenMode || rebindItem) return;
-      if (dom.selectionBar && dom.selectionBar.contains(e.target)) return;
-      if (dom.popover && dom.popover.contains(e.target)) return;
-      if (dom.relatedPopover && dom.relatedPopover.contains(e.target)) return;
-      setTimeout(function () {
-        var anchor = extractSelectionAnchor();
-        if (!anchor) {
-          hideSelectionBar();
-          return;
-        }
+    function selectionUI(target) {
+      return [dom.selectionBar, dom.popover, dom.relatedPopover, dom.dialog].some(el => el?.contains(target));
+    }
+    function finishSelection(e) {
+      if (selectionUI(e.target) || e.button > 0) return;
+      clearTimeout(selectionTimer);
+      selectionTimer = setTimeout(() => {
+        if (!currentNote || (currentOpts.readOnly && !currentOpts.relatedLookup) || currentOpts.print ||
+            summaryOpen || hiddenMode || rebindItem || dom.dialog.open) return;
+        const anchor = extractSelectionAnchor();
+        if (!anchor) return hideSelectionBar();
         hidePopover();
         pendingAnchor = anchor;
         configureSelectionBarForAnchor(anchor);
         positionFloating(dom.selectionBar, anchor.rect);
       }, 10);
+    }
+    document.addEventListener('selectionchange', () => {
+      if (window.getSelection()?.isCollapsed) hideSelectionBar();
     });
-
+    document.addEventListener('mouseup', finishSelection);
+    document.addEventListener('keyup', e => {
+      if (e.shiftKey && e.key.startsWith('Arrow')) finishSelection(e);
+    });
     document.addEventListener('mousedown', function (e) {
-      if (dom.selectionBar && !dom.selectionBar.hidden && !dom.selectionBar.contains(e.target)) {
+      if (!(e.target instanceof Element)) return;
+      if (!selectionUI(e.target)) {
         hideSelectionBar();
+        // WebKit can keep the old selection when the next click hits a
+        // non-selectable gutter. Let the browser start a fresh drag normally.
+        if (e.button === 0 && !e.shiftKey && !e.ctrlKey && e.detail <= 1 &&
+            !e.target.closest('input,textarea,select,[contenteditable],button,a')) clearReaderSelection();
       }
       if (dom.popover && !dom.popover.hidden && !dom.popover.contains(e.target) &&
           !e.target.closest('.ics-user-hl, .ics-user-hl-math, .ics-inline-tag')) {
@@ -1903,7 +1925,7 @@
 
     window.addEventListener('scroll', function () {
       hideFormulaActions();
-      if (dom.selectionBar && !dom.selectionBar.hidden) hideSelectionBar();
+      hideSelectionBar();
       if (dom.popover && !dom.popover.hidden && activePopoverId) {
         var live = document.querySelector('[data-ann-id="' + CSS.escape(activePopoverId) + '"]');
         if (live) positionFloating(dom.popover, live.getBoundingClientRect());
@@ -1916,6 +1938,7 @@
       if (e.isComposing || (dom.dialog && dom.dialog.open)) return;
       var inField = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]');
       if (e.key === 'Escape') {
+        if (!inField && clearReaderSelection()) { e.preventDefault(); return; }
         if (dom.relatedPopover && !dom.relatedPopover.hidden) { hideRelatedPopover(); e.preventDefault(); return; }
         if (rebindItem) { cancelRebind(); e.preventDefault(); return; }
         if (activePopoverId) { hidePopover(); e.preventDefault(); return; }

@@ -33,11 +33,9 @@ private final class ReaderPolicy: @unchecked Sendable {
         }
     }
 
-    func resolve(_ query: String, words: Set<String>) -> String {
+    func variants(_ query: String, words: Set<String>) -> [String] {
         lock.withLock {
-            guard let value = module?.invokeMethod("resolve", withArguments: [query, Array(words)]),
-                  value.isString else { return query }
-            return value.toString()
+            module?.invokeMethod("variants", withArguments: [query, Array(words)])?.toArray() as? [String] ?? [query]
         }
     }
 
@@ -120,11 +118,11 @@ struct PassageIndex: Sendable {
         vocabulary[id] = ReaderPolicy.shared.vocabulary(summary)
     }
 
-    func resolved(_ query: String, allowed: Set<String>, titles: [String:String]) -> String {
-        guard mode.usesSynonyms, ReaderPolicy.shared.mayExpand(query) else { return query }
+    func variants(_ query: String, allowed: Set<String>, titles: [String:String]) -> [String] {
+        guard mode.usesSynonyms, ReaderPolicy.shared.mayExpand(query) else { return [query] }
         var terms = ReaderPolicy.shared.vocabulary(allowed.compactMap { titles[$0] }.joined(separator: " "))
         for id in allowed { terms.formUnion(vocabulary[id] ?? []) }
-        return ReaderPolicy.shared.resolve(query, words: terms)
+        return ReaderPolicy.shared.variants(query, words: terms)
     }
 
     func passageSnapshots() -> [(ordinal: Int, id: String, headings: [String], text: String, expandedText: String)] {
@@ -359,10 +357,29 @@ struct PassageIndex: Sendable {
     }
 
     func retrieve(_ query: String, allowed: Set<String>, titles: [String: String] = [:], limit: Int = 8, perLectureLimit: Int = 2, similarities: [Float] = []) -> [Hit] {
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard limit > 0, perLectureLimit > 0 else { return [] }
+        let input = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180))
+        let forms = variants(input, allowed: allowed, titles: titles)
+        var counts = [String:Int]()
+        var seen = Set<Int>()
+        var hits = [Hit]()
+        for (offset, form) in forms.enumerated() {
+            let batch = retrieveVariant(form, input: input, allowed: allowed, titles: titles, limit: limit,
+                                        perLectureLimit: perLectureLimit, similarities: offset == 0 ? similarities : [])
+            for hit in batch where seen.insert(hit.ordinal).inserted {
+                if offset > 0 && counts[hit.id, default: 0] >= perLectureLimit { continue }
+                counts[hit.id, default: 0] += 1
+                hits.append(hit)
+                if hits.count == limit { return hits }
+            }
+        }
+        return hits
+    }
+
+    private func retrieveVariant(_ queryPrefix: String, input: String, allowed: Set<String>,
+                                 titles: [String:String], limit: Int, perLectureLimit: Int,
+                                 similarities: [Float]) -> [Hit] {
         let useNorm = mode.usesStructuredChunks
-        let input = String(trimmedQuery.prefix(180))
-        let queryPrefix = resolved(input, allowed: allowed, titles: titles)
         let terms = Set(Self.tokens(queryPrefix, normalizeMath: useNorm))
         let repairs = queryPrefix == input ? Set<String>() : terms.subtracting(Self.tokens(input))
         let queryAliases = mode.usesSynonyms ? Set(Self.aliasTokens(for: queryPrefix, tokenSet: terms)) : Set<String>()
@@ -484,7 +501,7 @@ struct PassageIndex: Sendable {
         var order = ranked.map(\.index)
         if similarities.count == passages.count && !similarities.isEmpty {
             let best = similarities.indices.filter {
-                similarities[$0] <= 1.001 && similarities[$0] >= 0.65 && allowed.contains(passages[$0].id)
+                (-1.001...1.001).contains(similarities[$0]) && allowed.contains(passages[$0].id)
             }.sorted { similarities[$0] == similarities[$1] ? $0 < $1 : similarities[$0] > similarities[$1] }
             if !best.isEmpty {
                 let dense = best.prefix(12).map { [Double($0), Double(similarities[$0])] }

@@ -11,7 +11,7 @@
   --accent-soft: rgba(181, 83, 42, .08);
   --progress-start: rgba(181, 83, 42, .28);
   --progress-end: rgba(181, 83, 42, .72);
-  --select: rgba(196, 98, 45, .22);
+  --select: rgba(196, 98, 45, .16);
   --mark: rgba(240, 178, 62, .38);
   --handout-ink: #783b21;
   --handout-mark: #f2dbac;
@@ -141,6 +141,8 @@
 html, body { margin: 0; background: var(--bg); color: var(--text); overflow-anchor: none; }
 body { font: calc(17.5px * var(--scale))/1.95 var(--sans); letter-spacing: .012em; -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--select); }
+.split-selection ::selection { background: transparent; }
+::highlight(reader-selection) { background: var(--select); }
 .katex, .katex * { -webkit-user-select: all; user-select: all; }
 .katex::selection, .katex *::selection { background: transparent; }
 .katex .katex-mathml { -webkit-user-select: none; user-select: none; }
@@ -154,7 +156,7 @@ body { font: calc(17.5px * var(--scale))/1.95 var(--sans); letter-spacing: .012e
 /* A display formula is highlighted as wide as the formula, not the whole line. */
 .katex-display { text-align: center; }
 .katex-display > .katex { display: inline-block; text-align: initial; }
-.katex-display > .katex.selected { box-shadow: 0 0 0 4px var(--select); }
+.katex-display > .katex.selected { box-shadow: 0 0 0 3px var(--select); }
 
 #progress {
   position: fixed; top: 0; left: 0; height: 1.5px; width: 0;

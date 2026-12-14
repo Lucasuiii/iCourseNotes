@@ -1809,6 +1809,7 @@
     }
     document.addEventListener('selectionchange', () => {
       if (window.getSelection()?.isCollapsed) hideSelectionBar();
+      else hideFormulaActions();
     });
     document.addEventListener('mouseup', finishSelection);
     document.addEventListener('keyup', e => {
@@ -1837,6 +1838,7 @@
     // Display formula subtle hover ghost pill (zero permanent buttons!)
     document.addEventListener('mousemove', function (e) {
       if (!currentNote || (currentOpts.readOnly && !currentOpts.relatedLookup) || !dom.formulaGhost || currentOpts.print || summaryOpen || hiddenMode || (dom.dialog && dom.dialog.open)) return;
+      if (e.buttons || !window.getSelection()?.isCollapsed) return hideFormulaActions();
       if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target) ||
           (dom.formulaLookup && (e.target === dom.formulaLookup || dom.formulaLookup.contains(e.target)))) return;
       var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');

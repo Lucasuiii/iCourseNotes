@@ -370,7 +370,7 @@
   function draw() {
     cancelPageScroll();
     if (readerSelection()) getSelection().removeAllRanges();
-    markSelectedMath();
+    paintSelection();
     var figs = (note.figures && note.figures.figures) || [];
     var printing = !!opts.print;
     document.documentElement.classList.toggle('print', printing);
@@ -574,35 +574,53 @@
     return range.collapsed ? null : range;
   }
 
-  function markSelectedMath() {
-    var range = readerSelection();
-    if (!range) {
-      if (selectedMath.size) {
-        selectedMath.forEach(function (k) { k.classList.remove('selected'); });
-        selectedMath = new Set();
+  // WebKit fills the margins between selected blocks. Keep the real range
+  // for native drag and copy, painting only its text runs and atomic formulas.
+  function paintSelection() {
+    const range = readerSelection();
+    const next = new Set();
+    const registry = window.CSS?.highlights;
+    const split = range && (range.startContainer !== range.endContainer || range.startContainer.nodeType === Node.ELEMENT_NODE) &&
+      registry && window.Highlight;
+    const runs = split ? new Highlight() : null;
+    if (range) {
+      const root = range.commonAncestorContainer;
+      const parent = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
+      const formula = parent.closest('.katex');
+      if (formula) next.add(formula);
+      else if (root.nodeType !== Node.TEXT_NODE) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node => {
+          if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+          if (node.nodeType === Node.TEXT_NODE) return runs ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+          if (node.matches('.katex')) next.add(node);
+          return node.matches('.katex, button, .note-neighbors, .asr-time')
+            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+        });
+        for (let node; (node = walker.nextNode());) {
+          if (!node.data.trim()) continue;
+          const run = document.createRange();
+          run.setStart(node, node === range.startContainer ? range.startOffset : 0);
+          run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+          if (!run.collapsed) runs.add(run);
+        }
       }
-      return;
     }
-    var scope = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
-    var katexNodes = scope && content.contains(scope) ? scope.querySelectorAll('.katex') : content.querySelectorAll('.katex');
-    var next = new Set();
-    if (scope && scope.closest && scope.closest('.katex')) next.add(scope.closest('.katex'));
-    for (var i = 0; i < katexNodes.length; i++) {
-      if (range.intersectsNode(katexNodes[i])) next.add(katexNodes[i]);
-    }
+    document.documentElement.classList.toggle('split-selection', !!runs);
+    if (runs) registry.set('reader-selection', runs);
+    else registry?.delete('reader-selection');
     selectedMath.forEach(function (k) { if (!next.has(k)) k.classList.remove('selected'); });
     next.forEach(function (k) { if (!selectedMath.has(k)) k.classList.add('selected'); });
     selectedMath = next;
   }
   // selectionchange is not always sent when a click collapses the selection; resync after input too.
   let selectionFrame;
-  function updateMathSelection() {
+  function scheduleSelection(event) {
     cancelAnimationFrame(selectionFrame);
-    if (getSelection()?.isCollapsed) markSelectedMath();
-    else selectionFrame = requestAnimationFrame(markSelectedMath);
+    if (event.type !== 'selectionchange' || getSelection()?.isCollapsed) paintSelection();
+    else selectionFrame = requestAnimationFrame(paintSelection);
   }
-  document.addEventListener('selectionchange', updateMathSelection);
-  ['mouseup', 'keyup'].forEach(t => addEventListener(t, updateMathSelection));
+  document.addEventListener('selectionchange', scheduleSelection);
+  ['mouseup', 'keyup'].forEach(t => addEventListener(t, scheduleSelection));
   document.addEventListener('copy', function (e) {
     var original = readerSelection();
     if (!original || !e.clipboardData) return;
@@ -681,7 +699,7 @@
       lastActiveTocId = null;
       cancelPageScroll();
       if (readerSelection()) getSelection().removeAllRanges();
-      markSelectedMath();
+      paintSelection();
       if (window.ICSAnnotations) window.ICSAnnotations.clear();
       note = null; content.hidden = true; toc.hidden = true; empty.hidden = false; layout();
     },

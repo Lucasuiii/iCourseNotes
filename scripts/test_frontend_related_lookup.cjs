@@ -180,6 +180,24 @@ const DOMPurify = require('dompurify');
   w.getSelection().removeAllRanges();
   w.document.dispatchEvent(new w.Event('selectionchange'));
   assert(toolbar.hidden);
+
+  // A drag across paragraphs paints only text runs and one box per formula.
+  w.CSS = {highlights: new Map(), escape: s => s};
+  w.Highlight = Set;
+  const multi = r2.cloneRange();
+  multi.setEndAfter(w.document.querySelector('#prose .katex-display'));
+  w.getSelection().addRange(multi);
+  mouse(p2,'mouseup');
+  const runs = [...w.CSS.highlights.get('reader-selection')];
+  assert(runs.length && runs.every(r=>r.startContainer === r.endContainer &&
+    !r.startContainer.parentElement.closest('.katex')));
+  assert.equal(w.document.querySelectorAll('.katex.selected').length, 2);
+  mouse(w.document.querySelector('.katex-display'),'mousemove');
+  assert(w.document.querySelector('.ics-formula-ghost').hidden);
+  escape();
+  await tick();
+  assert(!w.CSS.highlights.has('reader-selection'));
+  assert(!w.document.querySelector('.katex.selected, .split-selection'));
   selectText();
   await tick();
   posted.length = 0;

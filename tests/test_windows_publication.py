@@ -39,7 +39,12 @@ class PublicationTests(unittest.TestCase):
             return command([str(self.remote) if arg == f'https://github.com/{REPOSITORY}.git' else arg
                             for arg in args], **kwargs)
 
-        self.enterContext(patch.dict(os.environ, {'GITHUB_REPOSITORY': REPOSITORY, 'DB_ENCRYPTION_KEY': KEY, 'GH_TOKEN': ''}))
+        self.enterContext(patch.dict(os.environ, {
+            'GITHUB_REPOSITORY': REPOSITORY,
+            'DB_ENCRYPTION_KEY': KEY,
+            'GH_TOKEN': '',
+            'ICOURSE_GIT_CACHE_DIR': str(self.root/'git-cache'),
+        }))
         self.enterContext(patch.object(production_db, 'command', side_effect=local_git))
         self.settings = {'local_key': KEY, 'values': {'DB_ENCRYPTION_KEY': KEY}}
         self.job = TARGET | {'id': '12'}
@@ -161,3 +166,57 @@ class PublicationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.root/'verified.db')) as conn:
             claim, = conn.execute("SELECT value FROM meta WHERE key='local_claim:10:1'").fetchone()
         self.assertTrue(is_active(claim))
+
+    def test_shared_git_cache_eliminates_duplicate_fetches_and_recovers(self):
+        fetches = []
+        wrapped = production_db.command
+
+        def tracked(args, **kwargs):
+            if len(args) >= 2 and args[:2] == ['git', 'fetch']:
+                fetches.append(args)
+            return wrapped(args, **kwargs)
+
+        with patch.object(production_db, 'command', side_effect=tracked):
+            rev1 = production_db.load_remote(self.root/'r1.db')
+            rev2 = production_db.load_remote(self.root/'r2.db')
+            production_db.checkout_revision(f'https://github.com/{REPOSITORY}.git', rev1, self.root/'co-check')
+            self.assertEqual((rev1, rev2), (self.revision, self.revision))
+            self.assertEqual(len(fetches), 1)
+            cache_head = next((self.root/'git-cache').glob('*.git/HEAD'))
+            cache_head.write_text('corrupt')
+            rev3 = production_db.load_remote(self.root/'r3.db')
+            self.assertEqual(rev3, self.revision)
+            self.assertEqual(len(fetches), 2)
+
+    def test_push_timeout_reconciles_landed_commit_like_macos(self):
+        diff = self.action('compare')
+        fields = {'expected_sha256': diff['local_sha256'], 'overwrite_sha256': diff['remote_sha256']}
+        wrapped = production_db.command
+
+        def timeout_after_land(args, **kwargs):
+            out = wrapped(args, **kwargs)
+            if len(args) >= 2 and args[:2] == ['git', 'push']:
+                raise subprocess.TimeoutExpired(args, 600)
+            return out
+
+        with patch.object(production_db, 'command', side_effect=timeout_after_land):
+            receipt = self.action('publish', **fields)
+        self.assertEqual(receipt['status'], 'published')
+        self.assertEqual(self.snapshot()[1][0][0], '第一讲的本机摘要')
+
+        def timeout_before_land(args, **kwargs):
+            if len(args) >= 2 and args[:2] == ['git', 'push']:
+                raise subprocess.TimeoutExpired(args, 600)
+            return wrapped(args, **kwargs)
+
+        def undo(path, revision):
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute("UPDATE lectures SET summary='回退旧版' WHERE sub_id='1'")
+                conn.execute("DELETE FROM meta WHERE key='summary_review:1'")
+            return True
+
+        production_db.update_remote(undo, verify=True)
+        diff2 = self.action('compare')
+        with patch.object(production_db, 'command', side_effect=timeout_before_land):
+            with self.assertRaisesRegex(ClientError, '推送结果需要核对'):
+                self.action('publish', expected_sha256=diff2['local_sha256'], overwrite_sha256=diff2['remote_sha256'])

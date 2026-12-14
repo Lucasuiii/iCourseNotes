@@ -1,8 +1,10 @@
 """Fail-closed encrypted storage and optimistic, forward-only pilot publication."""
 from __future__ import annotations
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager
+import errno
 import gzip
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -87,6 +89,151 @@ def load_remote(destination):
     return load_data_revision(destination, data_revision())
 
 
+def _cache_lock(path: Path):
+    """Cross-platform exclusive lock protecting shared bare Git cache mutations."""
+    @contextmanager
+    def _locked():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                            raise
+                        time.sleep(0.05)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+    return _locked()
+
+
+def _git_cache_path(url: str) -> Path | None:
+    if os.environ.get('ICOURSE_DISABLE_GIT_CACHE') == '1':
+        return None
+    explicit = os.environ.get('ICOURSE_GIT_CACHE_DIR')
+    if explicit:
+        base = Path(explicit)
+    elif not url.startswith(('https://', 'http://', 'ssh://', 'git@')):
+        return None
+    elif os.environ.get('ICOURSE_STATE'):
+        base = Path(os.environ['ICOURSE_STATE']) / 'git-cache'
+    elif os.environ.get('GITHUB_ACTIONS') == 'true':
+        return None
+    elif os.name == 'nt':
+        base = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'iCourseNotes' / 'git-cache'
+    else:
+        base = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'icoursenotes' / 'git-cache'
+    if os.name != 'nt':
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base.chmod(0o700)
+    else:
+        base.mkdir(parents=True, exist_ok=True)
+    return base / (hashlib.sha256(url.encode('utf-8')).hexdigest()[:16] + '.git')
+
+
+def _init_cache_repo(cache_repo: Path, cmd_fn) -> None:
+    if os.name != 'nt':
+        cache_repo.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cache_repo.chmod(0o700)
+    else:
+        cache_repo.mkdir(parents=True, exist_ok=True)
+    cmd_fn(['git', 'init', '--bare', '-q', str(cache_repo)])
+    cmd_fn(['git', 'config', 'gc.auto', '0'], cwd=str(cache_repo))
+
+
+def _ensure_cache_revision(cache_repo: Path, url: str, revision: str, *, read_fn, cmd_fn, env) -> None:
+    with _cache_lock(cache_repo.with_suffix('.lock')):
+        try:
+            if not (cache_repo / 'HEAD').is_file():
+                raise ValueError('missing cache HEAD')
+            cmd_fn(['git', 'rev-parse', '--git-dir'], cwd=str(cache_repo))
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            shutil.rmtree(cache_repo, ignore_errors=True)
+            _init_cache_repo(cache_repo, cmd_fn)
+        try:
+            cmd_fn(['git', 'cat-file', '-e', f'{revision}^{{commit}}'], cwd=str(cache_repo))
+            return
+        except subprocess.CalledProcessError:
+            pass
+        try:
+            read_fn(['git', 'fetch', '-q', '--depth=1', url, f'+{revision}:refs/heads/cached'],
+                    cwd=str(cache_repo), env=env)
+        except subprocess.CalledProcessError:
+            # Recover automatically from corrupted cache metadata/shallow state on non-timeout errors.
+            shutil.rmtree(cache_repo, ignore_errors=True)
+            _init_cache_repo(cache_repo, cmd_fn)
+            read_fn(['git', 'fetch', '-q', '--depth=1', url, f'+{revision}:refs/heads/cached'],
+                    cwd=str(cache_repo), env=env)
+
+
+def checkout_revision(url: str, revision: str | None, checkout, *, branch: str = 'data',
+                      cmd=None, read=None, env=None) -> None:
+    """Materialize a writable branch checkout, reusing the local bare Git cache when enabled."""
+    cmd_fn = cmd or command
+    read_fn = read or cmd_fn
+    env = auth_env() if env is None else env
+    checkout = Path(checkout)
+    if not revision:
+        cmd_fn(['git', 'init', '-q', str(checkout)])
+        cmd_fn(['git', 'checkout', '-q', '-b', branch], cwd=str(checkout))
+        return
+    cache_repo = _git_cache_path(url)
+    if cache_repo is not None:
+        try:
+            _ensure_cache_revision(cache_repo, url, revision, read_fn=read_fn, cmd_fn=cmd_fn, env=env)
+            cmd_fn(['git', 'init', '-q', str(checkout)])
+            (checkout / '.git' / 'objects' / 'info' / 'alternates').write_text(
+                (cache_repo / 'objects').resolve().as_posix() + '\n', encoding='utf-8'
+            )
+            shallow = cache_repo / 'shallow'
+            if shallow.is_file():
+                shallow_lines = set(shallow.read_text(encoding='utf-8', errors='ignore').splitlines())
+                if revision in shallow_lines:
+                    (checkout / '.git' / 'shallow').write_text(revision + '\n', encoding='utf-8')
+            cmd_fn(['git', 'update-ref', f'refs/heads/{branch}', revision], cwd=str(checkout))
+            cmd_fn(['git', 'checkout', '-q', '-f', branch], cwd=str(checkout))
+            return
+        except subprocess.TimeoutExpired:
+            raise
+        except (OSError, subprocess.CalledProcessError):
+            shutil.rmtree(checkout, ignore_errors=True)
+    cmd_fn(['git', 'init', '-q', str(checkout)])
+    read_fn(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=str(checkout), env=env)
+    cmd_fn(['git', 'checkout', '-q', '-b', branch, 'FETCH_HEAD'], cwd=str(checkout))
+
+
+def _read_blobs_batch(repo_dir: Path, ref: str, paths: list[str], *, cmd_fn) -> dict[str, bytes]:
+    """Read multiple blobs from Git in bounded batch calls instead of one subprocess per shard."""
+    result: dict[str, bytes] = {}
+    for start in range(0, len(paths), 16):
+        chunk = paths[start:start + 16]
+        payload = ''.join(f'{ref}:{p}\n' for p in chunk).encode('utf-8')
+        raw = cmd_fn(['git', 'cat-file', '--batch'], cwd=str(repo_dir), input=payload)
+        pos = 0
+        for item in chunk:
+            nl = raw.find(b'\n', pos)
+            if nl < 0:
+                raise ValueError(f'Malformed cat-file header for {item}')
+            header = raw[pos:nl].decode('utf-8', errors='replace').split(' ')
+            if len(header) != 3 or header[1] != 'blob':
+                raise ValueError(f'Missing blob {item} in {ref}')
+            size = int(header[2])
+            pos = nl + 1
+            if pos + size + 1 > len(raw):
+                raise ValueError(f'Truncated cat-file blob for {item}')
+            result[item] = raw[pos:pos + size]
+            pos += size + 1
+    return result
+
+
 def load_data_revision(destination, revision, *, read=None):
     """Decode a previously resolved revision without consulting the moving branch again."""
     destination = Path(destination)
@@ -99,24 +246,42 @@ def load_data_revision(destination, revision, *, read=None):
     url = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '.git'
     env = auth_env()
     with tempfile.TemporaryDirectory() as tmp:
-        command(['git', 'init', '-q', tmp])
-        read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
-        paths = command(['git', 'ls-tree', '-r', '--name-only', 'FETCH_HEAD', 'data/'], cwd=tmp).decode().splitlines()
+        cache_repo = _git_cache_path(url)
+        repo_dir: Path
+        ref: str
+        if cache_repo is not None:
+            try:
+                _ensure_cache_revision(cache_repo, url, revision, read_fn=read, cmd_fn=command, env=env)
+                repo_dir, ref = cache_repo, revision
+            except subprocess.TimeoutExpired:
+                raise
+            except (OSError, subprocess.CalledProcessError):
+                shutil.rmtree(cache_repo, ignore_errors=True)
+                command(['git', 'init', '-q', tmp])
+                read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
+                repo_dir, ref = Path(tmp), 'FETCH_HEAD'
+        else:
+            command(['git', 'init', '-q', tmp])
+            read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
+            repo_dir, ref = Path(tmp), 'FETCH_HEAD'
+        paths = command(['git', 'ls-tree', '-r', '--name-only', ref, '--', 'data/'], cwd=str(repo_dir)).decode().splitlines()
         if 'data/icourse-index.enc' in paths:
             from src.data.sharder import load_index, reassemble_database
             storage = Path(tmp)/'storage'; (storage/'shards').mkdir(parents=True)
+            wanted = ['data/icourse-index.enc'] + [item for item in paths if item.startswith('data/shards/')]
+            blobs = _read_blobs_batch(repo_dir, ref, wanted, cmd_fn=command)
             index = storage/'icourse-index.enc'
-            index.write_bytes(command(['git', 'show', 'FETCH_HEAD:data/icourse-index.enc'], cwd=tmp))
-            for item in paths:
-                if item.startswith('data/shards/'):
-                    (storage/'shards'/Path(item).name).write_bytes(command(['git', 'show', 'FETCH_HEAD:'+item], cwd=tmp))
+            index.write_bytes(blobs['data/icourse-index.enc'])
+            for item in wanted[1:]:
+                (storage/'shards'/Path(item).name).write_bytes(blobs[item])
             password = os.environ['DB_ENCRYPTION_KEY']
             reassemble_database(load_index(index, password), storage/'shards', destination, password)
         else:
             name = next((n for n in ('data/icourse.db.gz.enc', 'data/icourse.db.enc') if n in paths), None)
             if not name:
                 raise ValueError('Existing data branch has no recognized database')
-            blob = Path(tmp)/'legacy.enc'; blob.write_bytes(command(['git', 'show', 'FETCH_HEAD:'+name], cwd=tmp))
+            blob = Path(tmp)/'legacy.enc'
+            blob.write_bytes(_read_blobs_batch(repo_dir, ref, [name], cmd_fn=command)[name])
             passwords = [(os.environ['DB_ENCRYPTION_KEY'], True)]
             legacy = ((os.environ.get('STUID') or os.environ.get('StuId', ''))
                       +(os.environ.get('UISPSW') or os.environ.get('UISPsw', ''))
@@ -221,12 +386,7 @@ def update_remote(update, *, message='chore: publish encrypted Qwen lecture resu
             if not update(merged, revision):
                 return revision
             checkout = tmp/'checkout'
-            command(['git', 'init', '-q', str(checkout)])
-            if revision:
-                command(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=checkout, env=auth_env())
-                command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
-            else:
-                command(['git', 'checkout', '-q', '-b', 'data'], cwd=checkout)
+            checkout_revision(url, revision, checkout, branch='data', cmd=command, read=read_command, env=auth_env())
             key = os.environ['DB_ENCRYPTION_KEY']
             data = checkout/'data'
             replace_shards(merged, data, key)
@@ -246,13 +406,13 @@ def update_remote(update, *, message='chore: publish encrypted Qwen lecture resu
             try:
                 command(['git', 'push', url, 'HEAD:refs/heads/data'], cwd=checkout, env=auth_env())
                 return committed
-            except subprocess.CalledProcessError:
-                # Retry only a confirmed optimistic concurrency conflict.
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                # Reconcile remote state so a timeout or race after landing never replays or falsely fails.
                 current = command(['git', 'ls-remote', '--heads', url, 'refs/heads/data'], env=auth_env()).decode().strip()
                 current = current.split()[0] if current else None
                 if current == committed:
                     return committed
-                if current == revision or (revision and not current):
+                if isinstance(error, subprocess.TimeoutExpired) or current == revision or (revision and not current):
                     raise
         time.sleep(min(2**attempt, 10))
     raise RuntimeError('Publication conflict retry budget exhausted; encrypted delta retained')

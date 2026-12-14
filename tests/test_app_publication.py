@@ -283,6 +283,26 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(support.publish_notes(self.f, {}, {}, None, build, Mock()), ('commit', None))
         self.assertEqual(build.call_count, 3)
 
+    def test_cached_checkout_skips_second_fetch_during_snapshot_publication(self):
+        import os
+        from scripts import production_db
+
+        fetches = []
+        base_command = self.command
+
+        def tracked(args, **kwargs):
+            if len(args) >= 2 and args[:2] == ['git', 'fetch']:
+                fetches.append(args)
+            return base_command(args, **kwargs)
+
+        self.f.command = tracked
+        with patch.dict(os.environ, {'ICOURSE_GIT_CACHE_DIR': str(self.root/'git-cache')}):
+            production_db.checkout_revision(self.f.URL, self.base, self.root/'warm', cmd=tracked, read=tracked, env=None)
+            self.assertEqual(len(fetches), 1)
+            commit = support.publish_snapshot(self.f, self.database, self.before, self.base, 'notes')
+        self.assertEqual(self.head(), commit)
+        self.assertEqual(len(fetches), 1)
+
 
 class QueueStatusTests(unittest.TestCase):
     def snapshot(self, queue_status, lectures):

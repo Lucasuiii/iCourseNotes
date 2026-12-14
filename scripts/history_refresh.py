@@ -248,9 +248,8 @@ def commit_apply():
         raise ValueError('Formal database changed after backup; reapply with a fresh backup')
     with tempfile.TemporaryDirectory(prefix='icourse-history-commit-') as tmp:
         checkout = Path(tmp)
-        storage.command(['git', 'init', '-q', tmp])
-        storage.command(['git', 'fetch', '-q', '--depth=1', url, staged['revision']], cwd=checkout, env=storage.auth_env())
-        storage.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=checkout)
+        storage.checkout_revision(url, staged['revision'], checkout, branch='data',
+                                  cmd=storage.command, read=storage.command, env=storage.auth_env())
         replace_shards(target, checkout/'data', os.environ['DB_ENCRYPTION_KEY'])
         storage.command(['git', 'add', '-A', 'data'], cwd=checkout)
         storage.command(['git', '-c', 'user.name=github-actions[bot]', '-c',
@@ -258,7 +257,7 @@ def commit_apply():
             'chore: apply explicitly approved historical lecture refresh'], cwd=checkout)
         head = storage.command(['git', 'rev-parse', 'HEAD'], cwd=checkout).decode().strip()
         try: storage.command(['git', 'push', url, 'HEAD:refs/heads/data'], cwd=checkout, env=storage.auth_env())
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             if remote() != head: raise  # Never replay an unknown publication.
     artifacts.out('history-audit.json').write_bytes(policy.encoded({
         'status': 'applied', 'approval_sha256': staged['approval_sha256'], 'email': False}))

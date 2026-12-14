@@ -32,7 +32,7 @@ final class SemanticReader: @unchecked Sendable {
         let key = Key(root: bridge.projectRoot, catalog: index.catalogID,
                       titles: Dictionary(rows.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
         return await withCheckedContinuation { resume in
-            queue.async {
+            queue.async { [self] in
                 defer { self.lock.withLock { self.busy = false } }
                 self.expiry?.cancel()
                 let release = DispatchWorkItem { [weak self] in self?.worker = nil }

@@ -64,7 +64,7 @@ def build_swift_eval(bin_path: Path) -> None:
     mod_cache = bin_path.parent / 'swift-module-cache'
     mod_cache.mkdir(parents=True, exist_ok=True)
     cmd = [
-        'swiftc', '-O',
+        'swiftc', '-O', '-DDEBUG',
         '-parse-as-library',
         '-module-cache-path', str(mod_cache),
         *[str(s) for s in sources],
@@ -77,7 +77,7 @@ def run_swift_eval(bin_path: Path, dataset: dict, mode: str, candidate_limit: in
     payload = {
         'lectures': dataset['lectures'],
         'questions': [
-            {'id': q['id'], 'query': q['query'], 'scope': q.get('scope')}
+            {'id': q['id'], 'query': q['query'], 'scope': q.get('scope'), 'similarities': q.get('similarities')}
             for q in dataset['questions']
         ],
         'mode': mode,

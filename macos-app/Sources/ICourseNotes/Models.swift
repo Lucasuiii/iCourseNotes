@@ -383,6 +383,18 @@ struct RemoteInfo: Decodable {
 
 /// Unified row for the notes browser.
 struct NoteRow: Hashable, Identifiable, Sendable {
+    static func readerID(_ reference: String) -> String {
+        let parts = reference.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2 else { return reference }
+        switch parts[0] {
+        case "data": return "d" + parts[1]
+        case "archive": return "a" + parts[1]
+        case "mac-local": return "l" + parts[1]
+        case "external": return "g" + parts[1]
+        default: return reference
+        }
+    }
+
     enum Source: Hashable, Sendable { case data, archive, external, local(control: String) }
     var id: String { (isExternal ? "g" : isArchive ? "a" : isLocal ? "l" : "d") + subId }
     let subId: String

@@ -39,7 +39,7 @@ final class RelatedReranker: @unchecked Sendable {
                     let order = try worker.exchange(data)
                     let release = DispatchWorkItem { self.worker = nil }
                     self.idle = release
-                    self.queue.asyncAfter(deadline: .now() + 60, execute: release)
+                    self.queue.asyncAfter(deadline: .now() + 15, execute: release)
                     continuation.resume(returning: Self.reordered(items, by: order))
                 } catch {
                     self.worker = nil

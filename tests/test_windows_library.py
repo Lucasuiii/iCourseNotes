@@ -47,6 +47,9 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse(cache.exists('lecture-2.enc'))
             generation = cache.read('index.enc')['generation']
             self.assertEqual(library.list_remote(root, key)[0]['id'], 'data:2')
+            corpus = library.remote_summaries(root, key)
+            self.assertEqual(corpus[0]['summary'], 'Summary')
+            self.assertNotIn('transcript', corpus[0])
             self.assertEqual(library.read_remote(root, key, 'data:2')['summary'], 'Summary')
             self.assertEqual(library.note_payload(source, '1', '2')['course_title'], 'Course')
             with patch('scripts.production_db.load_remote', side_effect=RuntimeError('secret path')):

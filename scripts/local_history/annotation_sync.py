@@ -54,12 +54,13 @@ def _token():
 
 
 class GitHubSidecar:
-    def __init__(self, repo):
+    def __init__(self, repo, *, path=PATH):
         import requests
         if not re.fullmatch(r'[\w-]+/[\w.-]+', repo, re.ASCII) or repo.split('/')[1] in ('.', '..'):
             raise ValueError('Invalid GitHub repository')
         self.root = 'https://api.github.com/repos/' + repo
-        self.url = self.root + '/contents/' + PATH
+        self.url = self.root + '/contents/' + path
+        self.message = 'Sync encrypted annotations' if path == PATH else 'Sync encrypted lecture titles'
         self.session = requests.Session()
         token = _token()
         if token:
@@ -82,7 +83,7 @@ class GitHubSidecar:
         return meta['sha'], base64.b64decode(content)
 
     def write(self, sha, blob):
-        payload = dict(message='Sync encrypted annotations', branch='data',
+        payload = dict(message=self.message, branch='data',
                        content=base64.b64encode(blob).decode('ascii'))
         if sha:
             payload['sha'] = sha

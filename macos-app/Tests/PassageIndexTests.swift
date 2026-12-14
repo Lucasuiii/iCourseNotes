@@ -2,6 +2,77 @@ import XCTest
 @testable import ICourseNotes
 
 final class PassageIndexTests: XCTestCase {
+    func testMathPreviewRetainsDelimitersWithoutChangingAnchors() {
+        let row = NoteRow(subId: "1", courseId: "1", courseTitle: "概率论", date: "2026-12-01",
+                          title: "期望", source: .data, status: nil, figures: nil, emailed: false)
+        let summary = #"由期望公式 $\frac{1}{n}\sum X_i$ 可知。"#
+        let index = NoteSearchIndex(NoteSearchCorpus(ok: true, entries: [.init(id: row.id, summary: summary)], omitted: 0))
+        let hit = index.related("期望公式", rows: [row]).first
+        XCTAssertEqual(hit?.excerpt, summary)
+        XCTAssertEqual(index.search("期望公式", rows: [row]).first?.excerpt, summary)
+        XCTAssertFalse(hit?.anchor?.contains("$") ?? true)
+    }
+
+    func testSharedSpellingAndScopedSemanticRecall() {
+        let row = NoteRow(subId: "1", courseId: "1", courseTitle: "数学分析", date: "2026-12-01",
+                          title: "积分", source: .data, status: nil, figures: nil, emailed: false)
+        let index = NoteSearchIndex(NoteSearchCorpus(ok: true, entries: [
+            .init(id: row.id, summary: "## Riemann integral\n\n按区间分割求和。"),
+            .init(id: "d2", summary: "其他课程内容。")
+        ], omitted: 0))
+        XCTAssertEqual(index.search("Rimaan积分", rows: [row]).first?.row.id, row.id)
+        XCTAssertTrue(index.related("Rimaan积分", rows: []).isEmpty)
+        XCTAssertEqual(index.related("Rimaan积分", rows: [row]).first?.anchor, "按区间分割求和。")
+        XCTAssertTrue(index.related("完全无关", rows: [row], similarities: [0.6, 0.95]).isEmpty)
+        XCTAssertTrue(index.related("完全无关", rows: [row], similarities: [0.96]).isEmpty)
+        XCTAssertTrue(index.related("完全无关", rows: [row], similarities: [.nan, 0.95]).isEmpty)
+        XCTAssertTrue(index.related("x^3", rows: [row], similarities: [0.9,0.1]).isEmpty)
+        let result = index.related("用矩形面积估算", rows: [row], similarities: [0.8, 0.98])
+        XCTAssertEqual(result.map { $0.row.id }, [row.id])
+        let changed = NoteSearchIndex(NoteSearchCorpus(ok: true, entries: [
+            .init(id: row.id, summary: "向量空间")], omitted: 0), previous: index)
+        XCTAssertNotEqual(index.catalogID, changed.catalogID)
+        XCTAssertTrue(changed.search("Rimaan积分", rows: [row]).isEmpty)
+    }
+
+    func testOptionalSemanticWorker() async throws {
+        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"] else {
+            throw XCTSkip("Requires an offline CPU encoder and project Python")
+        }
+        let bridge = Bridge(projectRoot: URL(fileURLWithPath: path))
+        let row = NoteRow(subId: "1", courseId: "1", courseTitle: "数学分析", date: "2026-12-01",
+                          title: "积分", source: .data, status: nil, figures: nil, emailed: false)
+        let corpus = NoteSearchCorpus(ok: true, entries: [
+            .init(id: row.id, summary: "Riemann 积分是区间矩形面积之和的极限。\n\n矩阵的行列式。")
+        ], omitted: 0)
+        let index = NoteSearchIndex(corpus)
+        let reader = SemanticReader()
+        let cold = await reader.scores(for: "黎曼积分", index: index, rows: [row], bridge: bridge)
+        XCTAssertTrue(cold.isEmpty)
+        let refreshed = NoteSearchIndex(corpus, previous: index)
+        XCTAssertEqual(index.catalogID, refreshed.catalogID)
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(100))
+            let scores = await reader.scores(for: "黎曼积分", index: refreshed, rows: [row], bridge: bridge)
+            if !scores.isEmpty {
+                guard scores.count == 2 else { return XCTFail("Expected two paragraph scores") }
+                XCTAssertTrue(scores.allSatisfy { $0.isFinite && abs($0) <= 1.001 })
+                // A weak cross-language vector must not displace a known name.
+                let hit = refreshed.related("黎曼积分", rows: [row], similarities: scores).first
+                XCTAssertTrue(hit?.excerpt?.contains("Riemann") == true)
+                return
+            }
+        }
+        XCTFail("No scores returned from CPU worker")
+    }
+
+    func testReaderReferences() {
+        XCTAssertEqual(NoteRow.readerID("data:42"), "d42")
+        XCTAssertEqual(NoteRow.readerID("d42"), "d42")
+        XCTAssertEqual(NoteRow.readerID("archive:archive-42"), "aarchive-42")
+        XCTAssertEqual(NoteRow.readerID("local:42"), "local:42")
+    }
+
     func testRelatedPassagesKeepOriginalAnchorsAndScope() {
         var index = PassageIndex()
         let content = "一致可积加上依概率收敛，可以推出一阶矩收敛。"

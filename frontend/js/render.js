@@ -157,6 +157,54 @@ function _activateKaTeX(element) {
   });
 }
 
+const _annotationMath = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$([^$\n]+?)\$/g;
+
+// Keep TeX commands intact while escaping prose for the Markdown/PDF pipeline.
+function _annotationMarkdown(text, escape) {
+  const source = String(text || '');
+  let result = '', cursor = 0;
+  for (const match of source.matchAll(_annotationMath)) {
+    result += escape(source.slice(cursor, match.index));
+    result += match[0].replace(/[<>]/g, x => x === '<' ? '\\lt ' : '\\gt ').replace(/\r?\n/g,' ');
+    cursor = match.index + match[0].length;
+  }
+  return result + escape(source.slice(cursor));
+}
+
+// Work with text nodes only. Search excerpts are untrusted, never Markdown/HTML.
+function _mathPreview(element, text, query = '', full = false) {
+  element.replaceChildren();
+  const source = String(text || '');
+  const index = query ? source.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  const start = Math.max(0, index - 45);
+  const end = full ? source.length : Math.min(source.length, start + 150 + query.length);
+  const appendText = (from, to) => {
+    const a = Math.max(from, start), b = Math.min(to, end);
+    if (a >= b) return;
+    if (index >= a && index + query.length <= b) {
+      const mark = document.createElement('mark');
+      mark.textContent = source.slice(index, index + query.length);
+      element.append(source.slice(a,index), mark, source.slice(index + query.length,b));
+    } else element.append(source.slice(a,b));
+  };
+  let cursor = 0;
+  for (const match of source.matchAll(_annotationMath)) {
+    if (match.index >= end) break;
+    appendText(cursor, match.index);
+    cursor = match.index + match[0].length;
+    if (cursor <= start || match.index >= end) continue;
+    const tex = match.slice(1).find(x => x !== undefined);
+    const node = document.createElement('span');
+    try {
+      if (!window.katex || tex.length > 8000) throw Error();
+      const displayMode = full && (match[1] !== undefined || match[2] !== undefined);
+      window.katex.render(tex, node, {displayMode, trust:false, maxExpand:200, maxSize:5});
+    } catch { node.textContent = match[0]; }
+    element.append(node);
+  }
+  appendText(cursor,source.length);
+}
+
 function _plainSnippet(mdText, maxLen) {
   maxLen = maxLen || 100;
   if (!mdText) return "";
@@ -178,6 +226,9 @@ function _plainSnippet(mdText, maxLen) {
 
 window.ICS.render = {
   renderMarkdown: _renderMarkdown,
+  mathPreview: _mathPreview,
+  annotationMarkdown: _annotationMarkdown,
+  annotationText(element, text) { _mathPreview(element, text, '', true); },
   activateKaTeX: _activateKaTeX,
   plainSnippet: _plainSnippet,
   escapeHtmlText: _escapeHtmlText,

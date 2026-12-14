@@ -129,6 +129,9 @@ class MainWindow(QMainWindow):
         self.pool = QThreadPool.globalInstance()
         self._tasks = set()
         self._notes = []
+        self._lookup_generation = 0
+        self._indexed_generation = None
+        self._related_return = None
         self._lectures = []
         self._selected_note = None
         self._note_payload = None
@@ -604,6 +607,9 @@ class MainWindow(QMainWindow):
         row.setSpacing(6)
         self.sidebar_button = _button('收起列表', self._toggle_sidebar, object_name='ghostButton', tooltip='显示或隐藏左侧课程列表 (Ctrl+\\)')
         row.addWidget(self.sidebar_button)
+        self.return_button = _button('返回阅读', self._return_from_related, object_name='ghostButton')
+        self.return_button.hide()
+        row.addWidget(self.return_button)
         self.toc_button = _button('目录', self._toggle_toc, object_name='ghostButton', tooltip='展开或收起当前笔记目录')
         self.toc_button.setEnabled(False)
         row.addWidget(self.toc_button)
@@ -717,6 +723,7 @@ class MainWindow(QMainWindow):
 
     def _reader_loaded(self, ok):
         self._reader_ready = ok
+        self._indexed_generation = None
         if not ok:
             self.statusBar().showMessage('无法加载笔记阅读器')
             return
@@ -742,7 +749,7 @@ class MainWindow(QMainWindow):
                 else:
                     request = {'query': self.search.text().strip()} if self.search.text().strip() else None
                 options = json.dumps({
-                    'readerID': self._selected_note,
+                    'readerID': self._selected_note, 'relatedLookup': True,
                     'position': position,
                     'request': request,
                     'allAnnotations': self._annotations,
@@ -798,6 +805,7 @@ class MainWindow(QMainWindow):
         if generation is not None and generation != self._notes_generation:
             return
         self._notes = notes or []
+        self._lookup_generation += 1
         previous = self.terms.currentText()
         terms = list(dict.fromkeys(note.get('term_label') for note in self._notes
                                   if note.get('term_label') and note.get('source') != 'local'))
@@ -914,6 +922,32 @@ class MainWindow(QMainWindow):
             if generation != self._search_generation:
                 return
             matches, omitted = result
+            if not matches and self._reader_ready:
+                def accept(raw):
+                    if generation != self._search_generation:
+                        return
+                    suggestions = json.loads(raw or '[]')
+                    self._search_matches = {r['id']: '近似 · ' + r['excerpt'] for r in suggestions}
+                    self._fill_notes()
+                    label = '近似匹配' if suggestions else '找到'
+                    self.statusBar().showMessage(f'{label} {len(suggestions)} 条' + (f' · {omitted} 条无法读取' if omitted else ''), 8000)
+
+                def suggest(corpus):
+                    if generation == self._search_generation:
+                        self.reader.page().runJavaScript(
+                            f'JSON.stringify(ICS.retrieval.spelling({json.dumps(query)}, {json.dumps(corpus)}))', accept)
+
+                def expand(enabled):
+                    if generation != self._search_generation:
+                        return
+                    if not enabled:
+                        accept('[]')
+                        return
+                    self._call(lambda: self.controller.related_corpus(rows), suggest,
+                               error=False, on_error=lambda: accept('[]'))
+
+                self.reader.page().runJavaScript(f'ICS.retrieval.mayExpand({json.dumps(query)})', expand)
+                return
             self._search_matches = dict(matches)
             self._fill_notes()
             self.statusBar().showMessage(f'找到 {len(matches)} 条' + (f' · {omitted} 条无法读取' if omitted else ''), 8000)
@@ -958,6 +992,10 @@ class MainWindow(QMainWindow):
                     aid = message.get('id')
                     if isinstance(aid, str) and aid:
                         self._on_annotation_delete(aid)
+                elif message.get('type') == 'lookupRelated':
+                    self._lookup_related(message)
+                elif message.get('type') == 'openRelatedTarget':
+                    self._open_related(message)
                 elif message.get('type') == 'openAnnotationTarget':
                     self._on_open_annotation_target(message)
                 elif message.get('type') == 'summaryViewChanged':
@@ -968,6 +1006,57 @@ class MainWindow(QMainWindow):
                     self._on_export_annotation_summary(message)
 
         self.reader.page().runJavaScript('JSON.stringify(window._icsMessages ? window._icsMessages.splice(0) : [])', received)
+
+    def _lookup_related(self, message):
+        source = self._selected_note
+        if not source or message.get('sourceNoteId') != source:
+            return
+        generation = self._lookup_generation
+        request = json.dumps(message, ensure_ascii=True)
+
+        def submit(rows):
+            if source != self._selected_note or generation != self._lookup_generation:
+                return
+            payload = json.dumps(rows, ensure_ascii=True)
+            self.reader.page().runJavaScript(f'void ICS.retrieval.respond({request}, {payload})')
+            if isinstance(rows, list):
+                self._indexed_generation = generation
+
+        if message.get('annotationsOnly') or generation == self._indexed_generation:
+            submit(None)
+            return
+        catalog = list(self._notes)
+
+        self._call(lambda: self.controller.related_corpus(catalog), submit,
+                   error=False, on_error=lambda: submit(False))
+
+    def _show_location(self, target, request):
+        if target == self._selected_note:
+            self.reader.page().runJavaScript(f'ICSApp.openLocation({json.dumps(request, ensure_ascii=True)})')
+        else:
+            self._pending_annotation_request = request
+            self._open_note_id(target)
+
+    def _open_related(self, message):
+        ident = str(message.get('noteId') or '')
+        if ident.startswith('mac-local:'):
+            ident = 'data:' + ident.split(':', 1)[1]
+        if not any(row['id'] == ident for row in self._notes):
+            self.statusBar().showMessage('该段落的原笔记不在本机，仍可查看引用摘录', 5000)
+            return
+        if self._related_return is None:
+            self._related_return = (self._selected_note, message.get('returnPosition'))
+            self.return_button.show()
+        self.reader.page().runJavaScript('ICSApp.closeAnnotationsSummary()')
+        self._show_location(ident, {'query': message.get('anchor'), 'heading': message.get('heading')})
+
+    def _return_from_related(self):
+        if self._related_return:
+            ident, pos = self._related_return
+            self._related_return = None
+            self.return_button.hide()
+            if any(row['id'] == ident for row in self._notes):
+                self._show_location(ident, {'position': pos})
 
     def _on_annotation_upsert(self, item: dict):
         aid = item.get('id')

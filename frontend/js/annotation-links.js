@@ -1,8 +1,21 @@
 /* Annotation backlinks are derived from live IDs. Paragraph references keep a short excerpt. */
 window.ICS = window.ICS || {};
 ICS.annotationLinks = (() => {
+  function sameCourse(a,b) {
+    if (!a || !b || (a.term_label && b.term_label && a.term_label !== b.term_label)) return false;
+    if (a.course_id && b.course_id) return String(a.course_id) === String(b.course_id);
+    if (a.lecture_key && a.lecture_key === b.lecture_key) return true;
+    return !!a.course_title && a.course_title === b.course_title && !!a.term_label && a.term_label === b.term_label;
+  }
+
+  // Stored paragraph references predate course IDs. Their caption starts with the course title.
+  function visiblePassages(source) {
+    return (source.passages || []).filter(ref => source.course_title &&
+      (ref.caption === source.course_title || (ref.caption || '').startsWith(source.course_title+' · ')));
+  }
+
   function caption(a) {
-    const label = String(a.heading || a.note || a.quote || a.formula_tex || '').replace(/\s+/g,' ').slice(0,55);
+    const label = String(a.heading || a.note || (a.formula_tex ? '$'+a.formula_tex+'$' : a.quote) || '').replace(/\s+/g,' ');
     return [a.course_title, a.date, label].filter(Boolean).join(' · ') || '未命名批注';
   }
   function graph(items) {
@@ -10,7 +23,7 @@ ICS.annotationLinks = (() => {
     const incoming = new Map();
     for (const a of records.values()) {
       for (const id of a.links || []) {
-        if (!records.has(id) || id === a.id) continue;
+        if (!sameCourse(a,records.get(id)) || id === a.id) continue;
         if (!incoming.has(id)) incoming.set(id, []);
         incoming.get(id).push(a.id);
       }
@@ -18,7 +31,7 @@ ICS.annotationLinks = (() => {
     function related(a) {
       const ids = new Set([...(a.links || []), ...(incoming.get(a.id) || [])]);
       ids.delete(a.id);
-      return [...ids].map(id => records.get(id)).filter(Boolean);
+      return [...ids].map(id => records.get(id)).filter(b => sameCourse(a,b));
     }
     return {records, incoming, related};
   }
@@ -56,7 +69,7 @@ ICS.annotationLinks = (() => {
   function button(text, click) {
     const el = document.createElement('button');
     el.type = 'button';
-    el.textContent = text;
+    ICS.render.mathPreview(el, text);
     el.onclick = event => {event.stopPropagation(); click();};
     return el;
   }
@@ -72,10 +85,10 @@ ICS.annotationLinks = (() => {
     const passages = [...(source.passages || [])];
     let mode = 'marks', timer, generation = 0;
     const {records, incoming} = graph(items);
-    const chosen = new Set((source.links || []).filter(id => records.has(id)));
+    const chosen = new Set(source.links || []);
     const back = new Set(incoming.get(source.id) || []);
     root.innerHTML = '<div class="ics-chosen"></div><button type="button" class="ics-add-link" aria-expanded="false">＋ 关联批注</button>' +
-      '<div class="ics-link-panel" hidden><input type="search" placeholder="搜索课程、摘录或批注" aria-label="搜索关联批注"><div class="ics-link-results"></div></div>';
+      '<div class="ics-link-panel" hidden><input type="search" placeholder="搜索本课程的摘录或批注" aria-label="搜索关联批注"><div class="ics-link-results"></div></div>';
     const selected = root.querySelector('.ics-chosen');
     const toggle = root.querySelector('.ics-add-link');
     const panel = root.querySelector('.ics-link-panel');
@@ -94,11 +107,12 @@ ICS.annotationLinks = (() => {
     function draw() {
       selected.replaceChildren();
       for (const id of chosen) {
+        if (!sameCourse(source,records.get(id))) continue;
         const remove = button('↗ ' + caption(records.get(id)) + '  ×', () => {chosen.delete(id); draw();});
         remove.title = '解除关联 · ' + caption(records.get(id));
         selected.append(remove);
       }
-      for (const ref of passages) {
+      for (const ref of visiblePassages({...source, passages})) {
         const remove = button('§ ' + ref.caption + '  ×', () => {
           passages.splice(passages.indexOf(ref), 1);
           draw();
@@ -109,7 +123,7 @@ ICS.annotationLinks = (() => {
       for (const id of back) {
         if (chosen.has(id)) continue;
         const line = document.createElement('div');
-        line.textContent = '↙ 来自 ' + caption(records.get(id));
+        ICS.render.mathPreview(line,'↙ 来自 ' + caption(records.get(id)));
         line.title = '在来源批注中解除关联';
         selected.append(line);
       }
@@ -126,16 +140,17 @@ ICS.annotationLinks = (() => {
       results.replaceChildren();
       const clip = (s,n) => Array.from(s || '').slice(0,n).join('');
       for (const hit of notes) {
-        if (!hit.noteId || !hit.anchor?.trim()) continue;
+        if (!hit.noteId || !hit.anchor?.trim() || !source.course_title ||
+            hit.courseTitle !== source.course_title) continue;
         const ref = {
-          note_id:hit.noteId, heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
+          note_id:ICS.retrieval.canonical(hit.noteId), heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
           caption:clip([hit.courseTitle,hit.date,hit.heading || hit.lectureTitle].filter(Boolean).join(' · '),300),
-          excerpt:clip(hit.excerpt,200)
+          excerpt:Array.from(hit.excerpt || '').length <= 200 ? hit.excerpt || '' : clip(hit.anchor,128)
         };
-        if (passages.some(p => p.note_id === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
+        if (passages.some(p => ICS.retrieval.canonical(p.note_id) === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
         const row = button(ref.caption, () => { passages.push(ref); show(false); draw(); note.focus(); });
         const excerpt = document.createElement('span');
-        excerpt.textContent = ref.excerpt;
+        ICS.render.mathPreview(excerpt, hit.excerpt, search.value);
         row.append(excerpt);
         row.title = ref.excerpt;
         results.append(row);
@@ -147,7 +162,7 @@ ICS.annotationLinks = (() => {
       const seq = ++generation;
       const paragraphs = mode === 'notes';
       for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode));
-      search.placeholder = paragraphs ? '搜索笔记中的关键词或公式' : '搜索课程、摘录或批注';
+      search.placeholder = paragraphs ? '搜索本课程的关键词或公式' : '搜索本课程的摘录或批注';
       search.setAttribute('aria-label', search.placeholder);
       const query = search.value.trim() || [source.formula_tex || source.quote, note.value, source.heading].filter(Boolean).join(' ').slice(0,300);
       function request(ids, done) {
@@ -170,7 +185,7 @@ ICS.annotationLinks = (() => {
       }
       results.replaceChildren();
       if (chosen.size >= 32) {results.textContent = '每条批注最多关联 32 条'; return;}
-      const available = [...records.values()].filter(a => a.id !== source.id && !chosen.has(a.id) && !back.has(a.id));
+      const available = [...records.values()].filter(a => sameCourse(source,a) && a.id !== source.id && !chosen.has(a.id) && !back.has(a.id));
       const ranked = rank(available, {...source,note:note.value}, search.value);
       if (!ranked.length) {results.textContent = '没有匹配的其他批注'; return;}
       const ids = ranked.slice(0,3).filter(r => r.score > 0).map(r => r.a.id);
@@ -193,7 +208,7 @@ ICS.annotationLinks = (() => {
         }
         const row = button(caption(a), () => {chosen.add(a.id); show(false); draw(); note.focus();});
         const snippet = document.createElement('span');
-        snippet.textContent = (a.quote || a.note || '').slice(0,100);
+        ICS.render.mathPreview(snippet, a.formula_tex ? '$'+a.formula_tex+'$' : a.quote || a.note);
         row.append(snippet);
         row.title = caption(a);
         row.dataset.linkId = a.id;
@@ -231,7 +246,7 @@ ICS.annotationLinks = (() => {
   }
 
   function attach(container, source, related, navigate, openPassage) {
-    const refs = source.passages || [];
+    const refs = visiblePassages(source);
     if (!related.length && !refs.length) return;
     const details = document.createElement('details');
     details.className = 'ics-links';
@@ -247,11 +262,11 @@ ICS.annotationLinks = (() => {
       const row = button('§ ' + ref.caption, () => openPassage?.(ref));
       row.disabled = !openPassage;
       const excerpt = document.createElement('span');
-      excerpt.textContent = ref.excerpt;
+      ICS.render.annotationText(excerpt, ref.excerpt);
       row.append(excerpt);
       details.append(row);
     }
     container.append(details);
   }
-  return {graph, picker, attach, rank, reorder};
+  return {graph, picker, attach, rank, reorder, sameCourse, visiblePassages};
 })();

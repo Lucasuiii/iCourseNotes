@@ -338,7 +338,7 @@ def append_markdown_annotations(markdown_text: str, items: list[dict]) -> str:
         heading = f"（{r['heading']}）" if r.get('heading') else ''
         if r.get('kind') == 'formula':
             tex = (r.get('formula_tex') or r.get('quote') or '').strip()
-            quote_part = f'`$${tex}$$`'
+            quote_part = f'${tex}$'
         else:
             q = (r.get('quote') or '').replace('\n', ' ').strip()
             quote_part = f'「{q}」'
@@ -391,7 +391,7 @@ def render_summary_markdown(items: list[dict], *, title: str = '课程标记与�
                 sec = f"（{r['heading']}）" if r.get('heading') else ''
                 if r.get('kind') == 'formula':
                     tex = (r.get('formula_tex') or r.get('quote') or '').strip()
-                    lines.append(f'- {tag}公式{sec}：`$${tex}$$`')
+                    lines.append(f'- {tag}公式{sec}：${tex}$')
                 else:
                     q = (r.get('quote') or '').replace('\n', ' ').strip()
                     lines.append(f'- {tag}摘录{sec}：「{q}」')

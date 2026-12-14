@@ -13,7 +13,7 @@
 
   <!-- Custom CSS -->
   <link rel="stylesheet" href="css/app.css?v=course-order-1">
-  <link rel="stylesheet" href="css/annotations.css?v=links-1">
+  <link rel="stylesheet" href="css/annotations.css?v=links-4">
 </head>
 <body class="min-h-[100dvh]" x-data="app()" x-cloak>
 
@@ -770,14 +770,14 @@
           <div class="flex items-center justify-between gap-2">
             <p class="text-xs ed-accent font-semibold truncate" x-text="r.course_title"></p>
             <span class="text-[11px] ed-faint flex-shrink-0"
-              x-text="r.hit_field === 'transcript' ? '转录命中'
+              x-text="r.corrected ? '近似匹配 · ' + r.corrected : r.hit_field === 'transcript' ? '转录命中'
                 : r.hit_field === 'sub_title'  ? '标题命中'
                 : r.hit_field === 'ocr'        ? 'OCR命中'
                 : '摘要命中'"></span>
           </div>
           <h4 class="font-medium text-sm mt-1" x-text="r.sub_title || 'Untitled'"></h4>
           <p class="text-xs ed-muted mt-1.5 line-clamp-2 leading-relaxed"
-             x-html="highlight(r.hit_field === 'transcript' ? r.transcript
+             x-effect="searchPreview($el, r.hit_field === 'transcript' ? r.transcript
                     : r.hit_field === 'ocr' ? r.ppt_text
                     : r.summary, searchQuery)"></p>
         </button>
@@ -1303,16 +1303,17 @@
 <script defer src="js/crypto.js?v=20261213-annotations"></script>
 <script defer src="js/github.js?v=cipher-cache-1"></script>
 <script defer src="js/schema.js"></script>
-<script defer src="js/db.js?v=cipher-cache-1"></script>
-<script defer src="js/render.js?v=20261012-export"></script>
+<script defer src="js/db.js?v=reader-3"></script>
+<script defer src="js/render.js?v=math-2"></script>
 <script defer src="js/export.js?v=20261013-separate"></script>
 <script defer src="js/pdf-download.js?v=20261013-separate"></script>
-<script defer src="js/annotation-links.js?v=1"></script>
-<script defer src="js/annotations.js?v=links-1"></script>
-<script defer src="js/annotation-sync.js?v=links-1"></script>
-<script defer src="js/web-marks.js?v=links-1"></script>
+<script defer src="js/retrieval.js?v=3"></script>
+<script defer src="js/annotation-links.js?v=4"></script>
+<script defer src="js/annotations.js?v=links-4"></script>
+<script defer src="js/annotation-sync.js?v=links-4"></script>
+<script defer src="js/web-marks.js?v=links-4"></script>
 <script defer src="js/cipher-cache.js?v=1"></script>
-<script defer src="js/app.js?v=course-order-1"></script>
+<script defer src="js/app.js?v=reader-3"></script>
 <!-- Alpine.js LAST — auto-starts after all defer scripts -->
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js" integrity="sha384-5/joNqFnRyVWzXp99bHot6RHG+EksGp+USSgZwPar7T9SD9PKKER37n/8bXBAZGd" crossorigin="anonymous"></script>
 

@@ -1,4 +1,53 @@
 import Foundation
+import JavaScriptCore
+
+/// The same query policy runs in WebKit, Qt, Pages and the native passage index.
+/// Failure to load the packaged module leaves lexical search intact.
+private final class ReaderPolicy: @unchecked Sendable {
+    static let shared = ReaderPolicy()
+    private let module: JSValue?
+    private let lock = NSLock()
+
+    private init() {
+        let bundle = Bundle.main
+        var file = bundle.resourceURL?.appending(path: "web/retrieval.js")
+        #if DEBUG
+        if bundle.bundleURL.pathExtension != "app" {
+            file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appending(path: "frontend/js/retrieval.js")
+        }
+        #endif
+        guard let file, let script = try? String(contentsOf: file, encoding: .utf8),
+              let context = JSContext() else { module = nil; return }
+        module = context.evaluateScript("var window = this;\n" + script + "\nICS.retrieval")
+    }
+
+    func mayExpand(_ query: String) -> Bool {
+        lock.withLock { module?.invokeMethod("mayExpand", withArguments: [query])?.toBool() == true }
+    }
+
+    func vocabulary(_ text: String) -> Set<String> {
+        lock.withLock {
+            Set(module?.invokeMethod("vocabulary", withArguments: [text])?.toArray() as? [String] ?? [])
+        }
+    }
+
+    func resolve(_ query: String, words: Set<String>) -> String {
+        lock.withLock {
+            guard let value = module?.invokeMethod("resolve", withArguments: [query, Array(words)]),
+                  value.isString else { return query }
+            return value.toString()
+        }
+    }
+
+    func blend(_ query: String, lexical: [Int], dense: [[Double]]) -> [Int] {
+        lock.withLock {
+            module?.invokeMethod("blend", withArguments: [query, lexical, dense])?.toArray() as? [Int] ?? lexical
+        }
+    }
+}
+
 
 enum RetrievalMode: String, Sendable, CaseIterable {
     case baselineBM25 = "baseline_bm25"
@@ -33,6 +82,7 @@ struct PassageIndex: Sendable {
         let headingPath: String
         let role: MarkdownChunker.Role
         let text: String
+        var preview: String? = nil
         let length: Int
         let isCallout: Bool
     }
@@ -51,6 +101,7 @@ struct PassageIndex: Sendable {
     private var sectionChunks: [String: [Int]] = [:]
     private var sectionHeadingTokens: [String: Set<String>] = [:]
     private var childSections: [String: [String]] = [:]
+    private var vocabulary: [String: Set<String>] = [:]
     private var headingTerms: [String: Set<String>] = [:]
     private var syntheticSectionSeq = 0
     private var lastManualSection: (id: String, headings: [String], sectionID: String)?
@@ -60,6 +111,21 @@ struct PassageIndex: Sendable {
     }
 
     var count: Int { passages.count }
+
+    func embeddingTexts(titles: [String:String]) -> [String] {
+        passages.map { ([titles[$0.id] ?? ""] + $0.headings + [$0.text]).joined(separator: "\n") }
+    }
+
+    mutating func registerTerms(id: String, summary: String) {
+        vocabulary[id] = ReaderPolicy.shared.vocabulary(summary)
+    }
+
+    func resolved(_ query: String, allowed: Set<String>, titles: [String:String]) -> String {
+        guard mode.usesSynonyms, ReaderPolicy.shared.mayExpand(query) else { return query }
+        var terms = ReaderPolicy.shared.vocabulary(allowed.compactMap { titles[$0] }.joined(separator: " "))
+        for id in allowed { terms.formUnion(vocabulary[id] ?? []) }
+        return ReaderPolicy.shared.resolve(query, words: terms)
+    }
 
     func passageSnapshots() -> [(ordinal: Int, id: String, headings: [String], text: String, expandedText: String)] {
         passages.enumerated().map { i, passage in
@@ -230,7 +296,7 @@ struct PassageIndex: Sendable {
             return next.isEmpty ? nil : next
         }
         for section in sections { sectionHeadingTokens[section] = nil }
-        for id in ids { sizes[id] = nil; headingTerms[id] = nil }
+        for id in ids { sizes[id] = nil; headingTerms[id] = nil; vocabulary[id] = nil }
         passages.removeAll { ids.contains($0.id) }
         lastManualSection = nil
     }
@@ -269,6 +335,7 @@ struct PassageIndex: Sendable {
             headingPath: chunk.disambiguatedHeadingPath,
             role: chunk.role,
             text: chunk.text,
+            preview: chunk.preview,
             length: words.count,
             isCallout: chunk.isCallout
         ))
@@ -291,11 +358,13 @@ struct PassageIndex: Sendable {
         sizes[id, default: (0, 0)].count += 1
     }
 
-    func retrieve(_ query: String, allowed: Set<String>, titles: [String: String] = [:], limit: Int = 8, perLectureLimit: Int = 2) -> [Hit] {
+    func retrieve(_ query: String, allowed: Set<String>, titles: [String: String] = [:], limit: Int = 8, perLectureLimit: Int = 2, similarities: [Float] = []) -> [Hit] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let useNorm = mode.usesStructuredChunks
-        let queryPrefix = String(trimmedQuery.prefix(180))
+        let input = String(trimmedQuery.prefix(180))
+        let queryPrefix = resolved(input, allowed: allowed, titles: titles)
         let terms = Set(Self.tokens(queryPrefix, normalizeMath: useNorm))
+        let repairs = queryPrefix == input ? Set<String>() : terms.subtracting(Self.tokens(input))
         let queryAliases = mode.usesSynonyms ? Set(Self.aliasTokens(for: queryPrefix, tokenSet: terms)) : Set<String>()
         guard (!terms.isEmpty || !queryAliases.isEmpty), !allowed.isEmpty, !passages.isEmpty, limit > 0 else { return [] }
 
@@ -352,7 +421,11 @@ struct PassageIndex: Sendable {
         var headingMatches = Set<Int>()
         for i in sectionStarts where allowed.contains(passages[i].id) {
             let lastHeading = passages[i].headings.last ?? ""
-            if lastHeading.localizedCaseInsensitiveContains(queryPrefix) {
+            if !repairs.isEmpty && !repairs.isDisjoint(with: (sectionHeadingTokens[passages[i].sectionID] ?? [])
+                .union(Self.tokens(titles[passages[i].id] ?? ""))) {
+                scores[i, default: 0] += 3
+                headingMatches.insert(i)
+            } else if lastHeading.localizedCaseInsensitiveContains(queryPrefix) {
                 scores[i, default: 0] += 3
                 headingMatches.insert(i)
             } else if mode.usesStructuredChunks {
@@ -372,6 +445,9 @@ struct PassageIndex: Sendable {
         for (i, score) in scores {
             let p = passages[i]
             let exact = p.text.localizedCaseInsensitiveContains(queryPrefix)
+            let repaired = !repairs.isEmpty && (headingMatches.contains(i) ||
+                !repairs.isDisjoint(with: Self.tokens(p.text)))
+            if !repairs.isEmpty && !repaired && !exact { continue }
             let primaryOverlap = overlaps[i, default: 0]
             let aliasOverlap = aliasOverlaps[i, default: 0]
 
@@ -390,7 +466,7 @@ struct PassageIndex: Sendable {
                     hasStrongOverlap = (primaryOverlap >= 3 && ratio >= 0.25) || (combinedOverlap >= 3 && primaryOverlap >= 1 && ratio >= 0.28) || (combinedOverlap >= 2 && ratio >= 0.30) || (aliasOverlap >= 1 && effectiveWithAliases >= 3 && ratio >= 0.28)
                 }
                 let fullHeadingHit = p.headings.last.map { !$0.isEmpty && queryPrefix.localizedCaseInsensitiveContains($0) } ?? false
-                guard exact || (headingMatches.contains(i) && (fullHeadingHit || Double(combinedOverlap) / Double(max(1, terms.count)) >= 0.35)) || hasStrongOverlap else { continue }
+                guard repaired || exact || (headingMatches.contains(i) && (fullHeadingHit || Double(combinedOverlap) / Double(max(1, terms.count)) >= 0.35)) || hasStrongOverlap else { continue }
             }
 
             // Relative depth works for notes beginning at ### as well as #.
@@ -405,18 +481,32 @@ struct PassageIndex: Sendable {
         }
         ranked.sort { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
 
+        var order = ranked.map(\.index)
+        if similarities.count == passages.count && !similarities.isEmpty {
+            let best = similarities.indices.filter {
+                similarities[$0] <= 1.001 && similarities[$0] >= 0.65 && allowed.contains(passages[$0].id)
+            }.sorted { similarities[$0] == similarities[$1] ? $0 < $1 : similarities[$0] > similarities[$1] }
+            if !best.isEmpty {
+                let dense = best.prefix(12).map { [Double($0), Double(similarities[$0])] }
+                order = ReaderPolicy.shared.blend(queryPrefix, lexical: order, dense: dense)
+            }
+        }
         let normQuery = Self.normalizeMathExpressions(queryPrefix)
         var counts: [String: Int] = [:]
         var result: [Hit] = []
-        for (i, _) in ranked {
+        for i in order {
             let p = passages[i]
-            guard counts[p.id, default: 0] < perLectureLimit else { continue }
+            // Keep ordinary lecture diversity, but allow one corroborated
+            // result through when a section would otherwise be hidden by its siblings.
+            let supported = similarities.count == passages.count && similarities[i] >= 0.65 && similarities[i] <= 1.001
+            let cap = supported && perLectureLimit == 2 ? 3 : perLectureLimit
+            guard counts[p.id, default: 0] < cap else { continue }
             let center = p.text.range(of: queryPrefix, options: .caseInsensitive)?.lowerBound
                 ?? p.text.range(of: normQuery, options: .caseInsensitive)?.lowerBound
                 ?? terms.compactMap { p.text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
                 ?? p.text.startIndex
             let start = p.text.index(center, offsetBy: -30, limitedBy: p.text.startIndex) ?? p.text.startIndex
-            let excerpt = String(p.text[start...].prefix(120))
+            let excerpt = p.preview ?? String(p.text[start...].prefix(120))
             let anchorStart = p.text.index(center, offsetBy: -8, limitedBy: p.text.startIndex) ?? p.text.startIndex
             let anchor = String(p.text[anchorStart...].prefix(32))
             let expanded = mode.usesStructuredChunks ? expandedContext(for: i) : p.text

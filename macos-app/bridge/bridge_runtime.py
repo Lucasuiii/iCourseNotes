@@ -111,9 +111,7 @@ class Workspace:
         return self.note_cache_module().term_label(code)
 
     def lecture_title(self, raw, fallback):
-        # Installed projects may still use a pre-title backend.
-        extract = getattr(self.note_cache_module(), 'lecture_title', None)
-        return extract(raw, fallback) if extract else fallback
+        return self.note_cache_module().lecture_title(raw, fallback)
 
     def figure_payload(self, raw_meta):
         return self.note_cache_module().figure_payload(raw_meta)

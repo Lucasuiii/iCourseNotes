@@ -510,7 +510,9 @@ def main():
                 result = sync(root, settings['local_key'])
                 from scripts.local_history.annotation_sync import sync_message
                 from scripts.local_history.storage import Store as AnnotationStore
+                from scripts.local_history import title_sync
                 result['message'] = sync_message(AnnotationStore(root/'annotations', settings['local_key']))
+                result['message'] += ' · ' + title_sync.sync_message(AnnotationStore(root/'notes-cache', settings['local_key']))
             elif command == 'run':
                 result = run_job(root, settings, data['job'])
             elif command == 'claim':

@@ -43,6 +43,7 @@ const DOMPurify = require('dompurify');
   evalFile('macos-app/web/vendor/katex/katex.min.js');
   evalFile('macos-app/web/vendor/katex/auto-render.min.js');
   evalFile('frontend/js/render.js');
+  evalFile('frontend/js/retrieval.js');
   evalFile('frontend/js/annotation-links.js');
   evalFile('frontend/js/annotations.js');
   evalFile('macos-app/web/note.js');
@@ -116,6 +117,7 @@ const DOMPurify = require('dompurify');
   ];
 
   annotations.push(
+    { ...annotations[1], id: 'sameCourse', lecture_key:'4', note_id:'d4' },
     { ...annotations[1], id: 'anotherCourse', course_id: 'c99', note: '同名异课' },
     { ...annotations[1], id: 'anotherTerm', term_label: '2025秋', note: '同名异学期' }
   );
@@ -193,13 +195,14 @@ const DOMPurify = require('dompurify');
       courseTitle: '概率论（合成）',
       date: '2026-12-04',
       heading: '例题',
-      excerpt: '<img src=x onerror=alert(1)> 第二道例题讨论独立同分布目标锚点',
+      excerpt: '<img src=x onerror=alert(1)> $x^2$ 第二道例题讨论独立同分布目标锚点',
       anchor: '第二道例题讨论独立同分布目标锚点',
       sameLecture: true,
     }],
   });
   assert.equal(pop.hidden, false);
   assert(!pop.querySelector('script') && !pop.querySelector('img'), 'untrusted HTML must render as plain text');
+  assert(pop.querySelector('.ics-related-excerpt .katex'));
   assert(pop.textContent.includes('本讲其他段落'), 'same-lecture hit must be labeled');
 
   // Click note result -> openRelatedTarget with returnPosition and zero annotation writes.
@@ -276,24 +279,27 @@ const DOMPurify = require('dompurify');
   $('.ics-add-link').click();
   await new Promise(resolve => setTimeout(resolve, 260));
   const rank = posted.find(m => m.annotationsOnly);
-  assert(rank && rank.annotationIds.length === 3);
+  assert.deepEqual(Array.from(rank.annotationIds).sort(), ['ann_other','sameCourse']);
+  assert(!$('.ics-link-results').textContent.includes('同名异课'));
   const reversed = rank.annotationIds.slice().reverse();
   w.ICSApp.receiveRelatedResults({requestId:rank.requestId, sourceNoteId:'d1', ok:true, annotationIds:reversed});
   assert.equal($('.ics-link-results button').dataset.linkId,reversed[0]);
   $('[data-mode="notes"]').click();
   await new Promise(resolve => setTimeout(resolve, 260));
   const lookup = posted.at(-1);
-  assert.equal(lookup.scope, 'all');
+  assert.equal(lookup.scope, 'course');
   w.ICSApp.receiveRelatedResults({requestId:lookup.requestId,sourceNoteId:'d1',ok:true,
-    notes:[{noteId:'d2',courseTitle:'课程',date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script>'}]});
+    notes:[{noteId:'d8',courseTitle:'别的课程',anchor:'错误关联'}, {noteId:'d2',courseTitle:note1.course_title,date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script> $x^2$'}]});
+  assert.equal(w.document.querySelectorAll('.ics-link-results button').length,1);
   assert(!$('.ics-link-results script'));
+  assert($('.ics-link-results .katex'));
   $('.ics-link-results button').click();
   assert(!posted.some(m => m.type === 'annotationUpsert'));
   $('dialog form').requestSubmit();
   assert.equal(posted.find(m => m.type === 'annotationUpsert').item.passages[0].anchor,'原文锚点');
   $('.ics-links summary').click();
   $('.ics-links button').click();
-  assert(posted.some(m => m.type === 'openRelatedTarget' && m.noteId === 'd2' && m.anchor === '原文锚点'));
+  assert(posted.some(m => m.type === 'openRelatedTarget' && m.noteId === 'data:2' && m.anchor === '原文锚点'));
   edit();
   $('.ics-chosen button').click();
   $('dialog form').requestSubmit();

@@ -25,6 +25,7 @@ private struct EvalInput: Decodable {
     struct Question: Decodable {
         let id: String
         let query: String
+        let similarities: [Float]?
         let scope: Scope?
     }
 
@@ -61,6 +62,7 @@ private struct EvalOutput: Encodable {
 }
 
 private struct PassageDump: Encodable {
+    let path: [String]
     let ordinal: Int
     let lectureId: String
     let heading: String?
@@ -132,7 +134,7 @@ struct RetrievalEvalMain {
     // Warm up once before timing queries.
     for q in input.questions {
         let scoped = filterRows(rows, scope: q.scope)
-        _ = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec)
+        _ = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec, similarities: q.similarities ?? [])
     }
 
     var results: [EvalQueryResult] = []
@@ -143,7 +145,7 @@ struct RetrievalEvalMain {
         var lastHits: [NoteSearchResult] = []
         let qt0 = DispatchTime.now().uptimeNanoseconds
         for _ in 0..<repeats {
-            lastHits = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec)
+            lastHits = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec, similarities: q.similarities ?? [])
         }
         let qt1 = DispatchTime.now().uptimeNanoseconds
         let avgMs = Double(qt1 - qt0) / 1_000_000.0 / Double(repeats)
@@ -168,7 +170,7 @@ struct RetrievalEvalMain {
         peakRssBytes: currentPeakRSS(),
         results: results,
         passages: index.dumpPassages().map {
-            PassageDump(ordinal: $0.ordinal, lectureId: $0.id, heading: $0.headings.last, text: $0.text, expandedText: $0.expandedText)
+            PassageDump(path: $0.headings, ordinal: $0.ordinal, lectureId: $0.id, heading: $0.headings.last, text: $0.text, expandedText: $0.expandedText)
         }
     )
     let encoder = JSONEncoder()

@@ -316,6 +316,12 @@ struct NotesScreen: View {
         model.selectedNote = model.noteRows.first { $0.id == last } ?? model.noteRows.first { !$0.isLocal }
     }
 
+    private func semanticScores(_ query: String, index: NoteSearchIndex) async -> [Float] {
+        guard let bridge = model.bridge, model.activeLecture == nil,
+              model.currentQueue?.coordinatorAlive != true else { return [] }
+        return await SemanticReader.shared.scores(for: query, index: index, rows: model.noteRows, bridge: bridge)
+    }
+
     private func search(_ key: SearchKey) async {
         guard !key.query.isEmpty else { return }
         do {
@@ -323,12 +329,17 @@ struct NotesScreen: View {
             let index = try await model.noteSearchIndex()
             guard !Task.isCancelled, key == searchKey else { return }
             let rows = searchRows(key)
+            let scores = key.related ? await semanticScores(key.query, index: index) : []
+            guard !Task.isCancelled, key == searchKey else { return }
             let matches = await Task.detached(priority: .userInitiated) {
-                key.related ? index.related(key.query, rows: rows) : index.search(key.query, rows: rows)
+                key.related ? index.related(key.query, rows: rows, similarities: scores) : index.search(key.query, rows: rows)
             }.value
             guard !Task.isCancelled, key == searchKey else { return }
             searchResults = matches
-            searchMessage = index.omitted > 0 ? "部分笔记正文暂时无法读取" : nil
+            var messages: [String] = []
+            if let correction = matches.first?.correction { messages.append("近似匹配 · " + correction) }
+            if index.omitted > 0 { messages.append("部分笔记正文暂时无法读取") }
+            searchMessage = messages.isEmpty ? nil : messages.joined(separator: " · ")
             completedSearch = key
         } catch {
             guard !Task.isCancelled, key == searchKey else { return }
@@ -380,8 +391,10 @@ struct NotesScreen: View {
                 if !request.annotationsOnly {
                     let index = try await model.noteSearchIndex()
                     guard !Task.isCancelled, model.bridge?.projectRoot == workspace else { return }
+                    let scores = await semanticScores(request.query, index: index)
+                    guard !Task.isCancelled else { return }
                     items = await Task.detached(priority: .userInitiated) {
-                        index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote)
+                        index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote, similarities: scores)
                     }.value
                 }
                 var marks = request.annotationIds.compactMap { id in model.annotations.first { $0.id == id } }
@@ -423,8 +436,9 @@ struct NotesScreen: View {
     }
 
     private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?, returnPosition: ReaderPosition?) {
-        guard let target = model.noteRows.first(where: { $0.id == noteId })
-            ?? (noteId.hasPrefix("l") ? model.noteRows.first(where: { $0.id == "d" + noteId.dropFirst() }) : nil) else {
+        let localID = NoteRow.readerID(noteId)
+        guard let target = model.noteRows.first(where: { $0.id == localID })
+            ?? (localID.hasPrefix("l") && !localID.contains(":") ? model.noteRows.first(where: { $0.id == "d" + localID.dropFirst() }) : nil) else {
             model.show("未在本机库中找到对应笔记", error: true)
             return
         }
@@ -623,7 +637,7 @@ struct NotesScreen: View {
                     .padding(.horizontal, 8).padding(.vertical, 6)
             }
             ForEach(searchResults) { result in
-                SidebarSearchRow(result: result, selected: model.selectedNote == result.row, accent: model.accent) {
+                SidebarSearchRow(result: result, query: searchKey.query, selected: model.selectedNote == result.row, accent: model.accent) {
                     open(result)
                 }
             }
@@ -944,6 +958,7 @@ private struct SidebarNoteButton: View {
 
 private struct SidebarSearchRow: View {
     let result: NoteSearchResult
+    let query: String
     let selected: Bool
     let accent: AppAccent
     let action: () -> Void
@@ -959,7 +974,7 @@ private struct SidebarSearchRow: View {
                 Text([shortDate(result.row.date), result.heading ?? sessionLabel(result.row.title, date: result.row.date)]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let excerpt = result.excerpt { Text(excerpt).font(.caption).lineLimit(3) }
+                if let excerpt = result.excerpt { SearchExcerpt(text: excerpt, query: query) }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 6)

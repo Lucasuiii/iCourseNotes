@@ -770,7 +770,7 @@
           <div class="flex items-center justify-between gap-2">
             <p class="text-xs ed-accent font-semibold truncate" x-text="r.course_title"></p>
             <span class="text-[11px] ed-faint flex-shrink-0"
-              x-text="r.hit_field === 'transcript' ? '转录命中'
+              x-text="r.corrected ? '近似匹配 · ' + r.corrected : r.hit_field === 'transcript' ? '转录命中'
                 : r.hit_field === 'sub_title'  ? '标题命中'
                 : r.hit_field === 'ocr'        ? 'OCR命中'
                 : '摘要命中'"></span>
@@ -1303,11 +1303,11 @@
 <script defer src="js/crypto.js?v=20261213-annotations"></script>
 <script defer src="js/github.js?v=cipher-cache-1"></script>
 <script defer src="js/schema.js"></script>
-<script defer src="js/db.js?v=reader-2"></script>
+<script defer src="js/db.js?v=reader-3"></script>
 <script defer src="js/render.js?v=math-1"></script>
 <script defer src="js/export.js?v=20261013-separate"></script>
 <script defer src="js/pdf-download.js?v=20261013-separate"></script>
-<script defer src="js/retrieval.js?v=2"></script>
+<script defer src="js/retrieval.js?v=3"></script>
 <script defer src="js/annotation-links.js?v=3"></script>
 <script defer src="js/annotations.js?v=links-3"></script>
 <script defer src="js/annotation-sync.js?v=links-3"></script>

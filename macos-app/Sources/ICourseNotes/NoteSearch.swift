@@ -58,6 +58,7 @@ struct NoteSearchResult: Identifiable, Sendable {
     let row: NoteRow
     let heading: String?
     let excerpt: String?
+    var correction: String? = nil
     var headingPath: String = ""
     var sectionID: String = ""
     var matchedText: String? = nil
@@ -79,6 +80,11 @@ struct NoteSearchIndex: Sendable {
 
     private let hashes: [String: SHA256.Digest]
     let reindexedIDs: Set<String>
+    let catalogID: UUID
+
+    func embeddingTexts(rows: [NoteRow]) -> [String] {
+        passages.embeddingTexts(titles: Dictionary(rows.map { ($0.id, $0.title) }, uniquingKeysWith: { first,_ in first }))
+    }
 
     init(_ corpus: NoteSearchCorpus, mode: RetrievalMode = .structuredSynonymsBM25,
          previous: NoteSearchIndex? = nil) {
@@ -89,6 +95,7 @@ struct NoteSearchIndex: Sendable {
         var linesByID = base?.entries ?? [:]
         let digests = Dictionary(corpus.entries.map { ($0.id, SHA256.hash(data: Data($0.summary.utf8))) },
                                  uniquingKeysWith: { first, _ in first })
+        if let base, base.hashes == digests { catalogID = base.catalogID } else { catalogID = UUID() }
         hashes = digests
         let changed = Set(digests.keys.filter { digests[$0] != base?.hashes[$0] })
         reindexedIDs = changed
@@ -96,6 +103,7 @@ struct NoteSearchIndex: Sendable {
         index.removeLectures(obsolete)
         for id in obsolete { linesByID[id] = nil }
         for entry in corpus.entries where changed.contains(entry.id) && linesByID[entry.id] == nil {
+            if mode.usesSynonyms { index.registerTerms(id: entry.id, summary: entry.summary) }
             if mode.usesStructuredChunks {
                 for chunk in MarkdownChunker.chunk(id: entry.id, markdown: entry.summary) {
                     index.add(chunk: chunk)
@@ -133,10 +141,10 @@ struct NoteSearchIndex: Sendable {
         passages.passageSnapshots()
     }
 
-    func related(_ query: String, rows: [NoteRow], limit: Int = 8, perLectureLimit: Int = 2) -> [NoteSearchResult] {
+    func related(_ query: String, rows: [NoteRow], limit: Int = 8, perLectureLimit: Int = 2, similarities: [Float] = []) -> [NoteSearchResult] {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return passages.retrieve(query, allowed: Set(byID.keys), titles: byID.mapValues(\.title),
-                                 limit: limit, perLectureLimit: perLectureLimit).compactMap { hit in
+                                 limit: limit, perLectureLimit: perLectureLimit, similarities: similarities).compactMap { hit in
             guard let row = byID[hit.id] else { return nil }
             return NoteSearchResult(ordinal: hit.ordinal, anchor: hit.anchor, row: row,
                                     heading: hit.heading, excerpt: hit.excerpt,
@@ -149,7 +157,7 @@ struct NoteSearchIndex: Sendable {
         MarkdownChunker.cleanMarkdown(s).precomposedStringWithCompatibilityMapping.lowercased()
     }
 
-    func lookupRelated(_ request: RelatedLookupRequest, rows: [NoteRow], sourceRow: NoteRow?, limit: Int = 8) -> [RelatedNoteItem] {
+    func lookupRelated(_ request: RelatedLookupRequest, rows: [NoteRow], sourceRow: NoteRow?, limit: Int = 8, similarities: [Float] = []) -> [RelatedNoteItem] {
         let scopedRows = rows.filter { row in
             if request.scope == "course", let src = sourceRow {
                 guard row.courseId == src.courseId && row.term == src.term else { return false }
@@ -159,7 +167,7 @@ struct NoteSearchIndex: Sendable {
             }
             return true
         }
-        let candidates = related(request.query, rows: scopedRows, limit: 16, perLectureLimit: 3)
+        let candidates = related(request.query, rows: scopedRows, limit: 16, perLectureLimit: 4, similarities: similarities)
         let normQuote = Self.normalizeSnippet(request.sourceQuote)
         let normHead = Self.normalizeSnippet(request.sourceHeading)
 
@@ -185,7 +193,8 @@ struct NoteSearchIndex: Sendable {
             }
             let dedupKey = "\(hit.row.id)|\(hit.sectionID)|\(hit.anchor ?? "")"
             guard seenKeys.insert(dedupKey).inserted else { continue }
-            guard perLectureCounts[hit.row.id, default: 0] < 2 else { continue }
+            let supported = similarities.indices.contains(hit.ordinal) && (0.65...1.001).contains(similarities[hit.ordinal])
+            guard perLectureCounts[hit.row.id, default: 0] < (supported ? 3 : 2) else { continue }
             perLectureCounts[hit.row.id, default: 0] += 1
 
             out.append(RelatedNoteItem(
@@ -209,6 +218,19 @@ struct NoteSearchIndex: Sendable {
     }
 
     func search(_ query: String, rows: [NoteRow]) -> [NoteSearchResult] {
+        let literal = exact(query, rows: rows)
+        guard literal.isEmpty else { return literal }
+        let titles = Dictionary(rows.map { ($0.id, $0.title) }, uniquingKeysWith: { first,_ in first })
+        let corrected = passages.resolved(query, allowed: Set(titles.keys), titles: titles)
+        guard corrected != query else { return [] }
+        return related(query, rows: rows, perLectureLimit: 1).map { hit in
+            var match = hit
+            match.correction = corrected
+            return match
+        }
+    }
+
+    private func exact(_ query: String, rows: [NoteRow]) -> [NoteSearchResult] {
         rows.compactMap { row in
             for line in entries[row.id] ?? [] {
                 guard let range = line.text.range(of: query, options: [.caseInsensitive, .widthInsensitive]) else { continue }

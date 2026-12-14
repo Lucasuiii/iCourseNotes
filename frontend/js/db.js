@@ -359,6 +359,14 @@ function _searchSummaries(query, courseIds, page, pageSize, domains) {
     ORDER BY l.processed_at DESC, l.sub_id DESC LIMIT ? OFFSET ?
   `, params.concat([pageSize + 1, offset]));
 
+  if (page === 1 && !rows.length && matchSummary && ICS.retrieval.mayExpand(q)) {
+    const allowed = new Set((courseIds || []).map(String));
+    const corpus = _relatedCorpus().filter(row => !allowed.size || allowed.has(row.course_id));
+    const byID = new Map(corpus.map(row => [row.id,row]));
+    const suggestions = ICS.retrieval.spelling(q,corpus).slice(0,pageSize);
+    return {results:suggestions.map(hit => ({...byID.get(hit.id), hit_field:'summary',
+      summary:hit.excerpt, corrected:hit.corrected})), page, hasMore:false};
+  }
   var hasMore = rows.length > pageSize;
   if (hasMore) rows.pop();
   return { results: rows.map(_applyTitle), page: page, hasMore: hasMore };

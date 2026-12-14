@@ -142,7 +142,7 @@ class WindowsUiTests(unittest.TestCase):
                 return [dict(row, **self.read_note(row['id'])) for row in catalog]
 
             def read_note(self, _):
-                return {'title':'离线笔记', 'summary':'**样例正文** $x^2$', 'date':'2026-12-02',
+                return {'title':'离线笔记', 'summary':'**样例正文** $x^2$ Riemann积分', 'date':'2026-12-02',
                         'course_title':'样例课程', 'source':'data'}
 
         app = self._qt_setup()
@@ -188,6 +188,9 @@ class WindowsUiTests(unittest.TestCase):
                 return 'data:1' in hits
 
             self.assertTrue(_wait_until(app, has_hit))
+            window.search.setText('Rimaan积分')
+            self.assertTrue(_wait_until(app, lambda: '近似' in (window._search_matches or {}).get('data:1', '')))
+            window.search.clear()
             window.reader.page().runJavaScript(
                 'window.webkit.messageHandlers.ics.postMessage({type:"position",readerID:"data:1",position:{offset:33}})')
             position_key = window._position_prefix+'/data:1'

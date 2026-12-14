@@ -46,7 +46,9 @@ class QwenBackbone:
             x = x + linear(nn.silu(linear(y, "mlp.gate_proj")) * linear(y, "mlp.up_proj"), "mlp.down_proj")
 
         last = x[mx.arange(batch), mx.array([len(seq) - 1 for seq in ids])]
-        return mx.fast.rms_norm(last, w["model.norm.weight"], eps).astype(mx.float32)
+        result = mx.fast.rms_norm(last, w["model.norm.weight"], eps).astype(mx.float32)
+        mx.eval(result)
+        return result
 
 
 
@@ -78,7 +80,8 @@ class Reranker(QwenBackbone):
         prompt = ("<Instruct>: Given a web search query, retrieve relevant passages that answer the query"
                   f"\n<Query>: {query}\n<Document>: ")
         ids = [self.prefix + self.encode(prompt + doc) + self.suffix for doc in documents]
-        hidden = self.last_hidden(ids)
+        # Bound attention work even when the offline evaluator sends twelve passages.
+        hidden = mx.concatenate([self.last_hidden([seq]) for seq in ids], axis=0)
         scores = mx.softmax(hidden @ self.head.T, axis=-1)[:, 1].tolist()
         if not all(map(math.isfinite, scores)):
             raise ValueError("Invalid scores")
@@ -86,6 +89,8 @@ class Reranker(QwenBackbone):
 
 
 def serve():
+    import mlx.core as mx
+    mx.set_cache_limit(64 << 20)
     model = Reranker(Path(sys.argv[1]))
     for line in sys.stdin:
         request = json.loads(line)

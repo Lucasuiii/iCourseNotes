@@ -28,6 +28,90 @@ ICS.retrieval = (() => {
     aliases.forEach((re,i) => { if (re.test(s)) words.push('@'+i); });
     return words;
   }
+  // These names are often transliterated in Chinese courses. Only use an
+  // alternative when that spelling actually occurs in the selected corpus.
+  const names = new Map([
+    ['黎曼','riemann'], ['柯西','cauchy'], ['勒贝格','lebesgue'], ['拉普拉斯','laplace'],
+    ['傅里叶','fourier'], ['泰勒','taylor'], ['贝叶斯','bayes'], ['马尔可夫','markov'],
+    ['泊松','poisson'], ['高斯','gauss'], ['欧拉','euler'], ['拉格朗日','lagrange']
+  ]);
+  const namePattern = new RegExp([...names.keys()].join('|'),'g');
+  const vocabulary = text => normalize(text).match(new RegExp('\\b[a-z]{5,28}\\b|' + namePattern.source,'g')) || [];
+  function mayExpand(query) {
+    return /[a-z]{5}/i.test(query) || [...names.keys()].some(name=>query.includes(name));
+  }
+
+  // Shared with the native reader via JavaScriptCore. Never rewrite LaTeX,
+  // symbols or an exact term. Two-edit repairs must agree on both ends.
+  function resolve(query, vocabulary) {
+    if (/[\\$^_={}]/.test(query)) return query;
+    const words = new Set(vocabulary);
+    if (!words.size) return query;
+    function distance(a,b) {
+      let row = Array.from({length:b.length+1}, (_,j)=>j);
+      for (let i=1; i<=a.length; i++) {
+        const next = [i];
+        for (let j=1; j<=b.length; j++)
+          next.push(Math.min(row[j]+1,next[j-1]+1,row[j-1]+Number(a[i-1]!==b[j-1])));
+        row = next;
+      }
+      return row[b.length];
+    }
+    const translated = query.replace(namePattern, name =>
+      words.has(name) || !words.has(names.get(name)) ? name : names.get(name));
+    return translated.replace(/\b[a-z]{5,28}\b/gi, original => {
+      const term = original.toLowerCase();
+      if (words.has(term)) return original;
+      let best = 3, match = null;
+      const alternatives = new Map([...names].filter(([cn,en])=>words.has(cn) && !words.has(en)).map(([cn,en])=>[en,cn]));
+      for (const word of [...words,...alternatives.keys()]) {
+        if (word[0] !== term[0] || Math.abs(word.length-term.length)>2) continue;
+        const d = distance(word,term);
+        if (d === 2 && (term.length<6 || word.slice(0,2)!==term.slice(0,2) || word.at(-1)!==term.at(-1))) continue;
+        if (d < best) { best=d; match=word; }
+        else if (d === best) match=null;
+      }
+      return alternatives.get(match) || match || original;
+    });
+  }
+
+  // The cosine thresholds are for the pinned quantized BGE encoder only.
+  // Preserve the first three lexical candidates for the existing reranker.
+  function blend(query, lexical, dense) {
+    if (!dense.length || /[\\$^_={}]/.test(query)) return lexical;
+    const [first,second] = dense;
+    if (!lexical.length && (first[1]<0.70 || (second && first[1]-second[1]<0.04))) return [];
+    const head = lexical.slice(0,3);
+    const seen = new Set(head);
+    for (const [i,score] of dense) {
+      if (score < 0.65 || score < first[1]-0.035 || seen.has(i)) continue;
+      if (lexical.length && !lexical.includes(i) && score < 0.72) continue;
+      seen.add(i);
+      if (seen.size >= head.length+2) break;
+    }
+    return [...seen, ...lexical.filter(i=>!seen.has(i))];
+  }
+
+  // Literal search has priority. Only a unique correction can open the
+  // fallback, and it must occur in the current course/domain selection.
+  function spelling(query, rows) {
+    const input = normalize(query).slice(0,180);
+    const vocab = new Set();
+    for (const row of rows) {
+      for (const word of vocabulary(row.summary)) vocab.add(word);
+    }
+    const corrected = resolve(input, vocab);
+    if (corrected === input) return [];
+    const terms = vocabulary(corrected).filter(word=>!input.includes(word));
+    if (!terms.length) return [];
+    return rows.flatMap(row=>{
+      const text = row.summary || '';
+      const offset = text.toLowerCase().indexOf(terms[0]);
+      if (offset < 0 || !terms.every(word => text.toLowerCase().includes(word))) return [];
+      return [{id:row.id, excerpt:text.slice(Math.max(0,offset-24),offset+80), corrected}];
+    });
+  }
+
   function prepare(row) {
     const parts = [], headings = [], topics = new Set();
     let first = true, lines = [], end = '';
@@ -66,7 +150,8 @@ ICS.retrieval = (() => {
       else for (let i=0; i<s.length; i+=280) emit(s.slice(i,i+320));
     }
     if (lines.length) emit(lines.join('\n'));
-    return {row, topics, parts, title:new Set(tokens(row.title))};
+    const words = new Set(vocabulary([row.title,row.summary].join(' ')));
+    return {row, topics, parts, words, title:new Set(tokens(row.title))};
   }
 
   class Index {
@@ -91,16 +176,19 @@ ICS.retrieval = (() => {
       const {sourceNoteId, scope, beforeOnly} = request;
       const src = this.docs.get(sourceNoteId)?.row;
       if ((scope === 'course' || beforeOnly) && !src) return [];
-      const query = normalize(request.query).slice(0,180);
+      const eligible = Array.from(this.docs.values()).filter(({row}) =>
+        (scope !== 'course' || (row.course_id === src.course_id && row.term === src.term)) &&
+        (!beforeOnly || (row.date && src.date && row.date < src.date)));
+      const input = normalize(request.query).slice(0,180);
+      const query = mayExpand(input) ? resolve(input,eligible.flatMap(d=>[...d.words])) : input;
+      const repairs = vocabulary(query).filter(word=>!input.includes(word));
       const terms = [...new Set(tokens(query))];
       if (!terms.length) return [];
       const coverage = set => terms.filter(t => set.has(t)).length / terms.length;
       const df = new Map(terms.map(t => [t,0])), pool = [];
       let n=0, length=0;
-      for (const doc of this.docs.values()) {
+      for (const doc of eligible) {
         const row = doc.row;
-        if (scope === 'course' && (row.course_id !== src.course_id || row.term !== src.term)) continue;
-        if (beforeOnly && (!row.date || !src.date || row.date >= src.date)) continue;
         const boost = 1 + 2*coverage(doc.topics)**2 + 0.35*coverage(doc.title);
         for (const p of doc.parts) {
           n++; length += p.size;
@@ -121,10 +209,13 @@ ICS.retrieval = (() => {
         const h = Math.max(0,...depth);
         const direct = text.includes(query);
         const named = heading && normalize(heading).includes(query);
+        const corrected = repairs.some(word => text.includes(word) ||
+          (p.first && (normalize(row.title).includes(word) || p.headings.some(h=>normalize(h.title).includes(word)))));
         const overlap = common.length + common.filter(t => t.startsWith('@')).length;
-        if (!direct && !(p.first && (named || h >= .35)) &&
+        if (query !== input && !corrected && !direct) continue;
+        if (!corrected && !direct && !(p.first && (named || h >= .35)) &&
             (overlap < Math.min(2,terms.length) || overlap/terms.length < .25)) continue;
-        let score = (direct ? 6 : 0) + (p.first ? named ? 3 : 1.5*h : 0);
+        let score = (direct ? 6 : corrected ? 3 : 0) + (p.first ? named ? 3 : 1.5*h : 0);
         for (const t of common) {
           const tf = p.tf.get(t);
           score += (t.startsWith('@') ? .5 : 1)*Math.log((n+1)/(df.get(t)+.5))*tf*2.2 /
@@ -193,5 +284,5 @@ ICS.retrieval = (() => {
     }
     if (current === session) window.ICSAnnotations.receiveRelatedResults(reply);
   }
-  return {canonical,published,Index,locate,reset,respond};
+  return {canonical,published,Index,locate,reset,respond,resolve,blend,spelling,mayExpand,vocabulary};
 })();

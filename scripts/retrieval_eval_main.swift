@@ -25,6 +25,7 @@ private struct EvalInput: Decodable {
     struct Question: Decodable {
         let id: String
         let query: String
+        let similarities: [Float]?
         let scope: Scope?
     }
 
@@ -133,7 +134,7 @@ struct RetrievalEvalMain {
     // Warm up once before timing queries.
     for q in input.questions {
         let scoped = filterRows(rows, scope: q.scope)
-        _ = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec)
+        _ = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec, similarities: q.similarities ?? [])
     }
 
     var results: [EvalQueryResult] = []
@@ -144,7 +145,7 @@ struct RetrievalEvalMain {
         var lastHits: [NoteSearchResult] = []
         let qt0 = DispatchTime.now().uptimeNanoseconds
         for _ in 0..<repeats {
-            lastHits = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec)
+            lastHits = index.related(q.query, rows: scoped, limit: limit, perLectureLimit: perLec, similarities: q.similarities ?? [])
         }
         let qt1 = DispatchTime.now().uptimeNanoseconds
         let avgMs = Double(qt1 - qt0) / 1_000_000.0 / Double(repeats)

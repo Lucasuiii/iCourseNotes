@@ -92,16 +92,71 @@ def layers(data, passages, encode):
     c = .75*a + .18*np.stack([lookup[x] for x in sections]) + .07*np.stack([lookup[x] for x in titles])
     return dict(A=a, B=b, C=c)
 
+def reader_eval(data, folder, use_ranker):
+    """Score production retrieval with/without CPU vectors. No corpora saved."""
+    from semantic_index import Encoder
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / 'bench'
+        evaluation.build_swift_eval(binary)
+        baseline = evaluation.run_swift_eval(binary, data, 'structured_syn_bm25')
+        titles = {r['id']: r['title'] for r in data['lectures']}
+        texts = ['\n'.join([titles[p['lecture_id']], *p['path'], p['text']]) for p in baseline['passages']]
+        encoder = Encoder(folder)
+        matrix = encoder.embed(texts)
+        questions = [dict(q, similarities=(matrix @ encoder.query(q['query'])).tolist()) for q in data['questions']]
+        del encoder, matrix
+        gc.collect()
+        hybrid = evaluation.run_swift_eval(binary, dict(data, questions=questions), 'structured_syn_bm25')
+
+    if use_ranker:
+        import mlx.core as mx
+        from huggingface_hub.constants import HF_HUB_CACHE
+        from related_reranker import Reranker
+        mx.set_cache_limit(64 << 20)
+        ranker = Reranker(Path(HF_HUB_CACHE) / 'models--Qwen--Qwen3-Reranker-0.6B/snapshots/e61197ed45024b0ed8a2d74b80b4d909f1255473')
+        previous = {}
+        for run in (baseline, hybrid):
+            for q, row in zip(data['questions'], run['results'], strict=True):
+                head = row['hits'][:3]
+                if len(head) < 2:
+                    continue
+                key = (q['id'], tuple(h['ordinal'] for h in head))
+                if key not in previous:
+                    docs = [(h.get('heading') or '') + ' ' + h['matched_text'][:4096] for h in head]
+                    previous[key] = ranker.order(q['query'], docs)
+                row['hits'][:3] = [head[i] for i in previous[key]]
+        print('peak MLX MiB', round(mx.get_peak_memory()/2**20))
+    for name, raw in [('lexical',baseline), ('adaptive',hybrid)]:
+        scores = evaluation.score_run(data, raw)
+        print(name, 'H1 H5 FP | holdout H1 H5 FP', *[tuple(scores[s][k] for k in
+              ('evidence_hit1','evidence_hit5','no_answer_fp')) for s in ('all','holdout')])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     fixtures = parser.add_mutually_exclusive_group()
     fixtures.add_argument('--fixture', type=Path, default=evaluation.DEFAULT_FIXTURE)
     fixtures.add_argument('--probes', action='store_true')
+    parser.add_argument('--reader', type=Path, metavar='BGE_DIR', help='Run the production CPU index')
+    parser.add_argument('--rerank', action='store_true', help='Also run serial MLX reranking with --reader')
     args = parser.parse_args()
+    sys.path.insert(0, str(evaluation.ROOT / 'macos-app/bridge'))
+    if args.probes:
+        if __package__:
+            from .retrieval_probes import fixture
+        else:
+            from retrieval_probes import fixture
+        data = fixture()
+    else:
+        data = json.loads(args.fixture.read_text())
+    if args.reader:
+        return reader_eval(data, args.reader, args.rerank)
+    if args.rerank:
+        parser.error('--rerank requires --reader')
     import mlx.core as mx
+    mx.set_cache_limit(64 << 20)
     from huggingface_hub.constants import HF_HUB_CACHE
     from tokenizers import Tokenizer
-    sys.path.insert(0, str(evaluation.ROOT / 'macos-app/bridge'))
     from related_reranker import QwenBackbone, Reranker
 
     class Encoder(QwenBackbone):
@@ -120,14 +175,6 @@ def main():
     hub = Path(HF_HUB_CACHE)
     embedding = hub / 'models--Qwen--Qwen3-Embedding-0.6B/snapshots/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3'
     ranking = hub / 'models--Qwen--Qwen3-Reranker-0.6B/snapshots/e61197ed45024b0ed8a2d74b80b4d909f1255473'
-    if args.probes:
-        if __package__:
-            from .retrieval_probes import fixture
-        else:
-            from retrieval_probes import fixture
-        data = fixture()
-    else:
-        data = json.loads(args.fixture.read_text())
     with tempfile.TemporaryDirectory() as folder:
         binary = Path(folder) / 'bench'
         evaluation.build_swift_eval(binary)
@@ -139,8 +186,8 @@ def main():
     def encode(docs):
         ids = [model.tokenizer.encode(doc).ids for doc in docs]
         order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
-        result = np.vstack([model.vectors([ids[i] for i in order[j:j+12]])
-                            for j in range(0, len(order), 12)])[np.argsort(order)]
+        result = np.vstack([model.vectors([ids[i] for i in order[j:j+1]])
+                            for j in range(0, len(order), 1)])[np.argsort(order)]
         print('encoded', len(ids), 'elapsed seconds', round(perf_counter()-start, 2), flush=True)
         return result.astype(np.float32)
 

@@ -316,6 +316,12 @@ struct NotesScreen: View {
         model.selectedNote = model.noteRows.first { $0.id == last } ?? model.noteRows.first { !$0.isLocal }
     }
 
+    private func semanticScores(_ query: String, index: NoteSearchIndex) async -> [Float] {
+        guard let bridge = model.bridge, model.activeLecture == nil,
+              model.currentQueue?.coordinatorAlive != true else { return [] }
+        return await SemanticReader.shared.scores(for: query, index: index, rows: model.noteRows, bridge: bridge)
+    }
+
     private func search(_ key: SearchKey) async {
         guard !key.query.isEmpty else { return }
         do {
@@ -323,12 +329,17 @@ struct NotesScreen: View {
             let index = try await model.noteSearchIndex()
             guard !Task.isCancelled, key == searchKey else { return }
             let rows = searchRows(key)
+            let scores = key.related ? await semanticScores(key.query, index: index) : []
+            guard !Task.isCancelled, key == searchKey else { return }
             let matches = await Task.detached(priority: .userInitiated) {
-                key.related ? index.related(key.query, rows: rows) : index.search(key.query, rows: rows)
+                key.related ? index.related(key.query, rows: rows, similarities: scores) : index.search(key.query, rows: rows)
             }.value
             guard !Task.isCancelled, key == searchKey else { return }
             searchResults = matches
-            searchMessage = index.omitted > 0 ? "部分笔记正文暂时无法读取" : nil
+            var messages: [String] = []
+            if let correction = matches.first?.correction { messages.append("近似匹配 · " + correction) }
+            if index.omitted > 0 { messages.append("部分笔记正文暂时无法读取") }
+            searchMessage = messages.isEmpty ? nil : messages.joined(separator: " · ")
             completedSearch = key
         } catch {
             guard !Task.isCancelled, key == searchKey else { return }
@@ -380,8 +391,10 @@ struct NotesScreen: View {
                 if !request.annotationsOnly {
                     let index = try await model.noteSearchIndex()
                     guard !Task.isCancelled, model.bridge?.projectRoot == workspace else { return }
+                    let scores = await semanticScores(request.query, index: index)
+                    guard !Task.isCancelled else { return }
                     items = await Task.detached(priority: .userInitiated) {
-                        index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote)
+                        index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote, similarities: scores)
                     }.value
                 }
                 var marks = request.annotationIds.compactMap { id in model.annotations.first { $0.id == id } }

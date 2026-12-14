@@ -117,6 +117,7 @@ const DOMPurify = require('dompurify');
   ];
 
   annotations.push(
+    { ...annotations[1], id: 'sameCourse', lecture_key:'4', note_id:'d4' },
     { ...annotations[1], id: 'anotherCourse', course_id: 'c99', note: '同名异课' },
     { ...annotations[1], id: 'anotherTerm', term_label: '2025秋', note: '同名异学期' }
   );
@@ -278,16 +279,18 @@ const DOMPurify = require('dompurify');
   $('.ics-add-link').click();
   await new Promise(resolve => setTimeout(resolve, 260));
   const rank = posted.find(m => m.annotationsOnly);
-  assert(rank && rank.annotationIds.length === 3);
+  assert.deepEqual(Array.from(rank.annotationIds).sort(), ['ann_other','sameCourse']);
+  assert(!$('.ics-link-results').textContent.includes('同名异课'));
   const reversed = rank.annotationIds.slice().reverse();
   w.ICSApp.receiveRelatedResults({requestId:rank.requestId, sourceNoteId:'d1', ok:true, annotationIds:reversed});
   assert.equal($('.ics-link-results button').dataset.linkId,reversed[0]);
   $('[data-mode="notes"]').click();
   await new Promise(resolve => setTimeout(resolve, 260));
   const lookup = posted.at(-1);
-  assert.equal(lookup.scope, 'all');
+  assert.equal(lookup.scope, 'course');
   w.ICSApp.receiveRelatedResults({requestId:lookup.requestId,sourceNoteId:'d1',ok:true,
-    notes:[{noteId:'d2',courseTitle:'课程',date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script> $x^2$'}]});
+    notes:[{noteId:'d8',courseTitle:'别的课程',anchor:'错误关联'}, {noteId:'d2',courseTitle:note1.course_title,date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script> $x^2$'}]});
+  assert.equal(w.document.querySelectorAll('.ics-link-results button').length,1);
   assert(!$('.ics-link-results script'));
   assert($('.ics-link-results .katex'));
   $('.ics-link-results button').click();

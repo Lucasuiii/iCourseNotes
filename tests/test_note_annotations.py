@@ -192,13 +192,13 @@ class NoteAnnotationsTests(unittest.TestCase):
         rendered = annotated_md.read_text(encoding='utf-8')
         self.assertIn('### 个人批注与重点标记', rendered)
         self.assertIn('[★ 重点] 公式理解', rendered)
-        self.assertIn('`$$E[X] = 0$$`', rendered)
+        self.assertIn('$E[X] = 0$', rendered)
         self.assertIn('> 中心化关键步骤', rendered)
 
         checklist = annotations.render_summary_markdown(anns, title='概率论考前清单')
         self.assertIn('# 概率论考前清单', checklist)
         self.assertIn('## 概率论基础（1 条）', checklist)
-        self.assertIn('**[★ 重点]** 公式（定理 1）：`$$E[X] = 0$$`', checklist)
+        self.assertIn('**[★ 重点]** 公式（定理 1）：$E[X] = 0$', checklist)
 
 
 if __name__ == '__main__':

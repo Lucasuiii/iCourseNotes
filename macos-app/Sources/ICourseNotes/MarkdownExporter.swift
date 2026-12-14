@@ -117,7 +117,7 @@ enum MarkdownExporter {
             let quotePart: String
             if a.kind == "formula" {
                 let tex = (a.formulaTex?.isEmpty == false ? a.formulaTex! : a.quote).trimmingCharacters(in: .whitespacesAndNewlines)
-                quotePart = "`$$\(tex)$$`"
+                quotePart = "$\(tex)$"
             } else {
                 let q = a.quote.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                 quotePart = "「\(q)」"
@@ -168,7 +168,7 @@ enum MarkdownExporter {
                     let sec = (r.heading?.isEmpty == false) ? "（\(r.heading!)）" : ""
                     if r.kind == "formula" {
                         let tex = (r.formulaTex?.isEmpty == false ? r.formulaTex! : r.quote).trimmingCharacters(in: .whitespacesAndNewlines)
-                        lines.append("- \(tag)公式\(sec)：`$$\(tex)$$`")
+                        lines.append("- \(tag)公式\(sec)：$\(tex)$")
                     } else {
                         let q = r.quote.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
                         lines.append("- \(tag)摘录\(sec)：「\(q)」")

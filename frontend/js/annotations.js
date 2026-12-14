@@ -156,7 +156,8 @@
           '<select id="ics-modal-tags" aria-label="复习状态"><option value="">无状态</option><option>待复习</option><option>已掌握</option></select>' +
         '</div>' +
         '<div id="ics-modal-quote" class="ics-ann-quote"></div>' +
-        '<textarea id="ics-modal-input" rows="2" autofocus aria-label="我的批注" placeholder="写下你的理解（选填）"></textarea>' +
+        '<textarea id="ics-modal-input" rows="5" autofocus aria-label="我的批注" placeholder="写下你的理解，公式可用 $…$ 或 $$…$$"></textarea>' +
+        '<div id="ics-note-preview" class="ics-note-text" aria-label="公式预览" hidden></div>' +
         '<div class="ics-label-field"><input id="ics-labels" aria-label="自定义标签" placeholder="＋ 标签，用空格分隔" autocomplete="off" maxlength="180">' +
           '<div id="ics-label-suggestions"></div></div>' +
         '<div class="ics-link-picker"></div>' +
@@ -492,7 +493,7 @@
 
   function buildMarginNoteEl(ann) {
     var box = document.createElement('div');
-    var isLong = !currentOpts.print && !(graph.related(ann).length || ann.passages?.length) && (ann.note || '').length > 110;
+    var isLong = !currentOpts.print && !(graph.related(ann).length || links.visiblePassages(ann).length) && (ann.note || '').length > 110;
     box.className = 'ics-margin-note' + (isLong ? ' ics-collapsed' : '');
     box.dataset.annId = ann.id;
     box.dataset.tag = statusOf(ann);
@@ -502,6 +503,7 @@
     var prefix = describe(ann) ? '<strong class="ics-margin-tag">' + esc(describe(ann)) + '</strong>' : '';
     var text = ann.note ? '<span class="ics-note-text">' + esc(ann.note) + '</span>' : '';
     body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
+    if (ann.note) ICS.render.annotationText(body.querySelector('.ics-note-text'), ann.note);
     if (!currentOpts.print) links.attach(body, ann, graph.related(ann), navigateToMark, currentOpts.relatedLookup ? openPassage : null);
     box.appendChild(body);
 
@@ -559,7 +561,7 @@
     orphans.forEach(function (o) {
       var tag = describe(o) ? '<span class="ics-orphan-tag">[' + esc(describe(o)) + ']</span> ' : '';
       html += '<div class="ics-orphan-row" data-oid="' + esc(o.id) + '">' +
-        '<div class="ics-orphan-main">' + tag + '「' + esc((o.quote || '').slice(0, 80)) + '」' +
+        '<div class="ics-orphan-main">' + tag + '<span class="ics-orphan-quote"></span>' +
           (o.note ? '<div class="ics-orphan-note">' + esc(o.note) + '</div>' : '') +
         '</div>' +
         '<div class="ics-orphan-btns">' +
@@ -569,6 +571,11 @@
     });
     html += '</div>';
     box.innerHTML = html;
+    box.querySelectorAll('.ics-orphan-row').forEach((row, i) => {
+      const item = orphans[i];
+      ICS.render.mathPreview(row.querySelector('.ics-orphan-quote'), item.formula_tex ? '$'+item.formula_tex+'$' : item.quote);
+      if (item.note) ICS.render.annotationText(row.querySelector('.ics-orphan-note'), item.note);
+    });
     if (currentOpts.readOnly) box.querySelectorAll(".ics-orphan-btns").forEach(function (n) { n.remove(); });
     prose.insertBefore(box, prose.firstChild);
   }
@@ -635,7 +642,7 @@
           math.dataset.tag = statusOf(ann);
           math.dataset.rank = priorityOf(ann);
         }
-        if (ann.note || describe(ann) || (!currentOpts.print && (graph.related(ann).length || ann.passages?.length))) {
+        if (ann.note || describe(ann) || (!currentOpts.print && (graph.related(ann).length || links.visiblePassages(ann).length))) {
           var mn = buildMarginNoteEl(ann);
           mn.classList.add('ics-formula-note');
           fm.el.insertAdjacentElement('afterend', mn);
@@ -647,7 +654,7 @@
           return;
         }
         matchedHighlights.push({ block: hit.bm.el, start: hit.start, end: hit.end, ann: ann });
-        if (ann.note || (!currentOpts.print && (graph.related(ann).length || ann.passages?.length))) {
+        if (ann.note || (!currentOpts.print && (graph.related(ann).length || links.visiblePassages(ann).length))) {
           var arr = blockNotes.get(hit.bm.el) || [];
           arr.push(ann);
           blockNotes.set(hit.bm.el, arr);
@@ -815,10 +822,10 @@
     return normSpace(raw.replace(/\$\$/g, ' ').replace(/\$/g, ' ')).slice(0, 260);
   }
 
-  function rankRelatedAnnotations(query, sourceQuote, sourceHeading, scope, beforeOnly) {
+  function rankRelatedAnnotations(query, sourceQuote, sourceHeading, beforeOnly) {
     var lkey = lectureKeyOf(currentNote, currentOpts.readerID);
     var curCourseId = String((currentNote && currentNote.course_id) || '');
-    var curCourseTitle = String((currentNote && currentNote.course_title) || '');
+    const source = {...currentNote, lecture_key:lkey};
     var curDate = String((currentNote && currentNote.date) || '');
     var normSelf = normFormula(sourceQuote);
     var normSelfHead = normSpace(sourceHeading);
@@ -828,12 +835,7 @@
     for (var i = 0; i < allItems.length; i++) {
       var a = allItems[i];
       if (!a || a.deleted_at || !a.id || seenIds.has(a.id)) continue;
-      if (scope === 'course') {
-        var sameCourse = curCourseId && a.course_id
-          ? String(a.course_id) === curCourseId
-          : curCourseTitle && a.course_title === curCourseTitle;
-        if (!sameCourse || (currentNote.term_label && a.term_label && a.term_label !== currentNote.term_label)) continue;
-      }
+      if (!links.sameCourse(source,a)) continue;
       if (beforeOnly && curDate) {
         if (!a.date || a.date >= curDate) continue;
       }
@@ -1058,7 +1060,7 @@
     var sourceHeading = anchor.heading || '';
     var sourceQuote = anchor.quote || '';
 
-    var matchedAnns = rankRelatedAnnotations(query, sourceQuote, sourceHeading, scope, beforeOnly);
+    var matchedAnns = rankRelatedAnnotations(query, sourceQuote, sourceHeading, beforeOnly);
     lookupState = {
       requestId: requestId,
       sourceNoteId: sourceNoteId,
@@ -1111,7 +1113,7 @@
     }, 15000);
     pickerRequest = {requestId, sourceNoteId, done, timer};
     post({type:'lookupRelated', requestId, sourceNoteId, query, annotationIds, annotationsOnly,
-      scope:'all', sourceHeading:source.heading || '', sourceQuote:source.quote || ''});
+      scope:'course', sourceHeading:source.heading || '', sourceQuote:source.quote || ''});
   }
 
   function openPassage(ref) {
@@ -1216,10 +1218,7 @@
     var quote = document.getElementById('ics-modal-quote');
     quote.classList.toggle('ics-ann-math', isFormula);
     // Keep the original anchor intact. Only the preview gets math delimiters.
-    quote.textContent = isFormula
-      ? '$$' + (item.formula_tex || item.quote) + '$$'
-      : (item.quote || "").replace(/\$([^$\n]+)\$/g, '\\($1\\)');
-    window.ICS.render.activateKaTeX(quote);
+    ICS.render.annotationText(quote, isFormula ? '$$' + (item.formula_tex || item.quote) + '$$' : item.quote);
     var input = document.getElementById('ics-modal-input');
     input.value = modalState.note || '';
     document.getElementById('ics-modal-del').hidden = modalState.mode !== 'edit';
@@ -1229,12 +1228,21 @@
     const labels = document.getElementById('ics-labels');
     labels.value = (item.labels || []).map(label => '#' + label).join(' ');
     labels.setCustomValidity('');
-    modalState.selectedLinks = links.picker(dom.dialog.querySelector('.ics-link-picker'), item, allItems, input, currentOpts.relatedLookup ? lookupLink : null);
+    const current = makePayload({});
+    const source = modalState.mode === 'edit' ? {...item} : {...current, ...item};
+    if (source.lecture_key === current.lecture_key && links.sameCourse(current,source)) {
+      source.course_id ||= current.course_id;
+      source.course_title ||= current.course_title;
+      source.term_label ||= current.term_label;
+    }
+    const lookup = currentOpts.relatedLookup && links.sameCourse(current,source) ? lookupLink : null;
+    modalState.selectedLinks = links.picker(dom.dialog.querySelector('.ics-link-picker'), source, allItems, input, lookup);
     renderRank();
     suggestLabels();
     dom.dialog.showModal();
     quote.scrollTop = quote.scrollLeft = 0;
     fitNoteInput();
+    previewNote();
   }
 
   function renderRank() {
@@ -1269,10 +1277,22 @@
     });
   }
 
+  let previewTimer;
+  function previewNote() {
+    const preview = document.getElementById('ics-note-preview');
+    const value = document.getElementById('ics-modal-input').value;
+    preview.replaceChildren();
+    if (value && /[$]|\\[([]/.test(value)) ICS.render.annotationText(preview, value);
+    preview.hidden = !preview.querySelector('.katex');
+  }
+
   function fitNoteInput() {
     var input = document.getElementById('ics-modal-input');
+    const top = input.scrollTop;
+    const atEnd = input.selectionEnd === input.value.length;
     input.style.height = 'auto';
     input.style.height = input.scrollHeight + 'px';
+    input.scrollTop = atEnd && input === document.activeElement ? input.scrollHeight : top;
   }
 
   /* ---- Rebind Mode for Orphaned Annotations ---- */
@@ -1282,8 +1302,9 @@
     if (!item) return;
     rebindItem = item;
     dom.rebindBanner.innerHTML =
-      '<span>正在重新挂接：「' + esc((item.quote || '').slice(0, 28)) + '…」— 请划选新文字或点击目标段落/公式</span>' +
+      '<span>正在重新挂接：「<span class="ics-rebind-quote"></span>」— 请划选新文字或点击目标段落/公式</span>' +
       '<button type="button" id="ics-cancel-rebind">取消 (Esc)</button>';
+    ICS.render.mathPreview(dom.rebindBanner.querySelector('.ics-rebind-quote'), item.formula_tex ? '$'+item.formula_tex+'$' : item.quote);
     dom.rebindBanner.hidden = false;
     document.getElementById('ics-cancel-rebind').onclick = cancelRebind;
   }
@@ -1451,7 +1472,8 @@
       const item = related.records.get(card.dataset.sid);
       if (item) links.attach(card, item, related.related(item), navigateToMark, currentOpts.relatedLookup ? openPassage : null);
     });
-    window.ICS.render.activateKaTeX(dom.summary);
+    dom.summary.querySelectorAll('.ics-sum-quote, .ics-sum-note, .ics-sum-course-label').forEach(el =>
+      ICS.render.annotationText(el, el.textContent));
 
     if (forPrint) {
       post({ type: 'printReady', katexErrors: dom.summary.querySelectorAll('.katex-error').length, figures: 0 });
@@ -1603,6 +1625,8 @@
       const note = document.getElementById('ics-modal-input');
       note.oninput = null;
       note.value = '';
+      clearTimeout(previewTimer);
+      previewNote();
     });
     const field = document.getElementById('ics-labels');
     field.oninput = () => { field.setCustomValidity(''); suggestLabels(); };
@@ -1613,7 +1637,11 @@
         renderRank();
       };
     });
-    document.getElementById('ics-modal-input').addEventListener('input', fitNoteInput);
+    document.getElementById('ics-modal-input').addEventListener('input', () => {
+      fitNoteInput();
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(previewNote, 120);
+    });
     document.getElementById('ics-modal-tags').addEventListener('change', function () {
       modalState.tag = this.value;
     });

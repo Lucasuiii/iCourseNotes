@@ -14,7 +14,7 @@
     return items.map(a => {
       const heading = headings ? [a.course_title,a.date,a.lecture_title,a.heading].filter(Boolean).join(' · ') : a.heading;
       const quote = a.kind === 'formula' ? '\n$$\n' + a.formula_tex.replace(/\$\$/g,'').replace(/[<>]/g, x=>x==='<'?'\\lt ':'\\gt ') + '\n$$\n' : '> ' + text(a.quote);
-      return ['#### '+text([a.tag, heading].filter(Boolean).join(' · ') || '个人标记'), quote,
+      return ['#### '+text([window.ICSAnnotations.describe(a), heading].filter(Boolean).join(' · ') || '个人标记'), quote,
         a.note ? '> 理解　' + text(a.note) : ''].join('\n\n');
     }).join('\n\n');
   }

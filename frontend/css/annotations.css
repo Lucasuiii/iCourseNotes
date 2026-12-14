@@ -13,13 +13,20 @@ mark.ics-user-hl, .katex.ics-user-hl-math {
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
-mark.ics-user-hl[data-tag="没看懂"], .katex.ics-user-hl-math[data-tag="没看懂"] {
+mark.ics-user-hl[data-tag="待复习"], .katex.ics-user-hl-math[data-tag="待复习"] {
   background: rgba(192, 122, 28, .11);
   border-bottom: 1.5px dashed #c07a1c;
 }
 mark.ics-user-hl[data-tag="已掌握"], .katex.ics-user-hl-math[data-tag="已掌握"] {
   background: rgba(63, 143, 79, .10);
   border-bottom: 1.5px solid rgba(63, 143, 79, .55);
+}
+mark.ics-user-hl[data-rank="1"], .katex.ics-user-hl-math[data-rank="1"] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+mark.ics-user-hl[data-rank="2"], .katex.ics-user-hl-math[data-rank="2"] {
+  background: color-mix(in srgb, var(--accent) 23%, transparent);
+  border-bottom-color: var(--accent);
 }
 mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
   outline: 1.5px solid var(--accent);
@@ -33,7 +40,7 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
   cursor: pointer;
   opacity: .9;
 }
-.ics-inline-tag[data-tag="没看懂"] { color: #c07a1c; }
+.ics-inline-tag[data-tag="待复习"] { color: #c07a1c; }
 .ics-inline-tag[data-tag="已掌握"] { color: #3f8f4f; }
 
 .ics-margin-note {
@@ -55,7 +62,7 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
   max-width: 92%;
   margin: -.4em auto 1.35em;
 }
-.ics-margin-note[data-tag="没看懂"] {
+.ics-margin-note[data-tag="待复习"] {
   border-left-color: #c07a1c;
   background: rgba(192, 122, 28, .09);
 }
@@ -72,7 +79,7 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
   overflow: hidden;
 }
 .ics-margin-tag { color: var(--accent); font-weight: 600; }
-.ics-margin-note[data-tag="没看懂"] .ics-margin-tag { color: #c07a1c; }
+.ics-margin-note[data-tag="待复习"] .ics-margin-tag { color: #c07a1c; }
 .ics-margin-note[data-tag="已掌握"] .ics-margin-tag { color: #3f8f4f; }
 .ics-margin-empty { color: var(--faint); font-style: italic; }
 
@@ -117,6 +124,7 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
 
 /* Floating selection & mark popovers */
 .ics-float-pill {
+  max-width: calc(100vw - 24px); flex-wrap: wrap; box-sizing: border-box;
   position: fixed;
   z-index: 20;
   display: flex;
@@ -175,6 +183,25 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
 .ics-ann-form { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 16px 18px 13px; }
 .ics-ann-head, .ics-ann-foot { display: flex; align-items: center; justify-content: space-between; }
 .ics-ann-head h3 { margin: 0; font: 600 16px/1.4 var(--serif); }
+.ics-ann-head { gap: 10px; }
+.ics-rank { display: flex; margin-left: auto; }
+.ics-rank button, #ics-label-suggestions button {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  font: 18px/1.3 var(--sans); padding: 0 2px;
+}
+.ics-rank:has([aria-pressed="true"]) button, .ics-rank button:hover,
+#ics-label-suggestions button:hover { color: var(--accent); }
+#ics-labels {
+  width: 100%; box-sizing: border-box; padding: 3px 0 6px;
+  font: 13px/1.45 var(--sans); color: var(--accent); background: transparent;
+  outline: none; border: 0; border-radius: 0; border-bottom: 1px solid var(--rule);
+}
+#ics-labels:focus { border-color: var(--accent); }
+#ics-labels::placeholder { color: var(--muted); }
+#ics-label-suggestions { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+#ics-label-suggestions button { font-size: 12px; padding: 6px 0 0; }
+.ics-sum-tag, .ics-inline-tag { overflow-wrap: anywhere; }
+.ics-sum-head-right { flex-wrap: wrap; }
 .ics-ann-head select {
   appearance: auto; border: 0; border-radius: 6px; padding: 3px 5px;
   background: var(--accent-soft); color: var(--accent); font: 500 12px var(--sans); cursor: pointer;
@@ -277,7 +304,7 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
 .ics-sum-course-label { color: var(--accent); font-weight: 600; }
 .ics-sum-head-right { display: flex; align-items: center; gap: 8px; }
 .ics-sum-tag { font-weight: 600; color: var(--accent); }
-.ics-sum-tag[data-tag="没看懂"] { color: #c07a1c; }
+.ics-sum-tag[data-tag="待复习"] { color: #c07a1c; }
 .ics-sum-tag[data-tag="已掌握"] { color: #3f8f4f; }
 .ics-sum-card-actions { display: flex; gap: 6px; }
 .ics-sum-card-actions button {
@@ -323,7 +350,7 @@ html.print .katex.ics-user-hl-math {
   -webkit-box-decoration-break: slice;
   box-decoration-break: slice;
 }
-html.print mark.ics-user-hl[data-tag="没看懂"] {
+html.print mark.ics-user-hl[data-tag="待复习"] {
   background: #faecd2;
   border-bottom: 1px dashed #c07a1c;
 }
@@ -348,3 +375,128 @@ html.print .ics-margin-actions {
 .ics-web-controls button { padding:5px 12px; font-size:13px; }
 .ics-web-controls button:disabled { opacity:.55; }
 #reader-page #content[hidden], #ics-annotation-summary[hidden] { display:none !important; }
+
+/* Links stay collapsed while reading. The editor only expands on demand. */
+.ics-links, .ics-link-picker { font: 12px/1.55 var(--sans); color: var(--muted); }
+.ics-links summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.ics-links button, .ics-link-picker button {
+  padding: 2px 0; color: var(--accent); font: inherit; background: none;
+  cursor: pointer; border: 0; text-align: left; overflow-wrap: anywhere;
+}
+.ics-links button, .ics-chosen > * { display: block; width: 100%; }
+.ics-chosen { max-height: 95px; overflow-y: auto; }
+.ics-links button:hover, .ics-chosen button:hover, .ics-add-link:hover { text-decoration: underline; }
+.ics-link-panel input {
+  width: 100%; box-sizing: border-box; border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--card); color: var(--text); padding: 6px 8px; font: 13px var(--sans);
+}
+.ics-link-results { max-height: min(24vh, 180px); overflow-y: auto; padding-top: 5px; }
+.ics-link-results button { display: block; width: 100%; color: var(--text); padding: 5px 6px; border-radius: 5px; }
+.ics-link-results button:hover, .ics-link-results button:focus { background: var(--accent-soft); }
+.ics-link-results span { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ics-links { margin-top: 4px; }
+
+/* Related content lightweight floating popover */
+.ics-pill-related { color: var(--accent); font-weight: 600; }
+.ics-related-popover {
+  position: fixed;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  max-height: min(62vh, 460px);
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font: 13px/1.45 var(--sans);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ics-related-popover[hidden] { display: none !important; }
+.ics-related-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.ics-related-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.ics-related-title-wrap strong { font-size: 13px; white-space: nowrap; }
+.ics-related-query {
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ics-related-close {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 16px; line-height: 1; padding: 2px 6px; border-radius: 6px; cursor: pointer;
+}
+.ics-related-close:hover { background: var(--rule); color: var(--text); }
+.ics-related-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--bg) 55%, var(--card));
+}
+.ics-related-scopes { display: flex; gap: 4px; }
+.ics-related-scopes button {
+  border: 1px solid var(--rule); background: transparent; color: var(--muted);
+  font: 500 11.5px/1.3 var(--sans); padding: 3px 9px; border-radius: 999px; cursor: pointer;
+}
+.ics-related-scopes button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ics-related-before {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; color: var(--muted); cursor: pointer;
+}
+.ics-related-body { overflow-y: auto; padding: 6px 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.ics-related-group {
+  padding: 6px 6px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ics-related-item {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 7px 8px; border-radius: 8px; cursor: pointer; color: var(--text);
+}
+.ics-related-item:hover, .ics-related-item:focus { background: var(--accent-soft); outline: none; }
+.ics-related-meta {
+  font-size: 11.5px; font-weight: 600; color: var(--accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ics-related-excerpt {
+  margin-top: 2px; font-size: 12.5px; line-height: 1.5; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ics-related-status { padding: 18px 10px 10px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.ics-related-error { color: #b54446; }
+.ics-related-widen {
+  align-self: center; margin-bottom: 10px; border: 1px solid var(--rule); background: var(--bg);
+  color: var(--accent); font: 600 12px/1.3 var(--sans); padding: 4px 12px; border-radius: 999px; cursor: pointer;
+}
+.ics-related-widen:hover { border-color: var(--accent); }
+html.hide-annotations .ics-formula-lookup,
+html.print .ics-formula-lookup,
+html.print .ics-related-popover {
+  display: none !important;
+}
+
+.ics-link-tabs { display:flex; gap:12px; margin:5px 0 8px; }
+.ics-link-tabs button[aria-pressed="true"] { color:var(--accent); font-weight:600; border-bottom:1px solid currentColor; }
+.ics-links button span { display:block; color:var(--muted); font-size:12px; line-height:1.55; }
+.ics-links button:disabled { cursor:default; text-decoration:none; }
+.ics-link-picker:has(.ics-link-tabs) .ics-add-link[aria-expanded="true"] { float:right; margin-top:5px; color:var(--muted); }
+.ics-link-picker .ics-link-tabs button[aria-pressed="false"] { color:var(--muted); }

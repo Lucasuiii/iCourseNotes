@@ -16,6 +16,40 @@ class NoteAnnotationsTests(unittest.TestCase):
         self.key = 'unit-test-annotations-encryption-key-32+'
         self.store = Store(self.root / 'annotations', self.key)
 
+    def test_passage_links_are_validated_and_preserved(self):
+        ref = dict(note_id='d22', heading='定理', anchor='证明', caption='第2讲', excerpt='证明概要')
+        record = dict(id='ann_x', lecture_key='12', quote='原文', passages=[ref])
+        annotations.upsert_item(self.store, record)
+        updated = annotations.upsert_item(self.store, dict(id='ann_x', note='新想法'))
+        self.assertEqual(updated['passages'], [ref])
+        for invalid in ([ref, ref], [dict(ref, anchor='')], [{}], [dict(ref, excerpt='a'*201)], [None]):
+            with self.assertRaises(ValueError):
+                annotations.upsert_item(self.store, dict(record, passages=invalid))
+        self.assertEqual(annotations.upsert_item(self.store, dict(record, passages=[]))['passages'], [])
+
+    def test_links_survive_partial_edits_and_merge(self):
+        a = annotations.upsert_item(self.store, dict(id='ann_a', lecture_key='12', quote='重点', links=['ann_b']))
+        b = annotations.upsert_item(self.store, dict(id='ann_a', note='补充'))
+        self.assertEqual(b['links'], ['ann_b'])
+        left, right = [{'items': {'ann_a': dict(a, links=ids)}} for ids in (['ann_b'], ['ann_c'])]
+        self.assertEqual(annotations.merge_documents(left, right), annotations.merge_documents(right, left))
+        for links in (['ann_a'], ['ann_b', 'ann_b'], [1], 'ann_b', ['<invalid>'], ['ann_'+str(i) for i in range(33)]):
+            with self.assertRaises(ValueError):
+                annotations.upsert_item(self.store, dict(id='ann_a', links=links))
+
+    def test_priority_labels_and_review_are_independent(self):
+        record = annotations.upsert_item(self.store, dict(
+            lecture_key='77', quote='摘录', tag='需要重做', priority=2, labels=['证明', '期末']))
+        self.assertEqual(annotations.display_tag(record), '★★ 核心 · 待复习 · #证明 · #期末')
+        for tag in ('待复习', '重点', '核心', '#证明'):
+            self.assertEqual(annotations.list_active(self.store, tag=tag), [record])
+        done = annotations.upsert_item(self.store, dict(id=record['id'], tag='已掌握'))
+        self.assertEqual(annotations.display_tag(done), '★★ 核心 · 已掌握 · #证明 · #期末')
+        self.assertFalse(annotations.list_active(self.store, unresolved_only=True))
+        for bad in ({'labels':['<a>']}, {'priority':3}, {'labels':['x']*6}, {'labels':'abc'}):
+            with self.assertRaises(ValueError):
+                annotations.upsert_item(self.store, dict(id=record['id'], **bad))
+
     def test_canonical_lecture_key_across_clients_and_sources(self):
         # Campus lecture transitions across local review, external agy, and published data
         self.assertEqual(annotations.canonical_lecture_key(sub_id='727709', note_id='d727709'), '727709')
@@ -157,14 +191,14 @@ class NoteAnnotationsTests(unittest.TestCase):
         self.assertNotIn('个人批注与重点标记', clean_md.read_text(encoding='utf-8'))
         rendered = annotated_md.read_text(encoding='utf-8')
         self.assertIn('### 个人批注与重点标记', rendered)
-        self.assertIn('[考试重点] 公式理解', rendered)
+        self.assertIn('[★ 重点] 公式理解', rendered)
         self.assertIn('`$$E[X] = 0$$`', rendered)
         self.assertIn('> 中心化关键步骤', rendered)
 
         checklist = annotations.render_summary_markdown(anns, title='概率论考前清单')
         self.assertIn('# 概率论考前清单', checklist)
         self.assertIn('## 概率论基础（1 条）', checklist)
-        self.assertIn('**[考试重点]** 公式（定理 1）：`$$E[X] = 0$$`', checklist)
+        self.assertIn('**[★ 重点]** 公式（定理 1）：`$$E[X] = 0$$`', checklist)
 
 
 if __name__ == '__main__':

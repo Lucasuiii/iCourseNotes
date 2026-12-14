@@ -63,7 +63,7 @@ def main(target):
     for binary in [*list((dest/'bin').iterdir()), *dest.rglob('*.so'), *dest.rglob('*.dylib')]:
         if not binary.is_symlink():
             run('codesign','--force','--sign','-',binary)
-    test = 'import mlx.core,mlx_qwen3_asr,cryptography,sherpa_onnx,rapidocr_onnxruntime; from scripts.local_history import runtime; from src.ai import summarizer'
+    test = 'import tokenizers,mlx.core,mlx_qwen3_asr,cryptography,sherpa_onnx,rapidocr_onnxruntime; from scripts.local_history import runtime; from src.ai import summarizer'
     subprocess.run([dest/'bin/python3','-B','-s','-c',test],cwd=source,check=True,
                    env={'HOME':os.environ['HOME'], 'PATH':'/usr/bin:/bin'})
 

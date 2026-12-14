@@ -139,6 +139,7 @@
 
   function tocHeadingText(node) {
     var copy = node.cloneNode(true);
+    copy.querySelectorAll('.ics-inline-tag,.ics-margin-note').forEach(el => el.remove());
     copy.querySelectorAll('.katex').forEach(function (formula) {
       formula.replaceWith(document.createTextNode(prettyTex(texOf(formula))));
     });
@@ -147,6 +148,7 @@
 
   function blockText(node) {
     var copy = node.cloneNode(true);
+    copy.querySelectorAll('.ics-inline-tag,.ics-margin-note').forEach(el => el.remove());
     copy.querySelectorAll('.katex').forEach(function (formula) {
       formula.replaceWith(document.createTextNode(texOf(formula)));
     });
@@ -467,7 +469,7 @@
     if (!needle) return null;
     var prose = document.getElementById('prose');
     if (!prose) return null;
-    var section = null, firstMatch = null, headingMatch = null;
+    var section = null, matches = [], headings = [];
     var expected = normalized(request.heading);
     var blocks = prose.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th');
     for (var block of blocks) {
@@ -475,13 +477,21 @@
       var value = normalized(blockText(block));
       if (/^H[1-6]$/.test(block.tagName)) {
         section = value;
-        if (expected && section === expected) headingMatch = block;
+        if (expected && section === expected) headings.push(block);
       }
       if (!value.includes(needle)) continue;
-      if (section === expected || !expected) return block;
-      if (!firstMatch) firstMatch = block;
+      if (section === expected || !expected) matches.push(block);
     }
-    return firstMatch || headingMatch;
+    if (matches.length === 1) return { node: matches[0], exact: true };
+    if (headings.length === 1) return { node: headings[0], exact: false };
+    return null;
+  }
+
+  function flashElement(el) {
+    if (!el) return;
+    el.classList.remove('ics-flash-hit');
+    void el.offsetWidth;
+    el.classList.add('ics-flash-hit');
   }
 
   function openLocation(request) {
@@ -492,10 +502,21 @@
       return;
     }
     searchVisit = !!(request && request.query);
-    var hit = searchVisit ? findBlock(request) : null;
+    var match = searchVisit ? findBlock(request) : null;
+    var hit = match ? match.node : null;
     var position = request && request.position;
     content.querySelector('.search-hit')?.classList.remove('search-hit');
-    if (hit) hit.classList.add('search-hit');
+    if (hit) {
+      hit.classList.add('search-hit');
+      flashElement(hit);
+      if (!match.exact && window.ICSAnnotations && window.ICSAnnotations.showToast) {
+        window.ICSAnnotations.showToast('未找到精确段落，已定位到对应章节');
+      }
+    } else if (searchVisit && window.ICSAnnotations && window.ICSAnnotations.showToast) {
+      window.ICSAnnotations.showToast('未能在当前正文中定位该段落');
+      searchVisit = false;
+      if (!position) { restoration = null; return; }
+    }
     var apply = function () {
       if (restoration !== apply) return;
       var target = 0;
@@ -676,6 +697,12 @@
       note = payload; opts = options || {}; draw();
     },
     openLocation: openLocation,
+    currentPosition: currentPosition,
+    receiveRelatedResults: function (payload) {
+      if (window.ICSAnnotations && window.ICSAnnotations.receiveRelatedResults) {
+        window.ICSAnnotations.receiveRelatedResults(payload);
+      }
+    },
     setNeighbors: function (value) { neighbors = value || {}; updateNeighbors(); },
     handleArrow: handleArrow,
     /* Page cut offsets (CSS px from the top of the document) for slices of at most `pageHeight`,

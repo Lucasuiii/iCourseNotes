@@ -1,0 +1,306 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { JSDOM } = require('jsdom');
+const { marked } = require('marked');
+const DOMPurify = require('dompurify');
+
+(async () => {
+  const html = fs.readFileSync('macos-app/web/note.html', 'utf8');
+  const dom = new JSDOM(html, {
+    runScripts: 'outside-only',
+    url: 'file:///tmp/note.html',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  const posted = [];
+  let scrolledTo = null;
+  w.webkit = {
+    messageHandlers: {
+      ics: {
+        postMessage(msg) {
+          posted.push(msg);
+        },
+      },
+    },
+  };
+  Object.assign(w, {
+    marked,
+    DOMPurify: DOMPurify(w),
+    scrollTo(x, y) {
+      scrolledTo = { x, y };
+      w.scrollY = y;
+    },
+  });
+  w.Element.prototype.scrollIntoView = function () {};
+  w.Range.prototype.getBoundingClientRect = () => ({
+    top: 180, left: 100, width: 120, height: 22, bottom: 202, right: 220,
+  });
+  w.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { top: 240, left: 80, width: 320, height: 26, bottom: 266, right: 400 };
+  };
+
+  const evalFile = file => w.eval(fs.readFileSync(file, 'utf8'));
+  evalFile('macos-app/web/vendor/katex/katex.min.js');
+  evalFile('macos-app/web/vendor/katex/auto-render.min.js');
+  evalFile('frontend/js/render.js');
+  evalFile('frontend/js/annotation-links.js');
+  evalFile('frontend/js/annotations.js');
+  evalFile('macos-app/web/note.js');
+
+  const note1 = {
+    id: 'd1',
+    sub_id: '1',
+    course_id: 'c1',
+    course_title: '概率论（合成）',
+    date: '2026-12-04',
+    title: '第9讲',
+    term_label: '2026秋',
+    summary: [
+      '# 一致可积',
+      '',
+      '### 定义',
+      '',
+      '随机变量族一致可积是指尾部积分一致趋于零，参见定理 $\\sup_n E[|X_n|] < \\infty$。',
+      '',
+      '$$\\sup_n \\mathbb{E}[|X_n| \\mathbf{1}_{\\{|X_n|>M\\}}] \\to 0$$',
+      '',
+      '### 例题',
+      '',
+      '第一道例题讨论一致可积。',
+      '',
+      '### 例题',
+      '',
+      '第二道例题讨论独立同分布目标锚点。',
+    ].join('\n'),
+  };
+
+  const annotations = [
+    {
+      id: 'ann_self',
+      lecture_key: '1',
+      note_id: 'd1',
+      course_id: 'c1',
+      course_title: '概率论（合成）',
+      date: '2026-12-04',
+      kind: 'highlight',
+      heading: '定义',
+      quote: '随机变量族一致可积',
+      note: '自身批注应过滤',
+      priority: 1,
+    },
+    {
+      id: 'ann_other',
+      lecture_key: '2',
+      note_id: 'd2',
+      course_id: 'c1',
+      course_title: '概率论（合成）',
+      date: '2026-11-27',
+      kind: 'highlight',
+      heading: 'Vitali 条件',
+      quote: '一致可积与依概率收敛',
+      note: '<script>alert(1)</script>关联笔记',
+      priority: 2,
+    },
+    {
+      id: 'ann_deleted',
+      lecture_key: '3',
+      note_id: 'd3',
+      course_id: 'c1',
+      course_title: '概率论（合成）',
+      date: '2026-11-20',
+      kind: 'highlight',
+      heading: '已删',
+      quote: '一致可积已删除',
+      deleted_at: 100,
+    },
+  ];
+
+  annotations.push(
+    { ...annotations[1], id: 'anotherCourse', course_id: 'c99', note: '同名异课' },
+    { ...annotations[1], id: 'anotherTerm', term_label: '2025秋', note: '同名异学期' }
+  );
+
+  // 1. Without relatedLookup capability (Windows / Pages): button stays hidden.
+  w.ICSApp.load(note1, { readerID: 'd1', allAnnotations: annotations });
+  const prose = w.document.getElementById('prose');
+  const firstP = prose.querySelector('p');
+  const textNode = Array.from(firstP.childNodes).find(n => n.nodeType === 3 && n.data.includes('是指尾部积分一致趋于零'));
+  const r1 = w.document.createRange();
+  r1.setStart(textNode, textNode.data.indexOf('是指尾部积分一致趋于零'));
+  r1.setEnd(textNode, textNode.data.indexOf('是指尾部积分一致趋于零') + 11);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(r1);
+  w.document.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }));
+  await new Promise(res => setTimeout(res, 25));
+  const relBtn = w.document.querySelector('[data-act="related"]');
+  assert(relBtn, 'selection bar must include related button');
+  assert.equal(relBtn.hidden, true, 'Windows/Pages without relatedLookup must hide entry');
+
+  // 2. With Mac relatedLookup: true -> text selection triggers lookupRelated.
+  w.ICSApp.load(note1, { readerID: 'd1', allAnnotations: annotations, relatedLookup: true });
+  const p2 = w.document.querySelector('#prose p');
+  const leaf2 = Array.from(p2.childNodes).find(n => n.nodeType === 3 && n.data.includes('是指尾部积分一致趋于零'));
+  const r2 = w.document.createRange();
+  r2.setStart(leaf2, leaf2.data.indexOf('是指尾部积分一致趋于零'));
+  r2.setEnd(leaf2, leaf2.data.indexOf('是指尾部积分一致趋于零') + 11);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(r2);
+  w.document.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }));
+  await new Promise(res => setTimeout(res, 25));
+  assert.equal(relBtn.hidden, false, 'Mac host must show related lookup button');
+
+  posted.length = 0;
+  relBtn.click();
+  const lookupMsg1 = posted.find(m => m.type === 'lookupRelated');
+  assert(lookupMsg1, 'clicking button must post lookupRelated');
+  assert.equal(lookupMsg1.sourceNoteId, 'd1');
+  assert.equal(lookupMsg1.scope, 'course');
+  assert.equal(posted.filter(m => m.type === 'annotationUpsert' || m.type === 'annotationDelete').length, 0);
+
+  // 3. Fast consecutive query: stale requestId_1 response is ignored.
+  const disp = w.document.querySelector('#prose .katex-display');
+  assert(disp, 'display formula must exist');
+  const rMath = w.document.createRange();
+  rMath.selectNodeContents(disp);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(rMath);
+  w.document.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }));
+  await new Promise(res => setTimeout(res, 25));
+  assert.equal(w.document.querySelector('[data-act="hl"]').hidden, true, 'formula-only selection hides highlight button');
+  assert.equal(relBtn.hidden, false);
+  relBtn.click();
+  const lookupMsg2 = posted.filter(m => m.type === 'lookupRelated')[1];
+  assert(lookupMsg2 && lookupMsg2.requestId !== lookupMsg1.requestId);
+  assert(lookupMsg2.query.includes('\\sup_n'));
+
+  // Deliver stale response for request 1 -> ignored!
+  w.ICSApp.receiveRelatedResults({
+    requestId: lookupMsg1.requestId,
+    sourceNoteId: 'd1',
+    ok: true,
+    notes: [{ noteId: 'd999', courseTitle: 'Stale', date: '2026-01-01', heading: 'Stale', excerpt: 'Stale', anchor: 'Stale', sameLecture: false }],
+  });
+  const pop = w.document.querySelector('.ics-related-popover');
+  assert(!pop.textContent.includes('Stale'), 'stale response must be ignored');
+
+  // Deliver current response for request 2 -> rendered safely!
+  w.ICSApp.receiveRelatedResults({
+    requestId: lookupMsg2.requestId,
+    sourceNoteId: 'd1',
+    ok: true,
+    notes: [{
+      noteId: 'd1',
+      courseTitle: '概率论（合成）',
+      date: '2026-12-04',
+      heading: '例题',
+      excerpt: '<img src=x onerror=alert(1)> 第二道例题讨论独立同分布目标锚点',
+      anchor: '第二道例题讨论独立同分布目标锚点',
+      sameLecture: true,
+    }],
+  });
+  assert.equal(pop.hidden, false);
+  assert(!pop.querySelector('script') && !pop.querySelector('img'), 'untrusted HTML must render as plain text');
+  assert(pop.textContent.includes('本讲其他段落'), 'same-lecture hit must be labeled');
+
+  // Click note result -> openRelatedTarget with returnPosition and zero annotation writes.
+  posted.length = 0;
+  pop.querySelector('.ics-related-item').click();
+  const openTarget = posted.find(m => m.type === 'openRelatedTarget');
+  assert(openTarget && openTarget.noteId === 'd1');
+  assert.equal(openTarget.anchor, '第二道例题讨论独立同分布目标锚点');
+  assert(openTarget.returnPosition && typeof openTarget.returnPosition.fraction === 'number');
+
+  // 4. Empty result & self-hit annotation exclusion, plus Esc dismiss.
+  const markLeaf = w.document.querySelector('#prose p mark')?.firstChild || leaf2;
+  const rSelf = w.document.createRange();
+  rSelf.selectNodeContents(markLeaf);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(rSelf);
+  w.document.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }));
+  await new Promise(res => setTimeout(res, 25));
+  posted.length = 0;
+  relBtn.click();
+  const lookupMsg3 = posted.find(m => m.type === 'lookupRelated');
+  w.ICSApp.receiveRelatedResults({ requestId: lookupMsg3.requestId, sourceNoteId: 'd1', ok: true, notes: [] });
+  // Self-hit and deleted annotations excluded; cross-lecture annotation rendered safely.
+  assert(!pop.textContent.includes('同名异课'));
+  assert(!pop.textContent.includes('同名异学期'));
+  assert(!pop.textContent.includes('自身批注应过滤'));
+  assert(!pop.textContent.includes('一致可积已删除'));
+  assert(pop.textContent.includes('<script>alert(1)</script>关联笔记'));
+
+  // Test error state + Esc close
+  w.ICSApp.receiveRelatedResults({ requestId: lookupMsg3.requestId, sourceNoteId: 'd1', ok: false, message: '网络断开测试', notes: [] });
+  assert(pop.textContent.includes('网络断开测试'));
+  w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(pop.hidden, true, 'Escape must dismiss popover');
+
+  // 5. Jump highlight + heading fallback toast + return position restoration
+  w.ICSApp.openLocation({ noteId: 'd1', query: '第二道例题讨论独立同分布目标锚点', heading: '例题' });
+  const hitEl = w.document.querySelector('.search-hit');
+  assert(hitEl && hitEl.textContent.includes('第二道例题'));
+  assert(hitEl.classList.contains('ics-flash-hit'));
+
+  w.ICSApp.openLocation({ noteId: 'd1', query: '不存在的段落句子XYZ', heading: '例题' });
+  const toast = w.document.querySelector('.ics-mini-toast');
+  assert(!w.document.querySelector('.search-hit'), 'ambiguous fallback must not pick an arbitrary section');
+  assert(toast.textContent.includes('未能'));
+  w.ICSApp.openLocation({ noteId: 'd1', query: '第一道例题讨论一致可积', heading: '定义' });
+  assert.equal(w.document.querySelector('.search-hit').textContent, '定义');
+  assert(toast && !toast.hidden && toast.textContent.includes('已定位到对应章节'));
+
+  w.ICSApp.openLocation({ noteId: 'd1', position: { heading: '定义', index: 1, offset: 120, fraction: 0.4 } });
+  assert(scrolledTo && scrolledTo.y > 0);
+
+  // 6. Switching notes closes popover and discards stale responses
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(r2);
+  w.document.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true }));
+  await new Promise(res => setTimeout(res, 25));
+  posted.length = 0;
+  relBtn.click();
+  const lookupMsg4 = posted.find(m => m.type === 'lookupRelated');
+  w.ICSApp.load({ ...note1, id: 'd2', sub_id: '2', summary: '# 另一堂课\n\n内容' }, { readerID: 'd2', relatedLookup: true });
+  assert.equal(pop.hidden, true);
+  w.ICSApp.receiveRelatedResults({ requestId: lookupMsg4.requestId, sourceNoteId: 'd1', ok: true, notes: [{ noteId: 'd1', courseTitle: 'Cross', date: '', heading: '', excerpt: 'Cross', anchor: 'Cross', sameLecture: false }] });
+  assert.equal(pop.hidden, true, 'cross-note stale response must stay hidden');
+
+  // Editor recommendations, explicit linking, navigation and unlinking.
+  w.HTMLDialogElement.prototype.showModal = function(){ this.open = true; };
+  w.HTMLDialogElement.prototype.close = function(){ this.open = false; this.dispatchEvent(new w.Event('close')); };
+  w.ICSApp.load(note1, {readerID:'d1', allAnnotations:annotations, relatedLookup:true});
+  const $ = sel => w.document.querySelector(sel);
+  const edit = () => [...w.document.querySelectorAll('.ics-margin-btn')].find(el => el.textContent === '编辑').click();
+  posted.length = 0;
+  edit();
+  $('.ics-add-link').click();
+  await new Promise(resolve => setTimeout(resolve, 260));
+  const rank = posted.find(m => m.annotationsOnly);
+  assert(rank && rank.annotationIds.length === 3);
+  const reversed = rank.annotationIds.slice().reverse();
+  w.ICSApp.receiveRelatedResults({requestId:rank.requestId, sourceNoteId:'d1', ok:true, annotationIds:reversed});
+  assert.equal($('.ics-link-results button').dataset.linkId,reversed[0]);
+  $('[data-mode="notes"]').click();
+  await new Promise(resolve => setTimeout(resolve, 260));
+  const lookup = posted.at(-1);
+  assert.equal(lookup.scope, 'all');
+  w.ICSApp.receiveRelatedResults({requestId:lookup.requestId,sourceNoteId:'d1',ok:true,
+    notes:[{noteId:'d2',courseTitle:'课程',date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script>'}]});
+  assert(!$('.ics-link-results script'));
+  $('.ics-link-results button').click();
+  assert(!posted.some(m => m.type === 'annotationUpsert'));
+  $('dialog form').requestSubmit();
+  assert.equal(posted.find(m => m.type === 'annotationUpsert').item.passages[0].anchor,'原文锚点');
+  $('.ics-links summary').click();
+  $('.ics-links button').click();
+  assert(posted.some(m => m.type === 'openRelatedTarget' && m.noteId === 'd2' && m.anchor === '原文锚点'));
+  edit();
+  $('.ics-chosen button').click();
+  $('dialog form').requestSubmit();
+  assert.equal(posted.filter(m => m.type === 'annotationUpsert').at(-1).item.passages.length, 0);
+  dom.window.close();
+  console.log('Stage 3 related lookup, capability gate, anti-race, fallback & return passed');
+})().catch(e => {
+  console.error(e);
+  process.exitCode = 1;
+});

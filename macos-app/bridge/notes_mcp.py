@@ -265,6 +265,12 @@ class NotesRepository:
                 '_order': None,
             })
 
+        titles = bridge_notes.local_titles(self.bridge)
+        for item in items:
+            if item['source'] in ('data', 'local_edition', 'archive'):
+                title = bridge_notes.with_local_title(item, titles)['title']
+                if title != item['title']:
+                    item['title'] = item['_display_title'] = title
         items.sort(
             key=lambda x: (
                 x['date'] or '',
@@ -587,7 +593,7 @@ class NotesRepository:
             'course_id': payload.get('course_id') or item['course_id'],
             'course_title': payload.get('course_title') or item['course_title'],
             'date': payload.get('date') or item['date'],
-            'title': payload.get('title') or item['title'],
+            'title': item.get('_display_title') or payload.get('title') or item['title'],
             'term_label': payload.get('term_label') or item['term_label'],
             'source': item['source'],
             'summary_model': payload.get('summary_model'),
@@ -607,7 +613,8 @@ class NotesRepository:
             try:
                 ann_mod = self.bridge.annotations_module()
                 lkey = ann_mod.canonical_lecture_key(sub_id=result['sub_id'], note_id=canonical_id)
-                result['annotations'] = ann_mod.list_active(self.bridge.annotations_store(), lecture_key=lkey)
+                result['annotations'] = [dict(a, display_tag=ann_mod.display_tag(a))
+                                         for a in ann_mod.list_active(self.bridge.annotations_store(), lecture_key=lkey)]
             except Exception:
                 result['annotations'] = []
         return result
@@ -666,7 +673,8 @@ class NotesRepository:
                 'term_label': rec.get('term_label') or '',
                 'kind': rec.get('kind') or 'highlight',
                 'heading': rec.get('heading') or '',
-                'tag': t,
+                'tag': t, 'priority': ann_mod.priority_of(rec), 'labels': rec.get('labels', []),
+                'display_tag': ann_mod.display_tag(rec), 'links': rec.get('links', []),
                 'quote': rec.get('quote') or '',
                 'formula_tex': rec.get('formula_tex') or '',
                 'note': rec.get('note') or '',
@@ -736,7 +744,7 @@ class NotesRepository:
             'note_id': canonical_id,
             'course_title': payload.get('course_title') or item['course_title'],
             'date': payload.get('date') or item['date'],
-            'title': payload.get('title') or item['title'],
+            'title': item.get('_display_title') or payload.get('title') or item['title'],
             'index': chosen_idx,
             'total': len(figs),
             'figure_id': chosen_fig.get('id') or '',
@@ -784,7 +792,8 @@ def _format_note_text(note_data: dict) -> str:
     if anns:
         ann_lines = ['## 个人批注与重点标记']
         for a in anns:
-            tag_str = f"[{a['tag']}] " if a.get('tag') else ''
+            display = a.get('display_tag', a.get('tag'))
+            tag_str = f"[{display}] " if display else ''
             sec_str = f"（{a['heading']}）" if a.get('heading') else ''
             if a.get('kind') == 'formula':
                 q_str = f"`$${(a.get('formula_tex') or a.get('quote') or '').strip()}$$`"
@@ -886,7 +895,7 @@ TOOLS = [
     {
         'name': 'list_annotations',
         'description': (
-            'List personal highlights, formula understandings, and study tags (考试重点, 没看懂, 需要重做, 已掌握) '
+            'List personal highlights, formula understandings, and study tags (重点, 核心, 待复习, 已掌握, custom labels) '
             'across courses or for a single lecture. Use unresolved_only=true to review open questions before exams.'
         ),
         'inputSchema': {
@@ -895,12 +904,11 @@ TOOLS = [
                 'course': {'type': 'string', 'description': 'Optional course title substring or course_id filter.'},
                 'tag': {
                     'type': 'string',
-                    'enum': ['考试重点', '没看懂', '需要重做', '已掌握'],
-                    'description': 'Optional exact status tag filter.',
+                    'description': 'Filter by 待复习, 已掌握, 重点 (including 核心), 核心 or #custom label.',
                 },
                 'unresolved_only': {
                     'type': 'boolean',
-                    'description': 'Only return unresolved items tagged 没看懂 or 需要重做 (default false).',
+                    'description': 'Only return items pending review, including legacy tags (default false).',
                 },
                 'note_id': {
                     'type': 'string',

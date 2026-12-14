@@ -9,6 +9,11 @@ let package = Package(
             name: "ICourseNotes",
             path: "Sources/ICourseNotes"
         ),
-        .testTarget(name: "SettingsTests", dependencies: ["ICourseNotes"], path: "Tests")
+        .testTarget(
+            name: "SettingsTests",
+            dependencies: ["ICourseNotes"],
+            path: "Tests",
+            exclude: ["Fixtures"]
+        )
     ]
 )

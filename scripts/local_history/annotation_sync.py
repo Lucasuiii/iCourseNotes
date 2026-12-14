@@ -38,6 +38,7 @@ def decode(blob, key):
                 or (not item.get('deleted_at') and (item.get('kind') not in marks.VALID_KINDS
                                                    or not isinstance(item.get('quote'), str)))):
             raise ValueError('Invalid annotation record')
+        marks.validate_metadata(item)
     return doc
 
 

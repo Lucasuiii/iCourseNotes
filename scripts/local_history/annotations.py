@@ -22,8 +22,8 @@ LOCK_FILENAME = 'annotations.lock'
 TOMBSTONE_TTL_SECONDS = 90 * 86400
 
 VALID_KINDS = frozenset({'highlight', 'formula'})
-VALID_TAGS = frozenset({'', '考试重点', '没看懂', '需要重做', '已掌握'})
-UNRESOLVED_TAGS = frozenset({'没看懂', '需要重做'})
+VALID_TAGS = frozenset({'', '考试重点', '没看懂', '需要重做', '已掌握', '待复习'})
+UNRESOLVED_TAGS = frozenset({'没看懂', '需要重做', '待复习'})
 
 _ID_RE = re.compile(r'^[A-Za-z0-9_-]{4,64}$')
 
@@ -127,7 +127,8 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
             fields = ('lecture_key', 'kind', 'note', 'tag', 'quote', 'formula_tex', 'heading',
                       'prefix', 'suffix', 'course_id', 'course_title', 'lecture_title', 'date', 'term_label', 'note_id')
             merged[ann_id] = dict(max((ra, rb), key=lambda r: (
-                json.dumps([r.get(k, '') for k in fields], ensure_ascii=False, separators=(',', ':')),
+                json.dumps([r.get(k, '') for k in fields] + [r.get('priority', ''), r.get('labels', ''), r.get('links', ''),
+                    [[p[k] for k in PASSAGE_FIELDS] for p in r.get('passages', [])]], ensure_ascii=False, separators=(',', ':')),
                 r.get('created_at', 0), r.get('deleted_at') or 0)))
         else:
             merged[ann_id] = dict(rb if key_b > key_a else ra)
@@ -141,6 +142,51 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
         'updated_at': latest,
         'items': _prune_tombstones(merged, ts),
     }
+
+
+def priority_of(record):
+    return record.get('priority', 1 if record.get('tag') == '考试重点' else 0)
+
+
+PASSAGE_FIELDS = {'note_id': 180, 'heading': 300, 'anchor': 128, 'caption': 300, 'excerpt': 200}
+
+
+def validate_metadata(record):
+    passages = record.get('passages', [])
+    if not isinstance(passages, list) or len(passages) > 12:
+        raise ValueError('Invalid paragraph count')
+    seen = set()
+    for ref in passages:
+        if (not isinstance(ref, dict) or ref.keys() != PASSAGE_FIELDS.keys()
+                or any(not isinstance(ref[k], str) or len(ref[k]) > limit for k, limit in PASSAGE_FIELDS.items())
+                or not ref['note_id'].strip() or not ref['anchor'].strip()):
+            raise ValueError('Invalid paragraph reference')
+        key = (ref['note_id'], ref['heading'], ref['anchor'])
+        if key in seen:
+            raise ValueError('Duplicate paragraph reference')
+        seen.add(key)
+
+    priority = priority_of(record)
+    labels = record.get('labels', [])
+    links = record.get('links', [])
+    if (not isinstance(links, list) or len(links) > 32
+            or any(not isinstance(link, str) or not _ID_RE.fullmatch(link) for link in links)
+            or record.get('id') in links or len(set(links)) != len(links)):
+        raise ValueError('Invalid annotation links')
+    if type(priority) is not int or not 0 <= priority <= 2:
+        raise ValueError('Invalid annotation priority')
+    if (not isinstance(labels, list) or len(labels) > 5
+            or any(not isinstance(label, str) or not re.fullmatch(r'[\w·-]{1,16}', label)
+                   for label in labels) or len(set(labels)) != len(labels)):
+        raise ValueError('Invalid annotation labels')
+
+
+def display_tag(record):
+    priority = priority_of(record)
+    tag = record.get('tag', '')
+    status = '待复习' if tag in UNRESOLVED_TAGS else ('已掌握' if tag == '已掌握' else '')
+    return ' · '.join(filter(None, (('','★ 重点','★★ 核心')[priority], status,
+                                    *('#'+label for label in record.get('labels', [])))))
 
 
 def sanitize_record(payload: dict, *, existing: dict | None = None, now: float | None = None) -> dict:
@@ -161,6 +207,8 @@ def sanitize_record(payload: dict, *, existing: dict | None = None, now: float |
     if tag not in VALID_TAGS:
         raise ValueError('Invalid annotation tag')
 
+    metadata = {**(existing or {}), **payload, 'id': raw_id}
+    validate_metadata(metadata)
     lecture_key = canonical_lecture_key(
         sub_id=payload.get('lecture_key') or payload.get('sub_id') or (existing or {}).get('lecture_key'),
         note_id=payload.get('note_id') or (existing or {}).get('note_id'),
@@ -193,6 +241,10 @@ def sanitize_record(payload: dict, *, existing: dict | None = None, now: float |
         'suffix': _clip(payload.get('suffix', (existing or {}).get('suffix', '')), 120),
         'formula_tex': formula_tex,
         'tag': tag,
+        'priority': priority_of(metadata),
+        'labels': metadata.get('labels', []),
+        'links': metadata.get('links', []),
+        'passages': metadata.get('passages', []),
         'note': note_text,
         'created_at': created_at,
         'updated_at': updated_at,
@@ -258,7 +310,10 @@ def list_active(
         rec_tag = rec.get('tag') or ''
         if unresolved_only and rec_tag not in UNRESOLVED_TAGS:
             continue
-        if tag is not None and tag != '' and rec_tag != tag:
+        if tag and not (rec_tag == tag or (tag == '待复习' and rec_tag in UNRESOLVED_TAGS)
+                        or (tag in ('重点', '考试重点') and priority_of(rec) >= 1)
+                        or (tag == '核心' and priority_of(rec) == 2)
+                        or tag.removeprefix('#') in rec.get('labels', [])):
             continue
         results.append(dict(rec))
     results.sort(key=lambda r: (
@@ -279,7 +334,7 @@ def append_markdown_annotations(markdown_text: str, items: list[dict]) -> str:
     ordered = sorted(active, key=lambda r: float(r.get('created_at') or 0.0))
     lines = [base.rstrip(), '', '---', '', '### 个人批注与重点标记', '']
     for r in ordered:
-        tag = f"[{r['tag']}] " if r.get('tag') else ''
+        tag = f"[{display_tag(r)}] " if display_tag(r) else ''
         heading = f"（{r['heading']}）" if r.get('heading') else ''
         if r.get('kind') == 'formula':
             tex = (r.get('formula_tex') or r.get('quote') or '').strip()
@@ -306,8 +361,8 @@ def render_summary_markdown(items: list[dict], *, title: str = '课程标记与�
         return '\n'.join(lines)
 
     unresolved = sum(1 for r in active if (r.get('tag') or '') in UNRESOLVED_TAGS)
-    key_points = sum(1 for r in active if r.get('tag') == '考试重点')
-    lines.append(f'> 共 **{len(active)}** 条标记 · 待解决（没看懂 / 需要重做）**{unresolved}** 条 · 考试重点 **{key_points}** 条')
+    key_points = sum(1 for r in active if priority_of(r))
+    lines.append(f'> 共 **{len(active)}** 条标记 · 待复习**{unresolved}** 条 · 重点（含核心）**{key_points}** 条')
     lines.append('')
 
     by_course: dict[str, list[dict]] = defaultdict(list)
@@ -332,7 +387,7 @@ def render_summary_markdown(items: list[dict], *, title: str = '课程标记与�
             lines.append(f'### {label}')
             lines.append('')
             for r in by_lec[label]:
-                tag = f"**[{r['tag']}]** " if r.get('tag') else ''
+                tag = f"**[{display_tag(r)}]** " if display_tag(r) else ''
                 sec = f"（{r['heading']}）" if r.get('heading') else ''
                 if r.get('kind') == 'formula':
                     tex = (r.get('formula_tex') or r.get('quote') or '').strip()

@@ -112,7 +112,7 @@ enum MarkdownExporter {
         let ordered = annotations.sorted { ($0.createdAt ?? 0) < ($1.createdAt ?? 0) }
         var lines = [markdown.trimmingCharacters(in: .whitespacesAndNewlines), "", "---", "", "### 个人批注与重点标记", ""]
         for a in ordered {
-            let tag = (a.tag?.isEmpty == false) ? "[\(a.tag!)] " : ""
+            let tag = !a.displayTag.isEmpty ? "[\(a.displayTag)] " : ""
             let heading = (a.heading?.isEmpty == false) ? "（\(a.heading!)）" : ""
             let quotePart: String
             if a.kind == "formula" {
@@ -140,9 +140,9 @@ enum MarkdownExporter {
             lines.append("")
             return lines.joined(separator: "\n")
         }
-        let unresolved = items.filter { $0.tag == "没看懂" || $0.tag == "需要重做" }.count
-        let keyCount = items.filter { $0.tag == "考试重点" }.count
-        lines.append("> 共 **\(items.count)** 条标记 · 待解决（没看懂 / 需要重做）**\(unresolved)** 条 · 考试重点 **\(keyCount)** 条")
+        let unresolved = items.filter { $0.pending }.count
+        let keyCount = items.filter { $0.level > 0 }.count
+        lines.append("> 共 **\(items.count)** 条标记 · 待复习**\(unresolved)** 条 · 重点（含核心）**\(keyCount)** 条")
         lines.append("")
 
         let grouped = Dictionary(grouping: items) { ($0.courseTitle?.isEmpty == false ? $0.courseTitle! : ($0.courseId ?? "未命名课程")) }
@@ -164,7 +164,7 @@ enum MarkdownExporter {
                 lines.append("### \(label)")
                 lines.append("")
                 for r in byLec[label] ?? [] {
-                    let tag = (r.tag?.isEmpty == false) ? "**[\(r.tag!)]** " : ""
+                    let tag = !r.displayTag.isEmpty ? "**[\(r.displayTag)]** " : ""
                     let sec = (r.heading?.isEmpty == false) ? "（\(r.heading!)）" : ""
                     if r.kind == "formula" {
                         let tex = (r.formulaTex?.isEmpty == false ? r.formulaTex! : r.quote).trimmingCharacters(in: .whitespacesAndNewlines)

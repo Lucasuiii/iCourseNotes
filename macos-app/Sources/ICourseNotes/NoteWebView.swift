@@ -279,7 +279,9 @@ struct NoteWebView: NSViewRepresentable {
                     sourceHeading: String((body["sourceHeading"] as? String ?? "").prefix(300)),
                     sourceQuote: String((body["sourceQuote"] as? String ?? "").prefix(600)),
                     scope: scope,
-                    beforeOnly: body["beforeOnly"] as? Bool ?? false
+                    beforeOnly: body["beforeOnly"] as? Bool ?? false,
+                    annotationIds: Array((body["annotationIds"] as? [String] ?? []).prefix(3)),
+                    annotationsOnly: body["annotationsOnly"] as? Bool ?? false
                 )
                 DispatchQueue.main.async {
                     self.parent.onLookupRelated(req)

@@ -492,7 +492,7 @@
 
   function buildMarginNoteEl(ann) {
     var box = document.createElement('div');
-    var isLong = !currentOpts.print && !graph.related(ann).length && (ann.note || '').length > 110;
+    var isLong = !currentOpts.print && !(graph.related(ann).length || ann.passages?.length) && (ann.note || '').length > 110;
     box.className = 'ics-margin-note' + (isLong ? ' ics-collapsed' : '');
     box.dataset.annId = ann.id;
     box.dataset.tag = statusOf(ann);
@@ -502,7 +502,7 @@
     var prefix = describe(ann) ? '<strong class="ics-margin-tag">' + esc(describe(ann)) + '</strong>' : '';
     var text = ann.note ? '<span class="ics-note-text">' + esc(ann.note) + '</span>' : '';
     body.innerHTML = prefix + (prefix && ann.note ? ' · ' : (prefix ? ' ' : '')) + text;
-    if (!currentOpts.print) links.attach(body, ann, graph.related(ann), navigateToMark);
+    if (!currentOpts.print) links.attach(body, ann, graph.related(ann), navigateToMark, currentOpts.relatedLookup ? openPassage : null);
     box.appendChild(body);
 
     if (!currentOpts.print && !currentOpts.readOnly) {
@@ -635,7 +635,7 @@
           math.dataset.tag = statusOf(ann);
           math.dataset.rank = priorityOf(ann);
         }
-        if (ann.note || describe(ann) || (!currentOpts.print && graph.related(ann).length)) {
+        if (ann.note || describe(ann) || (!currentOpts.print && (graph.related(ann).length || ann.passages?.length))) {
           var mn = buildMarginNoteEl(ann);
           mn.classList.add('ics-formula-note');
           fm.el.insertAdjacentElement('afterend', mn);
@@ -647,7 +647,7 @@
           return;
         }
         matchedHighlights.push({ block: hit.bm.el, start: hit.start, end: hit.end, ann: ann });
-        if (ann.note || (!currentOpts.print && graph.related(ann).length)) {
+        if (ann.note || (!currentOpts.print && (graph.related(ann).length || ann.passages?.length))) {
           var arr = blockNotes.get(hit.bm.el) || [];
           arr.push(ann);
           blockNotes.set(hit.bm.el, arr);
@@ -1095,11 +1095,39 @@
       sourceHeading: sourceHeading,
       sourceQuote: sourceQuote,
       scope: scope,
-      beforeOnly: beforeOnly
+      beforeOnly: beforeOnly,
+      annotationIds: matchedAnns.slice(0,3).map(entry => entry.item.id)
     });
   }
 
+  let pickerRequest;
+  function lookupLink(query, annotationIds, annotationsOnly, done) {
+    clearTimeout(pickerRequest?.timer);
+    const requestId = 'link_' + (++lookupSeq);
+    const sourceNoteId = currentOpts.readerID;
+    const source = modalState.item || modalState;
+    const timer = setTimeout(() => {
+      if (pickerRequest?.requestId === requestId) { pickerRequest = null; done({ok:false}); }
+    }, 15000);
+    pickerRequest = {requestId, sourceNoteId, done, timer};
+    post({type:'lookupRelated', requestId, sourceNoteId, query, annotationIds, annotationsOnly,
+      scope:'all', sourceHeading:source.heading || '', sourceQuote:source.quote || ''});
+  }
+
+  function openPassage(ref) {
+    if (summaryOpen) closeSummary();
+    post({type:'openRelatedTarget', noteId:ref.note_id, heading:ref.heading, anchor:ref.anchor,
+      returnPosition:window.ICSApp?.currentPosition?.()});
+  }
+
   function receiveRelatedResults(payload) {
+    if (pickerRequest && payload?.requestId === pickerRequest.requestId) {
+      const req = pickerRequest;
+      pickerRequest = null;
+      clearTimeout(req.timer);
+      if (modalState && req.sourceNoteId === currentOpts.readerID && payload.sourceNoteId === req.sourceNoteId) req.done(payload);
+      return;
+    }
     if (!payload || !lookupState || !currentNote) return;
     if (payload.requestId !== lookupState.requestId) return;
     var activeNoteId = String(currentOpts.readerID || (currentNote && currentNote.id) || '');
@@ -1111,6 +1139,7 @@
       lookupState.error = String(payload.message || '查找失败');
       lookupState.notes = [];
     } else {
+      lookupState.annotations = links.reorder(lookupState.annotations, payload.annotationIds, entry => entry.item.id);
       lookupState.error = null;
       lookupState.notes = Array.isArray(payload.notes) ? payload.notes : [];
     }
@@ -1200,7 +1229,7 @@
     const labels = document.getElementById('ics-labels');
     labels.value = (item.labels || []).map(label => '#' + label).join(' ');
     labels.setCustomValidity('');
-    modalState.selectedLinks = links.picker(dom.dialog.querySelector('.ics-link-picker'), item, allItems, input);
+    modalState.selectedLinks = links.picker(dom.dialog.querySelector('.ics-link-picker'), item, allItems, input, currentOpts.relatedLookup ? lookupLink : null);
     renderRank();
     suggestLabels();
     dom.dialog.showModal();
@@ -1420,7 +1449,7 @@
     const related = links.graph(allItems);
     if (!forPrint) dom.summary.querySelectorAll('.ics-sum-card').forEach(card => {
       const item = related.records.get(card.dataset.sid);
-      if (item) links.attach(card, item, related.related(item), navigateToMark);
+      if (item) links.attach(card, item, related.related(item), navigateToMark, currentOpts.relatedLookup ? openPassage : null);
     });
     window.ICS.render.activateKaTeX(dom.summary);
 
@@ -1567,6 +1596,8 @@
     // Dialog events
     dom.dialog.addEventListener('close', () => {
       if (dom.dialog.open) return;
+      clearTimeout(pickerRequest?.timer);
+      pickerRequest = null;
       modalState = null;
       dom.dialog.querySelector('.ics-link-picker').replaceChildren();
       const note = document.getElementById('ics-modal-input');
@@ -1631,7 +1662,8 @@
           note: noteVal
         });
       }
-      saved.links = modalState.selectedLinks();
+      saved.links = modalState.selectedLinks.links();
+      saved.passages = modalState.selectedLinks.passages();
       dom.dialog.close();
       upsertLocalAndPost(saved);
     });

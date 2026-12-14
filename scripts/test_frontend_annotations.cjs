@@ -20,6 +20,7 @@ const DOMPurify = require('dompurify');
   const py = (source,input='') => execFileSync(process.env.PYTHON || 'python3',['-c',
     'import base64,sys,json\nfrom scripts.local_history.annotation_sync import encode,decode\nkey='+JSON.stringify(key)+'\n'+source],{input,encoding:'utf8'}).trim();
   const record = {id:'ann_a',kind:'highlight',quote:'概率论',lecture_key:'77',course_title:'课程',note:'要复习',tag:'没看懂',created_at:1,updated_at:1};
+  record.passages = [{note_id:'d22',heading:'定理',anchor:'证明',caption:'第2讲',excerpt:'证明概要'}];
   const formula = {...record,id:'ann_b',kind:'formula',quote:'x^2',formula_tex:'x^2',note:'公式理解'};
   const doc = {schema:1,items:{ann_a:record,ann_b:formula},updated_at:1};
   let blob=py('print(base64.b64encode(encode(json.load(sys.stdin),key)).decode())',JSON.stringify(doc));
@@ -79,6 +80,7 @@ const DOMPurify = require('dompurify');
   assert.equal(puts,2);
   assert(!app.marksDirty);
   const back=JSON.parse(py('print(json.dumps(decode(base64.b64decode(sys.stdin.read()),key)))',blob));
+  assert.deepEqual(back.items.ann_a.passages,record.passages);
   assert.equal(back.items.ann_a.note,'网页改写');
   assert.equal(back.items.ann_c.lecture_key,'78');
   assert(Object.values(back.items).some(x=>x.quote==='随机变量'));

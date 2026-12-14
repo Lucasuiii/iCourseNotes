@@ -624,6 +624,10 @@ struct NoteAnnotation: Codable, Hashable, Identifiable, Sendable {
     let priority: Int?
     let labels: [String]?
     let links: [String]?
+    struct PassageReference: Codable, Hashable, Sendable {
+        let noteId, heading, anchor, caption, excerpt: String
+    }
+    let passages: [PassageReference]?
     var level: Int { priority ?? (tag == "考试重点" ? 1 : 0) }
     var pending: Bool { ["待复习", "没看懂", "需要重做"].contains(tag ?? "") }
     var displayTag: String {

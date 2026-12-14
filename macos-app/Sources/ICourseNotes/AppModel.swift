@@ -70,6 +70,7 @@ final class AppModel {
     private(set) var termLabels: [String] = []
     private(set) var noteSearchRevision = 0
     @ObservationIgnored private var lastPollAt: Double = 0
+    @ObservationIgnored private var indexedCorpus: (root: URL, index: NoteSearchIndex, checked: Date)?
     @ObservationIgnored private var noteSearchTask: Task<NoteSearchIndex, Error>?
     @ObservationIgnored private var noteSearchTaskKey: (projectRoot: URL, revision: Int)?
     @ObservationIgnored private var noteDocumentCache: [NoteRow.ID: NoteDocument] = [:]
@@ -142,6 +143,7 @@ final class AppModel {
         noteSearchTask = nil
         noteSearchTaskKey = nil
         noteSearchRevision += 1
+        indexedCorpus = nil
         macmon.stop()
         bridge = nil
     }
@@ -194,6 +196,7 @@ final class AppModel {
         noteSearchTask = nil
         noteSearchTaskKey = nil
         noteSearchRevision += 1
+        indexedCorpus = nil
         lastPollAt = 0
         UserDefaults.standard.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.configured)
@@ -311,6 +314,13 @@ final class AppModel {
                     cleanAudio(bridge)
                 }
             }
+            let previousRows = Dictionary((status?.queues ?? []).flatMap(\.lectures).map { ($0.control, $0) },
+                                          uniquingKeysWith: { first, _ in first })
+            let finished = (fresh.queues ?? []).flatMap(\.lectures).filter { item in
+                guard ["awaiting_content_review", "completed", "delivered"].contains(item.status) else { return false }
+                let old = previousRows[item.control]
+                return old != nil && (old?.status != item.status || old?.summaryVersion != item.summaryVersion)
+            }
             if fresh.hasMeaningfulChange(from: status) {
                 status = fresh
             }
@@ -326,7 +336,8 @@ final class AppModel {
             // A lecture that just finished recognition must appear in 笔记 for review.
             let ready = Set((fresh.queues ?? []).flatMap(\.lectures).filter { $0.status == "awaiting_content_review" || (personal && $0.status == "completed") }.map(\.subId))
             let listed = Set(noteRows.filter { personal || $0.isLocal }.map(\.subId))
-            if !ready.isSubset(of: listed) { await loadNotes() }
+            for row in finished { clearNoteCache("l" + row.subId) }
+            if !finished.isEmpty || !ready.isSubset(of: listed) { await loadNotes() }
             let gemini = (fresh.queues ?? []).flatMap(\.lectures).filter {
                 $0.agyModel != nil && $0.status == "completed" && $0.summaryVersion != nil &&
                 observedGeminiSummaries[$0.control] != $0.summaryVersion
@@ -545,6 +556,12 @@ final class AppModel {
             guard !Task.isCancelled, self.bridge?.projectRoot == bridge.projectRoot else { return }
             if notes != fresh {
                 notes = fresh
+            } else if indexedCorpus != nil || noteSearchTask != nil {
+                // A replacement summary may leave all list metadata unchanged.
+                noteSearchTask?.cancel()
+                noteSearchTask = nil
+                noteSearchTaskKey = nil
+                noteSearchRevision += 1
             }
             if previousSync != fresh.syncedAt { clearNoteCache() }
             if !personal && syncIfEmpty && fresh.syncedAt == nil { await syncNotes() }
@@ -696,7 +713,8 @@ final class AppModel {
         if let noteSearchTask,
            let key = noteSearchTaskKey,
            key.projectRoot == root,
-           key.revision == revision {
+           key.revision == revision,
+           (indexedCorpus?.checked.timeIntervalSinceNow ?? 0) > -30 {
             let index = try await noteSearchTask.value
             guard self.bridge?.projectRoot == root, self.noteSearchRevision == revision else {
                 throw CancellationError()
@@ -704,11 +722,13 @@ final class AppModel {
             return index
         }
         noteSearchTask?.cancel()
+        let previous = indexedCorpus?.root == root ? indexedCorpus?.index : nil
+        indexedCorpus = nil
         let task = Task.detached(priority: .userInitiated) {
             let corpus = try await bridge.run(["notes-search-corpus"], as: NoteSearchCorpus.self, timeout: 90)
             try Task.checkCancellation()
             guard corpus.ok else { throw BridgeError(message: "无法读取本机笔记") }
-            return NoteSearchIndex(corpus)
+            return NoteSearchIndex(corpus, previous: previous)
         }
         noteSearchTask = task
         noteSearchTaskKey = (root, revision)
@@ -717,6 +737,10 @@ final class AppModel {
             guard self.bridge?.projectRoot == root, self.noteSearchRevision == revision else {
                 throw CancellationError()
             }
+            if previous != nil {
+                for id in index.reindexedIDs { clearNoteCache(id) }
+            }
+            indexedCorpus = (root, index, Date())
             return index
         } catch {
             if self.bridge?.projectRoot == root && self.noteSearchRevision == revision {

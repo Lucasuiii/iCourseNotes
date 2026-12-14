@@ -127,7 +127,8 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
             fields = ('lecture_key', 'kind', 'note', 'tag', 'quote', 'formula_tex', 'heading',
                       'prefix', 'suffix', 'course_id', 'course_title', 'lecture_title', 'date', 'term_label', 'note_id')
             merged[ann_id] = dict(max((ra, rb), key=lambda r: (
-                json.dumps([r.get(k, '') for k in fields] + [r.get('priority', ''), r.get('labels', ''), r.get('links', '')], ensure_ascii=False, separators=(',', ':')),
+                json.dumps([r.get(k, '') for k in fields] + [r.get('priority', ''), r.get('labels', ''), r.get('links', ''),
+                    [[p[k] for k in PASSAGE_FIELDS] for p in r.get('passages', [])]], ensure_ascii=False, separators=(',', ':')),
                 r.get('created_at', 0), r.get('deleted_at') or 0)))
         else:
             merged[ann_id] = dict(rb if key_b > key_a else ra)
@@ -147,7 +148,24 @@ def priority_of(record):
     return record.get('priority', 1 if record.get('tag') == '考试重点' else 0)
 
 
+PASSAGE_FIELDS = {'note_id': 180, 'heading': 300, 'anchor': 128, 'caption': 300, 'excerpt': 200}
+
+
 def validate_metadata(record):
+    passages = record.get('passages', [])
+    if not isinstance(passages, list) or len(passages) > 12:
+        raise ValueError('Invalid paragraph count')
+    seen = set()
+    for ref in passages:
+        if (not isinstance(ref, dict) or ref.keys() != PASSAGE_FIELDS.keys()
+                or any(not isinstance(ref[k], str) or len(ref[k]) > limit for k, limit in PASSAGE_FIELDS.items())
+                or not ref['note_id'].strip() or not ref['anchor'].strip()):
+            raise ValueError('Invalid paragraph reference')
+        key = (ref['note_id'], ref['heading'], ref['anchor'])
+        if key in seen:
+            raise ValueError('Duplicate paragraph reference')
+        seen.add(key)
+
     priority = priority_of(record)
     labels = record.get('labels', [])
     links = record.get('links', [])
@@ -226,6 +244,7 @@ def sanitize_record(payload: dict, *, existing: dict | None = None, now: float |
         'priority': priority_of(metadata),
         'labels': metadata.get('labels', []),
         'links': metadata.get('links', []),
+        'passages': metadata.get('passages', []),
         'note': note_text,
         'created_at': created_at,
         'updated_at': updated_at,

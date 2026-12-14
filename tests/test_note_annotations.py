@@ -16,6 +16,17 @@ class NoteAnnotationsTests(unittest.TestCase):
         self.key = 'unit-test-annotations-encryption-key-32+'
         self.store = Store(self.root / 'annotations', self.key)
 
+    def test_passage_links_are_validated_and_preserved(self):
+        ref = dict(note_id='d22', heading='定理', anchor='证明', caption='第2讲', excerpt='证明概要')
+        record = dict(id='ann_x', lecture_key='12', quote='原文', passages=[ref])
+        annotations.upsert_item(self.store, record)
+        updated = annotations.upsert_item(self.store, dict(id='ann_x', note='新想法'))
+        self.assertEqual(updated['passages'], [ref])
+        for invalid in ([ref, ref], [dict(ref, anchor='')], [{}], [dict(ref, excerpt='a'*201)], [None]):
+            with self.assertRaises(ValueError):
+                annotations.upsert_item(self.store, dict(record, passages=invalid))
+        self.assertEqual(annotations.upsert_item(self.store, dict(record, passages=[]))['passages'], [])
+
     def test_links_survive_partial_edits_and_merge(self):
         a = annotations.upsert_item(self.store, dict(id='ann_a', lecture_key='12', quote='重点', links=['ann_b']))
         b = annotations.upsert_item(self.store, dict(id='ann_a', note='补充'))

@@ -10,6 +10,7 @@
     for (const [id, item] of Object.entries(doc.items)) {
       if (!/^[A-Za-z0-9_-]{4,64}$/.test(id) || id !== item?.id || !item.lecture_key ||
           !Number.isFinite(item.updated_at) || item.updated_at <= 0 ||
+          ('passages' in item && !validPassages(item.passages)) ||
           ('links' in item && (!Array.isArray(item.links) || item.links.length > 32 ||
             new Set(item.links).size !== item.links.length || item.links.includes(id) ||
             item.links.some(link => typeof link !== 'string' || !/^[A-Za-z0-9_-]{4,64}$/.test(link)))) ||
@@ -23,11 +24,25 @@
     }
     return doc;
   }
+  const passageFields = {note_id:180, heading:300, anchor:128, caption:300, excerpt:200};
+  function validPassages(items) {
+    if (!Array.isArray(items) || items.length > 12) return false;
+    const seen = new Set();
+    return items.every(p => {
+      if (!p || Object.keys(p).length !== 5 || Object.entries(passageFields).some(([k,n]) =>
+        typeof p[k] !== 'string' || Array.from(p[k]).length > n)) return false;
+      const key = JSON.stringify([p.note_id,p.heading,p.anchor]);
+      if (!p.note_id.trim() || !p.anchor.trim() || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
   function compare(a, b) {
     const main = a.updated_at - b.updated_at || Number(!!a.deleted_at) - Number(!!b.deleted_at);
     if (main) return main;
     // Compare Unicode scalars as Python does, including supplementary characters.
-    const chars = r => Array.from(JSON.stringify([...fields.map(k => r[k] || ''), r.priority ?? '', r.labels ?? '', r.links ?? '']), c => c.codePointAt(0));
+    const chars = r => Array.from(JSON.stringify([...fields.map(k => r[k] || ''), r.priority ?? '', r.labels ?? '', r.links ?? '',
+      (r.passages || []).map(p => Object.keys(passageFields).map(k => p[k]))]), c => c.codePointAt(0));
     const left = chars(a), right = chars(b);
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
       if (left[i] !== right[i]) return left[i] - right[i];

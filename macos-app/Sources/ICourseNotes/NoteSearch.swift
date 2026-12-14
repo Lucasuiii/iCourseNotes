@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct NoteSearchCorpus: Decodable, Sendable {
@@ -20,6 +21,8 @@ struct RelatedLookupRequest: Sendable, Equatable {
     let sourceQuote: String
     let scope: String
     let beforeOnly: Bool
+    var annotationIds: [String] = []
+    var annotationsOnly = false
 }
 
 struct RelatedNoteItem: Encodable, Sendable, Equatable {
@@ -45,6 +48,7 @@ struct RelatedLookupResponse: Encodable, Sendable {
     let ok: Bool
     let message: String?
     let notes: [RelatedNoteItem]
+    var annotationIds: [String] = []
 }
 
 struct NoteSearchResult: Identifiable, Sendable {
@@ -72,11 +76,25 @@ struct NoteSearchIndex: Sendable {
     private let passages: PassageIndex
     private let entries: [String: [Line]]
 
-    init(_ corpus: NoteSearchCorpus, mode: RetrievalMode = .structuredSynonymsBM25) {
+    private let hashes: [String: SHA256.Digest]
+    let reindexedIDs: Set<String>
+
+    init(_ corpus: NoteSearchCorpus, mode: RetrievalMode = .structuredSynonymsBM25,
+         previous: NoteSearchIndex? = nil) {
         self.omitted = corpus.omitted
         self.mode = mode
-        var index = PassageIndex(mode: mode)
-        entries = Dictionary(corpus.entries.map { entry in
+        let base = previous?.mode == mode ? previous : nil
+        var index = base?.passages ?? PassageIndex(mode: mode)
+        var linesByID = base?.entries ?? [:]
+        let digests = Dictionary(corpus.entries.map { ($0.id, SHA256.hash(data: Data($0.summary.utf8))) },
+                                 uniquingKeysWith: { first, _ in first })
+        hashes = digests
+        let changed = Set(digests.keys.filter { digests[$0] != base?.hashes[$0] })
+        reindexedIDs = changed
+        let obsolete = Set(linesByID.keys.filter { changed.contains($0) || digests[$0] == nil })
+        index.removeLectures(obsolete)
+        for id in obsolete { linesByID[id] = nil }
+        for entry in corpus.entries where changed.contains(entry.id) && linesByID[entry.id] == nil {
             if mode.usesStructuredChunks {
                 for chunk in MarkdownChunker.chunk(id: entry.id, markdown: entry.summary) {
                     index.add(chunk: chunk)
@@ -102,8 +120,9 @@ struct NoteSearchIndex: Sendable {
                 }
                 return Line(heading: path.last?.title, text: text, isHeading: isHeading)
             }
-            return (entry.id, lines.filter(\.isHeading) + lines.filter { !$0.isHeading })
-        }, uniquingKeysWith: { first, _ in first })
+            linesByID[entry.id] = lines.filter(\.isHeading) + lines.filter { !$0.isHeading }
+        }
+        entries = linesByID
         passages = index
     }
 

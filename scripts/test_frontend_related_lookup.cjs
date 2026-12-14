@@ -265,6 +265,39 @@ const DOMPurify = require('dompurify');
   w.ICSApp.receiveRelatedResults({ requestId: lookupMsg4.requestId, sourceNoteId: 'd1', ok: true, notes: [{ noteId: 'd1', courseTitle: 'Cross', date: '', heading: '', excerpt: 'Cross', anchor: 'Cross', sameLecture: false }] });
   assert.equal(pop.hidden, true, 'cross-note stale response must stay hidden');
 
+  // Editor recommendations, explicit linking, navigation and unlinking.
+  w.HTMLDialogElement.prototype.showModal = function(){ this.open = true; };
+  w.HTMLDialogElement.prototype.close = function(){ this.open = false; this.dispatchEvent(new w.Event('close')); };
+  w.ICSApp.load(note1, {readerID:'d1', allAnnotations:annotations, relatedLookup:true});
+  const $ = sel => w.document.querySelector(sel);
+  const edit = () => [...w.document.querySelectorAll('.ics-margin-btn')].find(el => el.textContent === '编辑').click();
+  posted.length = 0;
+  edit();
+  $('.ics-add-link').click();
+  await new Promise(resolve => setTimeout(resolve, 260));
+  const rank = posted.find(m => m.annotationsOnly);
+  assert(rank && rank.annotationIds.length === 3);
+  const reversed = rank.annotationIds.slice().reverse();
+  w.ICSApp.receiveRelatedResults({requestId:rank.requestId, sourceNoteId:'d1', ok:true, annotationIds:reversed});
+  assert.equal($('.ics-link-results button').dataset.linkId,reversed[0]);
+  $('[data-mode="notes"]').click();
+  await new Promise(resolve => setTimeout(resolve, 260));
+  const lookup = posted.at(-1);
+  assert.equal(lookup.scope, 'all');
+  w.ICSApp.receiveRelatedResults({requestId:lookup.requestId,sourceNoteId:'d1',ok:true,
+    notes:[{noteId:'d2',courseTitle:'课程',date:'2026-10-01',heading:'定义',anchor:'原文锚点',excerpt:'<script>摘录</script>'}]});
+  assert(!$('.ics-link-results script'));
+  $('.ics-link-results button').click();
+  assert(!posted.some(m => m.type === 'annotationUpsert'));
+  $('dialog form').requestSubmit();
+  assert.equal(posted.find(m => m.type === 'annotationUpsert').item.passages[0].anchor,'原文锚点');
+  $('.ics-links summary').click();
+  $('.ics-links button').click();
+  assert(posted.some(m => m.type === 'openRelatedTarget' && m.noteId === 'd2' && m.anchor === '原文锚点'));
+  edit();
+  $('.ics-chosen button').click();
+  $('dialog form').requestSubmit();
+  assert.equal(posted.filter(m => m.type === 'annotationUpsert').at(-1).item.passages.length, 0);
   dom.window.close();
   console.log('Stage 3 related lookup, capability gate, anti-race, fallback & return passed');
 })().catch(e => {

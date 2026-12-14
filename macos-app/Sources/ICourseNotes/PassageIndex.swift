@@ -203,6 +203,38 @@ struct PassageIndex: Sendable {
         add(chunk: chunk)
     }
 
+    /// Keep the existing term frequencies. Only edits and removals need ordinal compaction.
+    mutating func removeLectures(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var remap = [Int: Int]()
+        var sections = Set<String>()
+        for (i, p) in passages.enumerated() {
+            if ids.contains(p.id) { sections.insert(p.sectionID) }
+            else { remap[i] = remap.count }
+        }
+        func rebase(_ list: [Posting]) -> [Posting]? {
+            let next = list.compactMap { item in
+                remap[item.index].map { Posting(index: $0, count: item.count) }
+            }
+            return next.isEmpty ? nil : next
+        }
+        postings = postings.compactMapValues(rebase)
+        aliasPostings = aliasPostings.compactMapValues(rebase)
+        sectionStarts = sectionStarts.compactMap { remap[$0] }
+        sectionChunks = sectionChunks.compactMapValues { indices in
+            let next = indices.compactMap { remap[$0] }
+            return next.isEmpty ? nil : next
+        }
+        childSections = childSections.compactMapValues { children in
+            let next = children.filter { !sections.contains($0) }
+            return next.isEmpty ? nil : next
+        }
+        for section in sections { sectionHeadingTokens[section] = nil }
+        for id in ids { sizes[id] = nil; headingTerms[id] = nil }
+        passages.removeAll { ids.contains($0.id) }
+        lastManualSection = nil
+    }
+
     mutating func add(chunk: MarkdownChunker.Chunk) {
         guard !chunk.text.isEmpty else { return }
         let useNorm = mode.usesStructuredChunks

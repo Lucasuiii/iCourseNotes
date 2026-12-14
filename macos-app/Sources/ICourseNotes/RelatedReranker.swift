@@ -13,9 +13,9 @@ final class RelatedReranker: @unchecked Sendable {
         return order.map { items[$0] } + items.dropFirst(count)
     }
 
-    func rank(_ items: [RelatedNoteItem], query: String, bridge: Bridge) async -> [RelatedNoteItem] {
+    func rank<T: Sendable>(_ items: [T], query: String, bridge: Bridge, text: (T) -> String) async -> [T] {
         guard items.count >= 2, !Task.isCancelled else { return items }
-        let request = ["query": query, "documents": items.prefix(3).map(\.rankText)] as [String: Any]
+        let request = ["query": query, "documents": items.prefix(3).map(text)] as [String: Any]
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return items }
         let pending = Progress(totalUnitCount: 1)
         return await withTaskCancellationHandler {
@@ -25,8 +25,8 @@ final class RelatedReranker: @unchecked Sendable {
         }
     }
 
-    private func perform(_ items: [RelatedNoteItem], data: Data, bridge: Bridge,
-                         pending: Progress) async -> [RelatedNoteItem] {
+    private func perform<T: Sendable>(_ items: [T], data: Data, bridge: Bridge,
+                         pending: Progress) async -> [T] {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard !pending.isCancelled else { continuation.resume(returning: items); return }

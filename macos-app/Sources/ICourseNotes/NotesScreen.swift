@@ -376,16 +376,23 @@ struct NotesScreen: View {
         let lookupRevision = model.noteSearchRevision
         relatedLookupTask = Task {
             do {
-                let index = try await model.noteSearchIndex()
-                guard !Task.isCancelled,
-                      model.bridge?.projectRoot == workspace,
-                      model.selectedNote?.id == expectedNote.id else { return }
-                var items = await Task.detached(priority: .userInitiated) {
-                    index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote)
-                }.value
+                var items: [RelatedNoteItem] = []
+                if !request.annotationsOnly {
+                    let index = try await model.noteSearchIndex()
+                    guard !Task.isCancelled, model.bridge?.projectRoot == workspace else { return }
+                    items = await Task.detached(priority: .userInitiated) {
+                        index.lookupRelated(request, rows: rowsSnapshot, sourceRow: expectedNote)
+                    }.value
+                }
+                var marks = request.annotationIds.compactMap { id in model.annotations.first { $0.id == id } }
                 if !Task.isCancelled, let bridge = model.bridge, bridge.projectRoot == workspace,
                    model.activeLecture == nil, model.currentQueue?.coordinatorAlive != true {
-                    items = await RelatedReranker.shared.rank(items, query: request.query, bridge: bridge)
+                    let ranker = RelatedReranker.shared
+                    items = await ranker.rank(items, query: request.query, bridge: bridge) { $0.rankText }
+                    marks = await ranker.rank(marks, query: request.query, bridge: bridge) { mark in
+                        let fields = [mark.heading, mark.note, mark.formulaTex, mark.quote, mark.labels?.joined(separator: " ")]
+                        return String(fields.compactMap { $0 }.joined(separator: " ").prefix(4096))
+                    }
                 }
                 guard !Task.isCancelled,
                       model.bridge?.projectRoot == workspace,
@@ -397,7 +404,7 @@ struct NotesScreen: View {
                     sourceNoteId: request.sourceNoteId,
                     ok: true,
                     message: nil,
-                    notes: items
+                    notes: items, annotationIds: marks.map(\.id)
                 )
             } catch {
                 guard !Task.isCancelled,
@@ -416,7 +423,8 @@ struct NotesScreen: View {
     }
 
     private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?, returnPosition: ReaderPosition?) {
-        guard let target = model.noteRows.first(where: { $0.id == noteId }) else {
+        guard let target = model.noteRows.first(where: { $0.id == noteId })
+            ?? (noteId.hasPrefix("l") ? model.noteRows.first(where: { $0.id == "d" + noteId.dropFirst() }) : nil) else {
             model.show("未在本机库中找到对应笔记", error: true)
             return
         }

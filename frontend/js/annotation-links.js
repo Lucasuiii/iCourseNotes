@@ -1,4 +1,4 @@
-/* Only outgoing IDs are stored. Backlinks are derived from live records. */
+/* Annotation backlinks are derived from live IDs. Paragraph references keep a short excerpt. */
 window.ICS = window.ICS || {};
 ICS.annotationLinks = (() => {
   function caption(a) {
@@ -61,7 +61,16 @@ ICS.annotationLinks = (() => {
     return el;
   }
 
-  function picker(root, source, items, note) {
+  function reorder(items, ids, idOf) {
+    if (!ids?.length || ids.length > 3 || new Set(ids).size !== ids.length) return items;
+    const first = items.slice(0, ids.length);
+    if (first.length !== ids.length || !first.every(x => ids.includes(idOf(x)))) return items;
+    return ids.map(id => first.find(x => idOf(x) === id)).concat(items.slice(ids.length));
+  }
+
+  function picker(root, source, items, note, lookup) {
+    const passages = [...(source.passages || [])];
+    let mode = 'marks', timer, generation = 0;
     const {records, incoming} = graph(items);
     const chosen = new Set((source.links || []).filter(id => records.has(id)));
     const back = new Set(incoming.get(source.id) || []);
@@ -72,11 +81,29 @@ ICS.annotationLinks = (() => {
     const panel = root.querySelector('.ics-link-panel');
     const search = panel.querySelector('input');
     const results = panel.querySelector('.ics-link-results');
+    const tabs = document.createElement('div');
+    if (lookup) {
+      tabs.className = 'ics-link-tabs';
+      for (const [key, label] of [['marks','批注'],['notes','笔记段落']]) {
+        const tab = button(label, () => { mode = key; suggest(); search.focus(); });
+        tab.dataset.mode = key;
+        tabs.append(tab);
+      }
+      panel.prepend(tabs);
+    }
     function draw() {
       selected.replaceChildren();
       for (const id of chosen) {
         const remove = button('↗ ' + caption(records.get(id)) + '  ×', () => {chosen.delete(id); draw();});
         remove.title = '解除关联 · ' + caption(records.get(id));
+        selected.append(remove);
+      }
+      for (const ref of passages) {
+        const remove = button('§ ' + ref.caption + '  ×', () => {
+          passages.splice(passages.indexOf(ref), 1);
+          draw();
+        });
+        remove.title = '解除段落关联 · ' + ref.excerpt;
         selected.append(remove);
       }
       for (const id of back) {
@@ -90,16 +117,69 @@ ICS.annotationLinks = (() => {
     }
     function show(open) {
       panel.hidden = !open;
-      toggle.textContent = open ? '收起关联' : '＋ 关联批注';
+      clearTimeout(timer); generation++;
+      toggle.textContent = open ? '收起关联' : (lookup ? '＋ 添加关联' : '＋ 关联批注');
       toggle.setAttribute('aria-expanded', String(open));
       if (open) {search.value = ''; suggest(); search.focus();}
     }
+    function renderPassages(notes) {
+      results.replaceChildren();
+      const clip = (s,n) => Array.from(s || '').slice(0,n).join('');
+      for (const hit of notes) {
+        if (!hit.noteId || !hit.anchor?.trim()) continue;
+        const ref = {
+          note_id:hit.noteId, heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
+          caption:clip([hit.courseTitle,hit.date,hit.heading || hit.lectureTitle].filter(Boolean).join(' · '),300),
+          excerpt:clip(hit.excerpt,200)
+        };
+        if (passages.some(p => p.note_id === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
+        const row = button(ref.caption, () => { passages.push(ref); show(false); draw(); note.focus(); });
+        const excerpt = document.createElement('span');
+        excerpt.textContent = ref.excerpt;
+        row.append(excerpt);
+        row.title = ref.excerpt;
+        results.append(row);
+      }
+      if (!results.childElementCount) results.textContent = '没有其他匹配段落，试试更短的关键词';
+    }
     function suggest(limit = 12) {
+      clearTimeout(timer);
+      const seq = ++generation;
+      const paragraphs = mode === 'notes';
+      for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode));
+      search.placeholder = paragraphs ? '搜索笔记中的关键词或公式' : '搜索课程、摘录或批注';
+      search.setAttribute('aria-label', search.placeholder);
+      const query = search.value.trim() || [source.formula_tex || source.quote, note.value, source.heading].filter(Boolean).join(' ').slice(0,300);
+      function request(ids, done) {
+        if (!lookup || !query) return;
+        timer = setTimeout(() => {
+          if (seq !== generation || !panel.isConnected || panel.hidden) return;
+          lookup(query, ids, !paragraphs, response => {
+            if (seq === generation && panel.isConnected && !panel.hidden) done(response);
+          });
+        }, 200);
+      }
+      if (paragraphs) {
+        if (passages.length >= 12) { results.textContent = '每条批注最多关联 12 个段落'; return; }
+        results.textContent = query ? '正在查找段落…' : '输入关键词搜索段落';
+        request([], response => {
+          if (response.ok === false) results.textContent = '暂时无法查找，请重试';
+          else renderPassages(response.notes || []);
+        });
+        return;
+      }
       results.replaceChildren();
       if (chosen.size >= 32) {results.textContent = '每条批注最多关联 32 条'; return;}
       const available = [...records.values()].filter(a => a.id !== source.id && !chosen.has(a.id) && !back.has(a.id));
       const ranked = rank(available, {...source,note:note.value}, search.value);
       if (!ranked.length) {results.textContent = '没有匹配的其他批注'; return;}
+      const ids = ranked.slice(0,3).filter(r => r.score > 0).map(r => r.a.id);
+      if (ids.length > 1) request(ids, response => {
+        if (results.contains(document.activeElement)) return;
+        const rows = [...results.querySelectorAll('[data-link-id]')].slice(0,ids.length);
+        const ordered = reorder(rows, response.annotationIds, el => el.dataset.linkId);
+        if (ordered !== rows) group.after(...ordered);
+      });
       const group = document.createElement('small');
       group.textContent = search.value ? '搜索结果' : ranked[0].score > 0 ? '相关批注' : '其他批注';
       results.append(group);
@@ -116,6 +196,7 @@ ICS.annotationLinks = (() => {
         snippet.textContent = (a.quote || a.note || '').slice(0,100);
         row.append(snippet);
         row.title = caption(a);
+        row.dataset.linkId = a.id;
         results.append(row);
       }
       if (ranked.length > limit) {
@@ -145,22 +226,32 @@ ICS.annotationLinks = (() => {
       }
     };
     draw();
-    return () => [...chosen];
+    show(false);
+    return { links: () => [...chosen], passages: () => passages.slice() };
   }
 
-  function attach(container, source, related, navigate) {
-    if (!related.length) return;
+  function attach(container, source, related, navigate, openPassage) {
+    const refs = source.passages || [];
+    if (!related.length && !refs.length) return;
     const details = document.createElement('details');
     details.className = 'ics-links';
     details.addEventListener('click', event => event.stopPropagation());
     const summary = document.createElement('summary');
-    summary.textContent = '关联 ' + related.length;
+    summary.textContent = '关联 ' + (related.length + refs.length);
     details.append(summary);
     for (const a of related) {
       const arrow = (source.links || []).includes(a.id) ? '↗ ' : '↙ ';
       details.append(button(arrow + caption(a), () => navigate(a)));
     }
+    for (const ref of refs) {
+      const row = button('§ ' + ref.caption, () => openPassage?.(ref));
+      row.disabled = !openPassage;
+      const excerpt = document.createElement('span');
+      excerpt.textContent = ref.excerpt;
+      row.append(excerpt);
+      details.append(row);
+    }
     container.append(details);
   }
-  return {graph, picker, attach, rank};
+  return {graph, picker, attach, rank, reorder};
 })();

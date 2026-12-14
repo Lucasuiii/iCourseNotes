@@ -321,4 +321,29 @@ final class PassageIndexTests: XCTestCase {
             XCTAssertEqual(RelatedReranker.reordered(items, by: order), items)
         }
     }
+
+    func testIncrementalCorpusMatchesFreshAfterSameLengthEditAndRemoval() {
+        func corpus(_ pairs: [(String, String)]) -> NoteSearchCorpus {
+            .init(ok: true, entries: pairs.map { .init(id: $0.0, summary: "### 定义\n\n" + $0.1) }, omitted: 0)
+        }
+        let original = corpus([("d1","旧的定理"),("d2","中心极限定理")])
+        let first = NoteSearchIndex(original)
+        let same = NoteSearchIndex(original, previous: first)
+        XCTAssertTrue(same.reindexedIDs.isEmpty)
+        let next = corpus([("d1","新的定理"),("d2","中心极限定理"),("d3","强大数定律")])
+        let updated = NoteSearchIndex(next, previous: same)
+        XCTAssertEqual(updated.reindexedIDs, ["d1", "d3"])
+        let rows = (1...3).map { NoteRow(subId: String($0), courseId: "1", courseTitle: "测试", date: "",
+            title: "", source: .data, status: nil, figures: nil, emailed: false) }
+        XCTAssertTrue(updated.search("旧的定理", rows: rows).isEmpty)
+        XCTAssertFalse(updated.search("新的定理", rows: rows).isEmpty)
+        let fresh = NoteSearchIndex(next)
+        for q in ["强大数定律", "中心极限定理", "新的定理", "CLT"] {
+            XCTAssertEqual(updated.related(q, rows: rows).map(\.expandedText), fresh.related(q, rows: rows).map(\.expandedText))
+        }
+        let removed = NoteSearchIndex(corpus([("d3","强大数定律")]), previous: updated)
+        XCTAssertTrue(removed.reindexedIDs.isEmpty)
+        XCTAssertEqual(removed.passageCount, 1)
+        XCTAssertTrue(removed.related("中心极限定理", rows: rows).isEmpty)
+    }
 }

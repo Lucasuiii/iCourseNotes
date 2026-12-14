@@ -7,14 +7,15 @@ const {marked} = require('marked');
 const DOMPurify = require('dompurify');
 
 (async () => {
-  const dom = new JSDOM('<!doctype html><div id="reader-page"><article id="content"><div class="note-meta"></div><div id="detail-prose" class="prose"></div></article></div>',
+  const dom = new JSDOM('<!doctype html><div id="page"><article id="content"><div class="note-meta"></div><div id="prose" class="prose"></div></article></div>',
     {runScripts:'outside-only',url:'https://example.github.io/notes/',pretendToBeVisual:true});
   const w = dom.window;
   Object.defineProperty(w,'crypto',{value:webcrypto});
   Object.assign(w,{TextDecoder,TextEncoder,marked,DOMPurify:DOMPurify(w),scrollTo(){}});
   const js = file => w.eval(fs.readFileSync(file,'utf8'));
-  for (const file of ['katex.min','auto-render.min']) js('macos-app/web/vendor/katex/'+file+'.js');
-  for (const file of ['crypto','github','retrieval','db','render','export','annotation-links','annotations','annotation-sync','web-marks']) js('frontend/js/'+file+'.js');
+  for (const file of ['katex.min','auto-render.min']) js('frontend/reader/vendor/katex/'+file+'.js');
+  for (const file of ['retrieval','render','annotation-links','annotations']) js('frontend/reader/'+file+'.js');
+  for (const file of ['crypto','github','db','export','annotation-sync','web-marks']) js('frontend/js/'+file+'.js');
   const {annotationSync:api,webMarks:marks} = w.ICS;
   const key = 'annotation-interop-only-fake-key-0123456789';
   const py = (source,input='') => execFileSync(process.env.PYTHON || 'python3',['-c',
@@ -58,7 +59,7 @@ const DOMPurify = require('dompurify');
   await assert.rejects(api.repository('fork','notes','',key+'x').titles());
   const app={repoOwner:'fork',repoName:'notes',dataBranch:'data',view:'courses',_toast(){},$nextTick(){}};
   const row={sub_id:'77',course_title:'课程',summary:'概率论与随机变量\n\n$$x^2$$'};
-  const prose=w.document.querySelector('#detail-prose');
+  const prose=w.document.querySelector('#prose');
   prose.innerHTML=w.ICS.render.renderMarkdown(row.summary,[]);
   w.ICS.render.activateKaTeX(prose);
   await marks.connect(app,{dbkey:key});

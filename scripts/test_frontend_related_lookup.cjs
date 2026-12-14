@@ -5,7 +5,7 @@ const { marked } = require('marked');
 const DOMPurify = require('dompurify');
 
 (async () => {
-  const html = fs.readFileSync('macos-app/web/note.html', 'utf8');
+  const html = fs.readFileSync('frontend/reader/reader.html', 'utf8');
   const dom = new JSDOM(html, {
     runScripts: 'outside-only',
     url: 'file:///tmp/note.html',
@@ -40,13 +40,13 @@ const DOMPurify = require('dompurify');
   };
 
   const evalFile = file => w.eval(fs.readFileSync(file, 'utf8'));
-  evalFile('macos-app/web/vendor/katex/katex.min.js');
-  evalFile('macos-app/web/vendor/katex/auto-render.min.js');
-  evalFile('frontend/js/render.js');
-  evalFile('frontend/js/retrieval.js');
-  evalFile('frontend/js/annotation-links.js');
-  evalFile('frontend/js/annotations.js');
-  evalFile('macos-app/web/note.js');
+  evalFile('frontend/reader/vendor/katex/katex.min.js');
+  evalFile('frontend/reader/vendor/katex/auto-render.min.js');
+  evalFile('frontend/reader/render.js');
+  evalFile('frontend/reader/retrieval.js');
+  evalFile('frontend/reader/annotation-links.js');
+  evalFile('frontend/reader/annotations.js');
+  evalFile('frontend/reader/reader.js');
 
   const note1 = {
     id: 'd1',

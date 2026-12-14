@@ -125,7 +125,7 @@ class WindowsUiTests(unittest.TestCase):
         self.addCleanup(workspace_dir.cleanup)
 
         class Fixture:
-            web_root = root/'macos-app/web'
+            web_root = root/'frontend/reader'
             workspace = workspace_dir.name
 
             def settings(self):
@@ -218,7 +218,7 @@ class WindowsUiTests(unittest.TestCase):
         self.addCleanup(workspace_dir.cleanup)
 
         class Fixture:
-            web_root = root/'macos-app/web'
+            web_root = root/'frontend/reader'
             workspace = workspace_dir.name
             current_status = {'running':False, 'jobs':[], 'busy':False}
 
@@ -284,7 +284,7 @@ class WindowsUiTests(unittest.TestCase):
         calls = 0
 
         class Fixture:
-            web_root = root/'macos-app/web'
+            web_root = root/'frontend/reader'
             workspace = workspace_dir.name
 
             def settings(self):
@@ -343,7 +343,7 @@ class WindowsUiTests(unittest.TestCase):
         self.addCleanup(workspace_dir.cleanup)
 
         class Fixture:
-            web_root = root / 'macos-app/web'
+            web_root = root / 'frontend/reader'
             workspace = workspace_dir.name
             def settings(self): return {'configured': ['DB_ENCRYPTION_KEY']}
             def status(self): return {'running': False, 'jobs': [], 'busy': False}
@@ -416,7 +416,7 @@ class WindowsUiTests(unittest.TestCase):
         ]
 
         class Fixture:
-            web_root = root / 'macos-app/web'
+            web_root = root / 'frontend/reader'
             workspace = workspace_dir.name
             def settings(self): return {'configured': ['DB_ENCRYPTION_KEY']}
             def status(self): return {'running': False, 'jobs': [], 'busy': False}

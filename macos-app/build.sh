@@ -9,8 +9,8 @@ if [[ ! -f "$LICENSE_ROOT/LICENSE" && -z "${ICOURSE_LICENSE_ROOT:-}" ]]; then
   LICENSE_ROOT="$(/usr/bin/plutil -extract path raw -o - "$ROOT/work/local-runtime/active-source.json")"
 fi
 BUILD="$HERE/.build"
-RENDERER="$ROOT/frontend/js/render.js"
-test -f "$RENDERER"
+READER="$ROOT/frontend/reader"
+test -f "$READER/reader.html"
 
 cd "$HERE"
 swift build -c release --arch arm64
@@ -35,11 +35,8 @@ strip -S -x "$APP/Contents/MacOS/ICourseNotes"
 cp "$BUILD/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$LICENSE_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM.md"
-cp -R "$HERE/web" "$APP/Contents/Resources/web"
-cp "$RENDERER" "$APP/Contents/Resources/web/render.js"
-cp "$ROOT/frontend/js/retrieval.js" "$ROOT/frontend/js/annotation-links.js" "$ROOT/frontend/js/annotations.js" "$ROOT/frontend/css/annotations.css" "$APP/Contents/Resources/web/"
-sed -e 's|../../frontend/js/|./|g' -e 's|../../frontend/css/|./|g' \
-    "$HERE/web/note.html" > "$APP/Contents/Resources/web/note.html"
+cp -R "$READER" "$APP/Contents/Resources/web"
+cp "$HERE/web/excerpt.html" "$APP/Contents/Resources/web/excerpt.html"
 mkdir -p "$APP/Contents/Resources/bridge/templates" "$APP/Contents/Resources/scripts/local_history"
 cp "$HERE/bridge/"*.py "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/templates/"*.py "$APP/Contents/Resources/bridge/templates/"

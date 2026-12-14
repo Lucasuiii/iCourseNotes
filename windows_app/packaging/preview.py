@@ -12,7 +12,7 @@ from windows_app.ui import MainWindow
 
 
 class SampleLibrary:
-    web_root = Path(__file__).resolve().parents[2] / 'macos-app/web'
+    web_root = Path(__file__).resolve().parents[2] / 'frontend/reader'
 
     def __init__(self, workspace):
         self.workspace = workspace

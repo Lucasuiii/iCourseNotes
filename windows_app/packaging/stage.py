@@ -34,7 +34,6 @@ glossary = root/'prompts/course_glossary.enc'
 if glossary.is_file():
     shutil.copy2(glossary, stage/'prompts'/glossary.name)
 shutil.copytree(root/'assets/models', stage/'assets/models')
-shutil.copytree(root/'macos-app/web', stage/'macos-app/web')
 for source in [root/'LICENSE', root/'main.py', root/'local-history.command', *root.glob('requirements*.txt')]:
     shutil.copy2(source, stage/source.name)
 # pywin32 loads these DLLs from the application directory in isolated Python.

@@ -648,7 +648,7 @@ class MainWindow(QMainWindow):
         bridge.setRunsOnSubFrames(False)
         bridge.setSourceCode('window._icsMessages=[]; window.webkit={messageHandlers:{ics:{postMessage:function(m){window._icsMessages.push(m)}}}};')
         self.reader.page().scripts().insert(bridge)
-        self.reader.setUrl(QUrl.fromLocalFile(str((self.web_root / 'note.html').resolve())))
+        self.reader.setUrl(QUrl.fromLocalFile(str((self.web_root / 'reader.html').resolve())))
         body.addWidget(self.reader, 1)
 
         self.notes_splitter.addWidget(reader_area)
@@ -1506,7 +1506,7 @@ class MainWindow(QMainWindow):
             view.page().scripts().insert(bridge)
             self._batch['view'] = view
             view.loadFinished.connect(self._batch_pdf_ready)
-            view.setUrl(QUrl.fromLocalFile(str((self.web_root / 'note.html').resolve())))
+            view.setUrl(QUrl.fromLocalFile(str((self.web_root / 'reader.html').resolve())))
         else:
             self._batch_next()
 

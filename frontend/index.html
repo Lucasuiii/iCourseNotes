@@ -11,9 +11,10 @@
   <!-- KaTeX CSS -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" integrity="sha384-zh0CIslj+VczCZtlzBcjt5ppRcsAmDnRem7ESsYwWwg3m/OaJ2l4x7YBZl9Kxxib" crossorigin="anonymous">
 
-  <!-- Custom CSS -->
-  <link rel="stylesheet" href="css/app.css?v=course-order-1">
-  <link rel="stylesheet" href="css/annotations.css?v=links-4">
+  <!-- Reader & App CSS -->
+  <link rel="stylesheet" href="reader/reader.css?v=1">
+  <link rel="stylesheet" href="reader/annotations.css?v=links-4">
+  <link rel="stylesheet" href="css/app.css?v=reader-unified-1">
 </head>
 <body class="min-h-[100dvh]" x-data="app()" x-cloak>
 
@@ -227,7 +228,7 @@
 </header>
 
 <!-- Reading progress bar (detail view) -->
-<div id="reading-progress" x-show="view === 'detail'"></div>
+<div id="progress" x-show="view === 'detail'"></div>
 
 <!-- Right-anchored TOC / Outline (detail summary view) -->
 <nav id="toc" hidden aria-label="笔记目录"></nav>
@@ -571,29 +572,21 @@
       </div>
     </aside>
 
-    <!-- Reader main pane (Scheme B wide layout + right outline) -->
+    <!-- Reader main pane (mounted shared ICSReader) -->
     <div id="reader-pane" class="reader-pane">
-      <div id="reader-page" class="reader-page">
+      <div id="page" class="reader-page">
         <div class="ics-web-controls" x-show="currentLecture">
           <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.summary()" :disabled="marksBusy">批注汇总</button>
           <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.sync()" :disabled="marksBusy || dataBranch !== 'data'"
                   x-text="marksBusy ? '同步中…' : marksDirty ? '加密并同步批注' : '刷新批注'"></button>
           <span role="status" class="text-xs ed-muted" x-text="marksMessage"></span>
         </div>
-        <template x-if="currentLecture">
-          <article id="content">
-            <!-- Editorial Note Header -->
-            <header class="note-head">
-              <button type="button" class="note-kicker text-left"
-                      @click="currentCourse && openCourse(currentCourse.course_id)"
-                      x-text="currentCourse?.title || currentLecture.course_title || '课程笔记'"></button>
-              <h1 class="note-title" x-text="lectureEditorialTitle(currentLecture)"></h1>
-              <div class="note-meta">
-                <template x-for="(part, idx) in lectureMetaParts(currentLecture)" :key="idx">
-                  <span x-text="part"></span>
-                </template>
-              </div>
-
+        <article id="content" hidden>
+          <header class="note-head">
+            <button type="button" class="note-kicker" @click="currentCourse && openCourse(currentCourse.course_id)"></button>
+            <h1 class="note-title"></h1>
+            <div class="note-meta"></div>
+            <div data-reader-slot="head-extra" x-show="currentLecture">
               <!-- View mode switcher (摘要 / 转录 / PPT 识别) -->
               <div class="detail-view-tabs" role="tablist" aria-label="视图切换">
                 <button type="button" role="tab" :aria-selected="detailView === 'summary'"
@@ -612,23 +605,19 @@
                   PPT 识别<span x-show="currentPptPages.length > 0" class="ml-1 text-[11px] ed-faint" x-text="'(' + currentPptPages.length + ')'"></span>
                 </button>
               </div>
-            </header>
-
-            <!-- Summary -->
-            <div x-show="detailView === 'summary'"
-                 id="detail-prose"
-                 class="prose"
-                 x-html="renderMd(currentLecture.summary || '', currentLecture.summary_figures)"
-                 x-effect="detailView === 'summary' && currentLecture && (currentLecture.sub_id, currentLecture.summary, $nextTick(() => enhanceDetailProse($el)))">
             </div>
+          </header>
 
-            <!-- Transcript -->
+          <!-- Summary (rendered by shared ICSReader) -->
+          <div id="prose" class="prose" x-show="detailView === 'summary'"></div>
+
+          <!-- Transcript & PPT dedicated views -->
+          <div data-reader-slot="alt-views" x-show="currentLecture && detailView !== 'summary'">
             <div x-show="detailView === 'transcript'"
                  class="transcript-prose"
-                 x-text="currentLecture.transcript || '（暂无转录文本）'">
+                 x-text="currentLecture?.transcript || '（暂无转录文本）'">
             </div>
 
-            <!-- PPT OCR results — one block per kept page, with [页 N @ mm:ss] tag -->
             <div x-show="detailView === 'ppt'" class="space-y-4 text-sm">
               <p x-show="currentPptPages.length === 0" class="ed-faint py-8 text-center">
                 暂无 PPT 识别数据。
@@ -643,60 +632,31 @@
                 </div>
               </template>
             </div>
+          </div>
 
-            <!-- Prev / next lecture nav -->
-            <nav class="note-neighbors" aria-label="切换同课程课次">
-              <button type="button" @click="gotoPrevLecture()" :disabled="!prevLecture()" aria-keyshortcuts="ArrowLeft">
-                <span class="neighbor-direction">← 上一节</span>
-                <span class="neighbor-lecture" x-text="prevLecture() ? lectureEditorialTitle(prevLecture()) : '（无）'"></span>
-              </button>
-              <button type="button" @click="gotoNextLecture()" :disabled="!nextLecture()" aria-keyshortcuts="ArrowRight">
-                <span class="neighbor-direction">下一节 →</span>
-                <span class="neighbor-lecture" x-text="nextLecture() ? lectureEditorialTitle(nextLecture()) : '（无）'"></span>
-              </button>
-            </nav>
-
-            <!-- Folded transcript & PPT appendix when reading Summary (matching macOS reader) -->
-            <div x-show="detailView === 'summary' && (transcriptParagraphs().length > 0 || currentPptPages.length > 0)"
-                 class="appendix">
-              <details x-show="transcriptParagraphs().length > 0" class="fold">
-                <summary>
-                  <span>课堂整理转录</span>
-                  <span class="count" x-text="transcriptCharCount().toLocaleString() + ' 字'"></span>
-                </summary>
-                <div class="fold-body">
-                  <template x-for="(para, idx) in transcriptParagraphs()" :key="idx">
-                    <p x-text="para"></p>
-                  </template>
-                </div>
-              </details>
-              <details x-show="currentPptPages.length > 0" class="fold">
-                <summary>
-                  <span>PPT 识别文本</span>
-                  <span class="count" x-text="currentPptPages.length + ' 页'"></span>
-                </summary>
-                <div class="fold-body space-y-3">
-                  <template x-for="page in currentPptPages" :key="'fold-' + page.page_num">
-                    <div class="ppt-page-card">
-                      <div class="ppt-page-tag"
-                           x-text="'[页 ' + page.page_num + ' @ ' + formatPptTimestamp(page.created_sec) + ']'"></div>
-                      <pre class="whitespace-pre-wrap font-sans text-sm leading-relaxed"
-                           x-text="page.text || ''"></pre>
-                    </div>
-                  </template>
-                </div>
-              </details>
-            </div>
-
-            <!-- Mobile cycle button (FAB-style) -->
-            <button x-show="currentLecture"
-                    type="button"
-                    @click="cycleDetailView()"
-                    class="mobile-detail-fab md:hidden fixed left-4 bottom-20 text-xs px-3.5 py-2 rounded-full z-20"
-                    x-text="nextDetailViewLabel()">
+          <!-- Prev / next lecture nav (wired by shared ICSReader) -->
+          <nav class="note-neighbors" aria-label="切换同课程摘要" hidden>
+            <button type="button" data-direction="previous" aria-keyshortcuts="ArrowLeft">
+              <span class="neighbor-direction">← 上一讲摘要</span>
+              <span class="neighbor-lecture"></span>
             </button>
-          </article>
-        </template>
+            <button type="button" data-direction="next" aria-keyshortcuts="ArrowRight">
+              <span class="neighbor-direction">下一讲摘要 →</span>
+              <span class="neighbor-lecture"></span>
+            </button>
+          </nav>
+
+          <!-- Folded transcript & PPT appendix when reading Summary (rendered by shared ICSReader) -->
+          <div class="appendix" x-show="detailView === 'summary'"></div>
+
+          <!-- Mobile cycle button (FAB-style) -->
+          <button x-show="currentLecture"
+                  type="button"
+                  @click="cycleDetailView()"
+                  class="mobile-detail-fab md:hidden fixed left-4 bottom-20 text-xs px-3.5 py-2 rounded-full z-20"
+                  x-text="nextDetailViewLabel()">
+          </button>
+        </article>
       </div>
     </div>
   </div>
@@ -1304,16 +1264,17 @@
 <script defer src="js/github.js?v=cipher-cache-1"></script>
 <script defer src="js/schema.js"></script>
 <script defer src="js/db.js?v=reader-4"></script>
-<script defer src="js/render.js?v=math-2"></script>
+<script defer src="reader/render.js?v=math-2"></script>
 <script defer src="js/export.js?v=20261013-separate"></script>
 <script defer src="js/pdf-download.js?v=20261013-separate"></script>
-<script defer src="js/retrieval.js?v=4"></script>
-<script defer src="js/annotation-links.js?v=4"></script>
-<script defer src="js/annotations.js?v=selection-2"></script>
+<script defer src="reader/retrieval.js?v=4"></script>
+<script defer src="reader/annotation-links.js?v=4"></script>
+<script defer src="reader/annotations.js?v=selection-2"></script>
+<script defer src="reader/reader.js?v=1"></script>
 <script defer src="js/annotation-sync.js?v=links-4"></script>
-<script defer src="js/web-marks.js?v=links-4"></script>
+<script defer src="js/web-marks.js?v=links-5"></script>
 <script defer src="js/cipher-cache.js?v=1"></script>
-<script defer src="js/app.js?v=reader-3"></script>
+<script defer src="js/app.js?v=reader-4"></script>
 <!-- Alpine.js LAST — auto-starts after all defer scripts -->
 <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js" integrity="sha384-5/joNqFnRyVWzXp99bHot6RHG+EksGp+USSgZwPar7T9SD9PKKER37n/8bXBAZGd" crossorigin="anonymous"></script>
 

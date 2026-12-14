@@ -11,8 +11,8 @@ const dom = new JSDOM('<main id="result"></main>', {
 const { window } = dom;
 window.DOMPurify = createDOMPurify(window);
 window.marked = marked;
-for (const file of ['render.js', 'app.js']) {
-  window.eval(fs.readFileSync(path.join(root, 'frontend/js', file), 'utf8'));
+for (const file of ['frontend/reader/render.js', 'frontend/js/app.js']) {
+  window.eval(fs.readFileSync(path.join(root, file), 'utf8'));
 }
 const target = window.document.getElementById('result');
 const payloads = ['<img src=x onerror=alert(1)>', '<svg onload=alert(1)>',

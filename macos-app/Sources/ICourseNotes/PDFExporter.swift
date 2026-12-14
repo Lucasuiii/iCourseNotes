@@ -26,7 +26,7 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
         window.appearance = NSAppearance(named: .aqua)
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         if let dir = Bundle.main.resourceURL?.appending(path: "web") {
-            web.loadFileURL(dir.appending(path: "note.html"), allowingReadAccessTo: dir)
+            web.loadFileURL(dir.appending(path: "reader.html"), allowingReadAccessTo: dir)
         }
     }
 

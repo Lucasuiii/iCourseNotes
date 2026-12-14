@@ -83,7 +83,7 @@
     dom.summary.id = 'ics-annotation-summary';
     dom.summary.className = 'ics-summary-view';
     dom.summary.hidden = true;
-    (document.getElementById('page') || document.getElementById('reader-page')).appendChild(dom.summary);
+    document.getElementById('page').appendChild(dom.summary);
 
     dom.selectionBar = document.createElement('div');
     dom.selectionBar.className = 'ics-float-pill';
@@ -194,7 +194,7 @@
   }
 
   function enclosingHeading(el) {
-    var prose = document.querySelector('#prose, #detail-prose');
+    var prose = document.getElementById('prose');
     if (!prose || !prose.contains(el)) return '';
     var callout = el.closest('.callout');
     if (callout) {
@@ -289,7 +289,7 @@
   function extractSelectionAnchor() {
     var sel = window.getSelection();
     if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
-    var prose = document.querySelector('#prose, #detail-prose');
+    var prose = document.getElementById('prose');
     if (!prose) return null;
     var range = sel.getRangeAt(0);
     if (!prose.contains(range.commonAncestorContainer)) return null;
@@ -602,7 +602,7 @@
 
   function paintLectureAnnotations() {
     graph = links.graph(allItems);
-    var prose = document.querySelector('#prose, #detail-prose');
+    var prose = document.getElementById('prose');
     if (!prose || !currentNote) return;
     clearPaintedAnnotations(prose);
 
@@ -766,19 +766,25 @@
 
   /* ---- Floating Popovers & Dialog ---- */
 
+  function readerTopOffset() {
+    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--reader-top')) || 0;
+  }
+
   function positionFloating(el, rect) {
     el.hidden = false;
+    var minTop = readerTopOffset() + 8;
     var w = el.offsetWidth || 310;
     var h = el.offsetHeight || 36;
     var left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + rect.width / 2 - w / 2));
     var top = rect.top - h - 10;
-    if (top < 10) top = Math.min(window.innerHeight - h - 10, rect.bottom + 10);
+    if (top < minTop) top = Math.min(window.innerHeight - h - 10, rect.bottom + 10);
     el.style.left = Math.round(left) + 'px';
-    el.style.top = Math.round(top) + 'px';
+    el.style.top = Math.round(Math.max(minTop, top)) + 'px';
   }
 
   function positionRelatedPopover(el, rect) {
     el.hidden = false;
+    var minTop = readerTopOffset() + 10;
     var w = Math.min(390, Math.max(280, window.innerWidth - 24));
     el.style.width = w + 'px';
     var h = el.offsetHeight || 260;
@@ -786,11 +792,11 @@
     var top = rect.bottom + 10;
     if (top + h > window.innerHeight - 12) {
       var above = rect.top - h - 10;
-      if (above >= 12) top = above;
-      else top = Math.max(12, window.innerHeight - h - 12);
+      if (above >= minTop) top = above;
+      else top = Math.max(minTop, window.innerHeight - h - 12);
     }
     el.style.left = Math.round(left) + 'px';
-    el.style.top = Math.round(top) + 'px';
+    el.style.top = Math.round(Math.max(minTop, top)) + 'px';
   }
 
   function hideRelatedPopover() {
@@ -1151,7 +1157,7 @@
   let selectionTimer;
   function clearReaderSelection() {
     const selection = window.getSelection();
-    const root = document.querySelector('#content, #detail-prose');
+    const root = document.getElementById('content');
     if (!root || !selection?.rangeCount || selection.isCollapsed ||
         !selection.getRangeAt(0).intersectsNode(root)) return false;
     selection.removeAllRanges();
@@ -1362,7 +1368,8 @@
     var toc = document.getElementById('toc');
     if (currentNote) {
       if (content) content.hidden = false;
-      if (toc && document.querySelectorAll('#prose h1, #prose h2, #prose h3, #prose h4').length) toc.hidden = false;
+      if (window.ICSApp && typeof window.ICSApp.layout === 'function') window.ICSApp.layout();
+      else if (toc && document.querySelectorAll('#prose h1, #prose h2, #prose h3, #prose h4').length) toc.hidden = false;
       paintLectureAnnotations();
     } else if (empty) {
       empty.hidden = false;
@@ -1554,14 +1561,14 @@
 
   function focusAnnotationInCurrentNote(request) {
     if (!request) return false;
-    var prose = document.querySelector('#prose, #detail-prose');
+    var prose = document.getElementById('prose');
     if (!prose) return false;
     var target = null;
     if (request.annotationId) {
       target = prose.querySelector('[data-ann-id="' + CSS.escape(request.annotationId) + '"]');
     }
     if (!target) return false;
-    var y = window.scrollY + target.getBoundingClientRect().top - 90;
+    var y = window.scrollY + target.getBoundingClientRect().top - (readerTopOffset() + 90);
     window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
     var flashEl = target.closest('p, li, .katex-display') || target;
     flashEl.classList.remove('ics-flash-hit');
@@ -1743,7 +1750,7 @@
 
       // Rebind target click
       if (rebindItem) {
-        var disp = e.target.closest(':is(#prose,#detail-prose) .katex-display');
+        var disp = e.target.closest('#prose .katex-display');
         if (disp) {
           var tex = texOf(disp);
           var updatedF = Object.assign({}, rebindItem, {
@@ -1760,7 +1767,7 @@
           showToast('已重新挂接到该公式');
           return;
         }
-        var blk = e.target.closest(':is(#prose,#detail-prose) p, #detail-prose li, #prose li');
+        var blk = e.target.closest('#prose p, #prose li');
         if (blk && isAnnotatableBlock(blk)) {
           var selAnchor = extractSelectionAnchor();
           var map = buildCanonicalMap(blk);
@@ -1841,14 +1848,14 @@
       if (e.buttons || !window.getSelection()?.isCollapsed) return hideFormulaActions();
       if (e.target === dom.formulaGhost || dom.formulaGhost.contains(e.target) ||
           (dom.formulaLookup && (e.target === dom.formulaLookup || dom.formulaLookup.contains(e.target)))) return;
-      var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');
+      var disp = e.target.closest && e.target.closest('#prose .katex-display');
       if (!disp) {
         hoveredFormula = null;
         hideFormulaActions();
         return;
       }
       hoveredFormula = disp;
-      var prose = document.querySelector('#prose, #detail-prose');
+      var prose = document.getElementById('prose');
       var pr = prose.getBoundingClientRect();
       var dr = disp.getBoundingClientRect();
       var existingId = disp.dataset.annId;
@@ -1856,7 +1863,7 @@
       dom.formulaGhost.hidden = !!currentOpts.readOnly;
       var gw = currentOpts.readOnly ? 0 : dom.formulaGhost.offsetWidth || 64;
       var ghostLeft = Math.min(window.innerWidth - gw - 10, Math.round(pr.right - gw));
-      var ghostTop = Math.round(dr.top + dr.height / 2 - 13);
+      var ghostTop = Math.max(readerTopOffset() + 8, Math.round(dr.top + dr.height / 2 - 13));
       dom.formulaGhost.style.left = ghostLeft + 'px';
       dom.formulaGhost.style.top = ghostTop + 'px';
       if (dom.formulaLookup) {
@@ -1908,7 +1915,7 @@
     // Double-click display formula also opens formula understanding
     document.addEventListener('dblclick', function (e) {
       if (!currentNote || currentOpts.readOnly || currentOpts.print || summaryOpen || hiddenMode) return;
-      var disp = e.target.closest && e.target.closest(':is(#prose,#detail-prose) .katex-display');
+      var disp = e.target.closest && e.target.closest('#prose .katex-display');
       if (!disp) return;
       window.getSelection().removeAllRanges();
       var existingId = disp.dataset.annId;

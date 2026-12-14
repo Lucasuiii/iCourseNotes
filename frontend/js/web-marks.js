@@ -74,33 +74,36 @@
       app.marksEditable = s.writable;
       app.marksMessage = s.writable ? '批注已同步' : '只读 · 添加有写入权限的 PAT 可编辑';
       if (app.view === 'detail') {
-        if (!s.rendered || becameEditable) render(app.currentLecture);
-        else window.ICSAnnotations.setAnnotations(active());
+        if (!s.rendered || becameEditable) {
+          if (typeof app._loadIntoReader === 'function') app._loadIntoReader();
+          else render(app.currentLecture);
+        } else {
+          window.ICSAnnotations.setAnnotations(active());
+        }
       }
     } catch {
       if (s === session) app.marksMessage = '批注同步失败，请检查网络、密钥或仓库权限后重试';
     } finally { if (s === session) app.marksBusy = false; }
   }
+  function readerOptions(row) {
+    if (!session || !row) {
+      return { readerID: row ? 'data:' + row.sub_id : '', relatedLookup: true, readOnly: true, allAnnotations: [] };
+    }
+    const opts = {
+      readerID: 'data:' + row.sub_id,
+      relatedLookup: true,
+      readOnly: !session.app.marksEditable,
+      allAnnotations: active(),
+      request: session.focus || null,
+    };
+    session.rendered = true;
+    session.focus = null;
+    return opts;
+  }
   function render(row) {
     if (!session || !row) return;
     window.ICSAnnotations.onNoteRendered({...row, title:row.sub_title, id:'data:'+row.sub_id},
-      {readerID:'data:'+row.sub_id, relatedLookup:true,
-       readOnly:!session.app.marksEditable, allAnnotations:active(), request:session.focus});
-    if (session.jump) {
-      if (session.jump.sid === String(row.sub_id)) locate(session.app,session.jump);
-      session.jump = null;
-    }
-    session.rendered = true;
-    session.focus = null;
-  }
-  function locate(app, request) {
-    const hit = ICS.retrieval.locate(document.getElementById('detail-prose'), request);
-    if (!hit) return app._toast('原文位置已变化，请查看引用摘录','error');
-    hit.node.scrollIntoView({block:'center'});
-    hit.node.classList.remove('ics-flash-hit');
-    void hit.node.offsetWidth;
-    hit.node.classList.add('ics-flash-hit');
-    if (!hit.exact) app._toast('未找到原段落，已定位到章节');
+      readerOptions(row));
   }
   function receive(msg) {
     if (!session) return;
@@ -123,20 +126,29 @@
       const sid = ICS.retrieval.published(msg.noteId);
       if (!sid || !ICS.db.getLecture(sid)?.summary) return app._toast('该课次尚未发布到当前仓库','error');
       window.ICSAnnotations.closeSummary();
-      if (sid === String(app.currentLecture?.sub_id)) return locate(app,msg);
-      s.jump = {...msg,sid};
+      const req = { query: msg.anchor, heading: msg.heading };
+      if (sid === String(app.currentLecture?.sub_id) && window.ICSApp?.openLocation) {
+        if (app.detailView !== 'summary' && typeof app.setDetailView === 'function') app.setDetailView('summary');
+        return window.ICSApp.openLocation(req);
+      }
+      s.focus = req;
       app.navigate('detail',{subId:sid});
       return;
     }
     if (msg.type === 'openAnnotationTarget') {
       if (!ICS.db.getLecture(msg.lectureKey)) return app._toast('该笔记尚未同步到网页','error');
-      s.focus = {annotationId:msg.annotationId};
+      const req = { annotationId: msg.annotationId };
       window.ICSAnnotations.closeSummary();
+      if (String(msg.lectureKey) === String(app.currentLecture?.sub_id) && window.ICSApp?.openLocation) {
+        if (app.detailView !== 'summary' && typeof app.setDetailView === 'function') app.setDetailView('summary');
+        return window.ICSApp.openLocation(req);
+      }
+      s.focus = req;
       app.navigate('detail',{subId:msg.lectureKey});
       return;
     }
     if (msg.type === 'summaryViewChanged') {
-      if (!msg.open && app.view === 'detail') app.$nextTick(() => app._layoutDetailReader());
+      if (!msg.open && app.view === 'detail') app.$nextTick(() => window.ICSApp?.layout?.());
       return;
     }
     if (!app.marksEditable || !['annotationUpsert','annotationDelete'].includes(msg.type)) return;
@@ -157,6 +169,6 @@
   window.addEventListener('beforeunload', event => {
     if (session?.app.marksDirty) { event.preventDefault(); event.returnValue=''; }
   });
-  window.ICS.webMarks = {connect, reset, sync, render, receive, withNotes,
+  window.ICS.webMarks = {connect, reset, sync, render, readerOptions, receive, withNotes,
     summary() { window.ICSAnnotations.openSummary(active(), {status:'ALL', course:'ALL'}); }};
 })();

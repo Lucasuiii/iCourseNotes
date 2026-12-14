@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 global.window = global;
-require('../frontend/js/retrieval.js');
+require('../frontend/reader/retrieval.js');
 const {Index, canonical, published, respond, reset} = ICS.retrieval;
 (async () => {
   assert.equal(canonical('d7'), 'data:7');

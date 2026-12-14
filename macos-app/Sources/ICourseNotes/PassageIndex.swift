@@ -15,7 +15,7 @@ private final class ReaderPolicy: @unchecked Sendable {
         if bundle.bundleURL.pathExtension != "app" {
             file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appending(path: "frontend/js/retrieval.js")
+                .appending(path: "frontend/reader/retrieval.js")
         }
         #endif
         guard let file, let script = try? String(contentsOf: file, encoding: .utf8),

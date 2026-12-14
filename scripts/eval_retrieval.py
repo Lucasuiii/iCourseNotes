@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SWIFT_SRC = ROOT / 'macos-app' / 'Sources' / 'ICourseNotes'
 DEFAULT_FIXTURE = ROOT / 'macos-app' / 'Tests' / 'Fixtures' / 'rag_eval_synthetic.json'
-BGE_DIR = Path('/private/tmp/ics-ui-ymKRXp/topic')
+BGE_DIR = Path(os.environ.get('ICOURSE_BGE_DIR') or '~/.cache/icoursenotes/bge-small-zh-v1.5').expanduser()
 
 
 def normalize_match_text(s: str) -> str:
@@ -61,7 +61,7 @@ def build_swift_eval(bin_path: Path) -> None:
     chunker = SWIFT_SRC / 'MarkdownChunker.swift'
     if chunker.is_file():
         sources.insert(1, chunker)
-    mod_cache = Path('/tmp/icourse-rag-swift-cache')
+    mod_cache = bin_path.parent / 'swift-module-cache'
     mod_cache.mkdir(parents=True, exist_ok=True)
     cmd = [
         'swiftc', '-O',

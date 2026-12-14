@@ -2,6 +2,10 @@
 
 ## 评测入口与环境
 
+以下记录为早期基准。旧向量组未携带展开上下文，且未设无答案阈值，相关指标无法与 BM25 直接比较。当前 Mac 划词查询已支持使用本机缓存的 Qwen3-Reranker-0.6B 重排前三项。评测脚本已补齐展开上下文。
+
+可选的 BGE 实验从环境变量 `ICOURSE_BGE_DIR` 指定的目录读取 `model_quantized.onnx` 和 `tokenizer.json`，默认使用 `~/.cache/icoursenotes/bge-small-zh-v1.5`。
+
 - 合成语料与冻结评测集：[rag_eval_synthetic.json](../macos-app/Tests/Fixtures/rag_eval_synthetic.json)（14 堂合成课程笔记、36 道有出处题按概念家族隔离划分为 `dev` 18 题与 `holdout` 18 题，另含 `dev` 3 题 + `holdout` 3 题共 6 道无答案题）。
 - 可复现评测命令（从仓库根目录直接调用真实 Swift `NoteSearchIndex` / `PassageIndex`）：
   ```bash
@@ -14,7 +18,7 @@
   - `Qwen/Qwen3-Embedding-0.6B`：本地 HuggingFace 权重，`MPS` + `float16`，last-token pooling + L2 归一化，文档截断 `512` tokens、查询截断 `256` tokens。
   - `Qwen/Qwen3-Reranker-0.6B`：本地 HuggingFace 权重，`MPS` + `float16`，仅计算末尾 token 在 `yes`/`no` 词表上的二分类 logits 对 `structured_syn_bm25 + qwen3_emb` RRF Top-20 重排，单对输入截断 `768` tokens。
 
-## 旧临时评测脚本（`/private/tmp/ics-ui-ymKRXp/topic/eval.py`）偏差说明
+## 旧版评测脚本的偏差
 
 1. 旧 `eval.py` 通过字符串替换修改临时副本中的 `PassageIndex.swift`（删去 `guard counts[p.id, default: 0] < 2` 限额）并传入 `limit: 100`，与生产环境 `limit: 8, perLectureLimit: 2` 不一致。
 2. 旧脚本 `ev()` 在 `days` 列表中允许同一天最多出现 2 条后再调用 `days.index(expected) + 1`，统计的是 8 槽位列表下标而非去重后的课次排名（前排同一堂课占 2 槽会把后续课次顺延 1 名）。
@@ -55,9 +59,9 @@
 - `Qwen3-Embedding-0.6B` RRF：课次 H@1 `36/36`（MRR@5 `1.000`）、证据 H@1 `35/36`（MRR@5 `0.986`）、上下文覆盖 `13/36`（T5 `15/36`，因外部实验仅取命中块文本而未按小节邻接展开）、无答案误报 `6/6`。
 - `Qwen3-Reranker-0.6B` top-20：课次 H@1 `36/36`（MRR@5 `1.000`）、证据 H@1 `32/36`（MRR@5 `0.931`）、热查询中位耗时 `1993.8 ms`。
 
-## 真实课程语料匿名聚合评测（仅内存只读执行，私有题集不入库）
+## 真实课程语料匿名聚合评测（本地离线执行，私有题集不入库）
 
-测试集说明：在本机以只读内存方式读取 12 讲真实课程笔记（经结构化切块后共 `2,432` 块；旧滑窗 `2,514` 块），同时评测历史 18 题课次基准与按概念簇隔离冻结的 42 题真实证据基准（`dev` 18 + `holdout` 18 有出处题，含 `exact_term`/`paraphrase`/`formula`/`theorem_condition`/`proof_step`/`cross_lecture`，另加 6 道无答案题），并对全库 98 讲做性能压测。
+测试集说明：在本机读取 12 讲真实课程笔记（经结构化切块后共 `2,432` 块；旧滑窗 `2,514` 块），同时评测历史 18 题课次基准与按概念簇隔离冻结的 42 题真实证据基准（`dev` 18 + `holdout` 18 有出处题，含 `exact_term`/`paraphrase`/`formula`/`theorem_condition`/`proof_step`/`cross_lecture`，另加 6 道无答案题），并对全库 98 讲做性能压测。
 
 ### 1. 历史 18 题真实课次对照（`limit=8, per_lecture_limit=2`）
 
@@ -120,7 +124,7 @@
    - `baseline_bm25` 在无答案题 `q_dev_unans_01`（`量子纠缠与 Bell 不等式实验验证`）误召回，原因是仅凭 `"不等式"` 的 2 个汉字 bigram 就满足了 `overlaps >= 2`；结构切块按长查询覆盖度门控后将无答案误报降为 `0/6`。
    - `q_hold_12`（`Lindeberg-Feller 中心极限定理的 Lindeberg 条件`）在 `structured_syn_bm25` 中课次与证据均排第 2（Top-1 为 `d900109` 的 `De Moivre-Laplace 中心极限定理`），因两者共享较多高频词 `"中心极限定理"`。
 
-## 默认方案与工程结论
+## 当时的默认方案与工程结论
 
 - **继续默认使用纯本地 `structured_syn_bm25`（结构化切块 + 温和同义规范化 BM25），不引入向量模型或跨编码器重排作为默认检索路径。**
 - 决策依据（合成 + 真实双基准交叉验证）：

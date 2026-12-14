@@ -4,7 +4,10 @@ import time
 
 import requests
 
-from src.api.webvpn import AuthenticationError, WebVPNSession, authentication_failure
+from src.api.webvpn import (
+    AuthenticationError, WebVPNSession, authentication_failure,
+    is_transient_transport_error,
+)
 
 
 RETRYABLE_AUTH_REASONS = frozenset(('service_unavailable', 'cold_session',
@@ -55,9 +58,7 @@ def authenticated_session(*, max_attempts=3, student_id=None, password=None,
                 except Exception as error:
                     temporary = (isinstance(error, AuthenticationError)
                                  and error.reason == 'service_unavailable'
-                                 or isinstance(error, (requests.exceptions.Timeout,
-                                                      requests.exceptions.ConnectionError))
-                                 and not isinstance(error, requests.exceptions.SSLError))
+                                 or is_transient_transport_error(error))
                     if temporary: vpn.auth_probe_transient_failures = probe+1
                     if not temporary or probe == probe_attempts-1: raise
                     delay = probe_backoff[probe]
@@ -92,9 +93,7 @@ def authenticated_session(*, max_attempts=3, student_id=None, password=None,
             vpn.session.close()
             retryable = (isinstance(error, AuthenticationError)
                          and error.reason in RETRYABLE_AUTH_REASONS
-                         or isinstance(error, (requests.exceptions.Timeout,
-                                               requests.exceptions.ConnectionError))
-                         and not isinstance(error, requests.exceptions.SSLError)
+                         or is_transient_transport_error(error)
                          or retryable_auth_response(error))
             if not retryable or attempt == max_attempts-1:
                 raise

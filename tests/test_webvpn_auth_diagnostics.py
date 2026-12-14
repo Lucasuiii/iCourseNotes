@@ -200,10 +200,165 @@ class AuthDiagnosticTests(unittest.TestCase):
         vpn.select_healthy_route = MagicMock(return_value=True)
         try:
             self.assertIs(vpn.get('https://icourse.fudan.edu.cn/test'), ok)
-            vpn.select_healthy_route.assert_called_once_with(attempts=4)
+            vpn.select_healthy_route.assert_called_once_with(attempts=8)
             self.assertEqual(vpn.session.get.call_count, 2)
         finally:
             vpn.session.close()
+
+    def test_select_healthy_route_skips_connection_error_but_not_ssl_error(self):
+        import requests
+        from requests.cookies import RequestsCookieJar
+
+        vpn = WebVPNSession()
+        vpn.session.cookies = RequestsCookieJar()
+        vpn.session.get = MagicMock(side_effect=[
+            requests.exceptions.ConnectionError('reset by peer'),
+            SimpleNamespace(status_code=502, close=MagicMock()),
+            SimpleNamespace(status_code=302, close=MagicMock()),
+        ])
+        try:
+            self.assertTrue(vpn.select_healthy_route(attempts=4, probe_timeout=1.0))
+            self.assertEqual(vpn.session.get.call_count, 3)
+        finally:
+            vpn.session.close()
+
+        ssl_vpn = WebVPNSession()
+        ssl_vpn.session.cookies = RequestsCookieJar()
+        ssl_vpn.session.get = MagicMock(side_effect=requests.exceptions.SSLError('bad cert'))
+        try:
+            with self.assertRaises(requests.exceptions.SSLError):
+                ssl_vpn.select_healthy_route(attempts=4, probe_timeout=1.0)
+            self.assertEqual(ssl_vpn.session.get.call_count, 1)
+        finally:
+            ssl_vpn.session.close()
+
+    def test_concurrent_get_timeouts_refresh_route_only_once_per_epoch(self):
+        import concurrent.futures
+        import threading
+        import requests
+
+        vpn = WebVPNSession()
+        ok = response()
+        barrier = threading.Barrier(4)
+        failed_once = set()
+        lock = threading.Lock()
+
+        def fake_get(url, **kwargs):
+            tid = threading.get_ident()
+            with lock:
+                first_call = tid not in failed_once
+                failed_once.add(tid)
+            if first_call:
+                barrier.wait(timeout=2)
+                raise requests.exceptions.ReadTimeout('dead node')
+            return ok
+
+        vpn.session.get = fake_get
+        vpn.select_healthy_route = MagicMock(return_value=True)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: vpn.get('https://icourse.fudan.edu.cn/test'), range(4)))
+            self.assertTrue(all(r is ok for r in results))
+            vpn.select_healthy_route.assert_called_once_with(attempts=8)
+        finally:
+            vpn.session.close()
+
+    def test_get_raw_recovers_route_on_connection_error_and_ignores_direct_mode(self):
+        import requests
+
+        vpn = WebVPNSession()
+        ok = response()
+        vpn.session.get = MagicMock(side_effect=[requests.exceptions.ConnectionError('reset'), ok])
+        vpn.select_healthy_route = MagicMock(return_value=True)
+        try:
+            self.assertIs(vpn.get_raw('https://webvpn.fudan.edu.cn/test'), ok)
+            vpn.select_healthy_route.assert_called_once_with(attempts=8)
+        finally:
+            vpn.session.close()
+
+        direct = WebVPNSession(access_mode='direct')
+        direct.session.get = MagicMock(side_effect=requests.exceptions.ReadTimeout('direct timeout'))
+        direct.select_healthy_route = MagicMock(return_value=True)
+        try:
+            with self.assertRaises(requests.exceptions.ReadTimeout):
+                direct.get('https://icourse.fudan.edu.cn/test')
+            direct.select_healthy_route.assert_not_called()
+        finally:
+            direct.session.close()
+
+    def test_code_4333_raises_captcha_required_and_maps_for_desktop(self):
+        from src.runtime.desktop_checks import check_campus
+
+        vpn = self.session(execute=response({'code': 4333, 'message': 'captcha'}))
+        with self.assertRaises(AuthenticationError) as error:
+            vpn.authenticate_icourse('id', 'password', strict=True)
+        self.assertEqual(error.exception.reason, 'captcha_required')
+        vpn.session.close()
+
+        with patch('scripts.local_history.runtime.choose_access_mode', return_value='webvpn'), \
+             patch('src.api.auth_recovery.authenticated_session', side_effect=AuthenticationError('captcha_required')):
+            self.assertEqual(check_campus({'STUID': '2026', 'UISPSW': 'secret'}), 'captcha_required')
+
+    def test_policy_type_with_otp_completes_without_password_submission(self):
+        import base64
+        seed = base64.b32encode(b'12345678901234567890').decode()
+        vpn = WebVPNSession()
+        vpn.session = MagicMock()
+        vpn.session.get.side_effect = [
+            response(),
+            response(url='https://private/?lck=private-context'),
+            response(),
+            response({'code': 0, 'data': {'name': 'private-name'}}),
+        ]
+        vpn.session.post.side_effect = [
+            response({
+                'requestType': 'policy_type',
+                'requestNumber': 'req-1',
+                'userName': 'private-student',
+                'data': [{'moduleCodes': ['userAndOtp'], 'authChainCode': 'otp-chain'}],
+            }),
+            response({'code': 200, 'loginToken': 'private-token'}),
+            response(text='locationValue="https://private/cas?ticket=private-ticket"'),
+        ]
+        with patch('src.runtime.config.UIS_OTP_SECRET', seed), \
+             patch('src.api.webvpn.next_totp', return_value='123456'):
+            self.assertTrue(vpn.authenticate_icourse('private-student', 'private-password', strict=True))
+        self.assertEqual(vpn.session.post.call_count, 3)
+        vpn.session.close()
+
+    def test_icourse_reuses_logon_form_ticket_without_resubmitting_password(self):
+        vpn = WebVPNSession()
+        vpn.session = MagicMock()
+        logon_html = (
+            '<form id="logon" action="https://icourse.fudan.edu.cn/casapi/index.php" method="GET">'
+            '<input type="hidden" name="ticket" value="ST-123">'
+            '</form>'
+        )
+        vpn.session.get.side_effect = [
+            response(),
+            response(url='https://id.fudan.edu.cn/idp/authCenter/authenticate', text=logon_html),
+            response(),
+            response({'code': 0, 'data': {'name': 'private-name'}}),
+        ]
+        self.assertTrue(vpn.authenticate_icourse('private-student', 'private-password', strict=True))
+        vpn.session.post.assert_not_called()
+        vpn.session.close()
+
+        vpn_bad = WebVPNSession()
+        vpn_bad.session = MagicMock()
+        bad_html = (
+            '<form id="logon" action="https://foreign.invalid/cas" method="GET">'
+            '<input type="hidden" name="ticket" value="ST-123">'
+            '</form>'
+        )
+        vpn_bad.session.get.side_effect = [
+            response(),
+            response(url='https://id.fudan.edu.cn/idp/authCenter/authenticate', text=bad_html),
+        ]
+        with self.assertRaises(AuthenticationError) as error:
+            vpn_bad.authenticate_icourse('private-student', 'private-password', strict=True)
+        self.assertEqual(error.exception.reason, 'cas_context_missing')
+        vpn_bad.session.close()
 
 
 if __name__=='__main__':unittest.main()

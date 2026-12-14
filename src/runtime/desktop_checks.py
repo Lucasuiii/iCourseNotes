@@ -44,6 +44,7 @@ def check_campus(values, *, on_verified=None):
             return 'otp_required' if error.otp_offered else 'otp_unavailable'
         return {'authentication_rejected': 'rejected', 'otp_secret_invalid': 'otp_invalid',
                 'otp_cancelled': 'otp_cancelled',
+                'captcha_required': 'captcha_required',
                 'second_factor_rejected': 'otp_rejected'}.get(error.reason, 'unavailable')
     except requests.RequestException:
         return 'network'

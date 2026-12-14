@@ -49,7 +49,16 @@ AUTH_FAILURE_CODES = frozenset(('service_unavailable', 'cold_session',
     'ticket_destination_untrusted', 'media_auth_cancelled', 'auth_read_timeout',
     'auth_connect_timeout', 'auth_timeout', 'auth_tls_error', 'auth_connection_error',
     'auth_invalid_response', 'auth_invalid_value', 'auth_internal_error',
-    'second_factor_required', 'second_factor_rejected', 'otp_secret_invalid', 'otp_cancelled'))
+    'second_factor_required', 'second_factor_rejected', 'otp_secret_invalid', 'otp_cancelled',
+    'captcha_required'))
+
+
+def is_transient_transport_error(error) -> bool:
+    """Return True for retryable network/timeout errors, never TLS failures."""
+    return (
+        isinstance(error, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
+        and not isinstance(error, requests.exceptions.SSLError)
+    )
 AUTH_ERROR_TYPES = frozenset(('AuthenticationError', 'ReadTimeout', 'ConnectTimeout',
     'Timeout', 'SSLError', 'ConnectionError', 'JSONDecodeError', 'ValueError',
     'TypeError', 'RuntimeError', 'Exception'))
@@ -367,6 +376,8 @@ class WebVPNSession:
         self.auth_diagnostics = []
         self.auth_phase = 'unknown'
         self._preflight_context = None
+        self._route_lock = threading.Lock()
+        self._route_epoch = 0
 
     @property
     def requires_webvpn_login(self):
@@ -413,9 +424,7 @@ class WebVPNSession:
         except Exception as error:
             temporary = (isinstance(error, AuthenticationError)
                          and error.reason == 'service_unavailable'
-                         or isinstance(error, (requests.exceptions.Timeout,
-                                               requests.exceptions.ConnectionError))
-                         and not isinstance(error, requests.exceptions.SSLError))
+                         or is_transient_transport_error(error))
             if not temporary or not self.requires_webvpn_login:
                 raise
             self.auth_portal_probe_failure = authentication_failure(error, vpn=self)['failure']
@@ -528,22 +537,40 @@ class WebVPNSession:
         print("[2/7] Querying authentication methods...")
         auth_chain_code, request_type = self._query_auth_methods(lck, entity_id)
 
-        print("[3/7] Getting RSA public key...")
-        pub_key_pem = self._get_public_key()
+        if isinstance(auth_chain_code, dict):
+            print("[3-5/7] Completing policy-based second factor...")
+            login_token = self._second_factor(
+                f"{config.IDP_BASE}/idp/authn/authExecute",
+                auth_chain_code,
+                lck=lck,
+                entity_id=entity_id,
+                request_type=request_type,
+                student_id=student_id,
+                phase='webvpn_second_factor',
+                label='webvpn_auth_execute',
+                headers={
+                    "Content-Type": "application/json",
+                    "Referer": f"{config.IDP_BASE}/ac/",
+                    "Origin": config.IDP_BASE,
+                },
+            )
+        else:
+            print("[3/7] Getting RSA public key...")
+            pub_key_pem = self._get_public_key()
 
-        print("[4/7] Encrypting password...")
-        self.auth_phase = 'webvpn_password_encrypt'
-        encrypted_password = self._encrypt_password(password, pub_key_pem)
+            print("[4/7] Encrypting password...")
+            self.auth_phase = 'webvpn_password_encrypt'
+            encrypted_password = self._encrypt_password(password, pub_key_pem)
 
-        print("[5/7] Executing authentication...")
-        login_token = self._auth_execute(
-            student_id,
-            encrypted_password,
-            lck,
-            entity_id,
-            auth_chain_code,
-            request_type,
-        )
+            print("[5/7] Executing authentication...")
+            login_token = self._auth_execute(
+                student_id,
+                encrypted_password,
+                lck,
+                entity_id,
+                auth_chain_code,
+                request_type,
+            )
 
         print("[6/7] Getting CAS ticket...")
         ticket_url = self._get_cas_ticket(login_token)
@@ -614,143 +641,129 @@ class WebVPNSession:
             m = re.search(r'lck=([^&#"]+)', resp.text[:5000])
             if m:
                 lck = m.group(1)
+        ticket_url = None
         if not lck:
+            ticket_url = self._extract_logon_ticket_url(resp.text, base_url=resp.url)
+        if not lck and not ticket_url:
             self._record_icourse_auth('cas_context',resp,context_found=False)
             raise AuthenticationError('cas_context_missing')
         self._record_icourse_auth('cas_context',resp,context_found=True)
 
         entity_id = config.ICOURSE_BASE
-        print("    lck: OK")
+        if ticket_url:
+            print("    Reusing existing SSO ticket.")
+        else:
+            print("    lck: OK")
 
-        # Step 2: Query auth methods (through WebVPN)
-        print(f"[2/7] Querying auth methods ({route_label})...")
-        url = self.route_url(f"{config.IDP_BASE}/idp/authn/queryAuthMethods")
-        self.auth_phase = 'icourse_auth_methods'
-        resp = self.session.post(
-            url,
-            json={"lck": lck, "entityId": entity_id},
-            headers={
+            # Step 2: Query auth methods (through WebVPN)
+            print(f"[2/7] Querying auth methods ({route_label})...")
+            url = self.route_url(f"{config.IDP_BASE}/idp/authn/queryAuthMethods")
+            self.auth_phase = 'icourse_auth_methods'
+            idp_headers = {
                 "Content-Type": "application/json",
                 "Referer": f"{idp_vpn_base}/ac/",
                 "Origin": config.WEBVPN_BASE if self.requires_webvpn_login else config.IDP_BASE,
-            },
-            timeout=60,
-        )
-        self._record_icourse_auth('auth_methods_http',resp)
-        data = self._auth_json(resp)
-        auth_method_list = data.get("data", [])
-        request_type = data.get("requestType", "chain_type")
-
-        auth_chain_code = ""
-        for method in auth_method_list:
-            if method.get("moduleCode") == "userAndPwd":
-                auth_chain_code = method.get("authChainCode", "")
-                break
-        if not auth_chain_code:
-            self._record_icourse_auth('auth_methods',resp,data,password_method_found=False)
-            raise AuthenticationError('password_method_missing')
-        self._record_icourse_auth('auth_methods',resp,data,password_method_found=True)
-        print("    authChainCode: OK")
-
-        # Step 3: Get RSA public key (through WebVPN)
-        print(f"[3/7] Getting RSA public key ({route_label})...")
-        url = self.route_url(f"{config.IDP_BASE}/idp/authn/getJsPublicKey")
-        self.auth_phase = 'icourse_public_key'
-        resp = self.session.get(
-            url,
-            headers={"Referer": f"{idp_vpn_base}/ac/"},
-            timeout=60,
-        )
-        self._record_icourse_auth('public_key_http',resp)
-        data = self._auth_json(resp)
-        pub_key_b64 = data.get("data", "")
-        if not pub_key_b64:
-            self._record_icourse_auth('public_key',resp,data,public_key_found=False)
-            raise AuthenticationError('public_key_missing')
-        self._record_icourse_auth('public_key',resp,data,public_key_found=True)
-        print("    Got RSA public key")
-
-        # Step 4: Encrypt password
-        print(f"[4/7] Encrypting password...")
-        self.auth_phase = 'icourse_password_encrypt'
-        encrypted_password = self._encrypt_password(password, pub_key_b64)
-
-        # Step 5: Execute authentication (through WebVPN)
-        print(f"[5/7] Executing authentication ({route_label})...")
-        url = self.route_url(f"{config.IDP_BASE}/idp/authn/authExecute")
-        self.auth_phase = 'icourse_auth_execute'
-        payload = {
-            "authModuleCode": "userAndPwd",
-            "authChainCode": auth_chain_code,
-            "entityId": entity_id,
-            "requestType": request_type,
-            "lck": lck,
-            "authPara": {
-                "loginName": student_id,
-                "password": encrypted_password,
-                "verifyCode": "",
-            },
-        }
-        resp = self.session.post(
-            url,
-            json=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Referer": f"{idp_vpn_base}/ac/",
-                "Origin": config.WEBVPN_BASE if self.requires_webvpn_login else config.IDP_BASE,
-            },
-            timeout=60,
-        )
-        self._record_icourse_auth('auth_execute_http',resp)
-        data = self._auth_json(resp)
-        self._record_icourse_auth('auth_execute',resp,data,
-                                 login_token_found=bool(data.get('loginToken')))
-
-        if str(data.get("code")) != "200":
-            raise AuthenticationError('authentication_rejected')
-
-        login_token = data.get("loginToken", "")
-        if not login_token and data.get("second"):
-            login_token = self._second_factor(
-                url, data, lck=lck, entity_id=entity_id, request_type=request_type,
-                student_id=student_id, phase='icourse_second_factor', label='auth_execute',
-                headers={"Content-Type": "application/json", "Referer": f"{idp_vpn_base}/ac/",
-                         "Origin": config.WEBVPN_BASE if self.requires_webvpn_login else config.IDP_BASE})
-        if not login_token:
-            raise AuthenticationError('login_token_missing')
-        print("    loginToken: OK")
-
-        # Step 6: Get CAS ticket (through WebVPN)
-        print(f"[6/7] Getting CAS ticket ({route_label})...")
-        url = self.route_url(f"{config.IDP_BASE}/idp/authCenter/authnEngine")
-        self.auth_phase = 'icourse_cas_ticket'
-        resp = self.session.post(
-            url,
-            data={"loginToken": login_token},
-            headers={
-                "Referer": f"{idp_vpn_base}/ac/",
-                "Origin": config.WEBVPN_BASE if self.requires_webvpn_login else config.IDP_BASE,
-            },
-            timeout=60,
-        )
-        html = resp.text
-
-        # Extract ticket URL from the authnEngine response
-        # The URL may already be rewritten to a WebVPN URL by the proxy
-        ticket_match = re.search(
-            r'locationValue\s*=\s*"([^"]*ticket=[^"]*)"', html
-        )
-        if not ticket_match:
-            ticket_match = re.search(
-                r'(https?://[^\s"\'<>]*ticket=[^\s"\'<>]*)', html
+            }
+            resp = self.session.post(
+                url,
+                json={"lck": lck, "entityId": entity_id},
+                headers=idp_headers,
+                timeout=60,
             )
-        if not ticket_match:
-            self._record_icourse_auth('cas_ticket',resp,ticket_found=False)
-            raise AuthenticationError('cas_ticket_missing')
-        self._record_icourse_auth('cas_ticket',resp,ticket_found=True)
+            self._record_icourse_auth('auth_methods_http',resp)
+            data = self._auth_json(resp)
+            try:
+                method_kind, auth_data, request_type = self._resolve_auth_method(data)
+            except AuthenticationError:
+                self._record_icourse_auth('auth_methods',resp,data,password_method_found=False)
+                raise
+            self._record_icourse_auth('auth_methods',resp,data,password_method_found=(method_kind == 'password'))
 
-        ticket_url = html_mod.unescape(ticket_match.group(1))
-        print("    Ticket extracted.")
+            execute_url = self.route_url(f"{config.IDP_BASE}/idp/authn/authExecute")
+            if method_kind == 'otp_policy':
+                print(f"[3-5/7] Completing policy-based second factor ({route_label})...")
+                login_token = self._second_factor(
+                    execute_url, auth_data, lck=lck, entity_id=entity_id, request_type=request_type,
+                    student_id=student_id, phase='icourse_second_factor', label='auth_execute',
+                    headers=idp_headers,
+                )
+            else:
+                print("    authChainCode: OK")
+
+                # Step 3: Get RSA public key (through WebVPN)
+                print(f"[3/7] Getting RSA public key ({route_label})...")
+                url = self.route_url(f"{config.IDP_BASE}/idp/authn/getJsPublicKey")
+                self.auth_phase = 'icourse_public_key'
+                resp = self.session.get(
+                    url,
+                    headers={"Referer": f"{idp_vpn_base}/ac/"},
+                    timeout=60,
+                )
+                self._record_icourse_auth('public_key_http',resp)
+                data = self._auth_json(resp)
+                pub_key_b64 = data.get("data", "")
+                if not pub_key_b64:
+                    self._record_icourse_auth('public_key',resp,data,public_key_found=False)
+                    raise AuthenticationError('public_key_missing')
+                self._record_icourse_auth('public_key',resp,data,public_key_found=True)
+                print("    Got RSA public key")
+
+                # Step 4: Encrypt password
+                print(f"[4/7] Encrypting password...")
+                self.auth_phase = 'icourse_password_encrypt'
+                encrypted_password = self._encrypt_password(password, pub_key_b64)
+
+                # Step 5: Execute authentication (through WebVPN)
+                print(f"[5/7] Executing authentication ({route_label})...")
+                self.auth_phase = 'icourse_auth_execute'
+                payload = {
+                    "authModuleCode": "userAndPwd",
+                    "authChainCode": auth_data,
+                    "entityId": entity_id,
+                    "requestType": request_type,
+                    "lck": lck,
+                    "authPara": {
+                        "loginName": student_id,
+                        "password": encrypted_password,
+                        "verifyCode": "",
+                    },
+                }
+                resp = self.session.post(
+                    execute_url,
+                    json=payload,
+                    headers=idp_headers,
+                    timeout=60,
+                )
+                self._record_icourse_auth('auth_execute_http',resp)
+                data = self._auth_json(resp)
+                self._record_icourse_auth('auth_execute',resp,data,
+                                         login_token_found=bool(data.get('loginToken')))
+                login_token = self._resolve_login_token(
+                    data, url=execute_url, lck=lck, entity_id=entity_id, request_type=request_type,
+                    student_id=student_id, phase='icourse_second_factor', label='auth_execute',
+                    headers=idp_headers,
+                )
+            print("    loginToken: OK")
+
+            # Step 6: Get CAS ticket (through WebVPN)
+            print(f"[6/7] Getting CAS ticket ({route_label})...")
+            url = self.route_url(f"{config.IDP_BASE}/idp/authCenter/authnEngine")
+            self.auth_phase = 'icourse_cas_ticket'
+            resp = self.session.post(
+                url,
+                data={"loginToken": login_token},
+                headers={
+                    "Referer": f"{idp_vpn_base}/ac/",
+                    "Origin": config.WEBVPN_BASE if self.requires_webvpn_login else config.IDP_BASE,
+                },
+                timeout=60,
+            )
+            ticket_url = self._extract_ticket_url(resp.text)
+            if not ticket_url:
+                self._record_icourse_auth('cas_ticket',resp,ticket_found=False)
+                raise AuthenticationError('cas_ticket_missing')
+            self._record_icourse_auth('cas_ticket',resp,ticket_found=True)
+            print("    Ticket extracted.")
 
         if not self.requires_webvpn_login:
             target, expected = urlsplit(ticket_url), urlsplit(config.ICOURSE_BASE)
@@ -827,7 +840,7 @@ class WebVPNSession:
                     except Exception:
                         pass
 
-    def select_healthy_route(self, *, attempts: int = 8, probe_timeout: float = 3.5) -> bool:
+    def select_healthy_route(self, *, attempts: int = 12, probe_timeout: float = 2.0) -> bool:
         """Probe WebVPN login until the load balancer assigns a responsive backend node."""
         if not self.requires_webvpn_login:
             return True
@@ -841,7 +854,9 @@ class WebVPNSession:
                     timeout=(probe_timeout, probe_timeout),
                     stream=True,
                 )
-            except requests.exceptions.Timeout:
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as error:
+                if not is_transient_transport_error(error):
+                    raise
                 continue
             try:
                 if resp.status_code < 400:
@@ -852,11 +867,28 @@ class WebVPNSession:
                     close()
         return False
 
+    def _refresh_route_if_stale(self, seen_epoch: int, *, attempts: int = 8) -> bool:
+        """Serialize concurrent route refreshes so one worker does not drop another's fix."""
+        lock = getattr(self, '_route_lock', None)
+        if lock is None:
+            return self.select_healthy_route(attempts=attempts)
+        with lock:
+            epoch = getattr(self, '_route_epoch', 0)
+            if epoch != seen_epoch:
+                return True
+            if not self.select_healthy_route(attempts=attempts):
+                return False
+            self._route_epoch = epoch + 1
+            return True
+
     def _get_with_route_recovery(self, url: str, **kwargs) -> requests.Response:
+        seen_epoch = getattr(self, '_route_epoch', 0)
         try:
             return self.session.get(url, **kwargs)
-        except requests.exceptions.Timeout:
-            if not self.requires_webvpn_login or not self.select_healthy_route(attempts=4):
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as error:
+            if (not is_transient_transport_error(error)
+                    or not self.requires_webvpn_login
+                    or not self._refresh_route_if_stale(seen_epoch, attempts=8)):
                 raise
             return self.session.get(url, **kwargs)
 
@@ -917,10 +949,33 @@ class WebVPNSession:
         print("    lck: OK")
         return lck, entity_id
 
+    def _resolve_auth_method(self, data: dict) -> tuple[str, object, str]:
+        """Extract password chain or direct OTP policy from queryAuthMethods."""
+        auth_method_list = data.get("data") or []
+        request_type = data.get("requestType", "chain_type")
+
+        for method in auth_method_list:
+            if method.get("moduleCode") == "userAndPwd":
+                auth_chain_code = method.get("authChainCode", "")
+                if auth_chain_code:
+                    return 'password', auth_chain_code, request_type
+
+        if request_type in ('policy_type', 'supplement_type') and data.get('requestNumber'):
+            for item in auth_method_list:
+                codes = item.get('moduleCodes') or []
+                chain = item.get('authChainCode', '')
+                if 'userAndOtp' in codes and chain:
+                    policy_payload = dict(data)
+                    policy_payload['moduleCodes'] = list(codes)
+                    policy_payload['authChainCode'] = chain
+                    return 'otp_policy', policy_payload, request_type
+
+        raise AuthenticationError('password_method_missing')
+
     def _query_auth_methods(
         self, lck: str, entity_id: str
-    ) -> tuple[str, str]:
-        """Step 2: Query available authentication methods."""
+    ) -> tuple[object, str]:
+        """Step 2: Query available authentication methods (password or OTP policy)."""
         self.auth_phase = 'webvpn_auth_methods'
         url = f"{config.IDP_BASE}/idp/authn/queryAuthMethods"
         resp = self.session.post(
@@ -935,24 +990,14 @@ class WebVPNSession:
         )
         self._record_icourse_auth('webvpn_auth_methods_http',resp)
         data = self._auth_json(resp)
-        # data["data"] is a list of auth methods; pick the userAndPwd one
-        # authChainCode for userAndPwd is in the list items;
-        # requestType is at the top level
-        auth_method_list = data.get("data", [])
-        request_type = data.get("requestType", "chain_type")
-
-        auth_chain_code = ""
-        for method in auth_method_list:
-            if method.get("moduleCode") == "userAndPwd":
-                auth_chain_code = method.get("authChainCode", "")
-                break
-
-        self._record_icourse_auth('webvpn_auth_methods',resp,data,password_method_found=bool(auth_chain_code))
-        if not auth_chain_code:
-            raise AuthenticationError('password_method_missing')
-
+        try:
+            kind, auth_data, request_type = self._resolve_auth_method(data)
+        except AuthenticationError:
+            self._record_icourse_auth('webvpn_auth_methods',resp,data,password_method_found=False)
+            raise
+        self._record_icourse_auth('webvpn_auth_methods',resp,data,password_method_found=(kind == 'password'))
         print("    authChainCode: OK")
-        return auth_chain_code, request_type
+        return auth_data, request_type
 
     def _get_public_key(self) -> str:
         """Step 3: Get RSA public key for password encryption."""
@@ -987,6 +1032,26 @@ class WebVPNSession:
         encrypted = cipher.encrypt(password.encode("utf-8"))
         return base64.b64encode(encrypted).decode("ascii")
 
+    def _resolve_login_token(
+        self, data: dict, *, url: str, lck: str, entity_id: str,
+        request_type: str, student_id: str, phase: str, label: str, headers: dict
+    ) -> str:
+        """Validate authExecute reply, distinguishing captcha 4333 and handling OTP."""
+        code = str(data.get("code"))
+        if code == "4333":
+            raise AuthenticationError('captcha_required')
+        if code != "200":
+            raise AuthenticationError('authentication_rejected')
+        login_token = data.get("loginToken", "")
+        if not login_token and data.get("second"):
+            login_token = self._second_factor(
+                url, data, lck=lck, entity_id=entity_id, request_type=request_type,
+                student_id=student_id, phase=phase, label=label, headers=headers,
+            )
+        if not login_token:
+            raise AuthenticationError('login_token_missing')
+        return login_token
+
     def _auth_execute(
         self,
         student_id: str,
@@ -1011,31 +1076,25 @@ class WebVPNSession:
                 "verifyCode": "",
             },
         }
+        headers = {
+            "Content-Type": "application/json",
+            "Referer": f"{config.IDP_BASE}/ac/",
+            "Origin": config.IDP_BASE,
+        }
         resp = self.session.post(
             url,
             json=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Referer": f"{config.IDP_BASE}/ac/",
-                "Origin": config.IDP_BASE,
-            },
+            headers=headers,
             timeout=60,
         )
         data = self._auth_json(resp)
         self._record_icourse_auth('webvpn_auth_execute',resp,data,
                                  login_token_found=bool(data.get('loginToken')))
-        if str(data.get("code")) != "200":
-            raise AuthenticationError('authentication_rejected')
-        # loginToken is at top level, not nested under "data"
-        login_token = data.get("loginToken", "")
-        if not login_token and data.get("second"):
-            login_token = self._second_factor(
-                url, data, lck=lck, entity_id=entity_id, request_type=request_type,
-                student_id=student_id, phase='webvpn_second_factor', label='webvpn_auth_execute',
-                headers={"Content-Type": "application/json", "Referer": f"{config.IDP_BASE}/ac/",
-                         "Origin": config.IDP_BASE})
-        if not login_token:
-            raise AuthenticationError('login_token_missing')
+        login_token = self._resolve_login_token(
+            data, url=url, lck=lck, entity_id=entity_id, request_type=request_type,
+            student_id=student_id, phase='webvpn_second_factor', label='webvpn_auth_execute',
+            headers=headers,
+        )
 
         print("    loginToken: OK")
         return login_token
@@ -1087,6 +1146,51 @@ class WebVPNSession:
                 break
         raise AuthenticationError('login_token_missing')
 
+    def _extract_ticket_url(self, html_text: str) -> str | None:
+        """Extract and HTML-unescape a CAS ticket URL from an authnEngine reply."""
+        ticket_match = re.search(r'locationValue\s*=\s*"([^"]*ticket=[^"]*)"', html_text)
+        if not ticket_match:
+            ticket_match = re.search(r'(https?://[^\s"\'<>]*ticket=[^\s"\'<>]*)', html_text)
+        if not ticket_match:
+            return None
+        return html_mod.unescape(ticket_match.group(1))
+
+    def _extract_logon_ticket_url(self, html_text: str, *, base_url: str = '') -> str | None:
+        """Reuse an auto-submit #logon GET form with ticket when SSO is already active."""
+        form_match = re.search(
+            r'<form\b[^>]*\bid=["\']logon["\'][^>]*>(.*?)</form>',
+            html_text,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if not form_match:
+            return None
+        tag_end = html_text.find('>', form_match.start())
+        form_tag = html_text[form_match.start():tag_end + 1]
+        action_match = re.search(r'\baction=["\']([^"\']+)["\']', form_tag, re.IGNORECASE)
+        if not action_match:
+            return None
+        method_match = re.search(r'\bmethod=["\']([^"\']+)["\']', form_tag, re.IGNORECASE)
+        if method_match and method_match.group(1).strip().lower() != 'get':
+            return None
+        fields = {}
+        for input_tag in re.findall(r'<input\b[^>]*>', form_match.group(1), re.IGNORECASE):
+            name_m = re.search(r'\bname=["\']([^"\']+)["\']', input_tag, re.IGNORECASE)
+            if not name_m:
+                continue
+            val_m = re.search(r'\bvalue=["\']([^"\']*)["\']', input_tag, re.IGNORECASE)
+            fields[html_mod.unescape(name_m.group(1))] = html_mod.unescape(val_m.group(1)) if val_m else ''
+        action = urljoin(base_url or config.IDP_BASE, html_mod.unescape(action_match.group(1)))
+        parsed = urlsplit(action)
+        allowed_hosts = {urlsplit(config.ICOURSE_BASE).netloc, urlsplit(config.WEBVPN_BASE).netloc}
+        if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.netloc not in allowed_hosts:
+            return None
+        if 'ticket' in fields and fields['ticket']:
+            sep = '&' if '?' in action else '?'
+            return action + sep + urlencode(fields)
+        if 'ticket=' in action:
+            return action
+        return None
+
     def _get_cas_ticket(self, login_token: str) -> str:
         """Step 6: Exchange loginToken for a CAS ticket URL."""
         self.auth_phase = 'webvpn_ticket'
@@ -1101,26 +1205,11 @@ class WebVPNSession:
             timeout=60,
         )
 
-        # The response is HTML containing a JS redirect with the ticket URL
-        html = resp.text
-
-        # Extract the locationValue from the JavaScript
-        ticket_match = re.search(
-            r'locationValue\s*=\s*"([^"]*ticket=[^"]*)"', html
-        )
-        if not ticket_match:
-            # Fallback: any URL with ticket= parameter
-            ticket_match = re.search(
-                r'(https?://[^\s"\'<>]*ticket=[^\s"\'<>]*)', html
-            )
-
-        self._record_icourse_auth('webvpn_ticket',resp,ticket_found=bool(ticket_match))
-        if not ticket_match:
+        ticket_url = self._extract_ticket_url(resp.text)
+        self._record_icourse_auth('webvpn_ticket',resp,ticket_found=bool(ticket_url))
+        if not ticket_url:
             raise AuthenticationError('cas_ticket_missing')
 
-        ticket_url = ticket_match.group(1)
-        # Unescape HTML entities (e.g., &amp; -> &)
-        ticket_url = html_mod.unescape(ticket_url)
         print("    Ticket extracted.")
         return ticket_url
 

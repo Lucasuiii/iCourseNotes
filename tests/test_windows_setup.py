@@ -259,7 +259,6 @@ worker.main()
         ]
         saved_payloads = []
         controller = unittest.mock.Mock(workspace=self.settings.root)
-        controller.summary_prompts.side_effect = lambda: __import__('src.ai.summary_prompts', fromlist=['prompt_snapshot']).prompt_snapshot()
         controller.save_summary_prompts.side_effect = lambda payload: saved_payloads.append(payload) or payload
         controller.save_settings.side_effect = self._save_and_diagnose
 
@@ -267,7 +266,18 @@ worker.main()
             callback(action())
 
         with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            controller.summary_prompts.side_effect = ClientError('配置损坏')
+            cfg.write_text('{', encoding='utf-8')
             dialog = SetupDialog(controller, call, {}, first_launch=False, notes=notes)
+            self.assertFalse(dialog.prompts_panel.isEnabled())
+            controller.summary_prompts.assert_called_once()
+            self.assertEqual(cfg.read_text(encoding='utf-8'), '{')
+            cfg.unlink()
+            from src.ai.summary_prompts import prompt_snapshot
+            controller.summary_prompts.side_effect = prompt_snapshot
+            controller.settings.return_value = {}
+            dialog._recheck()
+            self.assertTrue(dialog.prompts_panel.isEnabled())
             panel = dialog.prompts_panel
             self.assertEqual(panel.term_combo.currentText(), '2026–2027 秋季学期')
             self.assertEqual(panel.course_combo.count(), 1)
@@ -288,6 +298,9 @@ worker.main()
                 panel._select_preset('exam_outline')
             self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
             panel.course_edit.setPlainText('重点写清中心极限定理条件。')
+            dialog._download()
+            self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
+            self.assertEqual(panel.course_edit.toPlainText(), '重点写清中心极限定理条件。')
             self.assertTrue(panel.dirty)
             dialog._save()
             self.assertEqual(len(saved_payloads), 1)

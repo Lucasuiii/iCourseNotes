@@ -291,6 +291,8 @@ class SetupDialog(QDialog):
         self.doubao.toggled.connect(self.doubao_field.setEnabled)
 
     def _prompts(self, box):
+        self.prompts_error = label('')
+        box.addWidget(self.prompts_error)
         self.prompts_panel = SummaryPromptsPanel(self, notes=self._notes)
         box.addWidget(self.prompts_panel)
 
@@ -372,21 +374,25 @@ class SetupDialog(QDialog):
         _set_pill_tone(self.gpu, 'success' if gpu_name else 'warning')
 
         self.download.setEnabled('model' not in names and 'qwen_weights' in status.get('missing', []))
-        if initial or not self.prompts_panel.dirty:
-            snapshot = status.get('summary_prompts') if isinstance(status, dict) else None
+        if not self.prompts_panel.dirty:
+            self._load_prompts(status.get('summary_prompts'))
+
+    def _load_prompts(self, snapshot):
+        from src.ai.summary_prompts import prompt_snapshot
+        try:
             if not isinstance(snapshot, dict):
                 loader = getattr(self.controller, 'summary_prompts', None)
-                if callable(loader):
-                    try:
-                        candidate = loader()
-                        if isinstance(candidate, dict):
-                            snapshot = candidate
-                    except ClientError:
-                        snapshot = None
+                snapshot = loader() if callable(loader) else prompt_snapshot()
             if not isinstance(snapshot, dict):
-                from src.ai.summary_prompts import prompt_snapshot
-                snapshot = prompt_snapshot()
+                raise ValueError('摘要风格配置格式无效')
             self.prompts_panel.load(snapshot)
+        except (ClientError, ValueError, OSError) as error:
+            self.prompts_panel.setEnabled(False)
+            self.prompts_error.setText(f'摘要风格加载失败：{error}。修复后请重新检查设置。')
+            self.prompts_error.show()
+            return
+        self.prompts_error.hide()
+        self.prompts_panel.setEnabled(True)
 
     def _browse_path(self, field, folder):
         if folder:
@@ -481,7 +487,7 @@ class SetupDialog(QDialog):
             data['AGY_MODEL'] = selected_agy_model
         if bool(self.status.get('doubao_enabled')) != self.doubao.isChecked():
             data['DOUBAO_ASR_ENABLED'] = self.doubao.isChecked()
-        prompts_dirty = self.prompts_panel.dirty
+        prompts_dirty = self.prompts_panel.isEnabled() and self.prompts_panel.dirty
         prompts_payload = self.prompts_panel.payload() if prompts_dirty else None
 
         def save_all():

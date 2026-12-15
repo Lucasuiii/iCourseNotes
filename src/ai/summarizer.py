@@ -80,11 +80,14 @@ class Summarizer:
         default_prompt = getattr(self, "_default_system_prompt", None)
         if default_prompt is None or self.system_prompt != default_prompt:
             return self.system_prompt
-        if course_id == getattr(self, "_base_course_id", None):
+        if course_id is None and getattr(self, "_base_course_id", None) is None:
             return self.system_prompt
+        if course_id == getattr(self, "_base_course_id", None) and not course_title:
+            course_title = self._base_course_title
         return load_system_prompt(course_id=course_id, course_title=course_title)
 
-    def configuration(self, task: str, *, course_id: str | None = None) -> dict:
+    def configuration(self, task: str, *, course_id: str | None = None,
+                      course_title: str | None = None, system_prompt: str | None = None) -> dict:
         """Secret-free identity inputs for one generation task.
 
         Downstream reuse compares these structures: a new summary model keeps
@@ -129,7 +132,7 @@ class Summarizer:
                 output.update(use_agy=fallback_config['agy_enabled'],
                               agy_model=fallback_config['agy_model'],
                               providers=fallback_config['providers'])
-            output['prompt_sha256'] = sha(self.system_prompt_for(course_id=course_id))
+            output['prompt_sha256'] = sha(system_prompt or self.system_prompt_for(course_id, course_title))
             output['contract_sha256'] = sha(load_contract())
             figures = os.environ.get('SUMMARY_FIGURES', 'true').lower() == 'true'
             output['figures_enabled'] = figures
@@ -177,9 +180,9 @@ class Summarizer:
 
     def _call_llm(self, client: OpenAI, model: str,
                   title: str, content: str, *, figure_guidance: str = "",
-                  course_id: str | None = None) -> str:
+                  course_id: str | None = None, system_prompt: str | None = None) -> str:
         t0 = time.time()
-        system_prompt = self.system_prompt_for(course_id=course_id, course_title=title)
+        system_prompt = system_prompt or self.system_prompt_for(course_id, title)
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -224,7 +227,7 @@ class Summarizer:
         return result
 
     def summarize(self, title: str, content: str, *, figure_guidance: str = "",
-                  course_id: str | None = None) -> tuple[str, str]:
+                  course_id: str | None = None, system_prompt: str | None = None) -> tuple[str, str]:
         """Summarize lecture, trying providers in MODEL_PROVIDERS order.
 
         Returns (summary, model_used) where model_used is "{provider}/{model}".
@@ -235,7 +238,7 @@ class Summarizer:
         if not content or not content.strip():
             return ("（内容为空）", "")
 
-        system_prompt = self.system_prompt_for(course_id=course_id, course_title=title)
+        system_prompt = system_prompt or self.system_prompt_for(course_id, title)
         errors = []
         if getattr(self, "use_agy", False):
             prompt = (
@@ -259,7 +262,7 @@ class Summarizer:
                 try:
                     result = self._call_llm(
                         client, model, title, content,
-                        figure_guidance=figure_guidance, course_id=course_id,
+                        figure_guidance=figure_guidance, system_prompt=system_prompt,
                     )
                     result = enrich_summary(
                         result,
@@ -320,7 +323,7 @@ class Summarizer:
         return desktop_api.route('review') or self.summary_figure_client()
 
     def summarize_with_keywords(self, title, content, sources, terms, *, figure_guidance="",
-                                course_id: str | None = None):
+                                course_id: str | None = None, system_prompt: str | None = None):
         """One summary request also returns separately validated keyword metadata.
 
         When AGY is enabled, requests structured summary+keywords JSON first and
@@ -331,7 +334,7 @@ class Summarizer:
         from src.ai.automatic_glossary import INSTRUCTION, validated_keywords
         from src.pipeline.summary_review import loads_model_json
 
-        system_prompt = self.system_prompt_for(course_id=course_id, course_title=title)
+        system_prompt = system_prompt or self.system_prompt_for(course_id, title)
 
         payload = json.dumps({
             'course': title,
@@ -366,7 +369,7 @@ class Summarizer:
                     # fall back once to plain summarization without inventing keywords.
                     try:
                         summary, model_id = self.summarize(
-                            title, content, figure_guidance=figure_guidance, course_id=course_id,
+                            title, content, figure_guidance=figure_guidance, system_prompt=system_prompt,
                         )
                         return summary, model_id, []
                     except Exception as plain_error:

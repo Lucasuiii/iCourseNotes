@@ -117,6 +117,7 @@ class LectureRunner:
         self._reprocess_stage = None
         self._retained_artifacts = {}
         self._last_artifact_identities = None
+        self._summary_prompt = None
         self._homework_course_id = ""
 
     # ── Public entry point ──────────────────────────────────────────────
@@ -128,14 +129,24 @@ class LectureRunner:
             raise result.error
         return result.summary
 
+    def _freeze_summary_prompt(self, course_id, course_title):
+        """Use one prompt for reservation, reuse decisions and all provider attempts."""
+        resolve = getattr(self._summarizer, 'system_prompt_for', None)
+        self._summary_prompt = resolve(str(course_id), course_title) if callable(resolve) else None
+
     def run_result(self, course_id: str, course_title: str, lecture: dict,
                    next_info: Optional[tuple[str, str]] = None, *,
                    prepared_asr: dict | None = None, review_state: dict | None = None,
                    checkpoint=None, prepared_ppt: bool = False, prepared_figures=None,
-                   reprocess_stage: str | None = None, automatic_terms: bool | None = None) -> LectureResult:
+                   reprocess_stage: str | None = None, automatic_terms: bool | None = None,
+                   summary_prompt: str | None = None) -> LectureResult:
         """Process a lecture and report its outcome separately from delivery text."""
         sub_id = str(lecture["sub_id"])
         self._reset_lecture_state()
+        if summary_prompt is None:
+            self._freeze_summary_prompt(course_id, course_title)
+        else:
+            self._summary_prompt = summary_prompt
         self._homework_course_id = str(course_id)
         self._homework_sub_id = sub_id
         self._prepared_asr = prepared_asr
@@ -748,7 +759,9 @@ class LectureRunner:
         resolved_course = course_id if course_id is not None else (getattr(self, '_homework_course_id', '') or None)
         try:
             params = inspect.signature(method).parameters
-            if task == 'summary' and resolved_course and 'course_id' in params:
+            if task == 'summary' and self._summary_prompt and 'system_prompt' in params:
+                value = method(task, system_prompt=self._summary_prompt)
+            elif task == 'summary' and resolved_course and 'course_id' in params:
                 value = method(task, course_id=resolved_course)
             else:
                 value = method(task)
@@ -989,6 +1002,8 @@ class LectureRunner:
                 f" — mode={mode}, prompt={len(prompt_text)} chars"
             )
             course = str(getattr(self, '_homework_course_id', ''))
+            if self._summary_prompt is None and course:
+                self._freeze_summary_prompt(course, course_title)
             identities = self._artifact_identities(
                 transcript, figures_enabled=figures_enabled, course_id=course or None,
             )
@@ -1009,7 +1024,10 @@ class LectureRunner:
                             p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
                         )
                     except (TypeError, ValueError):
+                        params = {}
                         accepts_course = False
+                    if self._summary_prompt and 'system_prompt' in params:
+                        return fn(*args, system_prompt=self._summary_prompt, **options)
                     if course and accepts_course:
                         return fn(*args, course_id=course, **options)
                     return fn(*args, **options)

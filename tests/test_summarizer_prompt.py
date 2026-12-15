@@ -1,3 +1,4 @@
+import hashlib
 import os
 import tempfile
 import unittest
@@ -185,6 +186,21 @@ class SummarizerPromptTests(unittest.TestCase):
                 runner._homework_course_id = "99999"
                 ids_other = runner._artifact_identities("transcript text")
                 self.assertNotEqual(ids_course["summary"], ids_other["summary"])
+
+                runner._homework_course_id = "38102"
+                runner._freeze_summary_prompt("38102", "运行时课程名")
+                frozen = runner._summary_prompt
+                self.assertIn('course="运行时课程名"', frozen)
+                summary_prompts.save_config({"personal_profile": "切换风格"})
+                expected = hashlib.sha256(frozen.encode()).hexdigest()
+                self.assertEqual(runner._model_configuration("summary")["prompt_sha256"], expected)
+                summarizer.summarize("运行时课程名", "材料", system_prompt=frozen)
+                self.assertEqual(client.chat.completions.create.call_args.kwargs["messages"][0]["content"], frozen)
+                summarizer.use_agy, summarizer.providers = True, []
+                with patch("src.ai.summarizer.summarize_with_agy", side_effect=[("not json", "m"), ("正文", "m")]) as agy:
+                    summarizer.summarize_with_keywords("运行时课程名", "材料", {}, [], system_prompt=frozen)
+                    self.assertEqual(agy.call_count, 2)
+                    self.assertTrue(all(call.args[0].startswith(frozen) for call in agy.call_args_list))
 
 
 if __name__ == "__main__":

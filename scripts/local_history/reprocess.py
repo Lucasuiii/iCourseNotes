@@ -143,6 +143,7 @@ def reprocess_locked(store, manifest, target, stage, *, summarizer_factory=None,
             runner = LectureRunner(None, database, NullScheduler(), TranscriptOnlyBackend(),
                                    summarizer, reporter, media_client_factory=media_client_factory)
             runner._prepared_asr = material
+            runner._freeze_summary_prompt(target['course_id'], spec['course_title'])
             identities = runner._artifact_identities(material['transcript'], course_id=target['course_id'])
             _check_reservation_guard(state, stage, identities, confirm_retry)
             # Reserve before dispatch, outside the rollback group. Even a hard
@@ -158,6 +159,7 @@ def reprocess_locked(store, manifest, target, stage, *, summarizer_factory=None,
             auto_terms = manifest.get('automatic_terms') if isinstance(manifest, dict) else None
             result = runner.run_result(
                 target['course_id'], spec['course_title'], spec['lecture'],
+                summary_prompt=runner._summary_prompt,
                 prepared_asr=material, review_state=review, checkpoint=checkpoint,
                 prepared_ppt=True, reprocess_stage=stage, automatic_terms=auto_terms,
             )

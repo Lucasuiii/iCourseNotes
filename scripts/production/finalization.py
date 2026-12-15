@@ -46,27 +46,49 @@ def gather():
     missing_intervals = coverage.get('missing_intervals', []) if coverage else []
 
     def checkpoint():
+        from src.engine import artifacts as engine_artifacts
         row = db.get_lecture(sub_id)
         if spec['mode'] == 'sharded' or (material is not None and db.get_lecture(sub_id).get('transcript')):
-            metadata = {'review': review, 'updated_at': datetime.now(timezone.utc).isoformat()}
+            raw_rev = db.read_meta('summary_review:' + sub_id)
+            identities = None
+            if isinstance(raw_rev, str) and raw_rev:
+                try:
+                    identities = json.loads(raw_rev).get('artifact_identities')
+                except ValueError:
+                    identities = None
+            extra = {'updated_at': datetime.now(timezone.utc).isoformat()}
             if spec['mode'] == 'sharded':
-                metadata['recovery'] = {'run_id': os.environ['GITHUB_RUN_ID'], 'task_slot': slot,
-                                        'plan_hash': qwen_plan.fingerprint(spec['plan'])}
-            if material is not None and db.get_lecture(sub_id).get('transcript'):
-                durable = {k:v for k,v in material.items() if k != 'audio_path'}
-                transcript = db.get_lecture(sub_id)['transcript']
-                metadata.update(material=durable, transcript_sha256=hashlib.sha256(transcript.encode()).hexdigest())
+                extra['recovery'] = {'run_id': os.environ['GITHUB_RUN_ID'], 'task_slot': slot,
+                                     'plan_hash': qwen_plan.fingerprint(spec['plan'])}
+            transcript = db.get_lecture(sub_id).get('transcript') if material is not None else None
+            if material is not None and transcript:
+                extra['material'] = {k: v for k, v in material.items() if k != 'audio_path'}
+            metadata = engine_artifacts.pipeline_metadata(
+                review=review,
+                transcript=transcript,
+                artifact_identities=identities,
+                extra=extra,
+            )
             if row.get('processed_at'):
                 # Completed histories need only audit identity and quota totals,
                 # not another copy of the full classroom in the metadata shard.
                 metadata.pop('material', None); metadata.pop('recovery', None)
-                metadata['complete'] = True
+                extra_complete = {}
                 if material:
-                    metadata['recognition_coverage'] = material.get('recognition_coverage')
-                    metadata.update(audio_sha256=material['audio_sha256'], plan_hash=material['plan_hash'],
-                                    audio_seconds=material['audio_seconds'])
                     cost = checkpoint_recovery.asr_cost(material)
-                    if cost: metadata['asr_cost'] = cost
+                    if cost:
+                        extra_complete['asr_cost'] = cost
+                metadata = engine_artifacts.merge_pipeline_metadata(
+                    metadata,
+                    extra={
+                        'complete': True,
+                        **({'recognition_coverage': material.get('recognition_coverage'),
+                            'audio_sha256': material['audio_sha256'],
+                            'plan_hash': material['plan_hash'],
+                            'audio_seconds': material['audio_seconds']} if material else {}),
+                        **extra_complete,
+                    },
+                )
             db.write_meta('qwen_pipeline:'+sub_id, json.dumps(metadata, ensure_ascii=False))
         payload = {'specification.json': files['specification.json'], 'review.json': shards.encoded(review),
                    'attempt.json': shards.encoded(int(os.environ.get('GITHUB_RUN_ATTEMPT', '1'))),
@@ -164,14 +186,11 @@ def gather():
         row = db.get_lecture(sub_id)
         if spec['mode'] != 'finished' or (row.get('summary') and not row.get('deleted_at')):
             from src.pipeline.lecture_runner import LectureRunner
-            from src.ai.qwen_transcriber import QwenTranscriber
             from src.ai.summarizer import Summarizer
             from src.runtime.reporter import Reporter
-            from types import SimpleNamespace
-            scheduler = SimpleNamespace(audio_downloader=SimpleNamespace(release=lambda *_: None))
             summarizer = None if row.get('summary') else Summarizer()
             from src.api.auth_recovery import initial_authenticated_session
-            runner = LectureRunner(None, db, scheduler, QwenTranscriber(), summarizer, Reporter(),
+            runner = LectureRunner(None, db, None, None, summarizer, Reporter(),
                                    media_client_factory=initial_authenticated_session)
             result = runner.run_result(course, spec['course_title'], lecture, prepared_asr=material,
                                        prepared_ppt=True, review_state=review if material else None, checkpoint=checkpoint)

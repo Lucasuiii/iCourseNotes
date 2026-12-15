@@ -64,6 +64,96 @@ class Summarizer:
             for p in self.providers
         }
 
+    def configuration(self, task: str) -> dict:
+        """Secret-free identity inputs for one generation task.
+
+        Downstream reuse compares these structures: a new summary model keeps
+        the transcript, while a new review model keeps the generated summary.
+        """
+        import hashlib
+
+        from src.engine.manifest import provider_configuration
+
+        def sha(text: str) -> str:
+            return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+        def providers():
+            rows = []
+            for provider in getattr(self, 'providers', []) or []:
+                if isinstance(provider, dict):
+                    rows.append(provider)
+            return rows
+
+        def agy():
+            enabled = bool(getattr(self, 'use_agy', False))
+            return enabled, normalize_agy_model(os.environ.get('AGY_MODEL')) if enabled else None
+
+        def fallback(providers_list):
+            enabled, model = agy()
+            return provider_configuration(agy_enabled=enabled, agy_model=model,
+                                          providers=providers_list)
+
+        def route(task_name):
+            from src.ai import desktop_api
+            snapshot = desktop_api.route_snapshot(task_name)
+            if snapshot is None:
+                return None
+            return provider_configuration(routes={task_name: snapshot})['routes'][task_name]
+
+        output = {'task': task}
+        if task == 'summary':
+            direct = route('summary')
+            output['route'] = direct
+            if direct is None:
+                fallback_config = fallback(providers())
+                output.update(use_agy=fallback_config['agy_enabled'],
+                              agy_model=fallback_config['agy_model'],
+                              providers=fallback_config['providers'])
+            output['prompt_sha256'] = sha(self.system_prompt)
+            figures = os.environ.get('SUMMARY_FIGURES', 'true').lower() == 'true'
+            output['figures_enabled'] = figures
+            output['automatic_terms'] = os.environ.get('AUTO_COURSE_TERMS', '').lower() == 'true'
+            if figures:
+                from src.pipeline import summary_figures
+                output['figure_guidance_sha256'] = sha(summary_figures.WINDOW_GUIDANCE)
+            return output
+        if task in ('review', 'figures'):
+            direct = route('review' if task == 'review' else 'vision')
+            if direct is None and task == 'review':
+                direct = route('vision')
+            output['route'] = direct
+            if direct is None:
+                fallback_config = fallback(providers())
+                has_deepseek = any(p.get('name') == 'deepseek' for p in fallback_config['providers'])
+                output.update(use_agy=fallback_config['agy_enabled'],
+                              agy_model=fallback_config['agy_model'],
+                              providers=fallback_config['providers'],
+                              fallback=('deepseek_vision' if has_deepseek
+                                        else 'antigravity' if fallback_config['agy_enabled'] else 'unavailable'))
+                if has_deepseek:
+                    output['vision_model'] = config.HOMEWORK_VISION_MODEL
+            if task == 'review':
+                from src.pipeline import summary_review
+                output['prompts'] = [sha(summary_review.THEORY_PROMPT),
+                                     sha(summary_review.PROMPT),
+                                     sha(summary_review.REVISION_PROMPT)]
+            else:
+                from src.pipeline import summary_figures
+                output['prompt_sha256'] = sha(summary_figures.PROMPT)
+            return output
+        if task == 'transcript':
+            direct = route('transcript')
+            output['route'] = direct
+            if direct is None:
+                first = next((p for p in providers() if p.get('models')), None)
+                if first:
+                    output['fallback'] = {'name': first.get('name'), 'base_url': first.get('base_url'),
+                                          'model': first['models'][0]}
+            from src.ai import asr_review
+            output['prompt_sha256'] = sha(getattr(asr_review, 'PROMPT', ''))
+            return output
+        raise ValueError('Unknown model configuration task')
+
     def _call_llm(self, client: OpenAI, model: str,
                   title: str, content: str, *, figure_guidance: str = "") -> str:
         t0 = time.time()

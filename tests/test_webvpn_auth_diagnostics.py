@@ -295,7 +295,7 @@ class AuthDiagnosticTests(unittest.TestCase):
         self.assertEqual(error.exception.reason, 'captcha_required')
         vpn.session.close()
 
-        with patch('scripts.local_history.runtime.choose_access_mode', return_value='webvpn'), \
+        with patch('src.runtime.campus_access.choose_access_mode', return_value='webvpn'), \
              patch('src.api.auth_recovery.authenticated_session', side_effect=AuthenticationError('captcha_required')):
             self.assertEqual(check_campus({'STUID': '2026', 'UISPSW': 'secret'}), 'captcha_required')
 

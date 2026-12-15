@@ -78,6 +78,11 @@ class Database:
                 (key, value),
             )
 
+    def delete_meta(self, key: str):
+        """Remove a scoped metadata value when its owning artifact is replaced."""
+        with self._lock, self.conn:
+            self.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+
     def read_meta(self, key: str) -> str | None:
         with self._lock:
             row = self.conn.execute(

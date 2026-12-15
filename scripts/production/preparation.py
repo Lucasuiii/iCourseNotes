@@ -336,10 +336,16 @@ def prepare():
             # A new sharded plan must not displace requests from a pending serial run.
             metadata = json.loads(db.read_meta('qwen_pipeline:'+sub_id) or '{}')
             if metadata.get('serial'):
-                attempts = metadata.get('review', {}).get('attempts', [])
-                vision = metadata.get('review', {}).get('homework', {}).get('vision_calls', [])
-                if (not existing.get('transcript') and (attempts or vision)
-                        or any(item['status'] == 'reserved' for item in [*attempts, *vision])):
+                from src.pipeline.prepared_lecture import RecognitionNeedsReview, require_review_to_resume
+                review_meta = metadata.get('review', {})
+                attempts = review_meta.get('attempts', [])
+                vision = review_meta.get('homework', {}).get('vision_calls', [])
+                try:
+                    require_review_to_resume(review_meta)
+                    pending_serial = not existing.get('transcript') and (attempts or vision)
+                except RecognitionNeedsReview:
+                    pending_serial = True
+                if pending_serial:
                     specification['prepare_phase'] = 'recovery'
                     raise ValueError('Pending serial recognition checkpoint requires reconciliation')
             if not existing.get('transcript'):
@@ -366,13 +372,10 @@ def prepare():
             specification['prepare_phase'] = 'ppt'
             ppt = PPTPipeline(db, scheduler, reporter).submit(client, course, sub_id, defer_ocr=True)
             from src.runtime import config
+            from src.runtime.transcript_policy import fetch_official_support
             if config.USE_OFFICIAL_TRANSCRIPT:
-                try:
-                    support = client.get_transcript_segments(sub_id) or []
-                    # Auxiliary evidence is bounded and never replaces Qwen text.
-                    specification['official_support'] = support if len(json.dumps(support, ensure_ascii=False)) <= 20000 else []
-                except Exception:
-                    specification['official_support'] = []
+                specification['official_support'] = fetch_official_support(
+                    client, sub_id, enabled=True)
             cached = cached_material(db, existing)
             if existing.get('transcript'):
                 specification['mode'] = 'cached'

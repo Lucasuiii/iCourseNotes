@@ -13,8 +13,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, worker_executable
-
-CHECKPOINT_COMPAT_VERSION = 1
+from src.engine.manifest import CHECKPOINT_COMPAT_VERSION
 
 
 def configure(settings, *, model_download=False):
@@ -129,13 +128,14 @@ def scan_courses(course_ids, meta, defaults):
 
 
 def scan(root, settings, course_ids=None):
-    from scripts.local_history.runtime import check_actions, choose_access_mode
+    from scripts.local_history.runtime import check_actions
     from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.api.webvpn import WebVPNSession
     from src.pipeline.history_refresh import numeric
     from src.runtime import config
+    from src.runtime.campus_access import choose_access_mode
     from src.runtime.session_rules import lecture_is_selected
 
     if course_ids is None and settings.get('local_course_mode') == 'custom':
@@ -200,92 +200,44 @@ def _engine(settings):
 
 
 def _target(job):
-    from src.pipeline.history_refresh import numeric
-    return {'slot': 0, 'course_id': numeric(job['course_id']), 'sub_id': numeric(job['sub_id']),
-            'date': job['date'], 'before_hash': None, 'preview_only': True}
+    from src.engine.manifest import lecture_target
+    return lecture_target(job['course_id'], job['sub_id'], job['date'], preview_only=True)
 
 
 def _write_resume_state(root, resuming):
-    from scripts.local_history.storage import atomic
-    atomic(Path(root) / 'resume-state.json', json.dumps({'resuming': bool(resuming)}).encode())
+    from src.engine.progress import StageProgress
+    StageProgress(Path(root)).mark_resuming(resuming)
 
 
-def _summary_provider_snapshot(settings, config):
+def _summary_provider_snapshot(settings, config_mod):
     from src.ai.agy_provider import is_agy_enabled, normalize_agy_model
+    from src.engine.manifest import provider_configuration
     values = (settings or {}).get('values') or {}
     agy_enabled = is_agy_enabled(values) or is_agy_enabled()
     agy_model = normalize_agy_model(values.get('AGY_MODEL') or os.environ.get('AGY_MODEL')) if agy_enabled else None
     from windows_app.ai_services import routes
     selected = {} if agy_enabled else routes((settings or {}).get('ai', {}))
-    cloud_providers = ({task: {k: s[k] for k in ('kind', 'base', 'model', 'maxTokens')}
-                        for task, s in selected.items()} if selected else
-                       [p['name'] for p in config.resolve_model_providers()])
-    return {
-        'agy_enabled': agy_enabled,
-        'agy_model': agy_model,
-        'cloud_providers': cloud_providers,
-    }
+    providers = None if selected or config_mod is None else config_mod.resolve_model_providers()
+    return provider_configuration(
+        agy_enabled=agy_enabled,
+        agy_model=agy_model,
+        routes=selected or None,
+        providers=providers,
+    )
 
 
 def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_output=False,
-                              summary_provider=None, compat_version=CHECKPOINT_COMPAT_VERSION):
-    """Validate frozen job invariants and migrate compatible in-progress checkpoints.
-
-    Frozen settings (model, GPU/VAD identity, course target, schema, session rules)
-    must match strictly. When only client code or pre-finalization summary provider
-    config changed within a compatible checkpoint version and the job has not entered
-    review/finalization, record an explicit audit migration instead of silently
-    bypassing source_sha256 checks.
-    """
-    if any(manifest.get(name) != value for name, value in frozen.items()):
-        raise ClientError('模型、课程或设置与原任务不一致。请恢复原设置再继续。')
-    manifest_compat = manifest.get('checkpoint_compat_version', 1)
-    if type(manifest_compat) is not int or manifest_compat < 1:
-        raise ClientError('检查点版本元数据无效，无法继续恢复。')
-    if manifest_compat > compat_version:
-        raise ClientError('检查点版本高于当前客户端，请升级后再继续。')
-    old_hash = manifest.get('source_sha256', source_hash)
-    old_provider = manifest.get('summary_provider')
-    provider_changed = summary_provider is not None and old_provider is not None and old_provider != summary_provider
-    provider_backfill = summary_provider is not None and old_provider is None and not has_finalized_output
-    if (
-        old_hash == source_hash
-        and manifest.get('checkpoint_compat_version') == compat_version
-        and not provider_changed
-        and not provider_backfill
-    ):
-        return manifest, False
-    if has_finalized_output and (old_hash != source_hash or provider_changed):
-        raise ClientError('任务已完成识别或已进入审阅，客户端代码或摘要提供方已更新，无法自动迁移检查点。')
-    migrated = dict(manifest)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    if old_hash != source_hash:
-        migrated.setdefault('initial_source_sha256', old_hash)
-        history = list(migrated.get('source_migrations') or [])
-        history.append({
-            'from_source_sha256': old_hash,
-            'to_source_sha256': source_hash,
-            'from_compat_version': manifest_compat,
-            'to_compat_version': compat_version,
-            'migrated_at': now_iso,
-        })
-        migrated['source_migrations'] = history
-        migrated['source_sha256'] = source_hash
-    if provider_changed:
-        migrated.setdefault('initial_summary_provider', old_provider)
-        prov_history = list(migrated.get('summary_provider_migrations') or [])
-        prov_history.append({
-            'from_summary_provider': old_provider,
-            'to_summary_provider': summary_provider,
-            'migrated_at': now_iso,
-        })
-        migrated['summary_provider_migrations'] = prov_history
-        migrated['summary_provider'] = summary_provider
-    elif provider_backfill:
-        migrated.setdefault('initial_summary_provider', summary_provider)
-        migrated['summary_provider'] = summary_provider
-    migrated['checkpoint_compat_version'] = compat_version
-    return migrated, True
+                              summary_provider=None, compat_version=None):
+    """Compatibility wrapper around the shared checkpoint reconciliation."""
+    from src.engine.manifest import CHECKPOINT_COMPAT_VERSION as CURRENT, reconcile_checkpoint
+    try:
+        return reconcile_checkpoint(
+            manifest, frozen=frozen, source_hash=source_hash,
+            has_finalized_output=has_finalized_output, summary_provider=summary_provider,
+            compat_version=CURRENT if compat_version is None else compat_version,
+        )
+    except ValueError as error:
+        raise ClientError(str(error)) from None
 
 
 def configure_ai(settings):
@@ -301,6 +253,7 @@ def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.storage import tree_hash
     from scripts.production_db import load_remote
     from src.runtime import config
+    from src.engine.stages import NO_CONTENT
     from windows_app.library import note_payload
     from scripts.local_history.providers import create_transcriber
 
@@ -309,11 +262,10 @@ def _campus(store, settings, job, model, identity, paused):
     target = _target(job)
     rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
               'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}
-    frozen = {'run_id': job['id'], 'model_path': str(model), 'backend': identity, 'schema': 1,
-              'targets': [target], 'repository': os.environ['GITHUB_REPOSITORY'], 'campus_access': 'auto',
-              'mlx_batch_size': 1, 'audio_acquisition': 'aac_auto', 'review_scope': 'theory',
-              'review_runtime': None, 'cloud_review': bool(config.DOUBAO_ASR_API_KEY),
-              'automatic_terms': True, 'session_rules': rules}
+    from src.engine.manifest import frozen_job
+    frozen = frozen_job(run_id=job['id'], model_path=str(model), backend=identity,
+                        targets=[target], repository=os.environ['GITHUB_REPOSITORY'],
+                        cloud_review=bool(config.DOUBAO_ASR_API_KEY), session_rules=rules)
     source_hash = tree_hash(ROOT, ['src/**/*.py', 'scripts/local_history/*.py', 'windows_app/torch_backend.py',
                                    'windows_app/worker.py', 'prompts/**/*'])
     tag = job['course_id'] + '-' + job['sub_id']
@@ -358,9 +310,11 @@ def _campus(store, settings, job, model, identity, paused):
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
                       transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity), pause_requested=paused)
-    if outcome == 'no_content':
-        return {'status': 'no_content'}
     candidate = store.root / tag / 'candidate.db'
+    if outcome == NO_CONTENT:
+        for name in ('audio.raw', 'candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
+            (candidate.parent / name).unlink(missing_ok=True)
+        return {'status': 'no_content'}
     note = note_payload(candidate, job['course_id'], job['sub_id'])
     store.save_bytes('candidate.db.enc', candidate.read_bytes())
     store.save('note.enc', dict(note, id='local:'+job['id'], publishable=True))
@@ -371,9 +325,9 @@ def _campus(store, settings, job, model, identity, paused):
 
 def _local_file(store, settings, job, model, identity, paused):
     from scripts.local_history.gpu_lock import exclusive_gpu
-    from scripts.local_history.progress import StageProgress
     from scripts.local_history.runtime import Paused
     from scripts.local_history.storage import file_hash
+    from src.engine.progress import StageProgress
     from src.pipeline.pcm_recognition import pcm_sha256, plan_pcm, recognize_pcm_blocks
     from src.pipeline.prepared_lecture import finalize_recognition, results_from_rows
     from src.runtime.audio_preparation import downmix_outputs, resolve_channel_phase
@@ -401,6 +355,7 @@ def _local_file(store, settings, job, model, identity, paused):
 
     if 'plan' not in state:
         progress.stage('acquisition')
+        progress.acquisition('audio_decode', 0)
         remaining()
         cmd = ['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-y', '-i', job['path']]
         cmd += downmix_outputs(str(audio), with_side=True)
@@ -411,7 +366,9 @@ def _local_file(store, settings, job, model, identity, paused):
                     remaining()
                     now = time.monotonic()
                     if now - reported >= 1 and audio.exists():
-                        progress.stage('acquisition', decoded_bytes=audio.stat().st_size)
+                        size = audio.stat().st_size
+                        progress.acquisition('audio_decode', size)
+                        progress.stage('acquisition', decoded_bytes=size)
                         reported = now
                     time.sleep(.2)
             except BaseException:

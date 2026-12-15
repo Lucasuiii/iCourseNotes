@@ -24,6 +24,12 @@ def prepare_database(store, manifest, review, database):
             raise ValueError('Recognition/review checkpoint changed after preview')
         if policy.digest(fresh) != target['candidate_hash']:
             raise ValueError('Candidate changed after review')
+        from src.engine import artifacts as engine_artifacts
+        expected_pub = (review.get('publication_identities') or {}).get(tag)
+        engine_artifacts.verify_candidate_identities(
+            {r['key']: r['value'] for r in fresh['meta']}, target['sub_id'],
+            expected_publication=expected_pub,
+        )
         paths.append(path)
     changed = False
     for approval, path in zip(review['approvals'], paths):
@@ -80,7 +86,8 @@ def apply(store, manifest, review, approval_hash):
         if remote_head() != revision:
             raise ValueError('Data changed during apply; review against latest data before retrying')
         store.save('publication.enc', {'base': revision, 'commit': new_head,
-                   'approval_hash': approval_hash, 'status': 'push_pending'})
+                   'approval_hash': approval_hash, 'status': 'push_pending',
+                   'publication_identities': review.get('publication_identities', {})})
         try:
             command(['git', 'push', url, 'HEAD:refs/heads/data'], cwd=checkout, env=env)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -89,5 +96,6 @@ def apply(store, manifest, review, approval_hash):
         if remote_head() != new_head:
             raise RuntimeError('Published head changed before verification; inspect data history')
         store.save('publication.enc', {'base': revision, 'commit': new_head,
-                   'approval_hash': approval_hash, 'status': 'published'})
+                   'approval_hash': approval_hash, 'status': 'published',
+                   'publication_identities': review.get('publication_identities', {})})
         return new_head

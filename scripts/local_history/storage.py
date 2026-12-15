@@ -5,56 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import time
 
-from src.pipeline.history_refresh import encoded, digest
-
-
-def private_dir(path):
-    path = Path(path)
-    if path.is_symlink():
-        raise ValueError('Private directory must not be a symlink')
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.chmod(0o700)
-    return path
-
-
-def atomic(path, data):
-    path = Path(path)
-    private_dir(path.parent)
-    if path.is_symlink():
-        raise ValueError('Checkpoint must not be a symlink')
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.checkpoint-')
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data); stream.flush(); os.fsync(stream.fileno())
-        for attempt in range(12):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if os.name != 'nt' or attempt == 11:
-                    raise
-                time.sleep(min(0.02 * (attempt + 1), 0.2))
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-
-
-def file_hash(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as stream:
-        for part in iter(lambda: stream.read(1024*1024), b''):
-            h.update(part)
-    return h.hexdigest()
-
-
-def tree_hash(root, patterns):
-    root = Path(root)
-    paths = sorted({p for pattern in patterns for p in root.glob(pattern) if p.is_file()})
-    if not paths:
-        raise ValueError('Fingerprint input is empty')
-    return digest([(str(p.relative_to(root)), file_hash(p)) for p in paths])
+from src.pipeline.history_refresh import encoded
+from src.runtime.files import atomic, file_hash, private_dir, tree_hash
 
 
 class Store:
@@ -82,6 +38,75 @@ class Store:
     def exists(self, name):
         return (self.root/name).is_file()
 
+    def _clear_scratch(self):
+        # Only touch the engine's private workspace, never a lecture's
+        # candidate.db. A process kill bypasses the context manager below.
+        folder = self.root / '.reprocess-scratch'
+        if folder.is_symlink():
+            raise ValueError('Invalid scratch directory')
+        if folder.exists():
+            for suffix in ('-wal', '-shm', '-journal', ''):
+                (folder / ('candidate.db' + suffix)).unlink(missing_ok=True)
+            folder.rmdir()
+
+    @contextmanager
+    def scratch_candidate(self):
+        """One temporary SQLite copy per task, protected by run.lock."""
+        folder = self.root / '.reprocess-scratch'
+        folder.mkdir(mode=0o700)
+        try:
+            yield folder / 'candidate.db'
+        finally:
+            self._clear_scratch()
+
+    def recover_replacements(self):
+        """Undo an interrupted multi-file replacement under the run lock."""
+        undo = self.root / '.replace-undo'
+        if undo.is_symlink():
+            raise ValueError("Invalid rollback directory")
+        if not undo.exists():
+            return
+        # Replacing from a backup consumes it. Repeating recovery after a
+        # second interruption therefore only restores the outstanding files.
+        for backup in undo.rglob('*'):
+            if backup.is_file():
+                target = self.root / backup.relative_to(undo)
+                if backup.is_symlink() or not target.resolve().is_relative_to(self.root.resolve()):
+                    raise ValueError('Invalid rollback path')
+                os.replace(backup, target)
+        shutil.rmtree(undo)
+
+    @contextmanager
+    def replacing_existing(self, names):
+        """Group atomic replacements/deletions of existing files, never in-place writes."""
+        undo = self.root / '.replace-undo'
+        with tempfile.TemporaryDirectory(dir=self.root, prefix='.replace-') as directory:
+            snapshots = Path(directory) / 'previous'
+            snapshots.mkdir()
+            for name in names:
+                if Path(name).is_absolute() or '..' in Path(name).parts:
+                    raise ValueError('Invalid replacement path')
+                source = self.root / name
+                if not source.is_file():
+                    continue
+                if source.is_symlink() or not source.resolve().is_relative_to(self.root.resolve()):
+                    raise ValueError('Invalid replacement path')
+                backup = snapshots / name
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(source, backup)
+                except OSError:
+                    shutil.copyfile(source, backup)
+            # The directory rename is the commit boundary. Recovery needs
+            # no new data blocks even when a write failed on a full disk.
+            snapshots.rename(undo)
+            try:
+                yield
+                undo.rename(snapshots)
+            except BaseException:
+                self.recover_replacements()
+                raise
+
     @contextmanager
     def lock(self, *, name='run.lock', wait=False):
         path = self.root / name
@@ -104,6 +129,9 @@ class Store:
             os.close(fd)
             raise RuntimeError('Another local history command is running') from None
         try:
+            if name == 'run.lock':
+                self._clear_scratch()
+                self.recover_replacements()
             yield
         finally:
             os.close(fd)

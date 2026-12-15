@@ -7,7 +7,9 @@ import shutil
 import time
 
 from scripts.local_history.storage import atomic, file_hash, private_dir
-from scripts.local_history.progress import StageProgress
+from src.engine import stages as stage_names
+from src.engine.progress import StageProgress
+from src.runtime.campus_access import choose_access_mode
 from src.pipeline import history_refresh as policy
 from src.pipeline.pcm_recognition import plan_pcm, recognize_pcm_blocks
 from src.pipeline.qwen_plan import fingerprint, incomplete_row
@@ -44,20 +46,6 @@ def _only_preflight_failures(error):
             and all(isinstance(row, dict) and row.get('precredential_failure') is True
                     for row in attempts))
 
-
-def choose_access_mode(requested):
-    """Use a credential-free campus probe; never fall back after login starts."""
-    if requested in ('direct','webvpn'):return requested
-    if requested != 'auto':raise ValueError('Invalid local campus access mode')
-    from src.api.webvpn import WebVPNSession
-    probe=WebVPNSession(access_mode='direct')
-    try:
-        probe.probe_login_service()
-        return 'direct'
-    except Exception:
-        return 'webvpn'
-    finally:
-        probe.session.close()
 
 
 def check_actions(repository, *, allow_active=False, read=None):
@@ -103,7 +91,7 @@ def reusable_transcript(checkpoint, prior, manifest, target, audio_sha256):
 
     identity = ('course_id', 'sub_id', 'date')
     settings = ('backend', 'audio_acquisition', 'mlx_batch_size', 'automatic_terms')
-    if (checkpoint.get('stage') != 'transcript_ready' or prior.get('transcript_only') is not True
+    if (checkpoint.get('stage') != stage_names.TRANSCRIPT_READY or prior.get('transcript_only') is not True
             or not any(all(t.get(k) == target[k] for k in identity) for t in prior['targets'])
             or any(prior.get(k) != manifest.get(k) for k in settings)):
         return None
@@ -215,27 +203,17 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
     transcript_only = manifest.get('transcript_only', False)
     tag = course+'-'+sub
     root = private_dir(store.root/tag)
-    state = store.read(tag+'.enc') if store.exists(tag+'.enc') else {'rows': [], 'review': {}}
-    progress = StageProgress(store.root) if pause_requested is not None else None
+    has_checkpoint = store.exists(tag+'.enc')
+    state = store.read(tag+'.enc') if has_checkpoint else {'rows': [], 'review': {}}
+    progress = StageProgress(store.root)
+    progress.mark_resuming(bool(has_checkpoint and (
+        state.get('spec') or state.get('rows') or state.get('ppt_complete') or state.get('final_rows')
+    )))
     def save():
         store.save(tag+'.enc', state)
     def stage(value):
         state['stage'] = value; save()
-        if progress is not None:
-            progress.stage(value)
-            return
-        # Plain stage name only: lets a pipelined queue start the next lecture safely.
-        atomic(store.root/'stage.json', json.dumps({'stage': value, 'time': time.time()}).encode())
-    acquisition = {}
-    def acquisition_progress(step, decoded_bytes=None):
-        now = time.time()
-        if acquisition.get('step') != step:
-            acquisition.update(step=step, started=now)
-        acquisition.update(updated=now, decoded_bytes=decoded_bytes)
-        try:
-            atomic(store.root/'acquisition-progress.json', json.dumps(acquisition).encode())
-        except OSError:
-            pass
+        progress.stage(value)
     audio_sha256 = None
     audio = root/'audio.raw'
     reporter = Reporter()
@@ -264,7 +242,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         save()
         if active and allow_active_actions:
             print('按本次授权继续本地登录；同时运行的 Actions：'+', '.join(active), flush=True)
-        stage('authentication')
+        stage(stage_names.AUTHENTICATION)
         requested_access = manifest.get('campus_access', 'auto')
         mode = state.get('access_mode') if requested_access == 'auto' else requested_access
         if mode not in ('direct', 'webvpn'):
@@ -283,7 +261,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             state['access_mode'] = mode; save()
             vpn = initial_authenticated_session(factory=partial(WebVPNSession, access_mode=mode))
         client = create_media_client(vpn, access_mode=mode)
-        stage('source_selection')
+        stage(stage_names.SOURCE_SELECTION)
         detail = client.get_course_detail(course)
         matches = [r for r in detail['lectures'] if str(r['sub_id']) == sub]
         if len(matches) != 1 or matches[0]['date'] != target['date']:
@@ -314,9 +292,9 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if 'spec' not in state:
             if shutil.disk_usage(root).free < 4*1024**3:
                 raise RuntimeError('Less than 4 GiB free; acquisition paused before download')
-            stage('acquisition')
-            acquisition_progress('waiting_slot')
-            scheduler.audio_downloader.acquisition_progress = acquisition_progress
+            stage(stage_names.ACQUISITION)
+            progress.acquisition('waiting_slot')
+            scheduler.audio_downloader.acquisition_progress = progress.acquisition
             scheduler.audio_downloader.schedule(client, course, sub, preserve_timestamps=True)
             handle = scheduler.audio_downloader.get(sub, timeout=min(180, remaining()))
             if handle is None:
@@ -329,19 +307,19 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
                     'signed_range_relay': 'mp4_decode'}.get(transport.get('mode'), 'audio_decode')
             last_size, changed = -1, time.monotonic()
             reported = changed
-            acquisition_progress(step, 0)
+            progress.acquisition(step, 0)
             while handle.process.poll() is None:
                 remaining()
                 size = Path(handle.path).stat().st_size if Path(handle.path).exists() else 0
                 if size != last_size:
                     last_size, changed = size, time.monotonic()
-                if size > (acquisition.get('decoded_bytes') or 0) and changed - reported >= 2:
-                    acquisition_progress(step, size)
+                if size > (progress.decoded_bytes or 0) and changed - reported >= 2:
+                    progress.acquisition(step, size)
                     reported = changed
                 if time.monotonic()-changed > 300:
                     raise TimeoutError('Audio acquisition stopped making progress')
                 time.sleep(.5)
-            acquisition_progress('audio_validation', Path(handle.path).stat().st_size if Path(handle.path).exists() else 0)
+            progress.acquisition('audio_validation', Path(handle.path).stat().st_size if Path(handle.path).exists() else 0)
             diagnostics = completed_decode(handle, timeout=remaining(), retained=True)
             if diagnostics['channel_mix'] == 'side':
                 print('[Audio] 检测到反相立体声：普通单声道混音会抵消人声，已改用差分声道。', flush=True)
@@ -374,7 +352,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
                 state['spec'] = spec; save()
                 print(f"[ASR] Reusing {len(reused['rows'])} validated transcript blocks.", flush=True)
             else:
-                stage('vad')
+                stage(stage_names.VAD)
                 terms = state['glossary_snapshot']['terms'] if manifest.get('automatic_terms') else course_terms(detail['title'])[:30]
                 plan = plan_pcm(
                     transcriber, audio, selection={'course_id': course, 'sub_id': sub}, audio_seconds=diagnostics['audio_seconds'],
@@ -402,7 +380,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         prepared_figures = []
         if db is not None and not state.get('ppt_complete'):
             from src.pipeline.ppt_pipeline import PPTPipeline
-            stage('ppt')
+            stage(stage_names.PPT)
             db.retry_failed_ppt_pages(sub)
             ppt = PPTPipeline(db, scheduler, reporter)
             stats = ppt.submit(client, course, sub, defer_ocr=True).drain()
@@ -412,25 +390,21 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             state['ppt_complete'] = True; save()
         def save_rows(rows):
             state['rows'] = rows; save()
-            if progress is not None:
-                progress.blocks(plan, rows)
+            progress.blocks(plan, rows)
         if 'final_rows' not in state:
             from scripts.local_history.gpu_lock import exclusive_gpu
-            with exclusive_gpu(lambda: stage('gpu_wait'), check=remaining if pause_requested is not None else None):
-                stage('asr')
-                if progress is not None:
-                    progress.begin_asr(plan, state['rows'])
+            with exclusive_gpu(lambda: stage(stage_names.GPU_WAIT), check=remaining if pause_requested is not None else None):
+                stage(stage_names.ASR)
+                progress.begin_asr(plan, state['rows'])
                 remaining()
                 state['rows'] = transcribe_pending(transcriber, plan, audio, state['rows'], save_rows, deadline,
                                                   allow_cloud_repair=True, timeout_remaining=remaining)
         else:
-            stage('asr')
+            stage(stage_names.ASR)
         if not transcript_only and 'official_support' not in spec:
-            try:
-                support = (client.get_transcript_segments(sub) or []) if config.USE_OFFICIAL_TRANSCRIPT else []
-                spec['official_support'] = support if isinstance(support,list) and len(json.dumps(support,ensure_ascii=False))<=20000 else []
-            except Exception:
-                spec['official_support'] = []
+            from src.runtime.transcript_policy import fetch_official_support
+            spec['official_support'] = fetch_official_support(
+                client, sub, enabled=config.USE_OFFICIAL_TRANSCRIPT)
             save()
         review = state['review']
         api_key = config.DOUBAO_ASR_API_KEY if manifest.get('cloud_review') else ''
@@ -444,7 +418,7 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             rows = state['rows']
             if any(incomplete_row(row) for row in rows) and (api_key or 'asr_fallback' in review):
                 remaining()
-                stage('asr_fallback')
+                stage(stage_names.ASR_FALLBACK)
             material = finalize_recognition(spec, results_from_rows(plan, rows), audio=str(audio), review=review,
                                             checkpoint=save, api_key=api_key)
             state['final_rows'] = material['full_chunks']
@@ -453,14 +427,14 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         remaining()
         if transcript_only:
             if not material['transcript'].strip():
-                stage('no_content')
-                return 'no_content'
+                stage(stage_names.NO_CONTENT)
+                return stage_names.NO_CONTENT
             state['transcript_segments'] = material['segments']
             state['recognition_coverage'] = material['recognition_coverage']
             state.pop('last_error_type', None)
-            stage('transcript_ready')
-            return 'transcript_ready'
-        stage('summary')
+            stage(stage_names.TRANSCRIPT_READY)
+            return stage_names.TRANSCRIPT_READY
+        stage(stage_names.SUMMARY)
         from src.ai.summarizer import Summarizer
         from src.pipeline.lecture_runner import LectureRunner, LectureStatus
         summarizer = Summarizer()
@@ -469,23 +443,32 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         result = runner.run_result(course, spec['course_title'], spec['lecture'], prepared_asr=material,
                                     review_state=review, checkpoint=save, prepared_ppt=True, prepared_figures=prepared_figures)
         if result.status == LectureStatus.NO_CONTENT and target.get('preview_only'):
-            stage('no_content')
-            return 'no_content'
+            stage(stage_names.NO_CONTENT)
+            return stage_names.NO_CONTENT
         if result.error is not None:
             raise result.error
         if not result.summary:
             raise RuntimeError('Lecture finalization did not produce a complete summary')
         row = db.get_lecture(sub)
-        db.write_meta('qwen_pipeline:'+sub, json.dumps({'complete': True,
-            'plan_hash': fingerprint(plan), 'audio_sha256': plan['audio_sha256'],
-            'audio_seconds': plan['audio_seconds'], 'backend': manifest['backend'],
-            'mlx_batch_size':manifest.get('mlx_batch_size',1),
-            'recognition_coverage': material['recognition_coverage'],
-            'review': review, 'transcript_sha256': hashlib.sha256(row['transcript'].encode()).hexdigest()}, ensure_ascii=False))
+        from src.engine import artifacts
+        public_ids = runner._public_identities(runner._last_artifact_identities or {})
+        meta = artifacts.pipeline_metadata(
+            complete=True,
+            plan_hash=fingerprint(plan),
+            audio_sha256=plan['audio_sha256'],
+            audio_seconds=plan['audio_seconds'],
+            recognition_coverage=material['recognition_coverage'],
+            review=review,
+            transcript=row['transcript'],
+            artifact_identities=public_ids or None,
+            extra={'backend': manifest['backend'],
+                   'mlx_batch_size': manifest.get('mlx_batch_size', 1)},
+        )
+        db.write_meta('qwen_pipeline:'+sub, json.dumps(meta, ensure_ascii=False))
         save()
-        stage('candidate_validation')
+        stage(stage_names.CANDIDATE_VALIDATION)
         candidate_files(store, target)
-        stage('complete')
+        stage(stage_names.COMPLETE)
     except Exception as error:
         from src.pipeline.summary_review import SummaryReviewBlocked, export_draft
         if db is not None and isinstance(error, SummaryReviewBlocked):

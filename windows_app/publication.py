@@ -43,15 +43,18 @@ def _same_content(old, fresh):
             and old['ppt'] == fresh['ppt'] and old['meta'] == fresh['meta'])
 
 
-def _reviewed_candidate(path, source, target, note):
+def _reviewed_candidate(path, source, target, note, *, expected_publication=None):
+    from src.engine import artifacts
     from src.pipeline.recognition_coverage import missing_recognition_notice, validate_coverage_report
     from src.pipeline.summary_review import validate_published
 
     validate_database(str(path))
     fresh = policy.candidate(path, target)
-    meta = {item['key']: json.loads(item['value']) for item in fresh['meta']
-            if item['key'].startswith(('summary_review:', 'qwen_pipeline:'))}
+    meta_raw = {item['key']: item['value'] for item in fresh['meta']}
+    meta = {key: json.loads(value) for key, value in meta_raw.items()
+            if key.startswith(('summary_review:', 'qwen_pipeline:'))}
     sid, cid = target['sub_id'], target['course_id']
+    artifacts.verify_candidate_identities(meta_raw, sid, expected_publication=expected_publication)
     audit = meta.get('summary_review:'+sid, {})
     if audit.get('status') not in ('passed', 'revised'):
         raise ClientError('此笔记还缺少通过的理论摘要复核。')
@@ -204,7 +207,8 @@ def perform(root, settings, job, target, command):
                 or job.get('approval_sha256') != _sha(note['summary'].encode())
                 or (job.get('approval_candidate_sha256') and job['approval_candidate_sha256'] != local_hash)):
             raise ClientError('本机笔记已变化，请重新审核和核对。')
-        fresh = _reviewed_candidate(path, source, target, note)
+        fresh = _reviewed_candidate(path, source, target, note,
+                                    expected_publication=job.get('approval_publication_identity'))
         overwrite = job.get('overwrite_sha256')
         if job.get('dry_run'):
             changed = _apply(remote, target, fresh, overwrite)

@@ -23,7 +23,7 @@ def check_deepseek(key):
 def check_campus(values, *, on_verified=None):
     if not values.get('STUID') or not values.get('UISPSW'):
         return 'missing'
-    from scripts.local_history.runtime import choose_access_mode
+    from src.runtime.campus_access import choose_access_mode
     from src.api.auth_recovery import authenticated_session
     from src.api.webvpn import AuthenticationError, WebVPNSession
     from src.runtime import config

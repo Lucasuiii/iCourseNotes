@@ -16,6 +16,28 @@ here = str(Path(__file__).resolve().parent)
 if here not in sys.path:
     sys.path.insert(0, here)
 
+# Load the shared engine from the active source before command modules import
+# stage/progress contracts.  Installed projects keep their source elsewhere.
+def _add_engine_source():
+    import json
+    candidates = [Path(os.environ.get('ICOURSE_PROJECT_ROOT') or Path(here).parents[2])]
+    if os.environ.get('ICOURSE_ENGINE_ROOT'):
+        candidates.append(Path(os.environ['ICOURSE_ENGINE_ROOT']))
+    candidates.append(Path(here).parents[1] / 'engine/source')
+    for base in list(candidates):
+        try:
+            info = json.loads((base/'work/local-runtime/active-source.json').read_text())
+            if isinstance(info, dict) and info.get('path'):
+                candidates.append(Path(info['path']))
+        except (OSError, ValueError):
+            pass
+        candidates.extend((base/'source', base/'engine/source'))
+    for candidate in candidates:
+        if (candidate/'src/engine/stages.py').is_file() and str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+
+_add_engine_source()
+
 from bridge_runtime import Workspace, Refused
 import bridge_annotations
 import bridge_cloud

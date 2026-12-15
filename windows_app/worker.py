@@ -13,8 +13,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, worker_executable
-
-CHECKPOINT_COMPAT_VERSION = 1
+from src.engine.manifest import CHECKPOINT_COMPAT_VERSION
 
 
 def configure(settings, *, model_download=False):
@@ -200,9 +199,8 @@ def _engine(settings):
 
 
 def _target(job):
-    from src.pipeline.history_refresh import numeric
-    return {'slot': 0, 'course_id': numeric(job['course_id']), 'sub_id': numeric(job['sub_id']),
-            'date': job['date'], 'before_hash': None, 'preview_only': True}
+    from src.engine.manifest import lecture_target
+    return lecture_target(job['course_id'], job['sub_id'], job['date'], preview_only=True)
 
 
 def _write_resume_state(root, resuming):
@@ -228,64 +226,17 @@ def _summary_provider_snapshot(settings, config):
 
 
 def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_output=False,
-                              summary_provider=None, compat_version=CHECKPOINT_COMPAT_VERSION):
-    """Validate frozen job invariants and migrate compatible in-progress checkpoints.
-
-    Frozen settings (model, GPU/VAD identity, course target, schema, session rules)
-    must match strictly. When only client code or pre-finalization summary provider
-    config changed within a compatible checkpoint version and the job has not entered
-    review/finalization, record an explicit audit migration instead of silently
-    bypassing source_sha256 checks.
-    """
-    if any(manifest.get(name) != value for name, value in frozen.items()):
-        raise ClientError('模型、课程或设置与原任务不一致。请恢复原设置再继续。')
-    manifest_compat = manifest.get('checkpoint_compat_version', 1)
-    if type(manifest_compat) is not int or manifest_compat < 1:
-        raise ClientError('检查点版本元数据无效，无法继续恢复。')
-    if manifest_compat > compat_version:
-        raise ClientError('检查点版本高于当前客户端，请升级后再继续。')
-    old_hash = manifest.get('source_sha256', source_hash)
-    old_provider = manifest.get('summary_provider')
-    provider_changed = summary_provider is not None and old_provider is not None and old_provider != summary_provider
-    provider_backfill = summary_provider is not None and old_provider is None and not has_finalized_output
-    if (
-        old_hash == source_hash
-        and manifest.get('checkpoint_compat_version') == compat_version
-        and not provider_changed
-        and not provider_backfill
-    ):
-        return manifest, False
-    if has_finalized_output and (old_hash != source_hash or provider_changed):
-        raise ClientError('任务已完成识别或已进入审阅，客户端代码或摘要提供方已更新，无法自动迁移检查点。')
-    migrated = dict(manifest)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    if old_hash != source_hash:
-        migrated.setdefault('initial_source_sha256', old_hash)
-        history = list(migrated.get('source_migrations') or [])
-        history.append({
-            'from_source_sha256': old_hash,
-            'to_source_sha256': source_hash,
-            'from_compat_version': manifest_compat,
-            'to_compat_version': compat_version,
-            'migrated_at': now_iso,
-        })
-        migrated['source_migrations'] = history
-        migrated['source_sha256'] = source_hash
-    if provider_changed:
-        migrated.setdefault('initial_summary_provider', old_provider)
-        prov_history = list(migrated.get('summary_provider_migrations') or [])
-        prov_history.append({
-            'from_summary_provider': old_provider,
-            'to_summary_provider': summary_provider,
-            'migrated_at': now_iso,
-        })
-        migrated['summary_provider_migrations'] = prov_history
-        migrated['summary_provider'] = summary_provider
-    elif provider_backfill:
-        migrated.setdefault('initial_summary_provider', summary_provider)
-        migrated['summary_provider'] = summary_provider
-    migrated['checkpoint_compat_version'] = compat_version
-    return migrated, True
+                              summary_provider=None, compat_version=None):
+    """Compatibility wrapper around the shared checkpoint reconciliation."""
+    from src.engine.manifest import CHECKPOINT_COMPAT_VERSION as CURRENT, reconcile_checkpoint
+    try:
+        return reconcile_checkpoint(
+            manifest, frozen=frozen, source_hash=source_hash,
+            has_finalized_output=has_finalized_output, summary_provider=summary_provider,
+            compat_version=CURRENT if compat_version is None else compat_version,
+        )
+    except ValueError as error:
+        raise ClientError(str(error)) from None
 
 
 def configure_ai(settings):
@@ -301,6 +252,7 @@ def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.storage import tree_hash
     from scripts.production_db import load_remote
     from src.runtime import config
+    from src.engine.stages import NO_CONTENT
     from windows_app.library import note_payload
     from scripts.local_history.providers import create_transcriber
 
@@ -309,11 +261,10 @@ def _campus(store, settings, job, model, identity, paused):
     target = _target(job)
     rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
               'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}
-    frozen = {'run_id': job['id'], 'model_path': str(model), 'backend': identity, 'schema': 1,
-              'targets': [target], 'repository': os.environ['GITHUB_REPOSITORY'], 'campus_access': 'auto',
-              'mlx_batch_size': 1, 'audio_acquisition': 'aac_auto', 'review_scope': 'theory',
-              'review_runtime': None, 'cloud_review': bool(config.DOUBAO_ASR_API_KEY),
-              'automatic_terms': True, 'session_rules': rules}
+    from src.engine.manifest import frozen_job
+    frozen = frozen_job(run_id=job['id'], model_path=str(model), backend=identity,
+                        targets=[target], repository=os.environ['GITHUB_REPOSITORY'],
+                        cloud_review=bool(config.DOUBAO_ASR_API_KEY), session_rules=rules)
     source_hash = tree_hash(ROOT, ['src/**/*.py', 'scripts/local_history/*.py', 'windows_app/torch_backend.py',
                                    'windows_app/worker.py', 'prompts/**/*'])
     tag = job['course_id'] + '-' + job['sub_id']
@@ -358,7 +309,7 @@ def _campus(store, settings, job, model, identity, paused):
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
                       transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity), pause_requested=paused)
-    if outcome == 'no_content':
+    if outcome == NO_CONTENT:
         return {'status': 'no_content'}
     candidate = store.root / tag / 'candidate.db'
     note = note_payload(candidate, job['course_id'], job['sub_id'])

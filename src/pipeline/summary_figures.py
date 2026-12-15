@@ -495,9 +495,18 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
         if state.get('status') == 'frames_only':
             restored = restore_homework_frames(state, course, sub)
         elif state.get('summary_sha256') != source:
-            state.update(status='failed', error_type='FigureSummaryChanged', figures=[])
-            db.write_meta(key, json.dumps(state, ensure_ascii=False))
-            return summary, state
+            # A new summary (for example after changing the summary model) is a
+            # new input.  Only an unresolved reserved call stays non-replayable;
+            # otherwise the old selection cannot match the new sections.
+            if state.get('status') == 'reserved':
+                state.update(status='failed', error_type='FigureSummaryChanged', figures=[])
+                db.write_meta(key, json.dumps(state, ensure_ascii=False))
+                return summary, state
+            if state.get('status') == 'complete':
+                try:
+                    restored = restore_homework_frames(state, course, sub)
+                except Exception:
+                    restored = []
         elif state.get('status') == 'complete':
             validate_assets(state, sub)
             return insert_figures(summary, state['figures']), state

@@ -120,8 +120,8 @@ def new_preview_target(args, courses, baseline_path=None):
             row = conn.execute('SELECT course_id, deleted_at FROM lectures WHERE sub_id=?', (sub,)).fetchone()
         if row and (str(row[0]) != course or row[1]):
             raise ValueError('New-lecture preview is unavailable or permanently ignored')
-    return {'slot': 0, 'course_id': course, 'sub_id': sub, 'date': day,
-            'before_hash': None, 'preview_only': True}
+    from src.engine.manifest import lecture_target
+    return lecture_target(course, sub, day, preview_only=True)
 
 
 def make_plan(store, args):
@@ -145,19 +145,23 @@ def make_plan(store, args):
         else:
             targets, skipped = select_targets(path, revision, config.COURSE_IDS, args.limit,
                                               getattr(args,'lecture_id',None))
-        manifest = {'schema': 1, 'run_id': str(time.time_ns()), 'repository': os.environ['GITHUB_REPOSITORY'],
-                    'baseline_revision': revision, 'targets': targets, 'source': source_identity(),
-                    'model_path': str(args.model.resolve()), 'backend': backend_identity(args.model),
-                    'mlx_batch_size':getattr(args,'mlx_batch_size',1),
-                    'vad_sha256': file_hash(args.vad_model), 'cloud_review': args.cloud_review,
-                    'transcript_only': getattr(args, 'transcript_only', False),
-                    'review_scope': getattr(args, 'review_scope', 'theory'),
-                    'review_runtime': review_identity(args),
-                    'audio_acquisition': args.audio_mode,
-                    'campus_access': getattr(args,'campus_mode','auto'),
-                    'automatic_terms': getattr(args,'automatic_terms',False),
-                    'session_rules': {k: os.environ.get(k, '') for k in ('COURSE_IDS', 'COURSE_SESSION_RULES',
-                        'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}}
+        from src.engine.manifest import frozen_job
+        manifest = frozen_job(
+            run_id=str(time.time_ns()), model_path=str(args.model.resolve()),
+            backend=backend_identity(args.model), targets=targets,
+            repository=os.environ['GITHUB_REPOSITORY'],
+            campus_access=getattr(args, 'campus_mode', 'auto'),
+            mlx_batch_size=getattr(args, 'mlx_batch_size', 1),
+            audio_acquisition=args.audio_mode,
+            review_scope=getattr(args, 'review_scope', 'theory'),
+            review_runtime=review_identity(args), cloud_review=args.cloud_review,
+            automatic_terms=getattr(args, 'automatic_terms', False),
+            session_rules={k: os.environ.get(k, '') for k in ('COURSE_IDS', 'COURSE_SESSION_RULES',
+                'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')},
+        )
+        manifest.update(baseline_revision=revision, source=source_identity(),
+                        vad_sha256=file_hash(args.vad_model),
+                        transcript_only=getattr(args, 'transcript_only', False))
         store.save_bytes('baseline.db.enc', path.read_bytes())
     store.save('manifest.enc', manifest)
     store.save('progress.enc', {'lectures': {}, 'status': 'planned'})
@@ -439,6 +443,9 @@ def main(argv=None):
     execute.add_argument('--allow-active-actions', action='store_true',
                          help='明确允许本次本地登录与正在运行的相关 Actions 并行；不取消它们')
     commands.add_parser('status', help='查看本地进度')
+    rebuild = commands.add_parser('reprocess', help='只重建摘要或审核；保留 ASR 与转录')
+    rebuild.add_argument('--lecture-id', required=True, help='要重建的课次ID')
+    rebuild.add_argument('--stage', choices=('summary', 'review'), required=True)
     preview = commands.add_parser('review', help='生成原/新笔记对照和覆盖指纹')
     preview.add_argument('--completed-only', action='store_true')
     publish = commands.add_parser('apply', help='明确覆盖正式 data；先备份、再检查、一次推送')
@@ -512,6 +519,19 @@ def main(argv=None):
             raise ValueError('Frozen plan belongs to a different repository')
         if args.command == 'run':
             return run(store, manifest, args) or 0
+        if args.command == 'reprocess':
+            if manifest.get('transcript_only'):
+                raise ValueError('转录任务没有可重建的摘要或审核')
+            from scripts.local_history.reprocess import reprocess
+            os.environ['AUTO_COURSE_TERMS'] = 'true' if manifest.get('automatic_terms') else 'false'
+            target = next((t for t in manifest['targets'] if str(t['sub_id']) == args.lecture_id), None)
+            if target is None:
+                raise ValueError('Lecture is not in the frozen plan')
+            record = reprocess(store, manifest, target, args.stage)
+            print(json.dumps({'status': 'reprocessed', 'stage': record['stage'],
+                              'sub_id': record['sub_id'], 'summary_sha256': record['summary_sha256']},
+                             ensure_ascii=False))
+            return 0
         if manifest.get('transcript_only'):
             raise ValueError('转录任务没有可审核或发布的候选笔记')
         if args.command == 'review':

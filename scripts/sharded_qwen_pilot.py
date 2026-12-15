@@ -203,7 +203,7 @@ def prepare():
     with wav.open('rb') as source:
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
     if mode == 'private_latest':
-        from src.ai.qwen_transcriber import QwenTranscriber
+        from src.engine.backends import create_transcriber
         from src.ai.course_glossary import course_terms
         evidence = json.loads((benchmark.workspace()/'evidence.json').read_bytes())
         selection = evidence.get('selection') or {}
@@ -212,7 +212,7 @@ def prepare():
         raw = root()/'audio.raw'
         command(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(wav), '-f', 'f32le',
                  '-ac', '1', '-ar', '16000', '-y', str(raw)], timeout=300)
-        transcriber = QwenTranscriber()
+        transcriber = create_transcriber('qwen_cpu', None)
         with raw.open('rb') as stream:
             chunks = transcriber.prepare_pcm_stream(stream.read, lambda: True, lambda: b'', lambda: 0,
                                                     audio_path=str(raw), timeout=600)
@@ -371,7 +371,7 @@ def workers():
 
 def worker():
     import soundfile as sf
-    from src.ai.qwen_transcriber import QwenTranscriber
+    from src.engine.backends import create_transcriber
     shard_id = int(os.environ['SHARD_ID'])
     files = unseal(root()/'inbox'/f'shard-{shard_id}.enc', f'input-{shard_id}')
     manifest = json.loads(files['manifest.json'])
@@ -422,7 +422,7 @@ def worker():
 
     try:
         if remaining:
-            transcriber = QwenTranscriber()
+            transcriber = create_transcriber('qwen_cpu', None)
             transcriber.set_terms(manifest['recognition_terms'])
             transcriber.recognize_blocks(remaining, load, checkpoint=checkpoint)
         from scripts.qwen_sharding import incomplete_row

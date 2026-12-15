@@ -2,6 +2,23 @@
 
 正式处理链的核心规则在 `src`，命令行及 Actions 的编排入口在 `scripts`。
 
+## 公共识别引擎
+
+Mac、Windows 与云端共用 `src/engine` 中的任务契约，平台入口只保留进程、凭据与界面差异：
+
+| 模块 | 职责 |
+| --- | --- |
+| `src/engine/stages.py` | 识别阶段、可中断阶段、队列重叠阶段及产物依赖图。 |
+| `src/engine/manifest.py` | 冻结任务与参数、检查点迁移、无密钥的模型提供方身份。 |
+| `src/engine/progress.py` | 统一阶段与获取进度文件；桌面端按同一规则读取。 |
+| `src/engine/backends.py` | 模型后端注册表；本地 MLX、Windows CUDA 与共享 ASR Worker 的 CPU 后端通过它创建。 |
+| `src/engine/artifacts.py` | 转录、摘要、配图、审核、发布的内容身份与依赖失效。 |
+| `src/engine/queue.py` | 并行容量、下一堂启动条件和恢复参数。 |
+| `src/runtime/files.py` | 原子写入、私有目录与内容指纹。 |
+| `src/runtime/campus_access.py` | 无凭据校园探测与直连/WebVPN 选择。 |
+
+`scripts/local_history/runtime.py` 与 `src/pipeline/lecture_runner.py` 是两端与云端共用的执行链。Windows 控制器读取同一份阶段进度、复用队列启动规则与任务冻结逻辑；Mac 应用模板和桥接不再保存自己的阶段集合。模型提供方身份只记录协议、地址、模型和输出限制，不包含密钥；轮换密钥不会触发重新摘要。
+
 ## 核心与运行入口
 
 `src` 不再导入 `scripts`。公共算法独立于 Actions 传输和命令行入口：

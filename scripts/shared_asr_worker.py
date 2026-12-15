@@ -34,7 +34,8 @@ def initialize(plan, files):
 def run_worker(plan, files, store, worker_id, attempt, *, transcriber=None, timeout=19500, previous_rows=()):
     """Dependencies injected for multi-worker/concurrent recovery verification."""
     import soundfile as sf
-    from src.ai.qwen_transcriber import QwenTranscriber, QwenTokenBudgetError
+    from src.ai.qwen_transcriber import QwenTokenBudgetError
+    from src.engine.backends import create_transcriber
     if type(worker_id) is not int or not 0 <= worker_id < len(plan['shards']):
         raise ValueError('Invalid dynamic worker slot')
     queue = SharedQueue(plan, store)
@@ -67,7 +68,7 @@ def run_worker(plan, files, store, worker_id, attempt, *, transcriber=None, time
             try:
                 if transcriber is None:
                     phase = 'model_construct'
-                    transcriber = QwenTranscriber()
+                    transcriber = create_transcriber('qwen_cpu', None)
                     transcriber.set_terms(plan['recognition_terms'])
                 phase = 'audio_validate'
                 blob = files[f'chunk-{block["chunk_id"]}.flac']

@@ -111,6 +111,7 @@ class LectureRunner:
         self._qwen_review_material = {}
         self._summary_figure_frames = []
         self._summary_homework_frames = []
+        self._reprocess_stage = None
 
     # ── Public entry point ──────────────────────────────────────────────
 
@@ -124,7 +125,8 @@ class LectureRunner:
     def run_result(self, course_id: str, course_title: str, lecture: dict,
                    next_info: Optional[tuple[str, str]] = None, *,
                    prepared_asr: dict | None = None, review_state: dict | None = None,
-                   checkpoint=None, prepared_ppt: bool = False, prepared_figures=None) -> LectureResult:
+                   checkpoint=None, prepared_ppt: bool = False, prepared_figures=None,
+                   reprocess_stage: str | None = None) -> LectureResult:
         """Process a lecture and report its outcome separately from delivery text."""
         sub_id = str(lecture["sub_id"])
         self._reset_lecture_state()
@@ -134,6 +136,9 @@ class LectureRunner:
         self._review_state = review_state
         self._checkpoint = checkpoint
         self._summary_figure_frames = list(prepared_figures or [])[:12]
+        if reprocess_stage not in (None, 'summary', 'review'):
+            raise ValueError('Unknown reprocess stage')
+        self._reprocess_stage = reprocess_stage
         if prepared_asr is not None:
             from src.pipeline.prepared_lecture import validate_material
             validate_material(prepared_asr, course_id, sub_id)
@@ -165,20 +170,48 @@ class LectureRunner:
         self._reporter.lecture_start(course_title, sub_title, date)
 
         existing = self._db.get_lecture(sub_id)
+        if reprocess_stage and not (existing and existing.get('summary')):
+            raise ValueError('Reprocessing requires a settled summary')
         if existing and existing.get('deleted_at'):
             self._schedule_next(next_info)
             return LectureResult(LectureStatus.DELETED)
-        # ── Phase A — short-circuit if a summary already exists ─────────
+        # ── Phase A — reuse a settled summary, or rebuild only the stage
+        # whose model/configuration changed (ASR and its transcript survive) ──
         if self._has_summary(existing):
-            self._reporter.lecture_skip_v2_done(
-                sub_title, len(existing["summary"])
-            )
-            self._schedule_next(next_info)
-            self._db.mark_processed(sub_id)
-            self._db.clear_error(sub_id)
-            # The return value feeds the email batch — suppress it when
-            # this summary already went out so it isn't re-sent.
-            return LectureResult(LectureStatus.SUMMARY, None if existing.get("emailed_at") else existing["summary"])
+            summary_stale, review_stale = self._summary_staleness(existing, sub_id)
+            if self._reprocess_stage == 'summary':
+                summary_stale = True
+            elif self._reprocess_stage == 'review':
+                review_stale = True
+            if not summary_stale and not review_stale:
+                self._reporter.lecture_skip_v2_done(
+                    sub_title, len(existing["summary"])
+                )
+                self._schedule_next(next_info)
+                self._db.mark_processed(sub_id)
+                self._db.clear_error(sub_id)
+                # The return value feeds the email batch — suppress it when
+                # this summary already went out so it isn't re-sent.
+                return LectureResult(LectureStatus.SUMMARY, None if existing.get("emailed_at") else existing["summary"])
+            if not summary_stale and review_stale:
+                try:
+                    reviewed = self._review_existing_summary(course_id, course_title, sub_id, existing,
+                                                             force=self._reprocess_stage == 'review')
+                except Exception as error:
+                    from src.pipeline.summary_review import SummaryReviewBlocked
+                    if isinstance(error, SummaryReviewBlocked):
+                        self._db.update_error(sub_id, "summary_review", str(error))
+                        self._release_audio(sub_id)
+                        return LectureResult(LectureStatus.NEEDS_REVIEW, error=error)
+                    raise
+                if reviewed is not None:
+                    self._schedule_next(next_info)
+                    return LectureResult(LectureStatus.SUMMARY,
+                                         None if existing.get("emailed_at") else reviewed)
+                if self._reprocess_stage == 'review':
+                    raise ValueError('Stored summary review state is unavailable')
+            # A changed summary configuration falls through to regenerate the
+            # summary from the cached transcript without touching ASR.
 
         # ── Phase B — submit PPT pipeline (fetch + dedup, no OCR yet) ──
         # OCR is deferred (defer_ocr=True) so ASR in Phase D gets exclusive
@@ -672,48 +705,134 @@ class LectureRunner:
         cache_homework_frames(self._db, self._homework_course_id, self._homework_sub_id,
                               self._summary_homework_frames)
 
+    def _model_configuration(self, task):
+        method = getattr(self._summarizer, 'configuration', None)
+        if not callable(method):
+            return None
+        try:
+            value = method(task)
+        except Exception:
+            return None
+        if isinstance(value, str):
+            return {'identity': value}
+        return value if isinstance(value, dict) else None
+
+    def _transcript_identity(self, transcript=None):
+        from src.engine import artifacts
+        material = getattr(self, '_prepared_asr', None)
+        if isinstance(material, dict):
+            return artifacts.material_transcript_identity(material)
+        text = transcript if isinstance(transcript, str) else ''
+        return artifacts.transcript_identity(transcript=text)
+
+    def _artifact_identities(self, transcript=None):
+        from src.engine import artifacts
+        summary_config = self._model_configuration('summary')
+        review_config = self._model_configuration('review')
+        transcript_id = self._transcript_identity(transcript)
+        summary_id = (artifacts.summary_identity(transcript_id, summary_config)
+                      if summary_config is not None else None)
+        review_id = (artifacts.review_identity(summary_id, review_config)
+                     if summary_id is not None and review_config is not None else None)
+        return {'transcript': transcript_id, 'summary': summary_id, 'review': review_id,
+                'summary_configuration': summary_config, 'review_configuration': review_config}
+
+    def _summary_staleness(self, existing, sub_id):
+        from src.pipeline import summary_review
+        if not existing or not existing.get('summary'):
+            return False, False
+        state = summary_review.read_state(self._db, sub_id)
+        if (not state or state.get('status') not in summary_review.SETTLED_SUMMARY_STATUSES):
+            return False, False
+        identities = self._artifact_identities(existing.get('transcript', ''))
+        return (summary_review.summary_stale(state, identities['summary']),
+                summary_review.review_stale(state, identities['review']))
+
+    def _summary_context(self, sub_id, course_title, transcript, transcript_segments):
+        kept_pages = self._db.get_done_ppt_pages(sub_id)
+        prompt_text, mode = bucketer.assemble(transcript, transcript_segments, kept_pages)
+        base_prompt = prompt_text
+        from src.pipeline.recognition_coverage import missing_recognition_notice
+        gap_notice = missing_recognition_notice((getattr(self, '_prepared_asr', None) or {}).get('recognition_coverage'))
+        if gap_notice:
+            prompt_text += '\n\n' + gap_notice + '\n不得推测或补写未识别时段的内容。'
+        if getattr(self, '_prepared_asr', None) and self._prepared_asr.get('official_support'):
+            prompt_text += ('\n\n官方字幕辅助材料（低可信度；不得覆盖 Qwen 转写，不得据此补写未识别的课堂内容）：\n'
+                            + json.dumps(self._prepared_asr['official_support'], ensure_ascii=False))
+        if self._qwen_review_material:
+            general_review = {k: v for k, v in self._qwen_review_material.items() if k != 'homework'}
+            prompt_text += ('\n\n局部云端复核版本（不保证正确，不得无条件替换原文；未解决疑点不得编造）：\n'
+                            + json.dumps(general_review, ensure_ascii=False))
+        from src.ai.homework_review import assignment_candidates, prioritize_candidates, homework_prompt
+        homework = self._qwen_review_material.get('homework', {})
+        if not homework.get('candidates'):
+            chunks = (getattr(self, '_prepared_asr', None) or {}).get('full_chunks') or getattr(self._transcriber, 'last_chunks', [])
+            if isinstance(chunks, list):
+                homework = {'candidates': prioritize_candidates(assignment_candidates(chunks)), 'review_unavailable': True}
+        if homework.get('visual'):
+            from src.ai.homework_visual_evidence import apply_speech_conflicts
+            chunks = (getattr(self, '_prepared_asr', None) or {}).get('full_chunks') or getattr(self._transcriber, 'last_chunks', [])
+            homework = dict(homework, visual=apply_speech_conflicts(homework['visual'], chunks, homework.get('candidates')))
+        prompt_text += homework_prompt(homework)
+        from src.pipeline import summary_figures
+        return {
+            'kept_pages': kept_pages, 'prompt_text': prompt_text, 'base_prompt': base_prompt,
+            'gap_notice': gap_notice, 'homework': homework, 'mode': mode,
+            'sources': {'asr': [transcript], 'ppt': [p['text'] for p in kept_pages if p.get('text')],
+                        'cloud': self._cloud_term_sources},
+            'figures_enabled': os.environ.get('SUMMARY_FIGURES', 'true').lower() == 'true',
+            'duration': ((getattr(self, '_prepared_asr', None) or {}).get('audio_seconds')
+                         or self._asr_expected_duration),
+        }
+
+    def _review_existing_summary(self, course_id, course_title, sub_id, existing, *, force=False):
+        from src.pipeline import summary_review
+        state = summary_review.read_state(self._db, sub_id)
+        if not state:
+            return None
+        material = getattr(self, '_prepared_asr', None)
+        if isinstance(material, dict):
+            transcript, segments = material['transcript'], material.get('segments')
+        else:
+            transcript, segments = existing.get('transcript', ''), None
+        context = self._summary_context(sub_id, course_title, transcript, segments)
+        raw = self._db.read_meta('summary_figures:' + str(sub_id))
+        figure_state = json.loads(raw) if isinstance(raw, str) and raw else None
+        identities = self._artifact_identities(transcript)
+        self._reporter.info('    [Summary review] configuration changed; reusing the generated summary')
+        state = summary_review.review(
+            self._db, self._summarizer, str(course_id), sub_id, course_title,
+            context['prompt_text'], existing['summary'], state=state, figures=figure_state,
+            identity=identities['review'], force=force)
+        state = summary_review.revise(self._db, self._summarizer, str(course_id), sub_id,
+                                      course_title, context['prompt_text'], state=state)
+        summary_review.require_accepted(state)
+        summary = state['reviewed_summary']
+        model_used = existing.get('summary_model') or state.get('summary_model') or ''
+        if state.get('status') == 'revised' and state.get('revision'):
+            model_used += ' + ' + state['revision']['revision_model'] + ' correction'
+        self._db.update_summary(sub_id, summary, model_used)
+        self._db.mark_processed(sub_id)
+        self._db.clear_error(sub_id)
+        return summary
+
     def _summarize(self, sub_id: str, course_title: str, transcript: str,
                    transcript_segments: list[dict] | None) -> Optional[str]:
         try:
-            kept_pages = self._db.get_done_ppt_pages(sub_id)
-            prompt_text, mode = bucketer.assemble(
-                transcript, transcript_segments, kept_pages,
-            )
-            base_prompt = prompt_text
-            from src.pipeline.recognition_coverage import missing_recognition_notice
-            gap_notice = missing_recognition_notice((getattr(self, '_prepared_asr', None) or {}).get('recognition_coverage'))
-            if gap_notice:
-                prompt_text += '\n\n' + gap_notice + '\n不得推测或补写未识别时段的内容。'
-            if getattr(self, '_prepared_asr', None) and self._prepared_asr.get('official_support'):
-                prompt_text += ('\n\n官方字幕辅助材料（低可信度；不得覆盖 Qwen 转写，不得据此补写未识别的课堂内容）：\n'
-                                +json.dumps(self._prepared_asr['official_support'], ensure_ascii=False))
-            if self._qwen_review_material:
-                general_review = {k: v for k, v in self._qwen_review_material.items() if k != 'homework'}
-                prompt_text += ('\n\n局部云端复核版本（不保证正确，不得无条件替换原文；未解决疑点不得编造）：\n'
-                                +json.dumps(general_review,ensure_ascii=False))
-            from src.ai.homework_review import assignment_candidates, prioritize_candidates, homework_prompt, ensure_homework_notice
-            homework = self._qwen_review_material.get('homework', {})
-            if not homework.get('candidates'):
-                chunks = (getattr(self, '_prepared_asr', None) or {}).get('full_chunks') or getattr(self._transcriber, 'last_chunks', [])
-                if isinstance(chunks, list):
-                    homework = {'candidates': prioritize_candidates(assignment_candidates(chunks)), 'review_unavailable': True}
-            if homework.get('visual'):
-                from src.ai.homework_visual_evidence import apply_speech_conflicts
-                chunks = (getattr(self, '_prepared_asr', None) or {}).get('full_chunks') or getattr(self._transcriber, 'last_chunks', [])
-                homework = dict(homework, visual=apply_speech_conflicts(homework['visual'], chunks, homework.get('candidates')))
-            prompt_text += homework_prompt(homework)
+            from src.ai.homework_review import ensure_homework_notice
+            from src.pipeline import summary_figures, summary_review
+            context = self._summary_context(sub_id, course_title, transcript, transcript_segments)
+            kept_pages = context['kept_pages']; prompt_text = context['prompt_text']
+            base_prompt = context['base_prompt']; mode = context['mode']
+            gap_notice = context['gap_notice']; homework = context['homework']
+            sources = context['sources']; figures_enabled = context['figures_enabled']
+            duration = context['duration']
             self._reporter.info(
                 f"    [Time] Generating summary at "
                 f"{time.strftime('%H:%M:%S')}"
                 f" — mode={mode}, prompt={len(prompt_text)} chars"
             )
-            from src.pipeline import summary_review
-            sources = {'asr': [transcript], 'ppt': [p['text'] for p in kept_pages if p.get('text')],
-                       'cloud': self._cloud_term_sources}
-            from src.pipeline import summary_figures
-            figures_enabled = os.environ.get('SUMMARY_FIGURES', 'true').lower() == 'true'
-            duration = ((getattr(self, '_prepared_asr', None) or {}).get('audio_seconds')
-                        or self._asr_expected_duration)
+            identities = self._artifact_identities(transcript)
             def generate():
                 material, options = prompt_text, {}
                 if figures_enabled and transcript_segments:
@@ -736,7 +855,8 @@ class LectureRunner:
                 return text, model, words, windows
             course = str(getattr(self, '_homework_course_id', ''))
             summary, model_used, keywords, review_state = summary_review.draft(
-                self._db, course, sub_id, prompt_text, generate)
+                self._db, course, sub_id, prompt_text, generate, identity=identities['summary'],
+                force=self._reprocess_stage == 'summary')
             self._reporter.info(
                 f"    [OK] Summary by {model_used}: {len(summary)} chars"
             )
@@ -753,8 +873,23 @@ class LectureRunner:
                         f"    [Figures] guided candidates={figure_state['guided_candidate_count']}")
                 if figure_state.get('error_code'):
                     self._reporter.info(f"    [Figures diagnostic] {figure_state['error_code']}; finish={figure_state.get('response_finish_reason')}")
+            else:
+                # The new summary reuses no old image references. Remove a
+                # figure artifact that still describes an earlier summary.
+                import hashlib
+                figure_key = summary_figures.PREFIX + str(sub_id)
+                saved_figures = self._db.read_meta(figure_key)
+                if isinstance(saved_figures, str) and saved_figures:
+                    try:
+                        saved_state = json.loads(saved_figures)
+                    except ValueError:
+                        saved_state = {}
+                    if (not isinstance(saved_state, dict)
+                            or saved_state.get('summary_sha256') != hashlib.sha256(summary.encode()).hexdigest()):
+                        self._db.delete_meta(figure_key)
             review_state = summary_review.review(self._db, self._summarizer, course, sub_id,
-                course_title, prompt_text, summary, state=review_state, figures=figure_state)
+                course_title, prompt_text, summary, state=review_state, figures=figure_state,
+                identity=identities['review'])
             self._reporter.info(f"    [Summary review] {review_state['status']}; issues="
                                 f"{len(review_state.get('result', {}).get('issues', []))}")
             review_state = summary_review.revise(self._db, self._summarizer, course, sub_id,

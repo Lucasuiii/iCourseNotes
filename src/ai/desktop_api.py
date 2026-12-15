@@ -79,6 +79,15 @@ def route(task):
     return Client(service), service['model']
 
 
+def route_snapshot(task):
+    """Secret-free route description for dependency fingerprints and audits."""
+    service = _routes.get(task)
+    if not isinstance(service, dict):
+        return None
+    keep = ('kind', 'base', 'model', 'maxTokens', 'completionTokens', 'jsonMode')
+    return {key: service[key] for key in keep if key in service}
+
+
 def anthropic_content(content):
     if isinstance(content, str):
         return content

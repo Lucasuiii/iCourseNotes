@@ -15,15 +15,33 @@ import time
 import bridge_external
 from bridge_runtime import Workspace, render_template
 
-# Stages that only touch local audio/GPU; interrupting a cloud request instead
-# leaves an uncertain call that the backend refuses to replay automatically.
-LOCAL_STAGES = {'starting', 'authentication', 'source_selection', 'acquisition', 'vad', 'gpu_wait', 'asr'}
-ACQUISITION_STEPS = {'waiting_slot', 'playback_url', 'aac_probe', 'aac_decode',
-                     'mp4_prepare', 'mp4_fallback', 'mp4_decode', 'audio_decode',
-                     'audio_validation'}
-REVIEW_STAGES = ('awaiting_content_review', 'awaiting_review', 'awaiting_publication', 'publishing',
-                 'publication_failed', 'completed', 'delivered')
-_SETTLED = ('completed', 'completed_editorial', 'complete', 'delivered', 'published', 'not_needed', 'no_content', 'superseded')
+# The shared engine owns stage classification.  Fall back only when the
+# active source predates the engine module so an old project remains readable.
+try:
+    from src.engine.progress import read_acquisition as _read_acquisition
+    from src.engine.progress import read_stage as _read_stage
+    from src.engine.stages import ACQUISITION_STEPS, LOCAL_STAGES, REVIEW_STAGES
+    from src.engine.stages import TERMINAL_STATUSES, safe_to_pause
+except ImportError:  # pragma: no cover - legacy active source
+    LOCAL_STAGES = {'starting', 'authentication', 'source_selection', 'acquisition', 'vad', 'gpu_wait', 'asr'}
+    ACQUISITION_STEPS = {'waiting_slot', 'playback_url', 'aac_probe', 'aac_decode',
+                         'mp4_prepare', 'mp4_fallback', 'mp4_decode', 'audio_decode',
+                         'audio_validation'}
+    REVIEW_STAGES = ('awaiting_content_review', 'awaiting_review', 'awaiting_publication', 'publishing',
+                     'publication_failed', 'completed', 'delivered')
+    TERMINAL_STATUSES = frozenset({'completed', 'completed_editorial', 'complete', 'delivered',
+                                   'published', 'not_needed', 'no_content', 'superseded',
+                                   'superseded_by_remote', 'cancelled'})
+
+    def safe_to_pause(stage):
+        return stage in LOCAL_STAGES
+
+    def _read_stage(path):
+        return Workspace.read_json(Path(path)/'stage.json') or {}
+
+    def _read_acquisition(path):
+        return Workspace.read_json(Path(path)/'acquisition-progress.json') or {}
+_SETTLED = TERMINAL_STATUSES
 
 
 def queue_dirs(b: Workspace):
@@ -32,7 +50,7 @@ def queue_dirs(b: Workspace):
 
 
 def read_acquisition_progress(b: Workspace, lecture_dir, phase, execution_started=None):
-    stage = b.read_json(lecture_dir / 'stage.json') or {}
+    stage = _read_stage(lecture_dir)
     if stage.get('stage') != phase or phase not in ('authentication', 'source_selection', 'acquisition'):
         return None
     started = b.number(stage.get('time'))
@@ -40,7 +58,7 @@ def read_acquisition_progress(b: Workspace, lecture_dir, phase, execution_starte
         return None
     if phase != 'acquisition':
         return {'step': phase, 'started': started, 'updated': started}
-    progress = b.read_json(lecture_dir / 'acquisition-progress.json') or {}
+    progress = _read_acquisition(lecture_dir)
     step = progress.get('step')
     step_started = b.number(progress.get('started'))
     updated = b.number(progress.get('updated'))
@@ -121,7 +139,7 @@ def lecture_status(b: Workspace, item, crypto, queue_entry=None):
     if perf:
         row['performance'] = {k: b.number(perf.get(k)) for k in ('time', 'gpu_active_percent', 'system_watts',
                                                                  'gpu_watts', 'ram_gib', 'swap_gib')}
-    row['safe_to_pause'] = (row.get('stage') or row.get('phase') or 'starting') in LOCAL_STAGES
+    row['safe_to_pause'] = safe_to_pause(row.get('stage') or row.get('phase') or 'starting')
     return row
 
 
@@ -744,8 +762,8 @@ def cmd_resume(b: Workspace, args):
             row = lecture_status(b, target, b.store)
             if row['status'] != 'interrupted' or row.get('worker_alive'):
                 raise b.Refused('仍有课次在运行或等待审核，请稍后检查。')
-            stage = b.read_json(lecture / ('lecture-' + target['sub_id']) / 'stage.json') or {}
-            if stage.get('stage') not in LOCAL_STAGES or not row.get('safe_to_pause'):
+            stage = _read_stage(lecture / ('lecture-' + target['sub_id']))
+            if not safe_to_pause(stage.get('stage')) or not row.get('safe_to_pause'):
                 raise b.Refused('中断时可能正在调用云端服务，请核对任务记录后再处理。')
             b.write_json(lecture / 'execution-status.json', dict(state, status='paused', error_type='Interrupted'))
     if only:

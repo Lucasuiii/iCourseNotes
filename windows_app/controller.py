@@ -19,7 +19,7 @@ from windows_app.note_features import write_markdown
 from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
 from windows_app.telemetry import HardwareSampler
 
-AFTER_ACQUISITION = {'vad', 'ppt', 'gpu_wait', 'asr', 'asr_fallback', 'summary', 'candidate_validation', 'complete'}
+from src.engine.queue import can_launch
 
 
 class Controller:
@@ -193,31 +193,8 @@ class Controller:
                     'paused': self._state['paused']}
 
     def _progress(self, job_id):
-        root = self.workspace/'jobs'/job_id
-
-        def read(name):
-            try:
-                data = json.loads((root/name).read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                return {}
-            return data if isinstance(data, dict) else {}
-
-        stage = read('stage.json')
-        state = {key: stage[key] for key in ('stage', 'time', 'stage_started_at', 'checkpoint_at', 'progress',
-                 'saved_blocks', 'planned_blocks', 'eta_seconds', 'decoded_bytes') if key in stage}
-        if isinstance(stage.get('resuming'), bool):
-            state['resuming'] = stage['resuming']
-        else:
-            resume = read('resume-state.json')
-            if isinstance(resume.get('resuming'), bool):
-                state['resuming'] = resume['resuming']
-        if state.get('stage') == 'acquisition':
-            acquisition = read('acquisition-progress.json')
-            updated = acquisition.get('updated')
-            if isinstance(updated, (int, float)) and updated >= (state.get('stage_started_at') or 0):
-                state['acquisition_step'] = acquisition.get('step')
-                state['decoded_bytes'] = acquisition.get('decoded_bytes')
-        return state
+        from src.engine.progress import read_snapshot
+        return read_snapshot(self.workspace/'jobs'/job_id)
 
     def _focused_job(self):
         return next((job_id for job_id in self._active if self._progress(job_id).get('stage') == 'asr'),
@@ -300,9 +277,7 @@ class Controller:
                     pending = next((r for r in self._state['jobs'] if r['status'] == 'queued'), None)
                     if not self._active and (self._state['paused'] or pending is None):
                         return
-                    ready = len(self._active) < 2 and all(
-                        self._progress(job_id).get('stage') in AFTER_ACQUISITION for job_id in self._active
-                    )
+                    ready = can_launch((self._progress(job_id).get('stage') for job_id in self._active), 2)
                     if pending is not None and ready and not self._state['paused']:
                         self._launch_job(pending)
                     else:

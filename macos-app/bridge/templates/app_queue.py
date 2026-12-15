@@ -26,8 +26,21 @@ def lecture_state(control):
 # Pipelining: the next lecture may start once every running one is past acquisition, so its
 # login and audio fetch overlap the previous recognition, and its recognition overlaps the
 # previous summary. The GPU lock in the backend still keeps a single model loaded.
-MAX_WORKERS=1 if any(item.get('agy_model') or item.get('agy_summary_model') for item in targets) else 2
-POLL=float(os.environ.get('ICOURSE_QUEUE_POLL','5'));PAST_ACQUISITION={'vad','ppt','gpu_wait','asr','asr_fallback','summary','candidate_validation','complete','transcript_ready'}
+POLL=float(os.environ.get('ICOURSE_QUEUE_POLL','5'))
+try:
+ sys.path.insert(0,str(R/'repo'))
+ from src.engine.queue import can_launch, capacity, resume_arguments
+ from src.engine.stages import AFTER_ACQUISITION as PAST_ACQUISITION
+except ImportError:
+ PAST_ACQUISITION={'vad','ppt','gpu_wait','asr','asr_fallback','summary','candidate_validation','complete','transcript_ready'}
+ def capacity(targets):return 1 if any(x.get('agy_model') or x.get('agy_summary_model') for x in targets) else 2
+ def can_launch(stages,max_workers):return len(stages)<max_workers and all(s in PAST_ACQUISITION for s in stages)
+ def resume_arguments(status,phase,retry_failed=False):
+  if status=='paused':return ['--resume']
+  if status=='failed' and retry_failed:return ['--resume','--retry-failed']
+  if status=='transcript_ready' and phase=='agy_summary':return ['--summary-only']
+  return None
+MAX_WORKERS=capacity(targets)
 def stage_of(item,since):
  try:
   v=json.loads((Path(item['control'])/('lecture-'+item['sub_id'])/'stage.json').read_text())
@@ -42,9 +55,7 @@ def plan(item):
   if current.get('phase')=='agy_summary':
    if RETRY and current.get('status') in ('failed','running'):return ['--summary-only']
    return None
- if current.get('status')=='paused':return ['--resume']
- if current.get('status')=='failed' and RETRY:return ['--resume','--retry-failed']
- return None
+ return resume_arguments(current.get('status'),current.get('phase'),retry_failed=RETRY)
 running={};pause_hit=False
 def reap():
  global pause_hit
@@ -56,8 +67,7 @@ def reap():
   state['lectures'][sid]={'status':result.get('status'),'phase':result.get('phase'),'error_type':result.get('error_type'),'returncode':code,'output':item['output']}
   if result.get('status')=='paused':pause_hit=True
 def can_start():
- if len(running)>=MAX_WORKERS:return False
- return all(stage_of(item,since) in PAST_ACQUISITION for _,item,since,_ in running.values())
+ return can_launch([stage_of(item,since) for _,item,since,_ in running.values()],MAX_WORKERS)
 def publish():
  latest=max(running.items(),key=lambda kv:kv[1][2]) if running else None
  if latest:state.update(current_sub_id=latest[0],current_course=latest[1][1]['course_title'],current_date=latest[1][1]['date'])

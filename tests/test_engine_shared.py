@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -263,11 +265,11 @@ class ReprocessServiceTests(unittest.TestCase):
             'review': {'review_scope': 'theory', 'complete': True, 'attempts': [], 'seconds': 0},
         })
 
-    def run_reprocess(self, stage):
+    def run_reprocess(self, stage, **options):
         from scripts.local_history.reprocess import reprocess
         with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}):
             return reprocess(self.store, self.manifest, self.target, stage,
-                             summarizer_factory=lambda: self.summarizer)
+                             summarizer_factory=lambda: self.summarizer, **options)
 
     def candidate(self):
         db = Database(str(self.db_path))
@@ -298,6 +300,82 @@ class ReprocessServiceTests(unittest.TestCase):
         self.assertEqual(row['summary'], '摘要-summary-a')
         self.assertEqual(self.summarizer.summary_calls, 1)
         self.assertEqual(self.summarizer.api.calls, 2)
+
+    def test_explicit_stage_preserves_upstream_models_after_settings_change(self):
+        db = Database(str(self.db_path))
+        with closing(db.conn):
+            original = summary_review.read_state(db, '1')['artifact_identities']
+        self.summarizer.config.summary = 'summary-b'
+        self.summarizer.config.figures = 'vision-b'
+        self.summarizer.config.review = 'review-b'
+        for stage in ('review', 'figures'):
+            record = self.run_reprocess(stage)
+            self.assertEqual(self.summarizer.summary_calls, 1)
+            self.assertEqual(record['artifact_identities']['summary'], original['summary'])
+            if stage == 'review':
+                self.assertEqual(record['artifact_identities']['figures'], original['figures'])
+        self.assertEqual(self.candidate()['summary'], '摘要-summary-a')
+
+    def test_interrupt_during_review_blocks_retry_even_with_new_review_model(self):
+        self.summarizer.config.summary = 'summary-b'
+        with patch.object(self.summarizer.api, 'create', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_reprocess('summary')
+        self.summarizer.config.review = 'review-b'
+        with self.assertRaises(summary_review.SummaryReviewBlocked):
+            self.run_reprocess('summary')
+        self.assertEqual(self.summarizer.summary_calls, 2)
+        self.assertEqual(self.candidate()['summary'], '摘要-summary-a')
+
+        token = self.store.read('10-1.enc')['reprocess_reservations']['pending']['id']
+        with self.assertRaises(ValueError):
+            self.run_reprocess('review', confirm_retry=token)
+        self.run_reprocess('summary', confirm_retry=token)
+        with self.assertRaises(ValueError):
+            self.run_reprocess('summary', confirm_retry=token)
+        self.assertEqual(self.summarizer.summary_calls, 3)
+
+    def test_write_failure_restores_encrypted_candidate_note_and_approval(self):
+        self.store.save_bytes('candidate.db.enc', self.db_path.read_bytes())
+        self.db_path.unlink()
+        self.store.save('note.enc', {'id': 'local:1', 'summary': 'old'})
+        self.store.save('approval.enc', {'approval': 'old'})
+        before = {name: self.store.read_bytes(name)
+                  for name in ('candidate.db.enc', 'note.enc', 'approval.enc')}
+        self.summarizer.config.summary = 'summary-b'
+        save = self.store.save
+        def fail(name, value):
+            if name == 'note.enc':
+                raise OSError('disk full')
+            save(name, value)
+        with patch.object(self.store, 'save', side_effect=fail), self.assertRaises(OSError):
+            self.run_reprocess('summary')
+        for name, data in before.items():
+            self.assertEqual(self.store.read_bytes(name), data)
+        self.assertFalse(self.db_path.exists())
+        with self.assertRaises(summary_review.SummaryReviewBlocked):
+            self.run_reprocess('summary')
+
+    def test_process_exit_during_commit_recovers_before_next_writer(self):
+        self.store.save('note.enc', {'summary': 'old'})
+        self.store.save('approval.enc', {'approval': 'old'})
+        code = """
+import os, sys
+from pathlib import Path
+from scripts.local_history.storage import Store
+store = Store(Path(sys.argv[1]), 'k' * 64)
+with store.lock(), store.replacing_existing(['note.enc', 'approval.enc']):
+    store.save('note.enc', {'summary': 'new'})
+    (store.root / 'approval.enc').unlink()
+    os._exit(17)
+"""
+        result = subprocess.run([sys.executable, '-c', code, str(self.store.root)],
+                                cwd=Path(__file__).resolve().parents[1], timeout=15)
+        self.assertEqual(result.returncode, 17)
+        with self.store.lock():
+            self.assertEqual(self.store.read('note.enc'), {'summary': 'old'})
+            self.assertEqual(self.store.read('approval.enc'), {'approval': 'old'})
+        self.assertFalse(self.store.exists('.replace-undo/note.enc'))
 
     def test_reprocess_persists_a_newly_completed_review_ledger(self):
         checkpoint = self.store.read('10-1.enc')

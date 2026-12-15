@@ -69,10 +69,11 @@ def publication_identity(review, configuration=None, *, figures=None, summary=No
 
 
 def pipeline_identities(*, transcript, summary_config=None, figures_config=None,
-                        review_config=None, publication_config=None):
+                        review_config=None, publication_config=None, retained=None):
     """Compute the full dependency-ordered artifact identity map for one lecture."""
-    summary_id = summary_identity(transcript, summary_config)
-    figures_id = figures_identity(summary_id, figures_config)
+    retained = retained or {}
+    summary_id = retained.get(SUMMARY) or summary_identity(transcript, summary_config)
+    figures_id = retained.get(FIGURE) or figures_identity(summary_id, figures_config)
     review_id = review_identity(summary_id, review_config, figures=figures_id)
     publication_id = publication_identity(review_id, publication_config)
     return {

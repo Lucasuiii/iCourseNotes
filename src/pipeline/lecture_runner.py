@@ -114,6 +114,7 @@ class LectureRunner:
         self._summary_figure_frames = []
         self._summary_homework_frames = []
         self._reprocess_stage = None
+        self._retained_artifacts = {}
         self._last_artifact_identities = None
 
     # ── Public entry point ──────────────────────────────────────────────
@@ -142,6 +143,7 @@ class LectureRunner:
         if reprocess_stage not in (None, 'summary', 'figures', 'review'):
             raise ValueError('Unknown reprocess stage')
         self._reprocess_stage = reprocess_stage
+        self._retained_artifacts = {}
         if prepared_asr is not None:
             from src.pipeline.prepared_lecture import validate_material
             validate_material(prepared_asr, course_id, sub_id)
@@ -183,13 +185,16 @@ class LectureRunner:
         # ── Phase A — reuse a settled summary, or rebuild only the stage
         # whose model/configuration changed (ASR and its transcript survive) ──
         if self._has_summary(existing):
-            summary_stale, figures_stale, review_stale = self._artifact_staleness(existing, sub_id)
-            if self._reprocess_stage == 'summary':
-                summary_stale = figures_stale = review_stale = True
-            elif self._reprocess_stage == 'figures':
-                figures_stale = review_stale = True
-            elif self._reprocess_stage == 'review':
+            if reprocess_stage is None:
+                summary_stale, figures_stale, review_stale = self._artifact_staleness(existing, sub_id)
+            else:
+                # An explicit request caps what can be regenerated. Settings
+                # changed since the original draft must not relabel its model.
+                summary_stale = reprocess_stage == 'summary'
+                figures_stale = reprocess_stage in ('summary', 'figures')
                 review_stale = True
+                if not summary_stale:
+                    self._retain_upstream(sub_id, existing, reprocess_stage)
             if not summary_stale and not figures_stale and not review_stale:
                 self._sync_artifact_identities(existing, sub_id)
                 self._reporter.lecture_skip_v2_done(
@@ -766,6 +771,24 @@ class LectureRunner:
         scope = (getattr(self, '_prepared_asr', None) or {}).get('review_scope', 'theory')
         return {'schema': 1, 'review_scope': scope}
 
+    def _retain_upstream(self, sub_id, existing, stage):
+        from src.engine import artifacts
+        from src.pipeline import summary_review
+        state = summary_review.read_state(self._db, sub_id) or {}
+        previous = state.get('artifact_identities') or {}
+        transcript = self._transcript_identity(existing.get('transcript', ''))
+        if previous.get('transcript', transcript) != transcript:
+            raise ValueError('Stored transcript changed; regenerate the summary first')
+        # Legacy notes have no model fingerprint. Use the saved material as
+        # provenance rather than claiming the currently configured model.
+        summary = previous.get('summary') or state.get('summary_identity') or artifacts.summary_identity(
+            transcript, {'legacy_draft': state.get('draft_summary') or existing['summary']})
+        self._retained_artifacts = {'summary': summary}
+        if stage == 'review':
+            saved = self._db.read_meta('summary_figures:' + str(sub_id))
+            self._retained_artifacts['figures'] = (previous.get('figures') or state.get('figures_identity')
+                                                   or artifacts.figures_identity(summary, {'legacy': saved}))
+
     def _artifact_identities(self, transcript=None, *, figures_enabled=None):
         from src.engine import artifacts
         summary_config = self._model_configuration('summary')
@@ -773,7 +796,7 @@ class LectureRunner:
         review_config = self._model_configuration('review')
         publication_config = self._publication_configuration()
         transcript_id = self._transcript_identity(transcript)
-        if summary_config is None:
+        if summary_config is None and not self._retained_artifacts:
             result = {
                 'transcript': transcript_id, 'summary': None, 'figures': None,
                 'review': None, 'publication': None,
@@ -788,6 +811,7 @@ class LectureRunner:
             figures_config=figures_config,
             review_config=review_config,
             publication_config=publication_config,
+            retained=self._retained_artifacts,
         )
         result = {
             **ids,
@@ -960,6 +984,8 @@ class LectureRunner:
             identities = self._artifact_identities(transcript, figures_enabled=figures_enabled)
             public = self._public_identities(identities)
             def generate():
+                if self._reprocess_stage in ('review', 'figures'):
+                    raise ValueError('Cannot replace the summary during downstream reprocessing')
                 material, options = prompt_text, {}
                 if figures_enabled and transcript_segments:
                     timed_material, _ = bucketer.assemble(

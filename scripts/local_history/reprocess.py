@@ -13,8 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import secrets
 import shutil
-import sqlite3
 import tempfile
 import time
 
@@ -22,7 +22,7 @@ from scripts.validate_db import validate_database
 from src.data.database import Database
 from src.engine import artifacts
 from src.engine.backends import NullScheduler, TranscriptOnlyBackend
-from src.pipeline import summary_figures, summary_review
+from src.pipeline import summary_review
 from src.pipeline.prepared_lecture import (
     finalization_material, require_resolved_recognition, results_from_rows, validate_material,
 )
@@ -80,29 +80,23 @@ def _copy_candidate(store, tag, destination):
     return encrypted, had_plain
 
 
-def _read_meta_json(db_path, key):
-    try:
-        conn = sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)
-        try:
-            row = conn.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    if not row or not isinstance(row[0], str) or not row[0]:
-        return None
-    try:
-        return json.loads(row[0])
-    except ValueError:
-        return None
-
-
-def _check_reservation_guard(state, stage, identities):
+def _check_reservation_guard(state, stage, identities, confirm_retry):
     guard = state.get('reprocess_reservations')
+    if confirm_retry is not None:
+        pending = (guard or {}).get('pending') or {}
+        if not confirm_retry or pending.get('id') != confirm_retry or pending.get('stage') != stage:
+            raise ValueError('重试编号已失效或阶段不匹配')
+        return
     if not isinstance(guard, dict):
         return
     summary_id = identities.get('summary')
     figures_id = identities.get('figures')
+    pending = guard.get('pending')
+    if pending and (stage != 'summary' or not summary_id or not pending.get('summary_identity')
+                    or pending['summary_identity'] == summary_id):
+        raise summary_review.SummaryReviewBlocked(
+            f"上次 {pending['stage']} 请求结果未确认，已阻止重复调用。请先核对服务端记录，"
+            f"如确认需要重新付费调用，在原命令后加 --confirm-retry {pending['id']}")
     fig_guard = guard.get('figures')
     if isinstance(fig_guard, dict):
         if fig_guard.get('summary_identity') == summary_id or (
@@ -115,41 +109,23 @@ def _check_reservation_guard(state, stage, identities):
             raise summary_review.SummaryReviewBlocked('SummaryReview:' + str(rev_guard.get('status')))
 
 
-def _record_reservation_guard(state, work, sub_id, baseline_review, baseline_figures, identities):
-    guard = {}
-    after_fig = _read_meta_json(work, summary_figures.PREFIX + str(sub_id))
-    if isinstance(after_fig, dict) and after_fig != baseline_figures and after_fig.get('status') in ('reserved', 'failed'):
-        guard['figures'] = {
-            'status': after_fig.get('status'),
-            'summary_identity': identities.get('summary'),
-            'figures_identity': after_fig.get('figures_identity') or identities.get('figures'),
-            'error_code': after_fig.get('error_code'),
-        }
-    after_rev = _read_meta_json(work, summary_review.PREFIX + str(sub_id))
-    if isinstance(after_rev, dict) and after_rev != baseline_review:
-        rev_status = after_rev.get('status')
-        revision_status = (after_rev.get('revision') or {}).get('status')
-        if rev_status in ('reserved', 'failed') or revision_status in ('reserved', 'failed'):
-            guard['review'] = {
-                'status': revision_status if revision_status in ('reserved', 'failed') else rev_status,
-                'summary_identity': after_rev.get('summary_identity') or identities.get('summary'),
-                'review_identity': after_rev.get('review_identity') or identities.get('review'),
-                'error_type': after_rev.get('error_type'),
-            }
-    if guard:
-        state['reprocess_reservations'] = guard
-        return True
-    return False
-
-
 def reprocess(store, manifest, target, stage, *, summarizer_factory=None,
-              media_client_factory=None, db_factory=Database, reporter_factory=None):
+              media_client_factory=None, db_factory=Database, reporter_factory=None, confirm_retry=None):
     """Rebuild ``summary``, ``figures`` or ``review`` for one stored lecture.
 
     ``summarizer_factory``/``media_client_factory`` are injectable for offline
     tests.  The default summarizer reads the current AI configuration, so a
     changed model is visible as a new stage identity.
     """
+    with store.lock():
+        return reprocess_locked(store, manifest, target, stage, summarizer_factory=summarizer_factory,
+                                media_client_factory=media_client_factory, db_factory=db_factory,
+                                reporter_factory=reporter_factory, confirm_retry=confirm_retry)
+
+
+def reprocess_locked(store, manifest, target, stage, *, summarizer_factory=None,
+                     media_client_factory=None, db_factory=Database, reporter_factory=None, confirm_retry=None):
+    """CLI entry point when the manifest was already read under the run lock."""
     if stage not in ('summary', 'figures', 'review'):
         raise ValueError('Unsupported reprocess stage')
     tag, state, spec, rows, material, review = _checkpoint(store, target)
@@ -157,11 +133,7 @@ def reprocess(store, manifest, target, stage, *, summarizer_factory=None,
     with tempfile.TemporaryDirectory(prefix='reprocess-', dir=store.root) as tmp:
         work = Path(tmp) / 'candidate.db'
         encrypted, had_plain = _copy_candidate(store, tag, work)
-        baseline_review = _read_meta_json(work, summary_review.PREFIX + str(target['sub_id']))
-        baseline_figures = _read_meta_json(work, summary_figures.PREFIX + str(target['sub_id']))
         database = None
-        runner = None
-        identities = {}
         try:
             from src.ai.summarizer import Summarizer
             from src.pipeline.lecture_runner import LectureRunner, LectureStatus
@@ -175,7 +147,13 @@ def reprocess(store, manifest, target, stage, *, summarizer_factory=None,
                                    summarizer, reporter, media_client_factory=media_client_factory)
             runner._prepared_asr = material
             identities = runner._artifact_identities(material['transcript'])
-            _check_reservation_guard(state, stage, identities)
+            _check_reservation_guard(state, stage, identities, confirm_retry)
+            # Reserve before dispatch, outside the rollback group. Even a hard
+            # stop or a failed commit must not silently replay a paid call.
+            state['reprocess_reservations'] = {'pending': {
+                'id': secrets.token_hex(8), 'stage': stage, 'summary_identity': identities.get('summary'),
+            }}
+            store.save(tag + '.enc', state)
 
             def checkpoint():
                 store.save(tag + '.enc', state)
@@ -207,52 +185,50 @@ def reprocess(store, manifest, target, stage, *, summarizer_factory=None,
             # Preserve the original storage mode: encrypted-only workspaces
             # (Windows) must never receive a new plaintext candidate.db.
             plain = store.root / tag / 'candidate.db'
+            names = [tag + '.enc', 'note.enc', 'progress.enc', 'approval.enc', 'review.md']
             if had_plain:
-                atomic(plain, data)
-            if encrypted is not None:
-                store.save_bytes(encrypted, data)
-            if store.exists('note.enc'):
-                from scripts.local_history.note_cache import note_payload
-                previous = store.read('note.enc')
-                payload = note_payload(work, target['course_id'], target['sub_id'])
-                store.save('note.enc', dict(payload, id=previous.get('id', payload.get('id')),
-                                            publishable=previous.get('publishable', True)))
-            if store.exists('approval.enc'):
-                (store.root / 'approval.enc').unlink(missing_ok=True)
-                (store.root / 'review.md').unlink(missing_ok=True)
-            state.update(stage='complete')
-            state['review'] = review
-            state.pop('last_error_type', None)
-            state.pop('last_error_frames', None)
-            state.pop('reprocess_reservations', None)
-            record = {
-                'schema': 1, 'stage': stage, 'time': time.time(),
-                'course_id': target['course_id'], 'sub_id': target['sub_id'],
-                'transcript_sha256': hashlib.sha256(material['transcript'].encode()).hexdigest(),
-                'summary_sha256': hashlib.sha256(result.summary.encode()).hexdigest(),
-                'artifact_identities': public_ids,
-            }
-            history = list(state.get('reprocessed') or [])
-            history.append(record)
-            state['reprocessed'] = history[-8:]
-            store.save(tag + '.enc', state)
-            if store.exists('progress.enc'):
-                progress = store.read('progress.enc')
-                previous = progress.setdefault('lectures', {}).get(tag, {})
-                if previous.get('status') not in ('published',):
-                    progress['lectures'][tag] = {'status': 'complete'}
-                    if progress.get('status') not in ('planned', 'published', 'partially_published'):
-                        progress['status'] = 'finished'
-                    store.save('progress.enc', progress)
-            return record
-        except Exception:
-            if database is not None:
-                database.conn.close()
-                database = None
-            if work.is_file() and _record_reservation_guard(
-                    state, work, target['sub_id'], baseline_review, baseline_figures, identities):
+                names.append(tag + '/candidate.db')
+            if encrypted:
+                names.append(encrypted)
+            with store.replacing_existing(names):
+                if had_plain:
+                    atomic(plain, data)
+                if encrypted is not None:
+                    store.save_bytes(encrypted, data)
+                if store.exists('note.enc'):
+                    from scripts.local_history.note_cache import note_payload
+                    previous = store.read('note.enc')
+                    payload = note_payload(work, target['course_id'], target['sub_id'])
+                    store.save('note.enc', dict(payload, id=previous.get('id', payload.get('id')),
+                                                publishable=previous.get('publishable', True)))
+                if store.exists('approval.enc'):
+                    (store.root / 'approval.enc').unlink(missing_ok=True)
+                    (store.root / 'review.md').unlink(missing_ok=True)
+                state.update(stage='complete')
+                state['review'] = review
+                state.pop('last_error_type', None)
+                state.pop('last_error_frames', None)
+                state.pop('reprocess_reservations', None)
+                record = {
+                    'schema': 1, 'stage': stage, 'time': time.time(),
+                    'course_id': target['course_id'], 'sub_id': target['sub_id'],
+                    'transcript_sha256': hashlib.sha256(material['transcript'].encode()).hexdigest(),
+                    'summary_sha256': hashlib.sha256(result.summary.encode()).hexdigest(),
+                    'artifact_identities': public_ids,
+                }
+                history = list(state.get('reprocessed') or [])
+                history.append(record)
+                state['reprocessed'] = history[-8:]
                 store.save(tag + '.enc', state)
-            raise
+                if store.exists('progress.enc'):
+                    progress = store.read('progress.enc')
+                    previous = progress.setdefault('lectures', {}).get(tag, {})
+                    if previous.get('status') not in ('published',):
+                        progress['lectures'][tag] = {'status': 'complete'}
+                        if progress.get('status') not in ('planned', 'published', 'partially_published'):
+                            progress['status'] = 'finished'
+                        store.save('progress.enc', progress)
+            return record
         finally:
             if database is not None:
                 database.conn.close()

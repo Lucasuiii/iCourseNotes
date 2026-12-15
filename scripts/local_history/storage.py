@@ -4,6 +4,9 @@ import errno
 import hashlib
 import json
 import os
+from pathlib import Path
+import shutil
+import tempfile
 import time
 
 from src.pipeline.history_refresh import encoded
@@ -35,6 +38,54 @@ class Store:
     def exists(self, name):
         return (self.root/name).is_file()
 
+    def recover_replacements(self):
+        """Undo an interrupted multi-file replacement under the run lock."""
+        undo = self.root / '.replace-undo'
+        if undo.is_symlink():
+            raise ValueError("Invalid rollback directory")
+        if not undo.exists():
+            return
+        # Replacing from a backup consumes it. Repeating recovery after a
+        # second interruption therefore only restores the outstanding files.
+        for backup in undo.rglob('*'):
+            if backup.is_file():
+                target = self.root / backup.relative_to(undo)
+                if backup.is_symlink() or not target.resolve().is_relative_to(self.root.resolve()):
+                    raise ValueError('Invalid rollback path')
+                os.replace(backup, target)
+        shutil.rmtree(undo)
+
+    @contextmanager
+    def replacing_existing(self, names):
+        """Group atomic replacements/deletions of existing files, never in-place writes."""
+        undo = self.root / '.replace-undo'
+        with tempfile.TemporaryDirectory(dir=self.root, prefix='.replace-') as directory:
+            snapshots = Path(directory) / 'previous'
+            snapshots.mkdir()
+            for name in names:
+                if Path(name).is_absolute() or '..' in Path(name).parts:
+                    raise ValueError('Invalid replacement path')
+                source = self.root / name
+                if not source.is_file():
+                    continue
+                if source.is_symlink() or not source.resolve().is_relative_to(self.root.resolve()):
+                    raise ValueError('Invalid replacement path')
+                backup = snapshots / name
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(source, backup)
+                except OSError:
+                    shutil.copyfile(source, backup)
+            # The directory rename is the commit boundary. Recovery needs
+            # no new data blocks even when a write failed on a full disk.
+            snapshots.rename(undo)
+            try:
+                yield
+                undo.rename(snapshots)
+            except BaseException:
+                self.recover_replacements()
+                raise
+
     @contextmanager
     def lock(self, *, name='run.lock', wait=False):
         path = self.root / name
@@ -57,6 +108,8 @@ class Store:
             os.close(fd)
             raise RuntimeError('Another local history command is running') from None
         try:
+            if name == 'run.lock':
+                self.recover_replacements()
             yield
         finally:
             os.close(fd)

@@ -451,6 +451,7 @@ def main(argv=None):
     commands.add_parser('status', help='查看本地进度')
     rebuild = commands.add_parser('reprocess', help='只重建摘要、配图或审核；保留 ASR 与转录')
     rebuild.add_argument('--lecture-id', required=True, help='要重建的课次ID')
+    rebuild.add_argument('--confirm-retry', help='核对上次请求后，填写该次重试编号确认再次调用，可能产生费用')
     rebuild.add_argument('--stage', choices=('summary', 'figures', 'review'), required=True)
     preview = commands.add_parser('review', help='生成原/新笔记对照和覆盖指纹')
     preview.add_argument('--completed-only', action='store_true')
@@ -528,12 +529,12 @@ def main(argv=None):
         if args.command == 'reprocess':
             if manifest.get('transcript_only'):
                 raise ValueError('转录任务没有可重建的摘要或审核')
-            from scripts.local_history.reprocess import reprocess
+            from scripts.local_history.reprocess import reprocess_locked
             os.environ['AUTO_COURSE_TERMS'] = 'true' if manifest.get('automatic_terms') else 'false'
             target = next((t for t in manifest['targets'] if str(t['sub_id']) == args.lecture_id), None)
             if target is None:
                 raise ValueError('Lecture is not in the frozen plan')
-            record = reprocess(store, manifest, target, args.stage)
+            record = reprocess_locked(store, manifest, target, args.stage, confirm_retry=args.confirm_retry)
             print(json.dumps({'status': 'reprocessed', 'stage': record['stage'],
                               'sub_id': record['sub_id'], 'summary_sha256': record['summary_sha256']},
                              ensure_ascii=False))

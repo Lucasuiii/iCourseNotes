@@ -48,7 +48,9 @@
 - 摘要配置变化：从已有转录重新生成摘要、配图和审核，不重新下载或执行 ASR。图状态绑定旧摘要时按新摘要重新选择并保留已获取帧，未解决的保留调用仍拒绝重放。
 - 仅 ASR 输入变化：生成新的转录身份，摘要及其下游随之失效。
 
-结构化复现场景可显式执行 `python -m scripts.local_history_refresh --run-dir <目录> reprocess --lecture-id <课次> --stage summary|figures|review`，也可直接调用 `scripts.local_history.reprocess.reprocess`。服务在私有临时目录副本上运行，验证成功后才按原存储模式写回（纯加密工作区仅更新密文库，不落盘明文 `candidate.db`）并刷新通知快照；识别检查点与 ASR 行保持不变，未完成的付费调用保留阻塞护栏。
+用 `python -m scripts.local_history_refresh --run-dir <目录> reprocess --lecture-id <课次> --stage summary|figures|review` 或 `scripts.local_history.reprocess.reprocess` 指定起始阶段。`review` 沿用原摘要和配图，`figures` 沿用原摘要草稿并重新审核。即使当前模型设置变化，也不会重跑或改写上游模型身份。
+
+重处理前在加密检查点预留请求。上次结果未确认时禁止自动重放，需先核对服务端记录。确认需要再次调用时，给同一课次和阶段的命令附加 `--confirm-retry <重试编号>`。编号仅对该次未决请求有效，重新调用可能产生费用。候选库在私有临时目录中处理，纯加密工作区仅写回密文。候选库、笔记、审批和进度一起提交，写入异常时回滚。进程强制退出后，下次获取任务写锁时先恢复未提交的文件。
 
 ## 入口与兼容
 

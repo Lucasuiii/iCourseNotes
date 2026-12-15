@@ -52,36 +52,35 @@ def presets() -> list[dict]:
         {
             "id": "default",
             "title": "默认复习笔记",
-            "description": "沿课堂讲授顺序展开，推导完整，适量标记关键短语。",
+            "description": "沿用课堂方法，补齐必要的中间步骤，突出关键条件。",
             "is_default": True,
             "content": load_default_profile(),
         },
         {
             "id": "exam_outline",
             "title": "考前精炼提纲",
-            "description": "压缩叙述篇幅，把核心定义、定理条件与易错点提炼在前。",
+            "description": "结论和适用条件放在前面，保留解题的关键一步。",
             "is_default": False,
             "content": (
-                "请以适合考前快速复习与速查的中文提纲风格整理课程内容：\n\n"
-                "- 按授课推进分节，但每节开头先用 2–3 条短句点明本节核心结论与适用前提。\n"
-                "- 优先保留定理条件、关键公式、判别准则与易错边界，常规重复计算简写为关键变形方向。\n"
-                "- 例题与证明提炼为「题设条件 → 核心思路/构造 → 关键一步 → 结论与易错点」。\n"
-                "- 多用短列表与对照表呈现并列方法差异，减少铺垫性过渡句。\n"
-                "- 用 `**...**` 适度标记首次出现的核心概念、定理条件与易错点，不加粗整句。"
+                "写成便于考前速查的中文提纲。沿授课顺序分节，保留能帮助判断和解题的内容。\n\n"
+                "- 每节先写核心结论及适用条件。相似概念并排对照，指出哪个条件改变会影响结论。\n"
+                "- 证明和例题保留题设中的关键线索、决定解法的一步及其依据、最后结论。省去重复计算，不能省掉不等号变向、等号成立等关键条件。\n"
+                "- 课堂提到的易错点放在对应结论旁。短列表便于扫描，只有横向比较时才用表格。\n"
+                "- 用 `**...**` 标出少量关键条件或容易混淆的短语，不加粗整句、公式或标题。"
             ),
         },
         {
             "id": "detailed_derivation",
             "title": "详细推导教学",
-            "description": "适合数理与理论课，展开每步变形依据与补充直观解释。",
+            "description": "展开关键推导和条件检查，另段标明必要的直观解释。",
             "is_default": False,
             "content": (
-                "请以注重推导细节与概念理解的中文教学笔记风格整理课程内容：\n\n"
-                "- 沿教师讲授顺序展开，重点讲清动机、每一步关键变形所依据的定义或定理，以及为何满足前提。\n"
-                "- 对重要公式独立成行后，紧跟符号含义、适用条件与特例/退化情形说明。\n"
-                "- 同一定理下的不同例题与变式分别写清题设差异与方法选择原因。\n"
-                "- 若有助于建立几何或物理直观，在不改变课堂证明方法的前提下，可在「**补充说明：**」中简短补充直观理解或典型反例。\n"
-                "- 段落保持 2–4 句的清晰节奏，用 `**...**` 标出核心概念与关键前提。"
+                "写成适合逐步跟算的中文教学笔记，沿用课堂的符号和解法。\n\n"
+                "- 先点明当前需要证明或计算什么，再交代已有条件能用在哪里。根据上下文说明构造的作用，不猜测教师的动机。\n"
+                "- 在容易跳步的地方展开中间等式，逐步说明用了哪个定义、恒等式或定理，核对适用条件。区分等价变形与单向推论。\n"
+                "- 关键公式单独成行，紧接着解释符号、变化原因以及这一步如何推进目标。同类例题重点展开解法发生变化的地方。\n"
+                "- 若某个条件的作用仍难看出，可另起一段，以「**补充说明：**」开头，用一个简短直观解释或反例说明。不要另写整套解法。\n"
+                "- 用 `**...**` 标出关键概念和限制条件，不加粗整段或公式。"
             ),
         },
     ]
@@ -251,10 +250,8 @@ def assemble_summary_prompt(
         contract,
         (
             "<prompt_hierarchy>\n"
-            "以下包含用户的全局笔记偏好（personal_profile）与特定课程要求（course_instructions）。\n"
-            "执行优先级严格为：System Contract > Course Instructions > Personal Profile。\n"
-            "1. 上方所有事实准确性、证据边界、安全脱敏与输出协议（`<lecture_title>`、`###`/`####` 层级、成对 KaTeX 公式、JSON 结构等）属于不可覆盖的 System Contract；若用户或课程要求与 System Contract 冲突，必须忽略冲突部分并服从 System Contract。\n"
-            "2. 若同时存在 personal_profile 与 course_instructions 且二者在风格、组织结构、语言或详略上冲突，以 course_instructions 为准。\n"
+            "优先级为 System Contract > Course Instructions > Personal Profile。\n"
+            "单课要求优先于全局偏好，可调整语言、结构和详略。两者都不能更改证据边界、隐私要求或输出协议。\n"
             "</prompt_hierarchy>"
         ),
     ]
@@ -265,11 +262,7 @@ def assemble_summary_prompt(
         safe_title = safe_title.replace('"', "'").replace("\n", " ")[:MAX_COURSE_TITLE_CHARS]
         attr = f' course="{safe_title}"' if safe_title else ""
         sections.append(f"<course_instructions{attr}>\n{course_text}\n</course_instructions>")
-    sections.append(
-        "【System Contract 最终核对】\n"
-        "输出前再次确认：不得编造任何未在 `<course_material>` 中出现或由前文条件推出的事实、数字、题号与结论；"
-        "保留 `<lecture_title>` 首行、成对 `$...$`/`$$...$$` 与完整输出格式协议。"
-    )
+    sections.append("按上述偏好整理，遵守 System Contract。只把有材料依据的内容写成课堂事实。")
     return "\n\n".join(sections)
 
 

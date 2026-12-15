@@ -47,6 +47,38 @@ class SummarizerPromptTests(unittest.TestCase):
         self.assertIn("材料中未清晰展开", prompt)
         self.assertIn("是否沿用了课堂的方法", prompt)
 
+    def test_presets_keep_the_same_evidence_and_output_rules(self):
+        contract = summary_prompts.load_contract()
+        self.assertIn("由已知条件直接推出的必要步骤", contract)
+        self.assertIn("不代写证明或答案", contract)
+        self.assertIn("<lecture_title>", contract)
+        self.assertIn("### 课程事项提醒", contract)
+        for preset in summary_prompts.presets():
+            with self.subTest(preset=preset["id"]):
+                cfg = summary_prompts.normalize_config({"personal_profile": preset["content"]})
+                prompt = summary_prompts.assemble_summary_prompt(config=cfg)
+                self.assertEqual(prompt.count(contract), 1)
+                self.assertIn(preset["content"], prompt)
+                if preset["is_default"]:
+                    self.assertEqual(prompt, load_system_prompt())
+
+    def test_outline_keeps_the_same_instructions_on_both_plain_routes(self):
+        preset = next(p for p in summary_prompts.presets() if p["id"] == "exam_outline")
+        summary_prompts.save_config({"personal_profile": preset["content"]})
+        with patch("src.ai.summarizer.is_agy_enabled", return_value=True), \
+             patch("src.ai.summarizer.config.resolve_model_providers", return_value=[]), \
+             patch("src.ai.summarizer.summarize_with_agy", return_value=("正文", "mock")) as agy:
+            summarizer = Summarizer()
+            client = MagicMock()
+            client.chat.completions.create.return_value = SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="正文"))], usage=None)
+            summarizer._call_llm(client, "mock", "课程", "课堂材料")
+            summarizer.summarize("课程", "课堂材料")
+            system, user = client.chat.completions.create.call_args.kwargs["messages"]
+            self.assertIn(preset["content"], system["content"])
+            self.assertNotIn("详细、连贯", user["content"])
+            self.assertEqual(agy.call_args.args[0], system["content"] + "\n\n" + user["content"])
+
     def test_custom_prompt_file_is_loaded(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "prompt.md"

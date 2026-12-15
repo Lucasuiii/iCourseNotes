@@ -41,6 +41,14 @@ def load_system_prompt(
     return prompt
 
 
+def _lecture_material(title: str, content: str) -> str:
+    return (
+        f"请按上述要求整理《{title}》的课程笔记。\n\n"
+        f"<course_material>\n{content}\n</course_material>"
+        + terminology_reference(title)
+    )
+
+
 class Summarizer:
     """Course lecture summarizer with multi-provider fallback.
 
@@ -187,16 +195,7 @@ class Summarizer:
             model=model,
             messages=[
                 {"role": "system", "content": system_prompt + figure_guidance},
-                {
-                    "role": "user",
-                    "content": (
-                        f"以下是课程《{title}》的原始材料。请沿能够确认"
-                        "的授课脉络，将其整理为详细、连贯、适合复习的"
-                        "课程笔记。\n\n"
-                        f"<course_material>\n{content}\n</course_material>"
-                        + terminology_reference(title)
-                    ),
-                },
+                {"role": "user", "content": _lecture_material(title, content)},
             ],
             temperature=0.2,
             timeout=180,
@@ -241,14 +240,7 @@ class Summarizer:
         system_prompt = system_prompt or self.system_prompt_for(course_id, title)
         errors = []
         if getattr(self, "use_agy", False):
-            prompt = (
-                f"{system_prompt}{figure_guidance}\n\n"
-                f"以下是课程《{title}》的原始材料。请沿能够确认的授课脉络，"
-                "将其整理为详细、连贯、适合复习的课程笔记。直接输出完整 Markdown 正文，"
-                "不要包裹在最外层代码块中。\n\n"
-                f"<course_material>\n{content}\n</course_material>"
-                + terminology_reference(title)
-            )
+            prompt = f"{system_prompt}{figure_guidance}\n\n{_lecture_material(title, content)}"
             try:
                 return summarize_with_agy(prompt)
             except Exception as e:

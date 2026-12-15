@@ -325,7 +325,9 @@ async function _loadFromLegacyBlob(manifest, owner, repo, secrets, token) {
 
 /* ── Alpine app ── */
 document.addEventListener("alpine:init", () => {
-  Alpine.data("app", () => ({
+  // Decrypted data and navigation belong to one unlock session. Preserve
+  // the mounted reader and appearance preferences across sign-outs.
+  const freshSession = () => ({
     marksDirty: false, marksEditable: false, marksBusy: false, marksMessage: "", includeMarks: false,
     view: "loading", error: null, loadingMsg: "",
     toast: null, toastType: "success",
@@ -346,7 +348,6 @@ document.addEventListener("alpine:init", () => {
     deleteDialogOpen: false, deleteSelection: {}, deletingCourses: false,
     courseDeleteTarget: null, courseDeleteBusy: false, courseDeleteError: "",
     courseDeleteRequested: [], courseDeleteTrigger: null,
-    repoOwner: "", repoName: "", dataBranch: "data",
     _history: [],
     /* Subscriptions editor state — three-column layout:
        left (subscribed) | middle (catalog search) | right (single-run).
@@ -367,6 +368,13 @@ document.addEventListener("alpine:init", () => {
     subsSaving: false, subsError: "",
     singleRunTriggering: false,
     singleRunUseOfficial: true,
+    sidebarExpandedCourses: {}, sidebarLecturesMap: {},
+    _readerPositions: new Map(),
+    draggingCourse: null, courseDropTarget: null, hasManualOrder: false,
+  });
+  Alpine.data("app", () => ({
+    ...freshSession(),
+    repoOwner: "", repoName: "", dataBranch: "data",
     /* Per-browser pinned-courses set, lazily synced to localStorage. */
     starred: _loadStarred(),
     /* Reader appearance & layout state (non-secret UI preferences). */
@@ -397,10 +405,7 @@ document.addEventListener("alpine:init", () => {
       if (!wide) return false;
       return typeof prefs.sidebarOpen === "boolean" ? prefs.sidebarOpen : true;
     })(),
-    sidebarExpandedCourses: {},
-    sidebarLecturesMap: {},
     _reader: null,
-    _readerPositions: new Map(),
     _appListenersBound: false,
 
     async init() {
@@ -532,9 +537,7 @@ document.addEventListener("alpine:init", () => {
         this.$nextTick?.(() => this._loadIntoReader());
       }
     },
-    draggingCourse: null,
-    courseDropTarget: null,
-    hasManualOrder: false,
+
     _courseOrderKey() {
       return _LS + "courseOrder:" + JSON.stringify([
         this.repoOwner.toLowerCase(), this.repoName.toLowerCase(), this.dataBranch
@@ -1249,8 +1252,10 @@ document.addEventListener("alpine:init", () => {
     clearAllData() {
       if (!confirm(this.marksDirty ? "尚有未同步批注。确认放弃并清除凭据？" : "Clear all saved credentials?")) return;
       ICS.webMarks?.reset();
-      this.marksDirty = this.marksEditable = this.includeMarks = false;
-      this.currentLecture = null;
+      clearTimeout(this._searchTimeout);
+      clearTimeout(this._subsFilterTimer);
+      clearTimeout(this._deptFilterTimer);
+      this._reader?.clear();
       sessionStorage.removeItem(_LS + "creds");
       localStorage.removeItem(_LS + "creds");
       localStorage.removeItem(_LS + "settings");
@@ -1259,16 +1264,11 @@ document.addEventListener("alpine:init", () => {
       for (var key of Object.keys(sessionStorage)) {
         if (key.startsWith(_LS + "lastSubscribed:")) sessionStorage.removeItem(key);
       }
-      this.settingsForm = {};
       ICS.db.close();
       try { indexedDB.deleteDatabase(_legacyIdbName); } catch (e) {}
-      this.sidebarLecturesMap = {};
-      this._readerPositions.clear();
-      this.tocDrawerActive = false;
-      this.tocDrawerOpen = false;
-      this._reader?.clear();
-      this.view = "setup";
-      this.setup = { token: "", dbkey: "" };
+      Object.assign(this, freshSession(), {
+        tocDrawerActive: false, tocDrawerOpen: false, view: "setup",
+      });
     },
 
     // ── Subscriptions editor (three-column) ──────────────────────────

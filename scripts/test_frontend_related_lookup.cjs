@@ -8,7 +8,7 @@ const DOMPurify = require('dompurify');
   const html = fs.readFileSync('frontend/reader/reader.html', 'utf8');
   const dom = new JSDOM(html, {
     runScripts: 'outside-only',
-    url: 'file:///tmp/note.html',
+    url: 'file:///tmp/reader.html',
     pretendToBeVisual: true,
   });
   const w = dom.window;

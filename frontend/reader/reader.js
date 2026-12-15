@@ -897,8 +897,18 @@
         paintSelection();
         if (window.ICSAnnotations) window.ICSAnnotations.clear();
         note = null;
-        if (content) content.hidden = true;
-        if (toc) toc.hidden = true;
+        opts = {};
+        neighbors = {};
+        updateNeighbors();
+        // Keep Alpine-owned tabs and view templates mounted, but release
+        // all reader-owned text, images and detached heading references.
+        content.hidden = true;
+        content.querySelectorAll('.note-kicker, .note-title, .note-meta, #prose, .appendix')
+          .forEach(el => el.replaceChildren());
+        content.querySelector(':scope > .print-transcript')?.remove();
+        window.ICS.render.clearFigures();
+        if (toc) { toc.hidden = true; toc.replaceChildren(); }
+        if (tocCurrentLabel) tocCurrentLabel.textContent = '';
         if (empty) empty.hidden = false;
         layout();
       },

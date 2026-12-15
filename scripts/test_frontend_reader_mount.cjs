@@ -170,6 +170,20 @@ const DOMPurify = require('dompurify');
   await new Promise(res => setTimeout(res, 220));
   assert(positions.has('d1'), 'scroll in reader must emit position event');
 
+  // Session cleanup must remove decrypted content without destroying host slots.
+  reader.load({...note1, transcript: 'PRIVATE_TRANSCRIPT', ppt_pages: [{page_num: 1, text: 'PRIVATE_SLIDE'}]}, { readerID: 'd1' });
+  const article = w.document.getElementById('content');
+  assert(article.textContent.includes('PRIVATE_SLIDE'));
+  const draft = w.document.getElementById('ics-modal-input');
+  draft.value = 'PRIVATE_DRAFT';
+  w.document.getElementById('ics-modal-quote').textContent = 'PRIVATE_QUOTE';
+  reader.clear();
+  assert.equal(draft.value, '');
+  assert.doesNotMatch(w.document.body.textContent, /PRIVATE_|马尔可夫链|极限分布|第 1 讲/);
+  assert(w.document.querySelector('[data-reader-slot="head-extra"] .tab-btn'));
+  reader.load(note1, { readerID: 'd1' });
+  assert(article.querySelector('#prose .katex'));
+  assert(!article.hidden);
   dom.window.close();
   console.log('Mounted reader shell, selection highlight, LaTeX copy, appearance, and position restore passed');
 })().catch(e => {

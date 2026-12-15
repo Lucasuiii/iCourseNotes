@@ -1295,6 +1295,21 @@
     });
   }
 
+  function resetEditor() {
+    clearTimeout(pickerRequest?.timer);
+    clearTimeout(previewTimer);
+    pickerRequest = modalState = null;
+    if (!dom.dialog) return;
+    dom.dialog.querySelector('.ics-link-picker').replaceChildren();
+    const note = document.getElementById('ics-modal-input');
+    note.oninput = null;
+    note.value = '';
+    document.getElementById('ics-labels').value = '';
+    document.getElementById('ics-modal-tags').value = '';
+    for (const id of ['ics-modal-quote', 'ics-label-suggestions', 'ics-note-preview'])
+      document.getElementById(id).replaceChildren();
+  }
+
   let previewTimer;
   function previewNote() {
     const preview = document.getElementById('ics-note-preview');
@@ -1636,16 +1651,7 @@
 
     // Dialog events
     dom.dialog.addEventListener('close', () => {
-      if (dom.dialog.open) return;
-      clearTimeout(pickerRequest?.timer);
-      pickerRequest = null;
-      modalState = null;
-      dom.dialog.querySelector('.ics-link-picker').replaceChildren();
-      const note = document.getElementById('ics-modal-input');
-      note.oninput = null;
-      note.value = '';
-      clearTimeout(previewTimer);
-      previewNote();
+      if (!dom.dialog.open) resetEditor();
     });
     const field = document.getElementById('ics-labels');
     field.oninput = () => { field.setCustomValidity(''); suggestLabels(); };
@@ -2071,7 +2077,13 @@
       allItems = [];
       graph = links.graph([]);
       if (dom.summary) dom.summary.replaceChildren();
-      if (dom.dialog) dom.dialog.querySelector('.ics-link-picker').replaceChildren();
+      currentOpts = {};
+      hoveredFormula = null;
+      summaryFilter = { course: 'ALL', status: 'ALL', query: '', label: '', rank: 0 };
+      dom.relatedPopover?.replaceChildren();
+      clearTimeout(toastTimer);
+      if (dom.toast) { dom.toast.hidden = true; dom.toast.replaceChildren(); }
+      resetEditor();
     }
   };
 })();

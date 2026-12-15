@@ -40,7 +40,7 @@ enum AppAccent: String, CaseIterable, Identifiable {
     }
 }
 
-/// Shared warm-paper editorial palette matching web/note.css in both Light and Dark appearances.
+/// Shared warm-paper editorial palette matching frontend/reader/reader.css in both Light and Dark appearances.
 enum AppTheme {
     private static func dynamic(light: (CGFloat, CGFloat, CGFloat, CGFloat),
                                 dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Color {

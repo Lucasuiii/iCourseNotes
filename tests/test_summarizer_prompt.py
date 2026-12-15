@@ -47,24 +47,70 @@ class SummarizerPromptTests(unittest.TestCase):
         self.assertIn("材料中未清晰展开", prompt)
         self.assertIn("是否沿用了课堂的方法", prompt)
 
-    def test_presets_keep_the_same_evidence_and_output_rules(self):
+    def test_default_and_custom_share_evidence_and_output_rules(self):
         contract = summary_prompts.load_contract()
         self.assertIn("由已知条件直接推出的必要步骤", contract)
         self.assertIn("不代写证明或答案", contract)
         self.assertIn("<lecture_title>", contract)
         self.assertIn("### 课程事项提醒", contract)
-        for preset in summary_prompts.presets():
-            with self.subTest(preset=preset["id"]):
-                cfg = summary_prompts.normalize_config({"personal_profile": preset["content"]})
-                prompt = summary_prompts.assemble_summary_prompt(config=cfg)
-                self.assertEqual(prompt.count(contract), 1)
-                self.assertIn(preset["content"], prompt)
-                if preset["is_default"]:
-                    self.assertEqual(prompt, load_system_prompt())
+        self.assertIn(r"\begin{aligned}", contract)
+        self.assertIn("分步", summary_prompts.load_default_profile())
+        self.assertEqual(load_system_prompt(), contract + "\n\n" + summary_prompts.load_default_profile())
+        self.assertTrue(summary_prompts.assemble_summary_prompt(config={"personal_profile":"简洁"}).startswith(contract))
+
+    def test_named_styles_select_by_id_and_keep_other_drafts_out_of_model_input(self):
+        styles = [{"id": "a", "name": "提纲", "content": "突出定理"},
+                  {"id": "b", "name": "细读", "content": "解释背景"}]
+        cfg = {"profiles": styles, "active_profile": "a", "course_instructions": {"12": "列出条件"}}
+        summary_prompts.save_config(cfg)
+        sent = load_system_prompt(course_id="12")
+        self.assertIn("突出定理", sent)
+        self.assertIn("列出条件", sent)
+        self.assertNotIn("解释背景", sent)
+        styles[0]["name"] = "速查"
+        styles[1]["content"] = "仅用英文"
+        summary_prompts.save_config(cfg)
+        self.assertEqual(sent, load_system_prompt(course_id="12"))
+        summary_prompts.save_config(dict(cfg, active_profile="b"))
+        self.assertIn("仅用英文", load_system_prompt())
+        summary_prompts.save_config(dict(cfg, active_profile="default"))
+        self.assertIn(summary_prompts.load_default_profile(), load_system_prompt())
+        self.assertEqual(summary_prompts.prompt_snapshot()["profiles"], styles)
+        self.assertIn("列出条件", load_system_prompt(course_id="12"))
+
+    def test_old_profile_migrates_without_writing_until_save(self):
+        path = summary_prompts.config_path()
+        legacy = '{"schema":1,"personal_profile":"我的旧习惯","course_instructions":{"1":"细讲"}}'
+        path.write_text(legacy, encoding="utf-8")
+        snap = summary_prompts.prompt_snapshot()
+        self.assertEqual(path.read_text(encoding="utf-8"), legacy)
+        self.assertEqual(snap["active_profile"], snap["profiles"][0]["id"])
+        self.assertEqual(snap["profiles"][0]["content"], "我的旧习惯")
+        summary_prompts.save_config(snap)
+        self.assertIn("细讲", load_system_prompt(course_id="1"))
+        self.assertIn("我的旧习惯", load_system_prompt())
+
+    def test_invalid_style_cannot_replace_saved_list(self):
+        style = {"id": "a", "name": "Proof", "content": "短证明"}
+        cfg = {"profiles": [style], "active_profile": "a"}
+        summary_prompts.save_config(cfg)
+        for entries in (
+            [style, dict(style, id="b", name=" proof ")],
+            [style, dict(style, name="其他")],
+            [dict(style, id="default")],
+            [dict(style, name="")],
+            [dict(style, name="默认笔记")],
+            [dict(style, content="长" * 2001)],
+        ):
+            with self.assertRaises(ValueError):
+                summary_prompts.save_config(dict(cfg, profiles=entries))
+        with self.assertRaises(ValueError):
+            summary_prompts.save_config(dict(cfg, active_profile="missing"))
+        self.assertEqual(summary_prompts.load_config()["profiles"], [style])
 
     def test_outline_keeps_the_same_instructions_on_both_plain_routes(self):
-        preset = next(p for p in summary_prompts.presets() if p["id"] == "exam_outline")
-        summary_prompts.save_config({"personal_profile": preset["content"]})
+        style = {"id": "a", "name": "考前提纲", "content": "优先列出结论与适用条件"}
+        summary_prompts.save_config({"profiles": [style], "active_profile": "a"})
         with patch("src.ai.summarizer.is_agy_enabled", return_value=True), \
              patch("src.ai.summarizer.config.resolve_model_providers", return_value=[]), \
              patch("src.ai.summarizer.summarize_with_agy", return_value=("正文", "mock")) as agy:
@@ -75,7 +121,7 @@ class SummarizerPromptTests(unittest.TestCase):
             summarizer._call_llm(client, "mock", "课程", "课堂材料")
             summarizer.summarize("课程", "课堂材料")
             system, user = client.chat.completions.create.call_args.kwargs["messages"]
-            self.assertIn(preset["content"], system["content"])
+            self.assertIn(style["content"], system["content"])
             self.assertNotIn("详细、连贯", user["content"])
             self.assertEqual(agy.call_args.args[0], system["content"] + "\n\n" + user["content"])
 
@@ -196,7 +242,7 @@ class SummarizerPromptTests(unittest.TestCase):
                 self.assertIsNone(saved["personal_profile"])
                 snap = summary_prompts.prompt_snapshot()
                 self.assertTrue(snap["using_default_profile"])
-                self.assertEqual(len(snap["presets"]), 3)
+                self.assertEqual(snap["profiles"], [])
 
                 # Empty custom personal_profile is preserved rather than snapping back to default.
                 saved_empty = summary_prompts.save_config({"personal_profile": "", "course_instructions": {}})

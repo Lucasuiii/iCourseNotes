@@ -231,6 +231,8 @@ worker.main()
         self.addCleanup(ctrl.close)
         dialog = SetupDialog(ctrl, lambda action, done, **kw: done(action()), {}, first_launch=False)
         self.addCleanup(dialog.close)
+        with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('提纲', True)):
+            dialog.prompts_panel._name_style('new')
         dialog.prompts_panel.profile_edit.setPlainText('只写提纲')
         dialog.edits['UIS_OTP_SECRET'].setText('123456')
         dialog._save()
@@ -269,7 +271,7 @@ worker.main()
             try:
                 snap = ctrl.summary_prompts()
                 self.assertTrue(snap['using_default_profile'])
-                self.assertEqual(len(snap['presets']), 3)
+                self.assertEqual(snap['profiles'], [])
                 updated = ctrl.save_summary_prompts({
                     'personal_profile': '每节先列三条核心结论。',
                     'course_instructions': {
@@ -288,7 +290,7 @@ worker.main()
                 ctrl.close()
 
     @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
-    def test_setup_dialog_summary_prompts_presets_custom_and_term_filter(self):
+    def test_setup_dialog_named_styles_and_term_filter(self):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
         from windows_app.setup_ui import SetupDialog
@@ -330,15 +332,22 @@ worker.main()
             self.assertEqual(panel.course_combo.count(), 1)
             self.assertEqual(panel.course_combo.currentData(), '35210')
 
-            # Clicking 自定义 from a preset clears the editor to empty.
-            panel._select_custom()
+            self.assertTrue(panel.profile_edit.isReadOnly())
+            self.assertEqual(panel.style_combo.count(), 1)
+            with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('数学课', True)):
+                panel._name_style('new')
             self.assertEqual(panel.profile_edit.toPlainText(), '')
-            self.assertIn('自定义（空白', panel.profile_selection_label.text())
             panel.profile_edit.setPlainText('用大白话拆解难点。')
-            self.assertIn('自定义偏好', panel.profile_selection_label.text())
-            # Switching to a preset while custom text exists asks for confirmation.
-            with patch('windows_app.prompts_ui.QMessageBox.question', return_value=0):
-                panel._select_preset('exam_outline')
+            with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('数学副本', True)):
+                panel._name_style('copy')
+            self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
+            panel.profile_edit.setPlainText('简写')
+            with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('速查', True)):
+                panel._name_style('rename')
+            self.assertEqual(panel.style_combo.currentText(), '速查')
+            panel.style_combo.setCurrentIndex(0)
+            self.assertTrue(panel.profile_edit.isReadOnly())
+            panel.style_combo.setCurrentIndex(1)
             self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
             panel.course_edit.setPlainText('重点写清中心极限定理条件。')
             dialog._download()
@@ -347,5 +356,15 @@ worker.main()
             self.assertTrue(panel.dirty)
             dialog._save()
             self.assertEqual(len(saved_payloads), 1)
-            self.assertEqual(saved_payloads[0]['personal_profile'], '用大白话拆解难点。')
+            self.assertEqual(saved_payloads[0]['profiles'][0]['content'], '用大白话拆解难点。')
+            self.assertEqual(saved_payloads[0]['profiles'][1]['content'], '简写')
+            self.assertEqual(saved_payloads[0]['active_profile'], saved_payloads[0]['profiles'][0]['id'])
+            from PySide6.QtWidgets import QMessageBox
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel):
+                panel._delete_style()
+            self.assertEqual(panel.style_combo.count(), 3)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                panel._delete_style()
+            self.assertEqual(panel.style_combo.currentData(), 'default')
+            self.assertEqual(panel.style_combo.count(), 2)
             self.assertEqual(saved_payloads[0]['course_instructions']['35210']['term_label'], '2025–2026 春季学期')

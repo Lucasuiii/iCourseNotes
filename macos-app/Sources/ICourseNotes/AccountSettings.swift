@@ -669,8 +669,7 @@ struct AccountSettings: View {
                     }
                 }.value
                 if shouldSavePrompts, let currentPromptDraft, let currentPromptSnapshot {
-                    let payload = try currentPromptDraft.encodedPayload(defaultProfile: currentPromptSnapshot.defaultProfile,
-                                                                       maxChars: currentPromptSnapshot.maxChars)
+                    let payload = try currentPromptDraft.encodedPayload(maxChars: currentPromptSnapshot.maxChars)
                     let updated = try await Self.saveWithPrompts(
                         credentials: promptsOnly ? nil : result,
                         read: { try store.read() }, write: { try store.write($0) }

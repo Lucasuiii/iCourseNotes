@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_USER_PROMPT_CHARS = 2000
 MAX_COURSE_ID_CHARS = 64
 MAX_COURSE_TITLE_CHARS = 200
@@ -46,46 +46,6 @@ def load_default_profile() -> str:
     return _read_required_markdown(DEFAULT_PROFILE_PATH, "Default summary profile")
 
 
-def presets() -> list[dict]:
-    """Return built-in Personal Profile presets for desktop and CLI callers."""
-    return [
-        {
-            "id": "default",
-            "title": "默认复习笔记",
-            "description": "沿用课堂方法，补齐必要的中间步骤，突出关键条件。",
-            "is_default": True,
-            "content": load_default_profile(),
-        },
-        {
-            "id": "exam_outline",
-            "title": "考前精炼提纲",
-            "description": "结论和适用条件放在前面，保留解题的关键一步。",
-            "is_default": False,
-            "content": (
-                "写成便于考前速查的中文提纲。沿授课顺序分节，保留能帮助判断和解题的内容。\n\n"
-                "- 每节先写核心结论及适用条件。相似概念并排对照，指出哪个条件改变会影响结论。\n"
-                "- 证明和例题保留题设中的关键线索、决定解法的一步及其依据、最后结论。省去重复计算，不能省掉不等号变向、等号成立等关键条件。\n"
-                "- 课堂提到的易错点放在对应结论旁。短列表便于扫描，只有横向比较时才用表格。\n"
-                "- 用 `**...**` 标出少量关键条件或容易混淆的短语，不加粗整句、公式或标题。"
-            ),
-        },
-        {
-            "id": "detailed_derivation",
-            "title": "详细推导教学",
-            "description": "展开关键推导和条件检查，另段标明必要的直观解释。",
-            "is_default": False,
-            "content": (
-                "写成适合逐步跟算的中文教学笔记，沿用课堂的符号和解法。\n\n"
-                "- 先点明当前需要证明或计算什么，再交代已有条件能用在哪里。根据上下文说明构造的作用，不猜测教师的动机。\n"
-                "- 在容易跳步的地方展开中间等式，逐步说明用了哪个定义、恒等式或定理，核对适用条件。区分等价变形与单向推论。\n"
-                "- 关键公式单独成行，紧接着解释符号、变化原因以及这一步如何推进目标。同类例题重点展开解法发生变化的地方。\n"
-                "- 若某个条件的作用仍难看出，可另起一段，以「**补充说明：**」开头，用一个简短直观解释或反例说明。不要另写整套解法。\n"
-                "- 用 `**...**` 标出关键概念和限制条件，不加粗整段或公式。"
-            ),
-        },
-    ]
-
-
 def config_path() -> Path:
     """Resolve the user-level prompt config shared across workspaces."""
     override = os.environ.get("ICOURSE_SUMMARY_PROMPTS_FILE", "").strip()
@@ -105,6 +65,8 @@ def config_path() -> Path:
 def _empty_config() -> dict:
     return {
         "schema": SCHEMA_VERSION,
+        "profiles": [],
+        "active_profile": "default",
         "personal_profile": None,
         "course_instructions": {},
     }
@@ -132,15 +94,50 @@ def _validate_prompt_text(value: object, label: str, *, allow_none: bool) -> str
     return cleaned
 
 
+def _profiles(raw: dict) -> tuple[list[dict], str]:
+    """Keep selection independent of the name and text, including blank drafts."""
+    if "profiles" not in raw and "active_profile" not in raw:
+        previous = _validate_prompt_text(raw.get("personal_profile"), "全局风格提示词", allow_none=True)
+        if previous is None or previous == load_default_profile():
+            return [], "default"
+        return [{"id": "legacy", "name": "我的笔记", "content": previous}], "legacy"
+
+    entries = raw.get("profiles")
+    active = raw.get("active_profile")
+    if not isinstance(entries, list) or not isinstance(active, str):
+        raise ValueError("笔记风格列表或选择无效")
+    profiles = []
+    ids = {"default"}
+    names = {"默认笔记"}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("自定义风格格式无效")
+        key = entry.get("id")
+        name = entry.get("name")
+        if not isinstance(key, str) or not key.strip() or key in ids:
+            raise ValueError("笔记风格编号无效或重复")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 32 or not name.strip().isprintable():
+            raise ValueError("请为每种风格填写 1–32 个可见字符的名称")
+        name = name.strip()
+        if name.casefold() in names:
+            raise ValueError(f"风格名称「{name}」已存在")
+        if not isinstance(entry.get("content"), str):
+            raise ValueError("笔记风格内容必须为文本")
+        text = _validate_prompt_text(entry["content"], f"「{name}」", allow_none=False)
+        profiles.append({"id": key, "name": name, "content": text})
+        ids.add(key)
+        names.add(name.casefold())
+    if active not in ids:
+        raise ValueError("所选笔记风格不存在")
+    return profiles, active
+
+
 def normalize_config(raw: object, *, existing: dict | None = None, now: float | None = None) -> dict:
     """Validate and normalize a summary prompt configuration payload."""
     if not isinstance(raw, dict):
         raise ValueError("提示词配置格式无效")
-    profile = _validate_prompt_text(raw.get("personal_profile"), "全局风格提示词", allow_none=True)
-    # Treat text identical to the built-in default as None so future contract/default
-    # improvements continue to apply unless explicitly customized.
-    if profile is not None and profile == load_default_profile():
-        profile = None
+    profiles, active = _profiles(raw)
+    profile = next((item["content"] for item in profiles if item["id"] == active), None)
 
     raw_courses = raw.get("course_instructions")
     if raw_courses is None:
@@ -181,6 +178,8 @@ def normalize_config(raw: object, *, existing: dict | None = None, now: float | 
 
     return {
         "schema": SCHEMA_VERSION,
+        "profiles": profiles,
+        "active_profile": active,
         "personal_profile": profile,
         "course_instructions": courses,
     }
@@ -210,18 +209,15 @@ def save_config(payload: dict, path: str | Path | None = None) -> dict:
             os.chmod(target.parent, 0o700)
         except OSError:
             pass
-    encoded = json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     tmp_path = Path(tmp_name)
     try:
-        os.write(fd, encoded.encode("utf-8"))
-        os.close(fd)
-        fd = -1
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(normalized, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
         os.chmod(tmp_path, 0o600)
         tmp_path.replace(target)
     finally:
-        if fd >= 0:
-            os.close(fd)
         tmp_path.unlink(missing_ok=True)
     return normalized
 
@@ -234,7 +230,7 @@ def assemble_summary_prompt(
 ) -> str:
     """Assemble the three-layer prompt: System Contract > Course Instructions > Personal Profile."""
     contract = load_contract()
-    cfg = config if config is not None else load_config()
+    cfg = normalize_config(config) if config is not None else load_config()
     raw_profile = cfg.get("personal_profile")
     profile = load_default_profile() if raw_profile is None else str(raw_profile).strip()
 
@@ -280,6 +276,7 @@ def prompt_snapshot(path: str | Path | None = None) -> dict:
         "personal_profile": raw_profile,
         "using_default_profile": raw_profile is None,
         "effective_profile": default_profile if raw_profile is None else raw_profile,
-        "presets": presets(),
+        "profiles": cfg["profiles"],
+        "active_profile": cfg["active_profile"],
         "course_instructions": cfg.get("course_instructions") or {},
     }

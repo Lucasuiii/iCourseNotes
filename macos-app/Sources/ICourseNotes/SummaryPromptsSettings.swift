@@ -1,11 +1,9 @@
 import SwiftUI
 
-struct SummaryPromptPreset: Decodable, Identifiable, Equatable {
+struct NoteStyle: Codable, Identifiable, Equatable {
     let id: String
-    let title: String
-    let description: String
-    let isDefault: Bool
-    let content: String
+    var name: String
+    var content: String
 }
 
 struct CoursePromptEntry: Codable, Equatable {
@@ -19,19 +17,19 @@ struct SummaryPromptsSnapshot: Decodable, Equatable {
     let configPath: String
     let maxChars: Int
     let defaultProfile: String
-    let personalProfile: String?
-    let usingDefaultProfile: Bool
-    let effectiveProfile: String
-    let presets: [SummaryPromptPreset]
+    let profiles: [NoteStyle]
+    let activeProfile: String
     let courseInstructions: [String: CoursePromptEntry]
 }
 
 struct SummaryPromptsDraft: Equatable {
-    var personalProfileText: String
+    var profiles: [NoteStyle]
+    var activeProfile: String
     var courseInstructions: [String: CoursePromptEntry]
 
     init(from snapshot: SummaryPromptsSnapshot) {
-        personalProfileText = snapshot.effectiveProfile
+        profiles = snapshot.profiles
+        activeProfile = snapshot.activeProfile
         courseInstructions = snapshot.courseInstructions.mapValues { entry in
             CoursePromptEntry(
                 courseTitle: entry.courseTitle,
@@ -42,18 +40,30 @@ struct SummaryPromptsDraft: Equatable {
         }
     }
 
-    func normalizedProfile(defaultProfile: String) -> String? {
-        let trimmed = personalProfileText.replacingOccurrences(of: "\r\n", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultTrimmed = defaultProfile.replacingOccurrences(of: "\r\n", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed == defaultTrimmed ? nil : trimmed
+    var selected: NoteStyle? { profiles.first { $0.id == activeProfile } }
+
+    mutating func setStyle(_ style: NoteStyle) {
+        if let index = profiles.firstIndex(where: { $0.id == style.id }) {
+            profiles[index] = style
+        } else {
+            profiles.append(style)
+        }
+        activeProfile = style.id
     }
 
-    func encodedPayload(defaultProfile: String, maxChars: Int) throws -> Data {
-        let profile = normalizedProfile(defaultProfile: defaultProfile)
-        guard (profile?.unicodeScalars.count ?? 0) <= maxChars else {
-            throw BridgeError(message: "全局风格提示词不能超过 \(maxChars) 个字符")
+    mutating func deleteSelected() {
+        profiles.removeAll { $0.id == activeProfile }
+        activeProfile = "default"
+    }
+
+    func encodedPayload(maxChars: Int) throws -> Data {
+        let styles = try profiles.map { style in
+            let text = style.content.replacingOccurrences(of: "\r\n", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.unicodeScalars.count <= maxChars else {
+                throw BridgeError(message: "「\(style.name)」不能超过 \(maxChars) 个字符")
+            }
+            return ["id": style.id, "name": style.name, "content": text]
         }
         var coursesPayload: [String: [String: String]] = [:]
         for (courseId, entry) in courseInstructions {
@@ -72,12 +82,8 @@ struct SummaryPromptsDraft: Equatable {
             }
             coursesPayload[courseId] = entryPayload
         }
-        var root: [String: Any] = ["course_instructions": coursesPayload]
-        if let profile {
-            root["personal_profile"] = profile
-        } else {
-            root["personal_profile"] = NSNull()
-        }
+        let root: [String: Any] = ["course_instructions": coursesPayload,
+                                   "active_profile": activeProfile, "profiles": styles]
         return try JSONSerialization.data(withJSONObject: root)
     }
 }
@@ -98,76 +104,10 @@ struct SummaryPromptsSettings: View {
     let accent: Color
     let retryLoad: () -> Void
 
-    private enum PendingProfileAction: Identifiable, Equatable {
-        case preset(SummaryPromptPreset)
-        case resetDefault
-
-        var id: String {
-            switch self {
-            case .preset(let preset): return "preset:" + preset.id
-            case .resetDefault: return "resetDefault"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .preset(let preset): return "切换为「\(preset.title)」？"
-            case .resetDefault: return "恢复为内置默认风格？"
-            }
-        }
-
-        var targetContent: String {
-            switch self {
-            case .preset(let preset): return preset.content
-            case .resetDefault: return ""
-            }
-        }
-    }
-
     @State private var selectedTerm = ""
     @State private var courseQuery = ""
     @State private var selectedCourseId = ""
-    @State private var customModeSelected = false
-    @State private var pendingProfileAction: PendingProfileAction?
     @State private var confirmClearCourseId: String?
-    @FocusState private var profileFocused: Bool
-
-    private func normalized(_ text: String) -> String {
-        text.replacingOccurrences(of: "\r\n", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func matchedPreset(in snapshot: SummaryPromptsSnapshot, text: String) -> SummaryPromptPreset? {
-        let target = normalized(text)
-        return snapshot.presets.first { normalized($0.content) == target }
-    }
-
-    private func matchedPresetId(in snapshot: SummaryPromptsSnapshot, text: String) -> String? {
-        matchedPreset(in: snapshot, text: text)?.id
-    }
-
-    private func hasCustomContent(in snapshot: SummaryPromptsSnapshot, text: String) -> Bool {
-        let trimmed = normalized(text)
-        return !trimmed.isEmpty && matchedPresetId(in: snapshot, text: text) == nil
-    }
-
-    private func applyPreset(_ preset: SummaryPromptPreset, snapshot: SummaryPromptsSnapshot) {
-        if hasCustomContent(in: snapshot, text: draft?.personalProfileText ?? "") {
-            pendingProfileAction = .preset(preset)
-            return
-        }
-        customModeSelected = false
-        draft?.personalProfileText = preset.content
-    }
-
-    private func requestResetDefault(snapshot: SummaryPromptsSnapshot) {
-        if hasCustomContent(in: snapshot, text: draft?.personalProfileText ?? "") {
-            pendingProfileAction = .resetDefault
-            return
-        }
-        customModeSelected = false
-        draft?.personalProfileText = snapshot.defaultProfile
-    }
 
     private var availableCourses: [CourseOption] {
         var map: [String: (title: String, term: String)] = [:]
@@ -232,8 +172,6 @@ struct SummaryPromptsSettings: View {
     var body: some View {
         if let snapshot, let currentDraft = draft {
             let maxChars = snapshot.maxChars
-            let profileTrimmed = currentDraft.personalProfileText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isDefault = currentDraft.normalizedProfile(defaultProfile: snapshot.defaultProfile) == nil
             let configuredCount = currentDraft.courseInstructions.values.filter {
                 !$0.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }.count
@@ -245,11 +183,11 @@ struct SummaryPromptsSettings: View {
                         .foregroundStyle(accent)
                         .padding(.top, 1)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("系统提示词已约束内容准确性与输出格式，你只需要填写个人偏好即可")
+                        Text("笔记风格在这台 Mac 的各个工作区共用")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(accent)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("个人工作区与项目工作区共用以下偏好设置，不影响防编造、公式排版与目录结构。")
+                        Text("单课要求优先。保存后用于新摘要，不改变已有笔记。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -261,104 +199,8 @@ struct SummaryPromptsSettings: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accentBorder(for: model.accent), lineWidth: 1))
 
                 card {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("全局笔记风格").font(.headline)
-                        Text(isDefault ? "内置默认" : "已自定义")
-                            .font(.caption)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(isDefault ? Color.secondary.opacity(0.14) : accent.opacity(0.16),
-                                        in: Capsule())
-                            .foregroundStyle(isDefault ? Color.secondary : accent)
-                        Spacer()
-                        Button("恢复默认") {
-                            requestResetDefault(snapshot: snapshot)
-                        }
-                        .disabled(isDefault)
-                    }
-                    Text("作用于所有课程的组织结构、叙述详略、语言习惯与重点标记方式。")
-                        .font(.callout).foregroundStyle(.secondary)
-
-                    let matchedPreset = customModeSelected ? nil : matchedPreset(in: snapshot, text: currentDraft.personalProfileText)
-                    let matchedId = matchedPreset?.id
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(snapshot.presets) { preset in
-                                let active = matchedId == preset.id
-                                Button {
-                                    applyPreset(preset, snapshot: snapshot)
-                                } label: {
-                                    Text(active ? "✓ \(preset.title)" : preset.title)
-                                        .font(.caption.weight(.medium))
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(active ? accent : nil)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(active ? accent : .clear, lineWidth: 1.4)
-                                )
-                                .help(preset.description)
-                            }
-                            let customActive = matchedId == nil
-                            Button {
-                                if matchedId != nil {
-                                    draft?.personalProfileText = ""
-                                }
-                                customModeSelected = true
-                                profileFocused = true
-                            } label: {
-                                Text(customActive ? "✓ 自定义" : "自定义")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(customActive ? accent : nil)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(customActive ? accent : .clear, lineWidth: 1.4)
-                            )
-                            .help("清空预设，自由编写你自己的个人偏好")
-                        }
-                    }
-
-                    Text(matchedPreset.map { "当前选择：预设「\($0.title)」（点击底部「保存」后生效）" }
-                         ?? (profileTrimmed.isEmpty
-                             ? "当前选择：自定义（空白，可在下方填写个人偏好后点击「保存」）"
-                             : "当前选择：自定义偏好（点击底部「保存」后生效）"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(accent)
-
-                    ZStack(alignment: .topLeading) {
-                        TextEditor(text: Binding(
-                            get: { draft?.personalProfileText ?? "" },
-                            set: { value in
-                                customModeSelected = matchedPresetId(in: snapshot, text: value) == nil
-                                draft?.personalProfileText = value
-                            }
-                        ))
-                        .focused($profileFocused)
-                        .font(.callout)
-                        .frame(minHeight: 135)
-                        .padding(6)
-                        .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
-
-                        if currentDraft.personalProfileText.isEmpty {
-                            Text("写下你的个人偏好，例如：每节先给 3 条核心结论、用通俗语言拆解推导、保留英文专业术语…")
-                                .font(.callout)
-                                .foregroundStyle(.tertiary)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 10)
-                                .allowsHitTesting(false)
-                        }
-                    }
-
-                    HStack {
-                        Text("不必重复写“不编造”或“用 KaTeX”，系统会自动保障。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(profileTrimmed.count) / \(maxChars)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(profileTrimmed.count > maxChars ? Color.red : Color.secondary)
-                    }
+                    NoteStyleEditor(draft: Binding(get: { draft ?? currentDraft }, set: { draft = $0 }),
+                                    snapshot: snapshot)
                 }
 
                 card {
@@ -478,17 +320,6 @@ struct SummaryPromptsSettings: View {
                     selectedCourseId = filteredCourses.first?.id ?? availableCourses.first?.id ?? ""
                 }
             }
-            .alert(item: $pendingProfileAction) { action in
-                Alert(
-                    title: Text(action.title),
-                    message: Text("将替换当前填写的自定义偏好内容，点击底部「保存」后生效。"),
-                    primaryButton: .destructive(Text("替换")) {
-                        customModeSelected = false
-                        draft?.personalProfileText = action == .resetDefault ? snapshot.defaultProfile : action.targetContent
-                    },
-                    secondaryButton: .cancel(Text("取消"))
-                )
-            }
             .confirmationDialog(
                 "清空该门课程的专属要求？",
                 isPresented: Binding(
@@ -528,5 +359,101 @@ struct SummaryPromptsSettings: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(16)
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 15))
             .overlay(RoundedRectangle(cornerRadius: 13).stroke(.primary.opacity(0.08)))
+    }
+}
+
+private struct NoteStyleEditor: View {
+    @Binding var draft: SummaryPromptsDraft
+    let snapshot: SummaryPromptsSnapshot
+    @State private var pending: NoteStyle?
+    @State private var deleting = false
+
+    var body: some View {
+        let selected = draft.selected
+        HStack {
+            Picker("全局风格", selection: $draft.activeProfile) {
+                Text("默认笔记").tag("default")
+                ForEach(draft.profiles) { style in Text(style.name).tag(style.id) }
+            }
+            Button("新建…") {
+                pending = NoteStyle(id: UUID().uuidString, name: "", content: "")
+            }
+            Menu {
+                Button("复制当前风格…") {
+                    pending = NoteStyle(id: UUID().uuidString, name: "",
+                                        content: selected?.content ?? snapshot.defaultProfile)
+                }
+                if let selected {
+                    Button("重命名…") { pending = selected }
+                    Divider()
+                    Button("删除风格…", role: .destructive) { deleting = true }
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("管理笔记风格")
+        }
+        .sheet(item: $pending) { style in
+            StyleNameSheet(style: style, profiles: draft.profiles) { draft.setStyle($0) }
+        }
+        .confirmationDialog("删除「\(selected?.name ?? "")」并切回默认笔记？",
+                            isPresented: $deleting, titleVisibility: .visible) {
+            Button("删除风格", role: .destructive) { draft.deleteSelected() }
+            Button("取消", role: .cancel) {}
+        }
+        if let selected {
+            TextEditor(text: Binding(
+                get: { draft.profiles.first { $0.id == selected.id }?.content ?? "" },
+                set: { text in
+                    if let i = draft.profiles.firstIndex(where: { $0.id == selected.id }) {
+                        draft.profiles[i].content = text
+                    }
+                }
+            )).id(selected.id).font(.callout).frame(height: 150)
+                .padding(6).background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 8))
+            let count = selected.content.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
+            HStack {
+                Text("可以指定语言、详略或排版。切换风格会保留草稿。")
+                Spacer()
+                Text("\(count) / \(snapshot.maxChars)").monospacedDigit()
+                    .foregroundStyle(count > snapshot.maxChars ? Color.red : Color.secondary)
+            }.font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("按课堂顺序整理，长证明分步，补齐必要推导。")
+                .font(.callout).foregroundStyle(.secondary)
+            DisclosureGroup("查看默认提示词") {
+                Text(snapshot.defaultProfile).font(.callout).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            }
+        }
+    }
+}
+
+private struct StyleNameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var style: NoteStyle
+    let profiles: [NoteStyle]
+    let save: (NoteStyle) -> Void
+
+    var body: some View {
+        let name = style.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duplicate = name == "默认笔记" || profiles.contains {
+            $0.id != style.id && $0.name.caseInsensitiveCompare(name) == .orderedSame
+        }
+        let tooLong = name.unicodeScalars.count > 32
+        VStack(alignment: .leading, spacing: 14) {
+            Text(profiles.contains { $0.id == style.id } ? "重命名风格" : "新建风格").font(.headline)
+            TextField("例如：概率论精读", text: $style.name)
+            if duplicate || tooLong {
+                Text(duplicate ? "这个名称已被使用" : "名称最多 32 个字符").foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("确定") {
+                    style.name = name
+                    save(style)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction).disabled(name.isEmpty || duplicate || tooLong)
+            }
+        }.padding(20).frame(width: 340)
     }
 }

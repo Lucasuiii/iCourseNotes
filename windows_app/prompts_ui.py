@@ -1,8 +1,10 @@
 """Editable three-layer summary prompt preferences for the Windows setup window."""
 from __future__ import annotations
 
+from uuid import uuid4
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QComboBox, QFrame, QInputDialog, QMenu, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 from src.ai.summary_prompts import MAX_USER_PROMPT_CHARS
@@ -25,16 +27,15 @@ def _label(text: str, obj_name: str | None = None) -> QLabel:
 
 
 class SummaryPromptsPanel(QWidget):
-    """Manage global Personal Profile presets/custom text and per-course instructions."""
+    """Manage named note styles and per-course instructions."""
 
     def __init__(self, parent=None, *, notes=None):
         super().__init__(parent)
         self._notes = list(notes or [])
         self._snapshot: dict = {}
-        self._saved_profile: str = ''
+        self._profiles: list[dict] = []
         self._saved_courses: dict[str, dict] = {}
         self._draft_courses: dict[str, dict] = {}
-        self._custom_mode = False
         self._updating = False
         self._course_options: list[dict] = []
         self._filtered_courses: list[dict] = []
@@ -50,11 +51,11 @@ class SummaryPromptsPanel(QWidget):
         banner_layout.setContentsMargins(16, 13, 16, 13)
         banner_layout.setSpacing(4)
         banner_layout.addWidget(_label(
-            '系统提示词已约束内容准确性与输出格式，你只需要填写个人偏好即可',
+            '笔记风格在这台电脑的各个工作区共用',
             'promptBannerTitle',
         ))
         banner_layout.addWidget(_label(
-            '跨工作区共用以下偏好设置，不影响防编造、公式排版与目录结构。',
+            '单课要求优先。保存后用于新摘要，不改变已有笔记。',
             'muted',
         ))
         root.addWidget(banner)
@@ -69,24 +70,23 @@ class SummaryPromptsPanel(QWidget):
         p_head = QHBoxLayout()
         p_head.setSpacing(8)
         p_head.addWidget(_label('全局笔记风格', 'cardTitle'))
-        self.profile_badge = QLabel('内置默认')
-        self.profile_badge.setObjectName('statusPill')
-        p_head.addWidget(self.profile_badge)
-        p_head.addStretch()
-        self.reset_button = QPushButton('恢复默认')
-        self.reset_button.clicked.connect(self.reset_default)
-        p_head.addWidget(self.reset_button)
+        self.style_combo = QComboBox()
+        self.style_combo.setMinimumWidth(140)
+        self.style_combo.currentIndexChanged.connect(self._show_style)
+        p_head.addWidget(self.style_combo, 1)
+        new = QPushButton('新建…')
+        new.clicked.connect(lambda: self._name_style('new'))
+        p_head.addWidget(new)
+        more = QPushButton('管理')
+        menu = QMenu(more)
+        menu.addAction('复制当前风格…').triggered.connect(lambda: self._name_style('copy'))
+        self.rename_action = menu.addAction('重命名…')
+        self.rename_action.triggered.connect(lambda: self._name_style('rename'))
+        self.delete_action = menu.addAction('删除风格…')
+        self.delete_action.triggered.connect(self._delete_style)
+        more.setMenu(menu)
+        p_head.addWidget(more)
         p_layout.addLayout(p_head)
-
-        p_layout.addWidget(_label('作用于所有课程的组织结构、叙述详略、语言习惯与重点标记方式。', 'muted'))
-
-        self.preset_row = QHBoxLayout()
-        self.preset_row.setSpacing(8)
-        self.preset_buttons: list[tuple[str | None, str, QPushButton]] = []
-        p_layout.addLayout(self.preset_row)
-
-        self.profile_selection_label = _label('', 'promptBannerTitle')
-        p_layout.addWidget(self.profile_selection_label)
 
         self.profile_edit = QPlainTextEdit()
         self.profile_edit.setPlaceholderText(
@@ -97,7 +97,8 @@ class SummaryPromptsPanel(QWidget):
         p_layout.addWidget(self.profile_edit)
 
         p_foot = QHBoxLayout()
-        p_foot.addWidget(_label('不必重复写“不编造”或“用 KaTeX”，系统会自动保障。', 'faint'), 1)
+        self.style_hint = _label('', 'faint')
+        p_foot.addWidget(self.style_hint, 1)
         self.profile_counter = _label(f'0 / {MAX_USER_PROMPT_CHARS}', 'faint')
         self.profile_counter.setWordWrap(False)
         p_foot.addWidget(self.profile_counter)
@@ -170,7 +171,7 @@ class SummaryPromptsPanel(QWidget):
 
     def load(self, snapshot: dict):
         self._snapshot = dict(snapshot or {})
-        self._saved_profile = str(self._snapshot.get('effective_profile') or '')
+        self._profiles = [dict(item) for item in self._snapshot.get('profiles', [])]
         raw_courses = self._snapshot.get('course_instructions') or {}
         self._saved_courses = {
             str(cid): {
@@ -183,133 +184,76 @@ class SummaryPromptsPanel(QWidget):
         }
         self._draft_courses = {cid: dict(val) for cid, val in self._saved_courses.items()}
 
-        self._build_preset_buttons()
-        self._updating = True
-        try:
-            self.profile_edit.setPlainText(self._saved_profile)
-            self._custom_mode = self._matched_preset_id(self._saved_profile) is None
-        finally:
-            self._updating = False
-        self._refresh_profile_chrome()
+        self._refresh_styles(self._snapshot.get('active_profile', 'default'))
         self._rebuild_courses(preserve_term=False)
 
-    def _build_preset_buttons(self):
-        while self.preset_row.count():
-            item = self.preset_row.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        self.preset_buttons = []
-        for preset in self._snapshot.get('presets') or []:
-            pid = preset['id']
-            title = preset['title']
-            btn = QPushButton(title)
-            btn.setObjectName('presetButton')
-            btn.setCheckable(True)
-            btn.setToolTip(preset.get('description', ''))
-            btn.clicked.connect(lambda checked=False, key=pid: self._select_preset(key))
-            self.preset_row.addWidget(btn)
-            self.preset_buttons.append((pid, title, btn))
-        custom_btn = QPushButton('自定义')
-        custom_btn.setObjectName('presetButton')
-        custom_btn.setCheckable(True)
-        custom_btn.setToolTip('清空预设，自由编写你自己的个人偏好')
-        custom_btn.clicked.connect(self._select_custom)
-        self.preset_row.addWidget(custom_btn)
-        self.preset_buttons.append((None, '自定义', custom_btn))
-        self.preset_row.addStretch()
+    def _current_style(self):
+        key = self.style_combo.currentData()
+        return next((item for item in self._profiles if item['id'] == key), None)
 
-    def _matched_preset_id(self, text: str) -> str | None:
-        target = _norm(text)
-        for preset in self._snapshot.get('presets') or []:
-            if _norm(preset.get('content', '')) == target:
-                return preset['id']
-        return None
+    def _refresh_styles(self, active):
+        self.style_combo.blockSignals(True)
+        self.style_combo.clear()
+        self.style_combo.addItem('默认笔记', 'default')
+        for item in self._profiles:
+            self.style_combo.addItem(item['name'], item['id'])
+        self.style_combo.setCurrentIndex(max(0, self.style_combo.findData(active)))
+        self.style_combo.blockSignals(False)
+        self._show_style()
 
-    def _has_custom_content(self) -> bool:
-        text = _norm(self.profile_edit.toPlainText())
-        return bool(text) and self._matched_preset_id(text) is None
+    def _show_style(self):
+        item = self._current_style()
+        self.rename_action.setEnabled(item is not None)
+        self.delete_action.setEnabled(item is not None)
+        self.profile_edit.setReadOnly(item is None)
+        text = item['content'] if item else self._snapshot.get('default_profile', '')
+        self.profile_edit.blockSignals(True)
+        self.profile_edit.setPlainText(text)
+        self.profile_edit.blockSignals(False)
+        self.style_hint.setText('切换风格会保留草稿。' if item else '默认笔记为只读，可在「管理」中复制后编辑。')
+        self.profile_counter.setVisible(item is not None)
+        self._on_profile_changed()
 
-    def _confirm_replace(self, title: str) -> bool:
-        if not self._has_custom_content():
-            return True
-        return QMessageBox.question(
-            self,
-            title,
-            '将替换当前填写的自定义偏好内容，点击底部「保存设置」后正式生效。',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        ) == QMessageBox.StandardButton.Yes
-
-    def _select_preset(self, preset_id: str):
-        preset = next((p for p in (self._snapshot.get('presets') or []) if p['id'] == preset_id), None)
-        if not preset:
-            return
-        if not self._confirm_replace(f'切换为「{preset["title"]}」？'):
-            self._refresh_profile_chrome()
-            return
-        self._custom_mode = False
-        self._updating = True
-        try:
-            self.profile_edit.setPlainText(preset['content'])
-        finally:
-            self._updating = False
-        self._refresh_profile_chrome()
-
-    def _select_custom(self):
-        if self._matched_preset_id(self.profile_edit.toPlainText()) is not None:
-            self._updating = True
-            try:
-                self.profile_edit.setPlainText('')
-            finally:
-                self._updating = False
-        self._custom_mode = True
-        self._refresh_profile_chrome()
+    def _name_style(self, action):
+        current = self._current_style()
+        rename = action == 'rename'
+        title = '重命名风格' if rename else '新建风格'
+        name = current['name'] if rename else ''
+        while True:
+            name, ok = QInputDialog.getText(self, title, '风格名称', text=name)
+            if not ok:
+                return
+            name = name.strip()
+            if not name.isprintable() or not 1 <= len(name) <= 32:
+                QMessageBox.warning(self, title, '请填写 1–32 个可见字符。')
+            elif name == '默认笔记' or any(item['name'].casefold() == name.casefold()
+                                         and not (rename and item is current) for item in self._profiles):
+                QMessageBox.warning(self, title, '这个名称已被使用。')
+            else:
+                break
+        if rename:
+            current['name'] = name
+        else:
+            text = self.profile_edit.toPlainText() if action == 'copy' else ''
+            current = {'id': uuid4().hex, 'name': name, 'content': text}
+            self._profiles.append(current)
+        self._refresh_styles(current['id'])
         self.profile_edit.setFocus()
 
-    def reset_default(self):
-        if not self._confirm_replace('恢复为内置默认风格？'):
-            return
-        default_text = str(self._snapshot.get('default_profile') or '')
-        self._custom_mode = False
-        self._updating = True
-        try:
-            self.profile_edit.setPlainText(default_text)
-        finally:
-            self._updating = False
-        self._refresh_profile_chrome()
+    def _delete_style(self):
+        item = self._current_style()
+        if item and QMessageBox.question(self, '删除风格', f"删除「{item['name']}」并切回默认笔记？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
+            self._profiles.remove(item)
+            self._refresh_styles('default')
 
     def _on_profile_changed(self):
-        if self._updating:
-            return
-        self._custom_mode = self._matched_preset_id(self.profile_edit.toPlainText()) is None
-        self._refresh_profile_chrome()
-
-    def _refresh_profile_chrome(self):
-        text = self.profile_edit.toPlainText()
-        trimmed = _norm(text)
-        default_text = _norm(str(self._snapshot.get('default_profile') or ''))
-        is_default = bool(default_text) and trimmed == default_text
-
-        self.profile_badge.setText('内置默认' if is_default else '已自定义')
-        self.profile_badge.setProperty('tone', 'muted' if is_default else 'accent')
-        self.profile_badge.style().unpolish(self.profile_badge)
-        self.profile_badge.style().polish(self.profile_badge)
-        self.reset_button.setEnabled(not is_default)
-        self.profile_counter.setText(f'{len(trimmed)} / {MAX_USER_PROMPT_CHARS}')
-
-        matched = None if self._custom_mode else self._matched_preset_id(text)
-        for pid, title, btn in self.preset_buttons:
-            active = pid == matched
-            btn.setChecked(active)
-            btn.setText(f'✓ {title}' if active else title)
-        if matched is not None:
-            preset = next((p for p in (self._snapshot.get('presets') or []) if p['id'] == matched), None)
-            name = preset['title'] if preset else ''
-            self.profile_selection_label.setText(f'当前选择：预设「{name}」（点击底部「保存设置」后生效）')
-        elif not trimmed:
-            self.profile_selection_label.setText('当前选择：自定义（空白，可在下方填写个人偏好后点击「保存设置」）')
-        else:
-            self.profile_selection_label.setText('当前选择：自定义偏好（点击底部「保存设置」后生效）')
+        item = self._current_style()
+        if item is not None:
+            item['content'] = self.profile_edit.toPlainText()
+            count = len(_norm(item['content']))
+            self.profile_counter.setText(f'{count} / {MAX_USER_PROMPT_CHARS}')
 
     def _rebuild_courses(self, *, preserve_term: bool):
         course_map: dict[str, dict] = {}
@@ -503,7 +447,8 @@ class SummaryPromptsPanel(QWidget):
 
     @property
     def dirty(self) -> bool:
-        if _norm(self.profile_edit.toPlainText()) != _norm(self._saved_profile):
+        if (self._profiles != self._snapshot.get('profiles', []) or
+                (self.style_combo.currentData() or 'default') != self._snapshot.get('active_profile', 'default')):
             return True
         current_courses = {
             cid: {
@@ -517,9 +462,6 @@ class SummaryPromptsPanel(QWidget):
         return current_courses != self._saved_courses
 
     def payload(self) -> dict:
-        trimmed_profile = _norm(self.profile_edit.toPlainText())
-        default_text = _norm(str(self._snapshot.get('default_profile') or ''))
-        profile_value = None if (default_text and trimmed_profile == default_text) else trimmed_profile
         courses = {}
         for cid, entry in self._draft_courses.items():
             text = _norm(str(entry.get('instructions') or ''))
@@ -533,6 +475,7 @@ class SummaryPromptsPanel(QWidget):
                 item['term_label'] = str(entry['term_label'])
             courses[cid] = item
         return {
-            'personal_profile': profile_value,
+            'profiles': [dict(item) for item in self._profiles],
+            'active_profile': self.style_combo.currentData(),
             'course_instructions': courses,
         }

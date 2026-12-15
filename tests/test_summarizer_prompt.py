@@ -53,7 +53,7 @@ class SummarizerPromptTests(unittest.TestCase):
         self.assertIn("不代写证明或答案", contract)
         self.assertIn("<lecture_title>", contract)
         self.assertIn("### 课程事项提醒", contract)
-        self.assertIn(r"\begin{aligned}", contract)
+        self.assertIn("KaTeX", contract)
         self.assertIn("分步", summary_prompts.load_default_profile())
         self.assertEqual(load_system_prompt(), contract + "\n\n" + summary_prompts.load_default_profile())
         self.assertTrue(summary_prompts.assemble_summary_prompt(config={"personal_profile":"简洁"}).startswith(contract))

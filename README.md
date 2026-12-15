@@ -1,100 +1,277 @@
 # iCourseNotes
 
-> 自动整理复旦 iCourse 课堂回放的笔记工具：在本机或云端把课堂录音转成文字，结合课件截图和板书，生成带公式、配图和重点校对的结构化笔记。支持 **macOS（Apple Silicon）**、**Windows（NVIDIA 显卡）** 和 **网页端（GitHub Pages + Actions）**。
+把 iCourse 课堂录播整理成结构化中文课程笔记：每堂课自动生成带 LaTeX 公式、课堂板书/课件原图与作业提醒的复习笔记，支持 **Apple Silicon Mac / NVIDIA Windows 本地识别 + GitHub Actions 云端自动巡检 + 网页加密阅读**，也可直接调用本机 **Antigravity (`agy`)** 免 LLM API 密钥成稿。
 
-> [!IMPORTANT]
-> 请只用来整理你自己选修、且有权访问的课程内容，不要在树洞、班级群或社交平台传播录播、课件或整理后的笔记。详情见[上游来源与传播说明](docs/upstream-permission.md)。
+> 请遵守传播说明，仅用于本人有权访问的课程与个人学习，避免在树洞、班级群、大群或社交媒体等渠道发布、传播或推广。
 
-## 界面预览
+[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 应用 (v2.0.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.0.0) · [macOS 使用说明](macos-app/README.md) · [下载 Windows 应用 (v1.0.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.0.0) · [Windows 客户端](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
-### 网页端加密阅读器
+---
 
-不用在 GitHub 上明文公开笔记——笔记以密文形式放在 `data` 分支里，打开你的 GitHub Pages 页面后，输入自己的数据库密钥即可在浏览器本地解密阅读、搜索知识点、导出或清理单节课数据。
+## 效果展示
+
+### 1. 网页端加密阅读器（GitHub Pages）
+
+零后端静态部署。打开网页后输入 `DB_ENCRYPTION_KEY`（或由浏览器密码库自动填充），所有加密分片在**浏览器本地解密**，支持按学期/课程筛选、全文检索、目录导航、KaTeX 公式、原图灯箱查看，以及单篇 Markdown（含图包 ZIP）/ PDF 打印导出：
 
 ![课程与笔记网页查看器](docs/frontend.png)
 
-### macOS 与 Windows 桌面端
+#### 跨设备批注
 
-如果平时习惯直接在电脑上看回放、跑识别，Mac 和 Windows 客户端把「检查新回放 → 本机语音识别 → 审核笔记 → 同步推送」做成了一套完整界面，支持硬件占用监控和批量导出带书签目录的 PDF。
+![跨设备批注示例（Mock 界面）](docs/annotations-preview.png)
 
-| macOS 笔记阅读器 | macOS 识别与硬件监控 |
-| :---: | :---: |
+- **随看随记与概念串联**：在笔记中划选段落或公式即可添加高亮、`★ 重点`、`★★ 核心`、`待复习`、`已掌握` 与个人笔记，支持同课程关联笔记跳转，按 `M` 键可随时隐藏标记专心阅读。
+- **三端双向同步**：macOS 项目工作区和 Windows 在「同步」中点击「同步笔记与批注」，拉取课程并双向合并标记。macOS 个人工作区继续仅保存在本机。
+- **网页端批注**：网页解锁后可在摘要中查看高亮、公式理解和「批注汇总」。在设置中为当前仓库填写具备 Contents 读写权限的 GitHub PAT 后，可划词或双击公式批注。点击「加密并同步批注」后再关闭标签页。未同步的编辑仅存在当前页面内存中。
+- **附带批注导出**：导出时勾选「本机导出包含个人批注」，可下载 Markdown、独立 PDF 或合并打印。个人标记附在每讲末尾。网页汇总支持按课程和状态筛选后导出。
+- **加密存储与合并规则**：三端使用同一仓库和 `DB_ENCRYPTION_KEY`，云端文件位于 `data` 分支的 `annotations/annotations.enc`（采用 `ICSGCM01` 加密）。按标记 ID 合并，时间较新的记录优先，同一时间删除优先；请勿把密钥或 PAT 写入网页源码。
+
+
+### 2. 桌面客户端（macOS 原生 SwiftUI / Windows PySide6）
+
+| macOS 阅读器（暖纸 · 公式与课堂原图） | macOS 识别页（免 API 方案与实时硬件监控） |
+| --- | --- |
 | ![macOS 桌面端笔记阅读器](docs/macos-notes-preview.png) | ![macOS 桌面端识别与监控](docs/macos-recognize-preview.png) |
+
+<details>
+<summary>Windows 桌面端深色模式预览（青纸 · 极光靛多主题）</summary>
 
 ![Windows 桌面端深色模式预览](docs/windows-dark-preview.png)
 
-### 跨设备批注
+</details>
 
-看笔记的时候，划选段落或点一下公式就能加上高亮、`★ 重点`、`★★ 核心`、`待复习`、`已掌握` 和手写想法，也可以把同一门课里前后相关的概念串起来跳转；按一下 `M` 键就能暂时隐藏批注，还原干净阅读界面。所有批注都会用当前仓库的 `DB_ENCRYPTION_KEY` 加密存储，点击「同步笔记与批注」即可在 Mac、Windows 和网页端之间双向合并，导出 PDF 时也能一并带上。
-
-![跨设备批注与复习清单示例（Mock 界面）](docs/annotations-preview.png)
-
-## 平时用起来顺手在哪
-
-- **三端一致的阅读与检索体验**：macOS、Windows 和网页端共用同一套阅读器排版（`frontend/reader/`），公式离线渲染不卡顿，配图支持点击放大看原图；支持跨学期搜索课程与概念名，选中段落还能直接点「查找相关内容」翻找以前学过的相关片段。
-- **语音识别尽量放本机，省时间也省 API 费用**：Mac 用 MLX、Windows 用 CUDA 在本机运行 Qwen3-ASR-1.7B，尽量只用流式音频解码而不把整段大视频落盘；实在听不清的专业词或疑难短片，才会按需送去豆包语音（每节课限额 900 秒 / 40 段）或联网/视觉模型复核。
-- **写歪了不用从头重来**：如果觉得某节课的摘要太简略、配图没选准，或者想换个大模型重新检查公式推导，在客户端里直接点「重新生成摘要」「重新配图」「重新理论核验」就行，会自动复用之前已经跑好的语音转录，不用再等半小时。
-- **多课批量审核，推送前防撞车**：本机刚跑完的笔记会先停在“待审核”列表，支持多门课一起勾选确认后推送；本机开跑时会自动向云端登记一个 48 小时的占用标记，云端每日任务看到后就会跳过同一节课；万一两边都跑了，推送前也会并排亮出字数、配图和模型信息，由你决定留云端还是覆盖。
-- **端到端加密缓存**：所有课次笔记与批注默认走 AES-256-GCM 加密存放；网页端用浏览器自带的 IndexedDB 只缓存加密后的分片，退出登录即清理本地解密状态。
-
-## 怎么开始用
-
-### Mac 用户（Apple Silicon）
-
-1. 去 Releases 下载安装包，或按 [macOS 应用说明](macos-app/README.md) 用 `macos-app/build.sh` 从源码自己打包。
-2. 首次打开会带你配好复旦校园账号（切换校园内外网会自动识别直连或 WebVPN）、大模型接口（DeepSeek、任意 OpenAI/Anthropic 兼容接口，或本机 Antigravity），以及下载约 4.08 GB 的 Qwen3-ASR 模型。
-3. 既可以只在本机建一个「个人工作区」自己看，也可以关联自己的 GitHub 仓库做多端同步和批注合并。
-
-### Windows 用户（x64 + NVIDIA 显卡）
-
-1. 下载 `iCourseNotes-Setup.exe` 安装，或参照 [Windows 客户端说明](windows_app/README.md) 执行 `.\windows_app\install.ps1` 和 `.\windows_app\launch.ps1`。
-2. 跑语音识别需要提前装好 NVIDIA 驱动和命令行里的 `FFmpeg`；如果还要跟 GitHub 同步，再准备 `Git` 和 `GitHub CLI` 即可（仅用来看笔记不需要显卡）。
-3. 账号、二次验证密钥和 API Key 都会用 Windows DPAPI 加密存在本机。
-
-### 想用 GitHub 自动每日更新 + 网页看笔记
-
-1. Fork 本仓库，开启 GitHub Actions 和 GitHub Pages（把 `frontend/` 设为站点目录）。
-2. 在仓库的 `Settings → Secrets and variables → Actions` 里填好校园账号、模型密钥和你自己生成的 `DB_ENCRYPTION_KEY`，详细步骤看[个人部署指南](PERSONAL_DEPLOYMENT.md)。
-3. 建议先用 `iCourse Parallel Pilot` 单独试跑一门课确认效果和账单，没问题再交给 `iCourse Check` 每天北京时间 18:00 自动查漏补缺。
-
-## 常用配置参考
-
-### 主要 Secrets / 配置项
-
-| 名称 | 是否必须 | 用途说明 |
-| --- | :---: | --- |
-| `STUID` / `UISPSW` | 是 | 复旦学号与 UIS 密码（只存在仓库私密 Secrets 或本机钥匙串/DPAPI 里） |
-| `COURSE_IDS` | 是 | 想订阅的 iCourse 课程数字 ID，多门课用英文逗号隔开 |
-| `DB_ENCRYPTION_KEY` | 是 | 给笔记和批注加密的密钥，可用 `openssl rand -hex 32` 随机生成，**不要和 UIS 密码一样** |
-| `DEEPSEEK_API_KEY` | 是* | 用于整理笔记和检查公式（*桌面端也可以在设置里换成其他兼容接口） |
-| `DOUBAO_ASR_API_KEY` | 否 | 可选的豆包语音 2.0 密钥（`volc.seedasr.auc`），专门用来补救听不清的疑难片段 |
-| `TAVILY_API_KEY` | 否 | 可选联网查专业名词（每节课最多查 2 次，不会上传整段课堂内容） |
-| `SMTP_EMAIL` / `SMTP_PASSWORD` / `RECEIVER_EMAILS` | 否 | 笔记邮件推送和连续失败提醒（QQ 邮箱需要用 SMTP 授权码） |
-
-### 按课表筛选与调课
-
-| 配置项 | 写法举例 | 怎么生效 |
+| 端侧 | 本地加速引擎 | 核心页面与特色功能 |
 | --- | --- | --- |
-| `COURSE_SESSION_EXCLUSIONS` | `12345=周一第6-10节` | **最优先排除**：这个时段的录播一律不处理（哪怕调课也不绕过） |
-| `COURSE_SESSION_RULES` | `12345=周一第1-2节\|周三第6-8节` | 只看指定周几和节次；多条用 `\|` 隔开，想全要就写 `全部`；没列在里面的课默认全处理 |
-| `COURSE_SESSION_OVERRIDE_DATES` | `2026-09-20,2026-10-01` | 遇到调休补课把实际日期填进来即可放行（同样受排除规则约束） |
+| **macOS 客户端**（[详情](macos-app/README.md)） | Apple Silicon **MLX (`bf16`)** 默认八路解码，可切换双路 | **开箱即用**：内置 Python / MLX / FFmpeg，首次启动引导登录、选课、配 AI 与断点续传下载语音模型，支持签名自动更新<br>**识别**：实时全机 GPU / 功耗 / 内存 / 温度曲线、阶段步进条、块边界暂停与续跑<br>**笔记**：经典导航与可折叠课程目录、多主题阅读器、按「学期 → 课程 → 课次」生成带书签的合并 PDF<br>**同步**：与云端并排比对覆盖或保留云端、一键复制 Claude / Antigravity MCP JSON 配置 |
+| **Windows 客户端**（[详情](windows_app/README.md)） | NVIDIA **PyTorch CUDA** | **独立安装**：提供包含 Python、Qt 与 CUDA 版 PyTorch 的安装程序，也支持源码一键安装<br>**识别**：两秒级 NVIDIA GPU 活跃度 / 显存 / 功耗遥测、块边界安全暂停 / 断点续跑、本地音视频导入转写<br>**笔记与同步**：与 macOS 对齐的离线阅读器、DPAPI 本机密钥加密保存、审核后并排校验安全推送 |
 
-> [!NOTE]
-> 如果你的复旦 UIS 开了双因素动态码（TOTP），可以在桌面端设置里填一次绑定时的 Base32 密钥自动验证，或者登录弹窗时直接手输 6 位验证码。云端某节课连续失败 3 次会自动暂停并发邮件通知，不会一直死磕重试。
+此外，两端均支持**「本学期选课」**（读取个人课表，单次检查不改订阅）与**云端/本地课程订阅分离**（更新云端 `COURSE_IDS` 需二次确认），工具栏的**「待处理」**通知中心会统一汇总待审核/待推送笔记、识别或推送异常以及云端每日巡检提醒。
 
-## 延伸阅读
+---
+
+## 初始化与配置
+
+根据你的使用方式，按下面对应步骤准备即可。几种方式共用同一套笔记格式，后续也可随时从纯本机切换到云地同步：
+
+| 使用方式 | 适用场景 | 最少需要准备什么 |
+| --- | --- | --- |
+| **只阅读（网页 / 客户端）** | 已有维护好的加密笔记库 | `DB_ENCRYPTION_KEY` |
+| **本地桌面端 · 个人工作区** | 不搭 GitHub 仓库，开箱即用本机识别与阅读 | 校园账号 + AI 服务（本机 `agy` 或 API Key）+ `Qwen3-ASR-1.7B` 模型 |
+| **本地桌面端 · 项目工作区** | 本机高速识别，并与网页端 / 云端共享加密笔记库 | 同上 + 已 Fork/配置的 GitHub 仓库与 `DB_ENCRYPTION_KEY` |
+| **云端全自动每日任务** | 无需开机，每天 18:00 自动出稿并发邮件 PDF | GitHub 仓库 + `DB_ENCRYPTION_KEY` + 校园账号 + 模型 API Key |
+
+---
+
+### 方案一：本地桌面端（个人工作区开箱即用）
+
+没有现成同步项目时，桌面端默认进入**个人工作区**（笔记加密保存在本机，无需配置 GitHub 仓库或 `DB_ENCRYPTION_KEY`）。安装后按首次引导依次完成 4 步即可：
+
+#### 第 1 步：安装并打开客户端
+- **macOS (Apple Silicon, macOS 14+)**：下载 [macOS Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.0.0) 的 DMG 或 ZIP，将 `iCourseNotes.app` 拖入「应用程序」打开（内置 Python、MLX 与 FFmpeg）。详见 [macOS 使用说明](macos-app/README.md)。
+- **Windows (x64 + NVIDIA GPU)**：下载 [Windows Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.0.0) 的 `iCourseNotes-Setup.exe` 及同目录下所有 `iCourseNotes-Setup-*.bin` 并运行安装（内置 Python、Qt 与 CUDA 版 PyTorch），或运行源码脚本 `.\windows_app\install.ps1`。使用识别功能前需自行准备 **NVIDIA 显卡驱动**与加入 `PATH` 的 **FFmpeg**（如需 GitHub 同步再备好 **Git** 与 **GitHub CLI**）。详见 [Windows 客户端说明](windows_app/README.md)。
+
+#### 第 2 步：登录校园账号并选课
+- 填写学号与 UIS 密码（仅加密保存在本机钥匙串 / Windows DPAPI）。
+- **二次验证（TOTP）**：若 UIS 要求动态口令，登录时可直接输入弹出的 **6 位动态码**；如需自动验证，可在「自动验证 / 二次验证密钥」填入绑定时的 **Base32 密钥**。
+- **选择课程**：登录后自动读取个人课表，按学期搜索勾选即可；也可手填课程数字 ID（英文逗号分隔，获取方式见下方第 3 步）。日常临时查新可使用识别页的**「本学期选课」**（单次检查不改订阅）。
+
+#### 第 3 步：配置 AI 成稿服务（二选一，或按任务混用）
+- **免 API 方案**：本机安装并登录 Antigravity (`agy`)，识别页即可直接免 LLM Key 成稿。
+- **API 方案**：在「AI 服务 / 模型服务」中添加 **DeepSeek 官方**（推荐）、**OpenAI 兼容**（`/chat/completions`）或 **Anthropic 兼容**（`/v1/messages`）接口，支持**按任务分配服务与模型**（摘要、理论复核、笔记修订、读图配图、转录疑点复核）。其中读图与配图需选择支持视觉输入的模型。
+
+#### 第 4 步：准备本地语音模型并开跑
+- **macOS**：在引导页点击下载约 **4.08 GB** 的 `Qwen3-ASR-1.7B` 模型（支持断点续传，或选择本机已有同版模型目录），在「就绪检查」确认通过后即可检查新回放并开始识别。
+- **Windows**：软件自带 `silero_vad.onnx`，在设置中点击下载或选择本地 `Qwen3-ASR-1.7B` 模型目录即可开启 CUDA 识别。
+
+> **已有加密项目？** 在设置中关联已有仓库（`owner/repo`）或导入旧项目的 `.env` / 私密运行配置，填写一致的 `DB_ENCRYPTION_KEY` 即可无缝切入**项目工作区**。
+
+---
+
+### 方案二：GitHub Actions 云端每日任务（含详细凭据获取）
+
+如需不靠本地开机、每天 **18:00 (UTC+8)** 自动巡检出稿并发送邮件 PDF（同时支持网页端加密阅读），请按以下步骤初始化（完整安全边界见 [个人部署说明](PERSONAL_DEPLOYMENT.md)）：
+
+#### 第 1 步：Fork 仓库并生成数据库密钥
+1. 点击仓库右上角 **Fork**，将项目复制到自己的 GitHub 账号下。
+2. 在本地终端生成独立随机密钥 `DB_ENCRYPTION_KEY`（**不要与 UIS 密码相同**，丢失将无法解密已有笔记）：
+   ```bash
+   openssl rand -hex 32
+   ```
+
+#### 第 2 步：配置 GitHub Secrets
+进入自己仓库的 **Settings → Secrets and variables → Actions → New repository secret**，添加以下变量：
+
+| Secret 名称 | 必填 | 说明与示例 |
+| :--- | :---: | :--- |
+| `STUID` | **✓** | 你的复旦学号（例如：`22307110000`） |
+| `UISPSW` | **✓** | 你的 UIS 统一身份认证密码 |
+| `DB_ENCRYPTION_KEY` | **✓** | 第 1 步生成的 64 位随机密钥 |
+| `COURSE_IDS` | **✓** | 要监控的课程 ID，英文逗号分隔（例如：`35472,30251`） |
+| `DEEPSEEK_API_KEY` | ⬜ | DeepSeek API Key（**推荐**，`sk-xxx`；至少配一组模型 Key） |
+| `GEMINI_API_KEY` | ⬜ | Gemini API Key（`AIza...`） |
+| `DASHSCOPE_API_KEY` | ⬜ | ModelScope 平台 API Key（沿用旧变量名） |
+| `UIS_OTP_SECRET` | ⬜ | UIS 动态口令 Base32 密钥（开启了二次验证时云端无人值守必填） |
+| `DOUBAO_ASR_API_KEY` | ⬜ | 可选，豆包语音新版控制台 API Key（仅复核疑难短片段） |
+| `TAVILY_API_KEY` | ⬜ | 可选，用于检索公开术语疑点 |
+| `SMTP_EMAIL` | ⬜ | 可选，发件 QQ 邮箱（例如：`123456@qq.com`） |
+| `SMTP_PASSWORD` | ⬜ | 可选，QQ 邮箱 **16 位 SMTP 授权码**（非登录密码） |
+| `RECEIVER_EMAILS` | ⬜ | 可选，接收摘要 PDF 的邮箱（多个用逗号、分号或换行分隔） |
+
+#### 第 3 步：获取关键配置项（课程 ID / 动态口令 / SMTP 授权码）
+- **获取课程 ID（`COURSE_IDS`）**：登录复旦 iCourse 网页版，进入目标课程主页，浏览器地址栏 URL 中的数字即为课程 ID（多门用英文逗号 `,` 分隔）。
+- **获取 `UIS_OTP_SECRET`（二次验证）**：进入复旦 UIS 个人中心的账号安全页面，在「动态口令」绑定时获取 **Base32 格式的绑定密钥**，填入该 Secret。
+- **获取 QQ 邮箱 SMTP 授权码（如需邮件投递）**：登录网页版 QQ 邮箱 → **设置** → **账户与安全** → 开启「POP3/IMAP/SMTP」中的 **SMTP 服务**，按提示生成 **16 位字母授权码** 填入 `SMTP_PASSWORD`。
+
+#### 第 4 步：单课试跑并开启每日巡检
+1. 先在 **Actions → iCourse Parallel Pilot → Run workflow** 中填写单个 `validation_course_id`，保持 `publish_results=false`、`send_email=false`，核对日期、识别、作业与配图结果。
+2. 确认无误后开启 **iCourse Check**（每天 **18:00 UTC+8** 自动扫描新回放并发布/发信，已有笔记直接跳过不重复计算）。
+
+---
+
+### 方案三：仅使用网页端阅读
+
+打开[笔记网页](https://lucasuiii.github.io/iCourseNotes/)，输入 `DB_ENCRYPTION_KEY`（或选择仅含一行密钥的 `.key` / `.txt` 文件）即可在浏览器本地解密阅读与导出。编辑同步批注、保存订阅、删课或触发任务时，在设置中填入有相应权限的 GitHub PAT。
+
+网页默认在 IndexedDB 缓存已验证的 v5 加密分片。每次解锁仍需联网检查仓库和加密索引，仅下载缺失、变化或损坏的分片。密钥和 PAT 仅保存在当前标签页会话中，明文笔记只在内存中处理。共享设备可在解锁前取消勾选缓存，也可在设置里清除缓存和会话凭据。
+
+---
+
+## 核心特性
+
+- **一堂课一份复习级笔记**：按课堂讲授脉络整理定义、定理、推导与例题，公式使用 LaTeX 排版；在对应段落嵌入带录播时间戳的课堂原图与板书。
+- **作业与课务核对**：把作业题号、页码、截止时间与调课提醒置顶呈现；板书识别与前后口述交叉核对，存在歧义时自动标为「待核对」，不臆造结论。
+- **质量守门与审核修订**：识别阶段支持静音过滤、提示词回显检测与识别缺口审计；可结合大模型完成一轮理论审核与有界修订。
+- **三端随处阅读与知识检索**：网页端浏览器本地解密即开即用；macOS / Windows 与网页端共用阅读器排版（`frontend/reader/`），支持概念名称检索与段内「查找相关内容」语义关联（含行内公式预览）、阅读位置记忆，以及一键导出 Markdown 和带章节书签的 A4 批量 PDF。
+- **阶段重跑与多课批量审核**：桌面端支持复用已完成 ASR 单独重跑「摘要」「配图」或「理论审核」，审核与批量审核绑定内容指纹以防误推；校园登录支持直连与 WebVPN 自动探测恢复。
+- **独立使用或云地协同**：桌面端支持「个人工作区」开箱即用，也支持关联加密 `data` 分支与云端每日任务无缝协同；AI 成稿可在兼容 API 与本机 `agy` 间自由切换。
+
+---
+
+## 云端与本地协同：识别调度 × 成稿路线双轨并行
+
+在项目工作区中，系统围绕同一个加密 `data` 分支构建，**「识别算力在哪跑（云端调度 vs 本机加速）」**与**「用什么模型成稿（免 API vs 兼容 API）」**可自由组合、并行协同：
+
+```mermaid
+flowchart LR
+    Data["加密 data 分支（课程库 · 分片 · local_claim）"]
+
+    subgraph CloudTrack["算力方案 A：云端多 Runner 并行调度（每日 18:00 UTC+8）"]
+        Planner["规划队列（最多 256 课次，跳过已完成/local_claim）"] --> Pool["1 控制器 + 最多 14 子 Runner（最多 5 堂并行，单堂最多 6 路动态领 2 分钟块）"]
+        Pool --> PublishC["单堂完成即独立汇总、审核与推送（整批收尾按课发 PDF 邮件）"]
+    end
+
+    subgraph LocalTrack["算力方案 B：本机桌面端加速（macOS MLX / Windows CUDA）"]
+        Claim["1. 写入 48h local_claim 防重 · 本机流水线识别"] --> Choice{"2. 选择成稿路线"}
+        Choice -->|免 API| Agy["本机 Antigravity (agy) 沙盒成稿"]
+        Choice -->|兼容 API| API["DeepSeek / OpenAI / Anthropic 接口按任务路由"]
+        Agy --> ReviewL["3. 离线阅读审核 → 并排比对后安全推送"]
+        API --> ReviewL
+    end
+
+    Data <-->|跳过占位 / 检查点| Planner
+    PublishC -->|加密分片| Data
+    ReviewL -->|原子合并推送| Data
+    Data -->|网页 / 客户端解密| Reader["浏览器与桌面端离线阅读"]
+```
+
+### 1. 识别调度：云端并行调度 vs 本机硬件加速
+
+| 维度 | 方案 A：云端全局调度识别（GitHub Actions） | 方案 B：本机桌面端加速（macOS / Windows） |
+| --- | --- | --- |
+| **算力与并发模型** | 每日 `18:00 (UTC+8)` 自动触发；默认 `shard_mode=shared` **全局 Runner 调度池**：**1 台控制器 + 最多 14 台子 Runner**（全链路最多 15 台），同时推进最多 **5 堂活跃课次**、单堂 ASR 最多 **6 台动态领块**（约 2 分钟无损加密 FLAC 块） | Apple Silicon（**MLX `bf16`** 双块并发）或 NVIDIA（**PyTorch CUDA**）；多堂排队时最多两堂重叠（上一堂识别时下一堂提前获取音频/课件），GPU 锁保证单模型稳定执行 |
+| **调度与发布节奏** | 按 VAD 原块时长与历史速度估算 Worker 数；单堂全部块完成后立即独立进 `LectureRunner` 总结、审核并推库，整批收尾时按课程批量发信 | 识别完成停在**待审核**，先在离线阅读器审阅再批量勾选推送（个人模式直接写入本地加密库）；过程可随时在块边界安全暂停、保留检查点续跑 |
+| **容错与检查点** | AES-GCM 加密 Git CAS 派发日志与检查点保留 **7 天**，中途失败重跑父工作流即可只补未完成块，不丢失已识别分片 | 加密检查点本地持久保存，断电或暂停后直接从已完成块续跑；也可直接导入本机音视频离线转写 |
+
+> 技术细节可参阅 [正式处理链与共享调度池](docs/parallel-course-pilot.md)。
+
+### 2. 成稿路线：免 API 模式 vs 多协议 API 路由
+
+| 维度 | 路线 A：免 API 模式（本机 Antigravity `agy`） | 路线 B：API 模式（DeepSeek / OpenAI 兼容 / Anthropic 兼容） |
+| --- | --- | --- |
+| **密钥与协议** | **无需任何外部 LLM API Key**（依赖本机已登录的 `agy` CLI） | 支持 **DeepSeek 官方**、**OpenAI 兼容**（`/chat/completions`）与 **Anthropic 兼容**（`/v1/messages`）接口 |
+| **模型路由能力** | 本机桌面端识别完成后直接本地调用，零密钥门槛快速成稿 | 支持**按任务分配服务与模型**（摘要、理论复核、笔记修订、读图与配图、转录疑点复核可分别指定），并支持云端 Actions 每日调度 |
+| **成稿与安全隔离** | 在空白临时目录以 `--sandbox` 启动 `agy`（禁用写文件/终端/MCP，环境变量白名单隔离凭据），不传入校园账号与数据库密钥 | 支持多帧作业看图、课堂智能选图、**一轮理论审核 + 有界修订**、可选豆包 ASR 疑点补救与每日邮件 PDF 投递 |
+
+### 3. 云地双向协同保护
+
+- **48 小时占坑防重（`local_claim`）**：项目工作区启动队列时，会向远端 `data` 登记 48 小时有效的本机认领标记；云端每日调度扫描到同一课次时自动跳过，避免云端 Runner 与本机重复计算。
+- **并排对比防误覆盖**：若因定时差导致云端与本机都生成了同一堂课，推送前对话框会拉取最新 `data` 并**并排展示两份笔记的字数、配图数、成稿模型与邮件回执**——由你选择「保留云端」或「用本机覆盖云端」（保留整库加密备份与原稿 `replaced-cloud-summary.md`，且不重复发送邮件）。
+
+---
+
+## 课次筛选、异常处理与配置参考
+
+### 课程节次精准过滤
+
+| Secret | 示例 | 说明 |
+| --- | --- | --- |
+| `COURSE_SESSION_RULES` | `12345=周一第1-2节\|周三第6-8节` | 白名单：只处理指定节次 |
+| `COURSE_SESSION_EXCLUSIONS` | `12345=周一第6-10节` | 固定排除：与规则重叠时排除 |
+| `COURSE_SESSION_OVERRIDE_DATES` | `2026-09-20,2026-10-01` | 调课放行日期（排除规则仍生效） |
+
+### 常见断点与异常处理
+
+- **本机识别中途暂停/中断**：已保存块的转写、音频指纹与检查点持久化在加密本地存储中，点「继续」直接从断点续跑，不重跑已完成块；单个失败课次也可在队列中单独重试。
+- **云端任务告警**：桌面端「待处理」与加密 Actions Artifacts（保留 7 天）可定位具体阶段；若仅在摘要阶段失败，可复用已完成转录直接重试成稿。
+- **删除与永久忽略**：网页端对单堂课执行「删除并永久忽略」后，将清理对应内容并写入永久忽略标记，后续不再扫描。
+
+<details>
+<summary>完整 Secrets / 环境变量配置清单（点击展开）</summary>
+
+#### 账号、课程与加密
+| 变量名 | 用途 |
+| --- | --- |
+| `STUID` | 校园学号 |
+| `UISPSW` | UIS 登录密码 |
+| `UIS_OTP_SECRET` | 绑定的动态口令 Base32 TOTP 种子（可选） |
+| `COURSE_IDS` | 订阅课程 ID，英文逗号分隔 |
+| `DB_ENCRYPTION_KEY` | 笔记库及仓库加密配置共用密钥（至少 32 位建议） |
+
+#### 模型服务（本机 `agy` 模式可不填以下云端 LLM Key）
+| 变量名 | 用途 |
+| --- | --- |
+| `DEEPSEEK_API_KEY` | DeepSeek 文字摘要、作业看图、选图与理论审核 |
+| `GEMINI_API_KEY` | Gemini 文字摘要模型 |
+| `DASHSCOPE_API_KEY` | ModelScope 文字模型（沿用旧变量名） |
+| `DOUBAO_ASR_API_KEY` | 可选，配合 `DOUBAO_ASR_ENABLED=true` 补救疑似识别缺口 |
+| `TAVILY_API_KEY` | 可选，检索公开知识疑点 |
+
+> 可用 `SUMMARY_PROVIDER_ORDER`（如 `gemini,deepseek,modelscope`）、`GEMINI_SUMMARY_MODELS` 与 `*_BASE_URL` 覆盖默认服务商顺序及端点，详见 [src/runtime/config.py](src/runtime/config.py)；桌面端可在设置中直接配置多协议服务并按任务分配模型。
+
+#### 邮件投递（可选）
+| 变量名 | 用途 |
+| --- | --- |
+| `SMTP_EMAIL` / `SMTP_PASSWORD` | 发件邮箱与 SMTP 授权码 |
+| `RECEIVER_EMAILS` | 收件邮箱列表（逗号、分号或换行分隔） |
+
+</details>
+
+---
+
+## 工作原理与文档索引
+
+两端共享同一套核心处理规则（源码集中在 `src/`）：`aac_auto` 范围音频验证 → Silero VAD 静音切分与约两分钟检查点块 → Qwen3-ASR 1.7B 识别与回显补救 → 课件 OCR / 作业多帧核对 / 课堂原图精选 → 成稿与理论审核 → 分片加密存入 `data` 分支（或本地个人加密库）。
+
+```bash
+# 运行本地核心测试（不依赖 GPU / 校园网络）
+python -m unittest discover -s tests
+```
+
+<details>
+<summary>完整技术文档导航（点击展开）</summary>
 
 | 文档 | 内容 |
 | --- | --- |
-| [macOS 应用文档](macos-app/README.md) | 首次设置、个人/项目工作区切换、模型按任务分配、更新签名与本地构建 |
-| [Windows 客户端文档](windows_app/README.md) | 安装包与源码运行、CUDA 要求、兼容 API 与 GPU 实时监控 |
-| [个人部署指南](PERSONAL_DEPLOYMENT.md) | GitHub Secrets、Pages 部署、每日调度、单课验证与停用清理 |
-| [共用识别流程](docs/recognition-pipeline.md) | 公共识别引擎结构、流式音频、术语自动积累、配图选择与理论审核机制 |
-| [本机安装与命令行](docs/local-history-refresh.md) | Apple Silicon CLI 环境、`local-history.command` 与本地对照预览 |
-| [云端处理链与并发调度](docs/parallel-course-pilot.md) | Actions 多机协作队列（1+14 并发）、中断恢复与分段发布 |
-| [上游来源与传播说明](docs/upstream-permission.md) | 项目由来与使用边界 |
+| [macOS 应用](macos-app/README.md) | 首次使用引导、个人/项目工作区、AI 路由、签名更新与三个页面 |
+| [Windows 客户端](windows_app/README.md) | CUDA 识别、安装包、兼容 API、GPU 遥测与 DPAPI 配置 |
+| [本机安装与命令行](docs/local-history-refresh.md) | Apple Silicon 环境、`local-history.command` 预览、续跑与发布 |
+| [个人部署](PERSONAL_DEPLOYMENT.md) | Secrets、Actions 权限、清理与停用 |
+| [共用识别流程与引擎架构](docs/recognition-pipeline.md) | `src/engine/` 公共引擎、AAC/MP4 流式获取、自动术语库、配图、理论审核与阶段重跑 |
+| [正式处理链与共享调度池](docs/parallel-course-pilot.md) | 规划、1+14 共享 Runner 队列调度、断点恢复与分段发布 |
 
-## 致谢与许可
+</details>
 
-- **上游项目**：基于 [LeafCreeper/Fudan_iCourse_Subscriber](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) 持续维护，完整保留原作者及贡献者的署名与 Git 提交历史 · [来源与传播说明](docs/upstream-permission.md)。
-- **开源许可**：代码基于 [MIT 许可证](LICENSE) 开源；引用的第三方前端静态资源（见 `frontend/reader/vendor/`）沿用各自原许可。
+## 上游来源与许可证
+
+- **上游项目**：本项目基于上游开源仓库独立维护，保留原作者及贡献者的来源署名与 Git 历史。[上游仓库](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) · [来源与传播说明](docs/upstream-permission.md)
+- **开源许可**：项目代码采用 MIT 许可证，随附第三方组件沿用各自许可。[MIT LICENSE](LICENSE)

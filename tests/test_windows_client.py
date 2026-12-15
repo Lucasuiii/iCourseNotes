@@ -26,6 +26,33 @@ class WindowsClientTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_local_review_is_version_bound_and_never_publishes(self):
+        device = Controller(self.root)
+        self.addCleanup(device.close)
+        for sid in ('1', '2'):
+            job = dict(id=sid, course_id='10', sub_id=sid, kind='campus', status='awaiting_content_review')
+            device._state['jobs'].append(job)
+            store = device._job_store(sid)
+            store.save('note.enc', dict(id='local:'+sid, title='题目', course_title='数学', date='2026-12-01',
+                                        term_label='本机', source='local', publishable=True, summary='原文'))
+            store.save_bytes('candidate.db.enc', b'candidate')
+            store.save('manifest.enc', {})
+            store.save('10-' + sid + '.enc', {})
+        versions = {row['id']: row['review_version'] for row in device.list_notes()}
+        with patch.object(device, '_request') as request:
+            device.reprocess('local:2', 'review', versions['local:2'])
+            self.assertEqual(request.call_args.args, ('reprocess',))
+            self.assertEqual(request.call_args.kwargs['job']['reprocess_stage'], 'review')
+            store.save('note.enc', dict(store.read('note.enc'), figures=['changed']))
+            with self.assertRaises(ClientError):
+                device.reprocess('local:2', 'summary', versions['local:2'])
+            self.assertEqual(device.approve_many(versions), ['local:2'])
+            self.assertEqual(device.read_note('local:1')['status'], 'awaiting_publication')
+            self.assertFalse(device.read_note('local:2')['approved'])
+            with self.assertRaises(ClientError):
+                device.reprocess('local:1', 'figures', versions['local:1'])
+            request.assert_called_once()
+
     def test_current_term_uses_authenticated_session_and_no_remote_key(self):
         from windows_app.worker import current_courses
         session = object()

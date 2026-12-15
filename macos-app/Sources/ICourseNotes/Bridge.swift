@@ -160,7 +160,7 @@ struct Bridge: Sendable {
                     env["ICOURSE_MAC_MODEL"] = ModelInstaller.location.path
                     env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
                 }
-                env["ICOURSE_MAC_OTP_HELPER"] = ["scan", "start", "resume"].contains(args.first ?? "") ? otpHelper : nil
+                env["ICOURSE_MAC_OTP_HELPER"] = ["scan", "start", "resume", "reprocess"].contains(args.first ?? "") ? otpHelper : nil
                 env["ICOURSE_QWEN_LOW_MEMORY"] = UserDefaults.standard.bool(forKey: "qwenLowMemory") ? "1" : "0"
                 env["PATH"] = executablePath
                 if !bundled {
@@ -177,7 +177,7 @@ struct Bridge: Sendable {
                     }
                     try DesktopCredentials.apply(to: &env, command: args.first, root: root)
                     if args.contains("--agy-model") { env[AISettings.routes] = nil }
-                    if personal && ["scan", "start", "resume"].contains(args.first ?? "") {
+                    if personal && ["scan", "start", "resume", "reprocess"].contains(args.first ?? "") {
                         guard env["STUID"] != nil else { throw BridgeError(message: "请先在设置中保存校园账号。") }
                         if args.contains("--deepseek") && env[AISettings.routes] == nil && env["DEEPSEEK_API_KEY"] == nil {
                             throw BridgeError(message: "请先在设置中添加 API 服务，或选择本机 Antigravity。")

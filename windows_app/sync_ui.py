@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from windows_app.theme import apply_window_chrome
 
@@ -324,6 +324,62 @@ class PublishDialog(QDialog):
         self.call(lambda: self.controller.publish_many(requests, email=email, dry_run=dry_run), done, error=False, on_error=failed)
 
 
+class BatchReviewDialog(QDialog):
+    def __init__(self, notes, parent):
+        super().__init__(parent)
+        self.setWindowTitle('批量审核')
+        self.resize(540, 410)
+        layout = QVBoxLayout(self)
+        layout.addWidget(_label('只勾选已读完的笔记。审核通过后仍需单独推送，不会发送邮件。', 'muted'))
+        self.rows = QListWidget()
+        for note in notes:
+            item = QListWidgetItem(_name(note))
+            item.setData(Qt.ItemDataRole.UserRole, (note['id'], note['review_version']))
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.rows.addItem(item)
+        layout.addWidget(self.rows)
+        buttons = QHBoxLayout()
+        self.toggle = QPushButton()
+        self.toggle.clicked.connect(self.toggle_all)
+        buttons.addWidget(self.toggle)
+        buttons.addStretch()
+        cancel = QPushButton('取消')
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.submit = QPushButton()
+        self.submit.setObjectName('primary')
+        self.submit.clicked.connect(self.confirm)
+        buttons.addWidget(self.submit)
+        layout.addLayout(buttons)
+        self.rows.itemChanged.connect(self.changed)
+        self.changed()
+        _sync_chrome(self, parent)
+
+    def selection(self):
+        return dict(self.rows.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.rows.count())
+                    if self.rows.item(i).checkState() == Qt.CheckState.Checked)
+
+    def changed(self):
+        count = len(self.selection())
+        self.toggle.setText('取消全选' if count == self.rows.count() else '全选待审核')
+        self.submit.setText(f'通过所选（{count}）…')
+        self.submit.setEnabled(count > 0)
+
+    def toggle_all(self):
+        clear = len(self.selection()) == self.rows.count()
+        self.rows.blockSignals(True)
+        for i in range(self.rows.count()):
+            self.rows.item(i).setCheckState(Qt.CheckState.Unchecked if clear else Qt.CheckState.Checked)
+        self.rows.blockSignals(False)
+        self.changed()
+
+    def confirm(self):
+        if QMessageBox.question(self, '批量审核', f'确认已阅读并通过这 {len(self.selection())} 堂笔记？内容或状态变化的课次将跳过。',
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self.accept()
+
+
 class SyncPanel(QWidget):
     def __init__(self, controller, call, refresh_notes, parent=None):
         super().__init__(parent)
@@ -397,6 +453,10 @@ class SyncPanel(QWidget):
         self.publish_button = QPushButton('核对并推送…')
         self.publish_button.setObjectName('primary')
         self.publish_button.clicked.connect(self._publish)
+        self.review_button = QPushButton('批量审核…')
+        self.review_button.clicked.connect(self.review_many)
+        self.review_button.hide()
+        push_top.addWidget(self.review_button)
         push_top.addWidget(self.select_all_button)
         push_top.addWidget(self.publish_button)
         push_layout.addLayout(push_top)
@@ -422,6 +482,9 @@ class SyncPanel(QWidget):
         selected = {self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
                     if self.list.item(i).checkState() == Qt.CheckState.Checked}
         self.notes = notes or []
+        self.pending_review = [n for n in self.notes if n.get('publishable') and not n.get('approved')
+                               and n.get('status') == 'awaiting_content_review' and n.get('review_version')]
+        self.review_button.setVisible(bool(self.pending_review))
         self.list.blockSignals(True)
         self.list.clear()
         for note in self.notes:
@@ -432,6 +495,8 @@ class SyncPanel(QWidget):
                 note.get('status'), '已审核' if eligible else '等待审核')
             item = QListWidgetItem(_name(note) + '  ·  ' + state)
             item.setData(Qt.ItemDataRole.UserRole, note['id'])
+            if not eligible:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
             if eligible:
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked if note['id'] in selected else Qt.CheckState.Unchecked)
@@ -441,6 +506,23 @@ class SyncPanel(QWidget):
         self.list_frame.setVisible(has_rows)
         self.empty_push_hint.setVisible(not has_rows)
         self._selection_changed()
+
+    def review_many(self):
+        notes = self.pending_review
+        dialog = BatchReviewDialog(notes, self.window())
+        if not dialog.exec():
+            return
+        versions = dialog.selection()
+        self.review_button.setEnabled(False)
+        def finished(skipped):
+            self.review_button.setEnabled(True)
+            self.refresh_notes()
+            text = f'已通过 {len(versions) - len(skipped)} 堂。'
+            if skipped:
+                text += '\n以下课次未通过，请重新核对：\n' + '\n'.join(_name(n) for n in notes if n['id'] in skipped)
+            QMessageBox.information(self, '批量审核', text)
+        self.call(lambda: self.controller.approve_many(versions), finished,
+                  on_error=lambda: self.review_button.setEnabled(True))
 
     def _selection_changed(self, *_):
         checked = sum(self.list.item(i).checkState() == Qt.CheckState.Checked for i in range(self.list.count()))

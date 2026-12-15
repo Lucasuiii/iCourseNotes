@@ -77,7 +77,7 @@ class Controller:
 
     def _request(self, command, *, job=None, course_ids=None, campus=None):
         request = {'command': command, 'root': str(self.workspace), 'settings': self.work.load()}
-        if command not in ('doctor', 'run'):
+        if command not in ('doctor', 'run', 'reprocess'):
             request['settings'].pop('ai', None)
         if command == 'courses':
             values = request['settings']['values']
@@ -96,7 +96,7 @@ class Controller:
             reply = subprocess.run([worker_executable(), '-m', 'windows_app.worker'], cwd=ROOT,
                                    input=json.dumps(request, ensure_ascii=False).encode(),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   timeout=None if command == 'run' else 1800, **options)
+                                   timeout=None if command in ('run', 'reprocess') else 1800, **options)
             if reply.returncode:
                 code = reply.returncode & 0xFFFFFFFF
                 reason = '内存访问冲突' if code == 0xC0000005 else '异常退出'
@@ -355,7 +355,8 @@ class Controller:
                 note = store.read('note.enc')
                 rows.append({key: note[key] for key in ('id', 'title', 'course_title', 'term_label', 'date', 'source', 'publishable')} |
                             {'status': job['status'], 'approved': bool(job.get('approval_sha256')),
-                             'course_id': note.get('course_id')})
+                             'course_id': note.get('course_id'),
+                             'review_version': self._review_version(note)})
         return sorted(rows, key=lambda row: (row.get('date') or '', row['id']), reverse=True)
 
     def _local_job(self, note_id):
@@ -382,16 +383,55 @@ class Controller:
                 return read_remote(self.workspace, self._key, note_id)
         with self._lock:
             job = self._local_job(note_id)
-            note = self._job_store(job['id']).read('note.enc')
-            return dict(note, approved=bool(job.get('approval_sha256')), status=job['status'])
+            store = self._job_store(job['id'])
+            note = store.read('note.enc')
+            can_reprocess = (job['status'] == 'awaiting_content_review' and job['kind'] == 'campus'
+                             and not job.get('approval_sha256') and note.get('publishable')
+                             and store.exists('candidate.db.enc') and store.exists('manifest.enc')
+                             and store.exists(job['course_id'] + '-' + job['sub_id'] + '.enc'))
+            return dict(note, review_version=self._review_version(note), can_reprocess=bool(can_reprocess),
+                        approved=bool(job.get('approval_sha256')), status=job['status'])
 
-    def approve(self, note_id):
+    @staticmethod
+    def _review_version(note):
+        return hashlib.sha256(json.dumps(note, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def reprocess(self, note_id, stage, version):
+        if stage not in ('summary', 'figures', 'review'):
+            raise ClientError('请选择处理阶段。')
+        with self._idle_operation('reprocess'):
+            with self._lock:
+                job = self._local_job(note_id)
+                note = self.read_note(note_id)
+                if not note['can_reprocess'] or version != note['review_version']:
+                    raise ClientError('笔记或审核状态已变化，请刷新。')
+                request = dict(job, reprocess_stage=stage)
+            return self._request('reprocess', job=request)
+
+    def approve_many(self, versions):
+        skipped = []
+        for note_id, version in versions.items():
+            try:
+                if not version:
+                    raise ClientError('缺少笔记版本。')
+                self.approve(note_id, version)
+            except (ClientError, OSError, ValueError):
+                skipped.append(note_id)
+        return skipped
+
+    def approve(self, note_id, version=None):
         with self._lock:
+            if self._exclusive:
+                raise ClientError('请等当前操作完成。')
             job = self._local_job(note_id)
             note = self.read_note(note_id)
+            if version is not None and (version != note['review_version'] or note['approved']
+                                        or job['status'] != 'awaiting_content_review'):
+                raise ClientError('笔记或审核状态已变化，请刷新。')
             if not note.get('publishable') or job['status'] not in ('awaiting_content_review', 'awaiting_publication'):
                 raise ClientError('此笔记尚不能进入发布。')
             candidate = self._job_store(job['id']).read_bytes('candidate.db.enc')
+            previous = dict(job)
             job.update(approval_sha256=hashlib.sha256(note['summary'].encode()).hexdigest(),
                        approval_candidate_sha256=hashlib.sha256(candidate).hexdigest(),
                        status='awaiting_publication')
@@ -399,7 +439,12 @@ class Controller:
                 job['approval_publication_identity'] = note['publication_identity']
             else:
                 job.pop('approval_publication_identity', None)
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                job.clear()
+                job.update(previous)
+                raise
 
     def _approved_job(self, note_id):
         job = self._local_job(note_id)

@@ -47,7 +47,7 @@ struct DesktopCredentials: Sendable {
     }
 
     static func apply(to env: inout Values, command: String?, root: URL) throws {
-        guard let command, ["scan", "start", "resume"].contains(command) else { return }
+        guard let command, ["scan", "start", "resume", "reprocess"].contains(command) else { return }
         let saved = try DesktopCredentials(root: root).read()
         let fields = fields(saved, for: command)
         if command != "scan" {
@@ -79,7 +79,7 @@ struct DesktopCredentials: Sendable {
     }
 
     static func fields(_ saved: Values, for command: String) -> Values {
-        guard ["scan", "start", "resume"].contains(command) else { return [:] }
+        guard ["scan", "start", "resume", "reprocess"].contains(command) else { return [:] }
         var values: Values = [:]
         if let id = saved["STUID"], let password = saved["UISPSW"] {
             values = ["STUID": id, "UISPSW": password, "UIS_OTP_SECRET": saved["UIS_OTP_SECRET"] ?? ""]

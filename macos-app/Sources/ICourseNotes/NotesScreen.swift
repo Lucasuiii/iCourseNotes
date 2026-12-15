@@ -20,6 +20,8 @@ extension FocusedValues {
 }
 
 struct NoteMeta: Sendable {
+    var reviewVersion: String?
+    var canReprocess = false
     var summarySha: String?
     var publishable = false
     var blockReason: String?
@@ -30,6 +32,8 @@ struct NoteMeta: Sendable {
 
     init() {}
     init(_ o: [String: Any]) {
+        canReprocess = o["can_reprocess"] as? Bool == true
+        reviewVersion = o["review_version"] as? String
         summarySha = o["summary_sha256"] as? String
         publishable = o["publishable"] as? Bool ?? false
         blockReason = o["publish_block_reason"] as? String
@@ -283,9 +287,12 @@ struct NotesScreen: View {
         }
         .sheet(isPresented: $model.showBatchExport) { BatchExportSheet() }
         .sheet(isPresented: $model.showBatchMarkdownExport) { BatchMarkdownExportSheet() }
+        .onChange(of: model.reviewRevision) { _, _ in
+            if let row = model.selectedNote, row.isLocal { reloadNote(row) }
+        }
         .sheet(isPresented: $showApproval) {
             if let row = model.selectedNote, let control = row.control, let sha = meta.summarySha {
-                ApprovalSheet(row: row, control: control, summarySha: sha, report: report) {
+                ApprovalSheet(row: row, control: control, summarySha: sha, version: meta.reviewVersion, report: report) {
                     reloadNote(row)
                     Task { await model.loadNotes() }
                 }
@@ -844,7 +851,16 @@ struct NotesScreen: View {
                 }
                 Button("去同步") { model.section = .sync }.buttonStyle(.borderedProminent)
             } else if meta.publishable {
+                if meta.canReprocess, let control = meta.control, let version = meta.reviewVersion {
+                    if model.reprocessing == control {
+                        ProgressView().controlSize(.small)
+                        Text("正在处理…").foregroundStyle(.secondary)
+                    } else {
+                        ReprocessMenu(control: control, version: version).id(control + version)
+                    }
+                }
                 Button("审核通过…") { showApproval = true }.buttonStyle(.borderedProminent)
+                    .disabled(model.reprocessing != nil)
             }
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
@@ -1106,6 +1122,7 @@ struct ApprovalSheet: View {
     let row: NoteRow
     let control: String
     let summarySha: String
+    let version: String?
     let report: RenderReport
     let done: () -> Void
 
@@ -1130,7 +1147,7 @@ struct ApprovalSheet: View {
                 Button("审核通过") {
                     working = true
                     Task {
-                        if await model.approve(control: control, summarySha: summarySha, notes: notes) { done(); dismiss() }
+                        if await model.approve(control: control, summarySha: summarySha, version: version, notes: notes) { done(); dismiss() }
                         working = false
                     }
                 }

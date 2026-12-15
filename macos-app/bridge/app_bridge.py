@@ -45,6 +45,7 @@ import bridge_external
 import bridge_mcp
 import bridge_notes
 import bridge_publish
+import bridge_review
 import bridge_queue
 
 
@@ -72,6 +73,8 @@ COMMANDS = {
     'notes-search-corpus': bridge_notes.cmd_notes_search_corpus,
     'import-external-summary': bridge_external.cmd_import_external_summary,
     'generate-agy-summary': bridge_external.cmd_generate_agy_summary,
+    'review-list': bridge_review.cmd_review_list,
+    'reprocess': bridge_review.cmd_reprocess,
     'approve': bridge_publish.cmd_approve,
     'unapprove': bridge_publish.cmd_unapprove,
     'push': bridge_publish.cmd_push,
@@ -122,8 +125,13 @@ def main():
     s.add_argument('--model', required=True)
     s = sub.add_parser('note'); s.add_argument('--sub-id'); s.add_argument('--control')
     s.add_argument('--external', action='store_true')
+    sub.add_parser('review-list')
+    s = sub.add_parser('reprocess')
+    s.add_argument('--control', required=True); s.add_argument('--version', required=True)
+    s.add_argument('--stage', required=True, choices=['summary', 'figures', 'review'])
+    s.add_argument('--agy-model'); s.add_argument('--deepseek', action='store_true')
     s = sub.add_parser('approve'); s.add_argument('--control', required=True); s.add_argument('--summary-sha256', required=True)
-    s.add_argument('--checks'); s.add_argument('--confirm', action='store_true'); s.add_argument('--notes')
+    s.add_argument('--version'); s.add_argument('--checks'); s.add_argument('--confirm', action='store_true'); s.add_argument('--notes')
     s = sub.add_parser('unapprove'); s.add_argument('--control', required=True)
     s = sub.add_parser('push'); s.add_argument('--control', required=True); s.add_argument('--email', action='store_true')
     s.add_argument('--dry-run', action='store_true'); s.add_argument('--overwrite-remote'); s.add_argument('--expected-summary')
@@ -145,7 +153,7 @@ def main():
     routes = os.environ.pop('ICOURSE_AI_ROUTES', None)
     try:
         workspace = Workspace()
-        if routes and args.command in ('start', 'resume'):
+        if routes and args.command in ('start', 'resume', 'reprocess'):
             workspace.ENV['ICOURSE_AI_ROUTES'] = routes
         if workspace.PERSONAL and args.command not in {
             'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'edit-queue', 'notes-list', 'note',

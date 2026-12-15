@@ -85,6 +85,8 @@ final class AppModel {
     var remoteError: String?
     var publication: PublicationState?
     var publicationError: String?
+    var reprocessing: String?
+    var reviewRevision = 0
     var startingPush = false
     var publicationBusy: Bool {
         publication?.batch?.status == "running" || (publication?.local ?? []).contains {
@@ -770,11 +772,12 @@ final class AppModel {
         }
     }
 
-    func approve(control: String, summarySha: String, notes: String) async -> Bool {
+    func approve(control: String, summarySha: String, version: String?, notes: String) async -> Bool {
         guard let bridge else { return false }
         do {
-            let r = try await bridge.run(["approve", "--control", control, "--summary-sha256", summarySha, "--confirm", "--notes", notes],
-                                         as: ActionResponse.self)
+            let args = ["approve", "--control", control, "--summary-sha256", summarySha, "--confirm", "--notes", notes]
+                + (version.map { ["--version", $0] } ?? [])
+            let r = try await bridge.run(args, as: ActionResponse.self)
             if r.ok { show("已审核通过，可在“同步”页推送") } else { show(r.message ?? r.errorType ?? "审核未保存", error: true) }
             await refreshPublication()
             return r.ok

@@ -566,6 +566,32 @@ struct AccountSettings: View {
         failed = false
     }
 
+    // Validate both drafts before changing either store. Keep the previous Keychain
+    // record in memory only until the prompt file has been committed.
+    static func saveWithPrompts<T>(
+        credentials: DesktopCredentials.Values?,
+        read: @escaping @Sendable () throws -> DesktopCredentials.Values,
+        write: @escaping @Sendable (DesktopCredentials.Values) throws -> Void,
+        savePrompts: () async throws -> T
+    ) async throws -> T {
+        guard let credentials else { return try await savePrompts() }
+        let previous = try await Task.detached {
+            let previous = try read()
+            try write(credentials)
+            return previous
+        }.value
+        do {
+            return try await savePrompts()
+        } catch {
+            do {
+                try await Task.detached { try write(previous) }.value
+            } catch {
+                throw BridgeError(message: "摘要风格保存失败，钥匙串未能恢复，请重新检查设置。")
+            }
+            throw error
+        }
+    }
+
     private enum Operation: Equatable { case load, loadPrompts, save, reset, importLegacy, reloadCampus, importOTP(String), check(Page), changeWorkspace }
 
     private func perform(_ action: Operation) {
@@ -620,33 +646,18 @@ struct AccountSettings: View {
                     switchWorkspace(!personal)
                     return
                 }
-                if shouldSavePrompts, let currentPromptDraft, let currentPromptSnapshot {
-                    let payload = try currentPromptDraft.encodedPayload(defaultProfile: currentPromptSnapshot.defaultProfile)
-                    let updated = try await bridge.run(["summary-prompts-save"], input: payload, as: SummaryPromptsSnapshot.self)
-                    promptSnapshot = updated
-                    let next = SummaryPromptsDraft(from: updated)
-                    promptDraft = next
-                    savedPromptDraft = next
-                    if !workspaceChanged && !onboarding {
-                        options.save()
-                        savedOptions = options
-                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
-                        savedProvider = provider
-                        failed = false
-                        message = "已保存，下次启动或重生成摘要时生效。"
-                        return
-                    }
-                }
-                let ids = try action == .save ? PersonalWorkspace.normalize(courses) : ""
+                let promptsOnly = shouldSavePrompts && !workspaceChanged && !onboarding
+                let ids = try action == .save && !promptsOnly ? PersonalWorkspace.normalize(courses) : ""
                 let result = try await Task.detached {
                     switch action {
                     case .load: return try store.read()
                     case .reset: try store.write([:]); return [:]
                     case .save:
+                        if promptsOnly { return [:] }
                         _ = try settings.resolved(values[DesktopCredentials.api])
                         var valid = try store.validated(values)
                         valid[AISettings.storage] = try settings.encoded()
-                        try store.write(valid)
+                        if !shouldSavePrompts { try store.write(valid) }
                         return valid
                     case .importOTP(let student):
                         return try store.projectOTP(at: bridge.engineRoot, student: student, reveal: true)
@@ -657,6 +668,29 @@ struct AccountSettings: View {
                     case .loadPrompts, .changeWorkspace: return [:]
                     }
                 }.value
+                if shouldSavePrompts, let currentPromptDraft, let currentPromptSnapshot {
+                    let payload = try currentPromptDraft.encodedPayload(defaultProfile: currentPromptSnapshot.defaultProfile,
+                                                                       maxChars: currentPromptSnapshot.maxChars)
+                    let updated = try await Self.saveWithPrompts(
+                        credentials: promptsOnly ? nil : result,
+                        read: { try store.read() }, write: { try store.write($0) }
+                    ) {
+                        try await bridge.run(["summary-prompts-save"], input: payload, as: SummaryPromptsSnapshot.self)
+                    }
+                    promptSnapshot = updated
+                    let next = SummaryPromptsDraft(from: updated)
+                    promptDraft = next
+                    savedPromptDraft = next
+                    if promptsOnly {
+                        options.save()
+                        savedOptions = options
+                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+                        savedProvider = provider
+                        failed = false
+                        message = "已保存，下次启动或重生成摘要时生效。"
+                        return
+                    }
+                }
                 if case .load = action, !onboarding {
                     do {
                         let snap = try await bridge.run(["summary-prompts-get"], as: SummaryPromptsSnapshot.self)

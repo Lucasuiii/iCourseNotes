@@ -80,7 +80,7 @@ class Summarizer:
         default_prompt = getattr(self, "_default_system_prompt", None)
         if default_prompt is None or self.system_prompt != default_prompt:
             return self.system_prompt
-        if course_id is None and getattr(self, "_base_course_id", None) is None:
+        if course_id is None:
             return self.system_prompt
         if course_id == getattr(self, "_base_course_id", None) and not course_title:
             course_title = self._base_course_title

@@ -19,6 +19,7 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.settings = Settings(self.root/'workspace')
+        self.enterContext(patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(self.root/'summary-prompts.json')}))
 
     def test_custom_ai_routes_and_key_isolation(self):
         from windows_app.ai_services import public_profiles, available_models
@@ -217,6 +218,48 @@ worker.main()
         saved = self.settings.load()['values']
         self.assertEqual(saved['AGY_ENABLED'], 'true')
         self.assertEqual(saved['AGY_MODEL'], 'gemini-4-hydrogen-high')
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
+    def test_invalid_otp_does_not_commit_prompt_draft(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from windows_app.controller import Controller
+        from windows_app.setup_ui import SetupDialog
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        ctrl = Controller(self.settings.root)
+        self.addCleanup(ctrl.close)
+        dialog = SetupDialog(ctrl, lambda action, done, **kw: done(action()), {}, first_launch=False)
+        self.addCleanup(dialog.close)
+        dialog.prompts_panel.profile_edit.setPlainText('只写提纲')
+        dialog.edits['UIS_OTP_SECRET'].setText('123456')
+        dialog._save()
+        self.assertIn('Base32', dialog.feedback.text())
+        self.assertTrue(dialog.prompts_panel.dirty)
+        self.assertTrue(ctrl.summary_prompts()['using_default_profile'])
+        dialog.edits['UIS_OTP_SECRET'].clear()
+        dialog._save()
+        self.assertEqual(ctrl.summary_prompts()['personal_profile'], '只写提纲')
+
+    def test_joint_save_validates_both_and_restores_private_settings_on_io_failure(self):
+        from src.ai import summary_prompts
+        cfg = self.root / 'summary-prompts.json'
+        with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            original = self.settings.path.read_bytes()
+            prompts = {'personal_profile': '仅用英文'}
+            changes = {'COURSE_IDS': '123'}
+            with self.assertRaises(ClientError):
+                self.settings.save({'UIS_OTP_SECRET': '123456'}, prompts=prompts)
+            self.assertFalse(cfg.exists())
+            with self.assertRaises(ClientError):
+                self.settings.save(changes, prompts={'personal_profile': 'x' * 2001})
+            self.assertEqual(self.settings.path.read_bytes(), original)
+            with patch.object(summary_prompts, 'save_config', side_effect=OSError), self.assertRaises(ClientError):
+                self.settings.save(changes, prompts=prompts)
+            self.assertEqual(self.settings.path.read_bytes(), original)
+            self.settings.save(changes, prompts=prompts)
+            self.assertEqual(self.settings.load()['values']['COURSE_IDS'], '123')
+            self.assertEqual(summary_prompts.load_config()['personal_profile'], '仅用英文')
 
     def test_controller_summary_prompts_round_trip(self):
         from windows_app.controller import Controller

@@ -11,6 +11,27 @@ from src.ai.summarizer import Summarizer, load_system_prompt
 
 
 class SummarizerPromptTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch.dict(os.environ, {
+            "ICOURSE_SUMMARY_PROMPTS_FILE": str(Path(directory.name) / "summary-prompts.json"),
+        }))
+
+    def test_constructor_course_is_used_for_direct_calls_and_identity(self):
+        summary_prompts.save_config({"course_instructions": {"123": "课程甲要求", "456": "课程乙要求"}})
+        with patch("src.ai.summarizer.is_agy_enabled", return_value=True), \
+             patch("src.ai.summarizer.config.resolve_model_providers", return_value=[]), \
+             patch("src.ai.summarizer.summarize_with_agy", return_value=("正文", "mock")) as agy:
+            summarizer = Summarizer(course_id="123", course_title="数学")
+            summarizer.summarize("数学", "材料")
+            self.assertIn("课程甲要求", agy.call_args.args[0])
+            expected = hashlib.sha256(summarizer.system_prompt.encode()).hexdigest()
+            self.assertEqual(summarizer.configuration("summary")["prompt_sha256"], expected)
+            summarizer.summarize("历史", "材料", course_id="456")
+            self.assertIn("课程乙要求", agy.call_args.args[0])
+            self.assertNotIn("课程甲要求", agy.call_args.args[0])
+
     def test_default_prompt_is_external_markdown(self):
         prompt = load_system_prompt()
         self.assertIn("课程助教", prompt)

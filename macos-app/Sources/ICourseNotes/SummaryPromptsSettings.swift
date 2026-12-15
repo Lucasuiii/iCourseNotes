@@ -50,12 +50,19 @@ struct SummaryPromptsDraft: Equatable {
         return trimmed == defaultTrimmed ? nil : trimmed
     }
 
-    func encodedPayload(defaultProfile: String) throws -> Data {
+    func encodedPayload(defaultProfile: String, maxChars: Int) throws -> Data {
+        let profile = normalizedProfile(defaultProfile: defaultProfile)
+        guard (profile?.unicodeScalars.count ?? 0) <= maxChars else {
+            throw BridgeError(message: "全局风格提示词不能超过 \(maxChars) 个字符")
+        }
         var coursesPayload: [String: [String: String]] = [:]
         for (courseId, entry) in courseInstructions {
             let trimmed = entry.instructions.replacingOccurrences(of: "\r\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
+            guard trimmed.unicodeScalars.count <= maxChars else {
+                throw BridgeError(message: "课程 \(courseId) 提示词不能超过 \(maxChars) 个字符")
+            }
             var entryPayload: [String: String] = [
                 "course_title": entry.courseTitle,
                 "instructions": trimmed,
@@ -66,7 +73,7 @@ struct SummaryPromptsDraft: Equatable {
             coursesPayload[courseId] = entryPayload
         }
         var root: [String: Any] = ["course_instructions": coursesPayload]
-        if let profile = normalizedProfile(defaultProfile: defaultProfile) {
+        if let profile {
             root["personal_profile"] = profile
         } else {
             root["personal_profile"] = NSNull()

@@ -163,7 +163,7 @@ class Controller:
             self.work.import_project(path)
             return self.settings()
 
-    def save_settings(self, payload):
+    def save_settings(self, payload, *, prompts=None):
         changes = dict(payload)
         changes.pop('gpu', None)  # GPU info is reported by torch, never written.
         if 'doubao_enabled' in changes:
@@ -179,7 +179,7 @@ class Controller:
                 if previous != value and not (name == 'vad_model' and value == str(DEFAULT_VAD)):
                     changes[name] = value
         with self._idle_operation('settings'):
-            self.work.save(changes)
+            self.work.save(changes, prompts=prompts)
             self._found = {}
             return self.settings()
 

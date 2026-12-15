@@ -491,17 +491,10 @@ class SetupDialog(QDialog):
         prompts_payload = self.prompts_panel.payload() if prompts_dirty else None
 
         def save_all():
-            if prompts_dirty and prompts_payload is not None:
-                saver = getattr(self.controller, 'save_summary_prompts', None)
-                if callable(saver):
-                    saver(prompts_payload)
-                else:
-                    from src.ai.summary_prompts import save_config
-                    try:
-                        save_config(prompts_payload)
-                    except ValueError as error:
-                        raise ClientError(str(error)) from None
-            if not data and prompts_dirty:
+            if prompts_payload is not None:
+                if data:
+                    return self.controller.save_settings(data, prompts=prompts_payload)
+                self.controller.save_summary_prompts(prompts_payload)
                 return self.status
             return self.controller.save_settings(data)
 

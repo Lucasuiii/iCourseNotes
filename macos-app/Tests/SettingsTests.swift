@@ -265,3 +265,33 @@ final class SidebarAccountTests: XCTestCase {
         XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: nil).displayName, "demo")
     }
 }
+
+extension SettingsTests {
+    @MainActor
+    func testMixedSaveRestoresCredentialsWhenPromptWriteFails() async throws {
+        let restored = expectation(description: "restore previous credentials")
+        let saved = expectation(description: "write validated credentials")
+        do {
+            try await AccountSettings.saveWithPrompts(
+                credentials: ["STUID": "new"], read: { ["STUID": "old"] },
+                write: { record in
+                    if record["STUID"] == "new" { saved.fulfill() }
+                    if record["STUID"] == "old" { restored.fulfill() }
+                }
+            ) { () async throws -> Void in throw DesktopCredentials.Failure.invalid }
+            XCTFail("expected prompt failure")
+        } catch DesktopCredentials.Failure.invalid {}
+        await fulfillment(of: [saved, restored], timeout: 1, enforceOrder: true)
+    }
+
+    @MainActor
+    func testCredentialFailureDoesNotSavePrompts() async throws {
+        do {
+            try await AccountSettings.saveWithPrompts(
+                credentials: ["STUID": "new"], read: { [:] },
+                write: { _ in throw DesktopCredentials.Failure.keychain }
+            ) { XCTFail("must not write prompts") }
+            XCTFail("expected credential failure")
+        } catch DesktopCredentials.Failure.keychain {}
+    }
+}

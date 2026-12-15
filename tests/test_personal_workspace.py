@@ -38,7 +38,7 @@ class PersonalTests(unittest.TestCase):
             self.assertEqual(json.loads(reply.stdout), {'status': 'otp_invalid'})
 
     def test_single_login_and_close(self):
-        with patch('scripts.local_history.runtime.choose_access_mode', return_value='direct'), \
+        with patch('src.runtime.campus_access.choose_access_mode', return_value='direct'), \
              patch('src.api.auth_recovery.authenticated_session') as login:
             original = config.UIS_OTP_SECRET
             values = {'STUID':'test', 'UISPSW':'fake'}
@@ -77,7 +77,7 @@ class PersonalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ICOURSE_PERSONAL='1',
                 DB_ENCRYPTION_KEY='k'*48, COURSE_IDS='10'), patch.object(sys, 'path', sys.path.copy()), \
                 patch('scripts.local_history.scan_baseline.load_scan_catalog') as remote, \
-                patch('scripts.local_history.runtime.choose_access_mode', return_value='direct'), \
+                patch('src.runtime.campus_access.choose_access_mode', return_value='direct'), \
                 patch('src.api.auth_recovery.initial_authenticated_session'), \
                 patch('src.api.icourse.ICourseClient') as client:
             control = Path(tmp)/'scan'

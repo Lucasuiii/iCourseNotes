@@ -207,7 +207,7 @@ def split_lecture_title(text):
     return body, title
 
 
-def draft(db, course, sub, material, generate, *, identity=None, force=False):
+def draft(db, course, sub, material, generate, *, identity=None, force=False, identities=None):
     """Reuse a saved draft, or regenerate it when a settled summary model changed.
 
     Failed or reserved review attempts are never replayed.  A changed summary
@@ -237,6 +237,8 @@ def draft(db, course, sub, material, generate, *, identity=None, force=False):
              'summary_model': model, 'keywords': keywords, 'status': 'draft'}
     if identity is not None:
         state['summary_identity'] = identity
+    if identities:
+        state['artifact_identities'] = {k: v for k, v in identities.items() if v is not None}
     if previous_identity is not None:
         state['previous_summary_identity'] = previous_identity
     if topic:
@@ -300,7 +302,7 @@ def validate_theory_result(value):
 
 
 def review(db, summarizer, course, sub, title, material, summary, *, state=None, figures=None,
-           identity=None, force=False):
+           identity=None, force=False, identities=None):
     state = state or read_state(db, sub)
     if not state or state['course_id'] != str(course) or state['material_sha256'] != digest(material):
         raise SummaryReviewBlocked('SummaryReviewDraftMissing')
@@ -314,12 +316,20 @@ def review(db, summarizer, course, sub, title, material, summary, *, state=None,
             # Includes reserved, failed and needs_revision; never replay unknown calls.
             return state
         state = reset_review_state(state, identity)
+        if identities:
+            state['artifact_identities'] = {k: v for k, v in identities.items() if v is not None}
+            if identities.get('figures') is not None:
+                state['figures_identity'] = identities['figures']
         save_state(db, state)
     expected = state.get('revision', {}).get('source_summary_sha256') or state.get('summary_sha256')
     if expected and expected != stamp:
         raise SummaryReviewBlocked('SummaryReviewTextChanged')
     if identity is not None:
         state['review_identity'] = identity
+    if identities:
+        state['artifact_identities'] = {k: v for k, v in identities.items() if v is not None}
+        if identities.get('figures') is not None:
+            state['figures_identity'] = identities['figures']
     state.update(summary_sha256=stamp, reviewed_summary=summary)
     route = getattr(summarizer, 'summary_review_client', lambda: None)()
     if not isinstance(route, tuple) or len(route) != 2:

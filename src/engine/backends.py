@@ -67,3 +67,38 @@ def _qwen_cpu_factory(model_path, *, batch_size=1, identity=None):
 
 
 register(BackendSpec('qwen_cpu', (1,), _qwen_cpu_factory, 'Qwen on CPU (cloud worker)'))
+
+
+class TranscriptOnlyBackend:
+    """Placeholder backend when a verified transcript already exists (no ASR load)."""
+
+    def __init__(self):
+        self.last_chunks = []
+        self.last_vad_windows = []
+        self._terms = []
+
+    def reset_lecture_state(self):
+        self.last_chunks = []
+        self.last_vad_windows = []
+
+    def set_terms(self, terms):
+        self._terms = list(terms or [])
+
+    def release_model(self):
+        return None
+
+
+class NullScheduler:
+    """No-op scheduler for prepared/reprocess runs without media prefetch."""
+
+    def __init__(self):
+        from types import SimpleNamespace
+        self.audio_downloader = SimpleNamespace(release=lambda *_: None)
+        self.image_cache = SimpleNamespace(discard=lambda *_: None)
+        self.ocr_pool = SimpleNamespace(submit=lambda *a, **kw: None)
+
+    def prefetch_lecture(self, *args, **kwargs):
+        return None
+
+    def shutdown(self):
+        return None

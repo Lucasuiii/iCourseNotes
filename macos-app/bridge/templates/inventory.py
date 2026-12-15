@@ -38,7 +38,7 @@ try:
   assert ids and all(x.isdigit() for x in ids),'No subscribed course selection'
   os.environ['COURSE_IDS']=','.join(ids)
   from src.runtime import config
-  from scripts.local_history.runtime import choose_access_mode
+  from src.runtime.campus_access import choose_access_mode
   from src.api.auth_recovery import initial_authenticated_session
   from src.api.webvpn import WebVPNSession
   from src.api.icourse import ICourseClient

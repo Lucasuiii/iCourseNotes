@@ -1,4 +1,8 @@
 """Shared recognition-engine contracts: stages, progress, backends and reuse."""
+import base64
+from contextlib import closing
+import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,10 +11,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
+from PIL import Image, ImageDraw
 from src.data.database import Database
 from src.engine import artifacts, backends, queue, stages
-from src.engine.progress import StageProgress, read_snapshot
-from src.pipeline import summary_review
+from src.engine.progress import StageProgress, read_acquisition_for_stage, read_snapshot
+from src.pipeline import summary_figures, summary_review
 from recognition_fixtures import _load_runner_class, fixture
 
 
@@ -115,9 +120,10 @@ class FakeReviewApi:
 
 
 class ModelConfiguration:
-    def __init__(self, summary='summary-a', review='review-a'):
+    def __init__(self, summary='summary-a', review='review-a', figures='vision-a'):
         self.summary = summary
         self.review = review
+        self.figures = figures
 
     def __call__(self, task):
         return {'model': getattr(self, task)}
@@ -127,7 +133,22 @@ class FakeSummarizer:
     def __init__(self):
         self.config = ModelConfiguration()
         self.api = FakeReviewApi()
+        self.figure_api = MagicMock()
         self.summary_calls = 0
+        self.figure_calls = 0
+        self._configure_figure_api()
+
+    def _configure_figure_api(self):
+        def create(**_kwargs):
+            self.figure_calls += 1
+            return SimpleNamespace(choices=[SimpleNamespace(
+                finish_reason='stop',
+                message=SimpleNamespace(content=json.dumps({'figures': getattr(self, '_figure_rows', [])})),
+            )])
+
+        self.figure_api.with_options.return_value = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+        )
 
     def configuration(self, task):
         return self.config(task)
@@ -135,6 +156,9 @@ class FakeSummarizer:
     def summarize(self, title, content, **_kwargs):
         self.summary_calls += 1
         return f'摘要-{self.config.summary}', 'provider/model'
+
+    def summary_figure_client(self):
+        return self.figure_api, self.config.figures
 
     def summary_review_client(self):
         return self.api, self.config.review
@@ -297,6 +321,323 @@ class ReprocessServiceTests(unittest.TestCase):
                       summarizer_factory=lambda: broken)
         self.assertEqual(self.db_path.read_bytes(), original)
         self.assertEqual(self.candidate()['summary'], '摘要-summary-a')
+
+    def test_reprocess_encrypted_only_candidate_leaves_no_plaintext_db(self):
+        from scripts.local_history.note_cache import note_payload
+        from scripts.local_history.reprocess import reprocess
+        from scripts.local_history.storage import Store
+        from windows_app.publication import _reviewed_candidate
+
+        enc_store = Store(self.root/'win-job', 'k'*64)
+        # Seed Windows-style encrypted-only job (no candidate.db on disk).
+        db = Database(str(self.db_path))
+        with closing(db.conn):
+            db.write_meta('qwen_pipeline:1', json.dumps({
+                'complete': True,
+                'recognition_coverage': self.material['recognition_coverage'],
+                'transcript_sha256': hashlib.sha256(self.material['transcript'].encode()).hexdigest(),
+            }))
+        meta_bytes = self.db_path.read_bytes()
+        note = note_payload(self.db_path, '10', '1')
+        enc_store.save_bytes('candidate.db.enc', meta_bytes)
+        enc_store.save('note.enc', dict(note, id='local:win1', publishable=True))
+        checkpoint = self.store.read('10-1.enc')
+        checkpoint['recognition_coverage'] = self.material['recognition_coverage']
+        enc_store.save('10-1.enc', checkpoint)
+
+        self.summarizer.config.summary = 'summary-win'
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}):
+            record = reprocess(enc_store, self.manifest, self.target, 'summary',
+                               summarizer_factory=lambda: self.summarizer)
+        self.assertEqual(record['stage'], 'summary')
+        self.assertFalse((enc_store.root/'10-1'/'candidate.db').exists())
+        self.assertFalse(any(p.suffix in ('.db', '.db-wal', '.db-shm')
+                             for p in enc_store.root.rglob('*') if p.is_file()))
+        self.assertFalse(any(p.name.startswith('reprocess-') for p in enc_store.root.iterdir()))
+
+        updated_note = enc_store.read('note.enc')
+        self.assertEqual(updated_note['id'], 'local:win1')
+        self.assertEqual(updated_note['summary'], '摘要-summary-win')
+        self.assertIn('publication_identity', updated_note)
+
+        verify_path = self.root/'verify.db'
+        verify_path.write_bytes(enc_store.read_bytes('candidate.db.enc'))
+        fresh = _reviewed_candidate(
+            verify_path, enc_store, self.target, updated_note,
+            expected_publication=updated_note['publication_identity'],
+        )
+        self.assertEqual(fresh['lecture']['summary'], '摘要-summary-win')
+
+    def test_reprocess_refuses_published_lecture(self):
+        from scripts.local_history.reprocess import reprocess
+        self.store.save('progress.enc', {'status': 'published', 'lectures': {'10-1': {'status': 'published'}}})
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}), \
+             self.assertRaisesRegex(ValueError, 'Published'):
+            reprocess(self.store, self.manifest, self.target, 'summary',
+                      summarizer_factory=lambda: self.summarizer)
+
+    def test_failed_reprocess_preserves_candidate_and_blocks_duplicate_paid_review_replay(self):
+        from scripts.local_history.reprocess import reprocess
+        original = self.db_path.read_bytes()
+        self.summarizer.config.summary = 'summary-b'
+        self.summarizer.api.create = MagicMock(side_effect=TimeoutError('review timeout'))
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}), \
+             self.assertRaises(summary_review.SummaryReviewBlocked):
+            reprocess(self.store, self.manifest, self.target, 'summary',
+                      summarizer_factory=lambda: self.summarizer)
+        self.assertEqual(self.db_path.read_bytes(), original)
+        self.assertEqual(self.summarizer.summary_calls, 2)
+        self.assertEqual(self.summarizer.api.create.call_count, 1)
+
+        # Retrying with the same summary model (or switching review model) must
+        # fail closed without repeating either paid call.
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}), \
+             self.assertRaises(summary_review.SummaryReviewBlocked):
+            reprocess(self.store, self.manifest, self.target, 'summary',
+                      summarizer_factory=lambda: self.summarizer)
+        self.summarizer.config.review = 'review-b'
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}), \
+             self.assertRaises(summary_review.SummaryReviewBlocked):
+            reprocess(self.store, self.manifest, self.target, 'review',
+                      summarizer_factory=lambda: self.summarizer)
+        self.assertEqual(self.summarizer.summary_calls, 2)
+        self.assertEqual(self.summarizer.api.create.call_count, 1)
+
+        # Switching to a brand-new summary model clears the old guard cleanly.
+        recovered = FakeSummarizer()
+        recovered.config.summary = 'summary-c'
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'false'}):
+            reprocess(self.store, self.manifest, self.target, 'summary',
+                      summarizer_factory=lambda: recovered)
+        self.assertEqual(self.candidate()['summary'], '摘要-summary-c')
+        self.assertEqual(recovered.summary_calls, 1)
+        self.assertEqual(recovered.api.calls, 1)
+
+
+def _sample_jpeg_candidate():
+    image = Image.new('RGB', (400, 300), 'white')
+    ImageDraw.Draw(image).rectangle((40, 40, 260, 220), fill='black')
+    buf = io.BytesIO()
+    image.save(buf, 'JPEG')
+    raw = buf.getvalue()
+    return {
+        'id': hashlib.sha256(raw).hexdigest(),
+        'data': base64.b64encode(raw).decode(),
+        'mime': 'image/jpeg',
+        'seconds': 120.0,
+        'source': 'video_frame',
+        'nearby_transcript': '示意',
+    }
+
+
+class ArtifactDependencyAndCrossPlatformTests(unittest.TestCase):
+    def test_figures_and_publication_identities_follow_dependency_dag(self):
+        t1 = artifacts.transcript_identity(plan_hash='p', transcript='正文')
+        s1 = artifacts.summary_identity(t1, {'model': 's1'})
+        f1 = artifacts.figures_identity(s1, {'model': 'v1'})
+        f2 = artifacts.figures_identity(s1, {'model': 'v2'})
+        r1 = artifacts.review_identity(s1, {'model': 'r1'}, figures=f1)
+        r2 = artifacts.review_identity(s1, {'model': 'r1'}, figures=f2)
+        p1 = artifacts.publication_identity(r1, {'scope': 'theory'})
+        p2 = artifacts.publication_identity(r2, {'scope': 'theory'})
+        self.assertNotEqual(r1, r2)
+        self.assertNotEqual(p1, p2)
+
+        prev = {'transcript': t1, 'summary': s1, 'figures': f1, 'review': r1, 'publication': p1}
+        curr = {'transcript': t1, 'summary': s1, 'figures': f2, 'review': r2, 'publication': p2}
+        changed, affected = artifacts.changed_artifacts(prev, curr)
+        self.assertEqual(changed, {'figures', 'review', 'publication'})
+        self.assertEqual(affected, {'figures', 'review', 'publication'})
+
+    def test_changed_vision_model_rebuilds_figures_and_review_without_repeating_summary(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name)/'candidate.db'))
+        self.addCleanup(db.conn.close)
+        db.upsert_course('10', '概率论', '')
+        db.insert_lecture('1', '10', '课次', '2026-10-09')
+        candidate_img = _sample_jpeg_candidate()
+        summarizer = FakeSummarizer()
+        summarizer._figure_rows = [{
+            'image_id': candidate_img['id'], 'section_id': 0,
+            'caption': '集合示意', 'visible_evidence': '矩形框',
+            'kind': 'diagram', 'legible': True,
+        }]
+        Runner = _load_runner_class()
+        runner = Runner(None, db, None, None, summarizer, MagicMock())
+        plan, results = fixture()
+        rows = sorted([r for v in results for r in v['chunks']], key=lambda r: r['chunk_id'])
+        from src.pipeline.prepared_lecture import finalization_material, results_from_rows
+        spec = {'mode': 'sharded', 'course_id': '10', 'course_title': '概率论',
+                'lecture': {'sub_id': '1', 'date': '2026-10-09', 'sub_title': '课次'},
+                'plan': plan, 'audio_seconds': 600, 'review_scope': 'theory'}
+        material = finalization_material(spec, results_from_rows(plan, rows))
+
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'true'}), \
+             patch('src.pipeline.summary_figures.collect', return_value=([candidate_img], [])), \
+             patch('src.api.media_client.media_client_context'):
+            res1 = runner.run_result('10', '概率论', spec['lecture'], prepared_asr=material, prepared_ppt=True)
+        self.assertIsNone(res1.error)
+        self.assertEqual((summarizer.summary_calls, summarizer.figure_calls, summarizer.api.calls), (1, 1, 1))
+        pub1 = summary_review.read_state(db, '1')['artifact_identities']['publication']
+
+        # Changing only the vision/figures model invalidates figures + review + publication,
+        # while keeping transcript and the summary draft intact.
+        summarizer.config.figures = 'vision-b'
+        with patch.dict('os.environ', {'SUMMARY_FIGURES': 'true'}), \
+             patch('src.pipeline.summary_figures.collect', return_value=([candidate_img], [])) as collect, \
+             patch('src.api.media_client.media_client_context'):
+            res2 = runner.run_result('10', '概率论', spec['lecture'], prepared_asr=material, prepared_ppt=True)
+        self.assertIsNone(res2.error)
+        self.assertEqual((summarizer.summary_calls, summarizer.figure_calls, summarizer.api.calls), (1, 2, 2))
+        self.assertTrue(collect.call_args.kwargs['retained'])
+        pub2 = summary_review.read_state(db, '1')['artifact_identities']['publication']
+        self.assertNotEqual(pub1, pub2)
+
+    def test_failed_or_reserved_figures_never_replay_on_model_change(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name)/'candidate.db'))
+        self.addCleanup(db.conn.close)
+        db.upsert_course('1', '概率论', '')
+        db.insert_lecture('2', '1', '课次', '2026-10-09')
+        text = '## 正文\n\n内容。'
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        for status in ('reserved', 'failed'):
+            db.write_meta('summary_figures:2', json.dumps({
+                'schema': 1, 'course_id': '1', 'sub_id': '2', 'summary_sha256': sha,
+                'figures_identity': 'old-fig-id', 'status': status, 'figures': [],
+            }))
+            summarizer = FakeSummarizer()
+            with patch.object(summary_figures, 'collect') as collect:
+                out, state = summary_figures.add_figures(
+                    db, None, summarizer, '1', '2', text, [], [], 3600, identity='new-fig-id', force=True)
+            self.assertEqual(out, text)
+            self.assertEqual(state['status'], status)
+            collect.assert_not_called()
+            self.assertEqual(summarizer.figure_calls, 0)
+
+    def test_progress_resuming_and_acquisition_contract_shared_across_mac_and_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            progress = StageProgress(root)
+            progress.mark_resuming(True)
+            progress.stage('acquisition')
+            progress.acquisition('aac_decode', 8192)
+            snap = read_snapshot(root)
+            self.assertTrue(snap['resuming'])
+            self.assertEqual(snap['acquisition_step'], 'aac_decode')
+            self.assertEqual(snap['decoded_bytes'], 8192)
+            self.assertEqual(read_acquisition_for_stage(root, 'acquisition')['step'], 'aac_decode')
+
+    def test_windows_campus_no_content_cleans_plaintext_db_and_audio(self):
+        from scripts.local_history.storage import Store
+        from windows_app.worker import _campus
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root/'job', 'k'*64)
+            job = {'id': '1', 'course_id': '10', 'sub_id': '2', 'date': '2026-10-09'}
+            (store.root/'10-2').mkdir(parents=True, mode=0o700)
+            (store.root/'10-2'/'audio.raw').write_bytes(b'pcm')
+            Database(str(store.root/'10-2'/'candidate.db')).conn.close()
+            (store.root/'manifest.enc').write_bytes(b'placeholder')
+            with patch.dict('os.environ', {'GITHUB_REPOSITORY': 'owner/repo', 'DB_ENCRYPTION_KEY': 'k'*64}), \
+                 patch('windows_app.worker.reconcile_campus_manifest', return_value=({'targets': [job]}, False)), \
+                 patch('windows_app.worker._start_claim'), \
+                 patch('scripts.local_history.runtime.process', return_value=stages.NO_CONTENT), \
+                 patch('scripts.local_history.providers.create_transcriber'):
+                store.save('manifest.enc', {'targets': [job]})
+                result = _campus(store, {'values': {'DB_ENCRYPTION_KEY': 'k'*64}}, job, root/'m', {'kind': 'torch_cuda'}, lambda: False)
+            self.assertEqual(result, {'status': 'no_content'})
+            self.assertFalse((store.root/'10-2'/'audio.raw').exists())
+            self.assertFalse((store.root/'10-2'/'candidate.db').exists())
+
+    def test_verify_candidate_identities_catches_metadata_tampering(self):
+        meta = {
+            'qwen_pipeline:1': json.dumps({'artifact_identities': {'figures': 'f1', 'publication': 'p1'}}),
+            'summary_review:1': json.dumps({'artifact_identities': {'figures': 'f1', 'publication': 'p1'}}),
+            'summary_figures:1': json.dumps({'figures_identity': 'f1'}),
+        }
+        self.assertEqual(artifacts.verify_candidate_identities(meta, '1', expected_publication='p1'), 'p1')
+        with self.assertRaises(ValueError):
+            artifacts.verify_candidate_identities(meta, '1', expected_publication='p2')
+        bad_fig = dict(meta, **{'summary_figures:1': json.dumps({'figures_identity': 'f2'})})
+        with self.assertRaises(ValueError):
+            artifacts.verify_candidate_identities(bad_fig, '1')
+
+    def test_reprocess_figures_stage_reuses_draft_and_updates_publication_identity(self):
+        from scripts.local_history.reprocess import reprocess
+        from scripts.local_history.storage import Store
+        from src.pipeline.prepared_lecture import finalization_material, results_from_rows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root/'job', 'k'*64)
+            plan, results = fixture()
+            rows = sorted([r for v in results for r in v['chunks']], key=lambda r: r['chunk_id'])
+            spec = {'mode': 'sharded', 'course_id': '10', 'course_title': '概率论',
+                    'lecture': {'sub_id': '1', 'date': '2026-10-04', 'sub_title': '课次'},
+                    'plan': plan, 'audio_seconds': 600, 'review_scope': 'theory'}
+            material = finalization_material(spec, results_from_rows(plan, rows))
+            target = {'slot': 0, 'course_id': '10', 'sub_id': '1', 'date': '2026-10-04',
+                      'before_hash': None, 'preview_only': True}
+            manifest = {'targets': [target]}
+            candidate_img = _sample_jpeg_candidate()
+            summarizer = FakeSummarizer()
+            summarizer._figure_rows = [{
+                'image_id': candidate_img['id'], 'section_id': 0,
+                'caption': '集合示意', 'visible_evidence': '矩形框',
+                'kind': 'diagram', 'legible': True,
+            }]
+            db_path = store.root/'10-1'/'candidate.db'
+            db_path.parent.mkdir(parents=True, mode=0o700)
+            db = Database(str(db_path))
+            db.upsert_course('10', '概率论', '')
+            db.insert_lecture('1', '10', '课次', '2026-10-04')
+            db.update_transcript('1', material['transcript'])
+            Runner = _load_runner_class()
+            runner = Runner(None, db, None, None, summarizer, MagicMock())
+            with patch.dict('os.environ', {'SUMMARY_FIGURES': 'true'}), \
+                 patch('src.pipeline.summary_figures.collect', return_value=([candidate_img], [])), \
+                 patch('src.api.media_client.media_client_context'):
+                runner.run_result('10', '概率论', spec['lecture'], prepared_asr=material, prepared_ppt=True)
+            pub1 = summary_review.read_state(db, '1')['artifact_identities']['publication']
+            db.conn.close()
+            store.save('10-1.enc', {
+                'spec': spec, 'rows': rows, 'final_rows': rows,
+                'review': {'review_scope': 'theory', 'complete': True, 'attempts': [], 'seconds': 0},
+            })
+
+            summarizer.config.figures = 'vision-b'
+            with patch.dict('os.environ', {'SUMMARY_FIGURES': 'true'}), \
+                 patch('src.pipeline.summary_figures.collect', return_value=([candidate_img], [])), \
+                 patch('src.api.media_client.media_client_context'):
+                record = reprocess(store, manifest, target, 'figures',
+                                   summarizer_factory=lambda: summarizer)
+            self.assertEqual(record['stage'], 'figures')
+            self.assertEqual((summarizer.summary_calls, summarizer.figure_calls, summarizer.api.calls), (1, 2, 2))
+            self.assertNotEqual(record['artifact_identities']['publication'], pub1)
+            check = Database(str(db_path))
+            with closing(check.conn):
+                qp = json.loads(check.read_meta('qwen_pipeline:1'))
+                self.assertEqual(qp['artifact_identities']['publication'], record['artifact_identities']['publication'])
+
+    def test_windows_summary_provider_snapshot_uses_shared_secret_free_configuration(self):
+        from windows_app.worker import _summary_provider_snapshot
+        settings = {
+            'values': {'AGY_ENABLED': 'false'},
+            'ai': {
+                'primary': 'openai',
+                'services': [{
+                    'id': 'openai', 'name': 'openai', 'kind': 'openai',
+                    'key': 'top-secret-key', 'base': 'https://example.org/v1',
+                    'model': 'gpt-x', 'maxTokens': 4096,
+                }],
+            },
+        }
+        with patch.dict('os.environ', {'AGY_ENABLED': 'false'}):
+            snapshot = _summary_provider_snapshot(settings, None)
+        self.assertFalse(snapshot['agy_enabled'])
+        self.assertEqual(snapshot['routes']['summary']['model'], 'gpt-x')
+        self.assertNotIn('top-secret-key', json.dumps(snapshot))
 
 
 if __name__ == '__main__':

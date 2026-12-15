@@ -484,12 +484,46 @@ def insert_figures(summary, figures):
     return summary.strip()
 
 
+def figures_stale(state, identity):
+    """Whether a settled figure selection came from another configuration."""
+    return bool(state and identity and state.get('figures_identity') not in (None, identity)
+                and state.get('status') in ('complete', 'unavailable'))
+
+
+def _retained_from_state(state, course, sub):
+    restored = []
+    try:
+        restored.extend(restore_homework_frames(state, course, sub))
+    except Exception:
+        pass
+    seen = {hashlib.sha256(f['image']).hexdigest() for f in restored if f.get('image')}
+    for row in state.get('figures') or []:
+        if not isinstance(row, dict) or row.get('placement_copy_of'):
+            continue
+        try:
+            data = base64.b64decode(row['data'], validate=True)
+        except Exception:
+            continue
+        sha = hashlib.sha256(data).hexdigest()
+        if sha in seen:
+            continue
+        seen.add(sha)
+        frame = {k: row[k] for k in (
+            'seconds', 'source', 'candidate_id', 'references', 'writing_state',
+            'vision_status', 'reader', 'observed_reference_keys', 'text',
+        ) if k in row}
+        frame['image'] = data
+        restored.append(frame)
+    return restored
+
+
 def add_figures(db, client, summarizer, course, sub, summary, pages, segments, duration, *,
-                retained=(), media_client_factory=None, windows=()):
+                retained=(), media_client_factory=None, windows=(), identity=None, force=False):
     key = PREFIX+sub
     saved = db.read_meta(key)
     source = hashlib.sha256(summary.encode()).hexdigest()
     restored = []
+    previous_identity = None
     if isinstance(saved, str) and saved:
         state = json.loads(saved)
         if state.get('status') == 'frames_only':
@@ -503,10 +537,12 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
                 db.write_meta(key, json.dumps(state, ensure_ascii=False))
                 return summary, state
             if state.get('status') == 'complete':
-                try:
-                    restored = restore_homework_frames(state, course, sub)
-                except Exception:
-                    restored = []
+                restored = _retained_from_state(state, course, sub)
+                previous_identity = state.get('figures_identity')
+        elif figures_stale(state, identity) or (force and state.get('status') in ('complete', 'unavailable')):
+            if state.get('status') == 'complete':
+                restored = _retained_from_state(state, course, sub)
+            previous_identity = state.get('figures_identity')
         elif state.get('status') == 'complete':
             validate_assets(state, sub)
             return insert_figures(summary, state['figures']), state
@@ -515,6 +551,10 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
             return summary, state
     state = {'schema': 1, 'course_id': course, 'sub_id': sub, 'summary_sha256': source,
              'status': 'collecting', 'figures': [], 'image_count': 0}
+    if identity is not None:
+        state['figures_identity'] = identity
+    if previous_identity is not None:
+        state['previous_figures_identity'] = previous_identity
     def save():
         db.write_meta(key, json.dumps(state, ensure_ascii=False))
     save()

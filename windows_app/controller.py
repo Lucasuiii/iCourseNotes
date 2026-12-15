@@ -19,7 +19,7 @@ from windows_app.note_features import write_markdown
 from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
 from windows_app.telemetry import HardwareSampler
 
-from src.engine.queue import can_launch
+from src.engine.queue import MAX_PARALLEL, can_launch
 
 
 class Controller:
@@ -277,7 +277,7 @@ class Controller:
                     pending = next((r for r in self._state['jobs'] if r['status'] == 'queued'), None)
                     if not self._active and (self._state['paused'] or pending is None):
                         return
-                    ready = can_launch((self._progress(job_id).get('stage') for job_id in self._active), 2)
+                    ready = can_launch((self._progress(job_id).get('stage') for job_id in self._active), MAX_PARALLEL)
                     if pending is not None and ready and not self._state['paused']:
                         self._launch_job(pending)
                     else:
@@ -395,6 +395,10 @@ class Controller:
             job.update(approval_sha256=hashlib.sha256(note['summary'].encode()).hexdigest(),
                        approval_candidate_sha256=hashlib.sha256(candidate).hexdigest(),
                        status='awaiting_publication')
+            if note.get('publication_identity'):
+                job['approval_publication_identity'] = note['publication_identity']
+            else:
+                job.pop('approval_publication_identity', None)
             self._save()
 
     def _approved_job(self, note_id):

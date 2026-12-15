@@ -128,13 +128,14 @@ def scan_courses(course_ids, meta, defaults):
 
 
 def scan(root, settings, course_ids=None):
-    from scripts.local_history.runtime import check_actions, choose_access_mode
+    from scripts.local_history.runtime import check_actions
     from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
     from src.api.auth_recovery import initial_authenticated_session
     from src.api.media_client import create_media_client
     from src.api.webvpn import WebVPNSession
     from src.pipeline.history_refresh import numeric
     from src.runtime import config
+    from src.runtime.campus_access import choose_access_mode
     from src.runtime.session_rules import lecture_is_selected
 
     if course_ids is None and settings.get('local_course_mode') == 'custom':
@@ -204,25 +205,25 @@ def _target(job):
 
 
 def _write_resume_state(root, resuming):
-    from scripts.local_history.storage import atomic
-    atomic(Path(root) / 'resume-state.json', json.dumps({'resuming': bool(resuming)}).encode())
+    from src.engine.progress import StageProgress
+    StageProgress(Path(root)).mark_resuming(resuming)
 
 
-def _summary_provider_snapshot(settings, config):
+def _summary_provider_snapshot(settings, config_mod):
     from src.ai.agy_provider import is_agy_enabled, normalize_agy_model
+    from src.engine.manifest import provider_configuration
     values = (settings or {}).get('values') or {}
     agy_enabled = is_agy_enabled(values) or is_agy_enabled()
     agy_model = normalize_agy_model(values.get('AGY_MODEL') or os.environ.get('AGY_MODEL')) if agy_enabled else None
     from windows_app.ai_services import routes
     selected = {} if agy_enabled else routes((settings or {}).get('ai', {}))
-    cloud_providers = ({task: {k: s[k] for k in ('kind', 'base', 'model', 'maxTokens')}
-                        for task, s in selected.items()} if selected else
-                       [p['name'] for p in config.resolve_model_providers()])
-    return {
-        'agy_enabled': agy_enabled,
-        'agy_model': agy_model,
-        'cloud_providers': cloud_providers,
-    }
+    providers = None if selected or config_mod is None else config_mod.resolve_model_providers()
+    return provider_configuration(
+        agy_enabled=agy_enabled,
+        agy_model=agy_model,
+        routes=selected or None,
+        providers=providers,
+    )
 
 
 def reconcile_campus_manifest(manifest, *, frozen, source_hash, has_finalized_output=False,
@@ -309,9 +310,11 @@ def _campus(store, settings, job, model, identity, paused):
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
                       transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity), pause_requested=paused)
-    if outcome == NO_CONTENT:
-        return {'status': 'no_content'}
     candidate = store.root / tag / 'candidate.db'
+    if outcome == NO_CONTENT:
+        for name in ('audio.raw', 'candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
+            (candidate.parent / name).unlink(missing_ok=True)
+        return {'status': 'no_content'}
     note = note_payload(candidate, job['course_id'], job['sub_id'])
     store.save_bytes('candidate.db.enc', candidate.read_bytes())
     store.save('note.enc', dict(note, id='local:'+job['id'], publishable=True))
@@ -322,9 +325,9 @@ def _campus(store, settings, job, model, identity, paused):
 
 def _local_file(store, settings, job, model, identity, paused):
     from scripts.local_history.gpu_lock import exclusive_gpu
-    from scripts.local_history.progress import StageProgress
     from scripts.local_history.runtime import Paused
     from scripts.local_history.storage import file_hash
+    from src.engine.progress import StageProgress
     from src.pipeline.pcm_recognition import pcm_sha256, plan_pcm, recognize_pcm_blocks
     from src.pipeline.prepared_lecture import finalize_recognition, results_from_rows
     from src.runtime.audio_preparation import downmix_outputs, resolve_channel_phase
@@ -352,6 +355,7 @@ def _local_file(store, settings, job, model, identity, paused):
 
     if 'plan' not in state:
         progress.stage('acquisition')
+        progress.acquisition('audio_decode', 0)
         remaining()
         cmd = ['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-y', '-i', job['path']]
         cmd += downmix_outputs(str(audio), with_side=True)
@@ -362,7 +366,9 @@ def _local_file(store, settings, job, model, identity, paused):
                     remaining()
                     now = time.monotonic()
                     if now - reported >= 1 and audio.exists():
-                        progress.stage('acquisition', decoded_bytes=audio.stat().st_size)
+                        size = audio.stat().st_size
+                        progress.acquisition('audio_decode', size)
+                        progress.stage('acquisition', decoded_bytes=size)
                         reported = now
                     time.sleep(.2)
             except BaseException:

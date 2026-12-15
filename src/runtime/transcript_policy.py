@@ -2,10 +2,26 @@
 
 from __future__ import annotations
 
+import json
+
 
 OFFICIAL_MAX_GAP_SECONDS = 20 * 60
 OFFICIAL_MIN_CHARS_PER_MINUTE = 5
 OFFICIAL_MAX_HYBRID_SHARE = 0.60
+OFFICIAL_SUPPORT_MAX_CHARS = 20_000
+
+
+def fetch_official_support(client, sub_id: str, *, enabled: bool = True, max_chars: int = OFFICIAL_SUPPORT_MAX_CHARS) -> list[dict]:
+    """Fetch bounded auxiliary official subtitles; never replaces Qwen ASR."""
+    if not enabled or client is None:
+        return []
+    try:
+        support = client.get_transcript_segments(sub_id) or []
+    except Exception:
+        return []
+    if isinstance(support, list) and len(json.dumps(support, ensure_ascii=False)) <= max_chars:
+        return support
+    return []
 
 
 def assess_official_transcript(

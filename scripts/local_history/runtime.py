@@ -203,8 +203,12 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
     transcript_only = manifest.get('transcript_only', False)
     tag = course+'-'+sub
     root = private_dir(store.root/tag)
-    state = store.read(tag+'.enc') if store.exists(tag+'.enc') else {'rows': [], 'review': {}}
+    has_checkpoint = store.exists(tag+'.enc')
+    state = store.read(tag+'.enc') if has_checkpoint else {'rows': [], 'review': {}}
     progress = StageProgress(store.root)
+    progress.mark_resuming(bool(has_checkpoint and (
+        state.get('spec') or state.get('rows') or state.get('ppt_complete') or state.get('final_rows')
+    )))
     def save():
         store.save(tag+'.enc', state)
     def stage(value):
@@ -398,11 +402,9 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         else:
             stage(stage_names.ASR)
         if not transcript_only and 'official_support' not in spec:
-            try:
-                support = (client.get_transcript_segments(sub) or []) if config.USE_OFFICIAL_TRANSCRIPT else []
-                spec['official_support'] = support if isinstance(support,list) and len(json.dumps(support,ensure_ascii=False))<=20000 else []
-            except Exception:
-                spec['official_support'] = []
+            from src.runtime.transcript_policy import fetch_official_support
+            spec['official_support'] = fetch_official_support(
+                client, sub, enabled=config.USE_OFFICIAL_TRANSCRIPT)
             save()
         review = state['review']
         api_key = config.DOUBAO_ASR_API_KEY if manifest.get('cloud_review') else ''
@@ -448,12 +450,21 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if not result.summary:
             raise RuntimeError('Lecture finalization did not produce a complete summary')
         row = db.get_lecture(sub)
-        db.write_meta('qwen_pipeline:'+sub, json.dumps({'complete': True,
-            'plan_hash': fingerprint(plan), 'audio_sha256': plan['audio_sha256'],
-            'audio_seconds': plan['audio_seconds'], 'backend': manifest['backend'],
-            'mlx_batch_size':manifest.get('mlx_batch_size',1),
-            'recognition_coverage': material['recognition_coverage'],
-            'review': review, 'transcript_sha256': hashlib.sha256(row['transcript'].encode()).hexdigest()}, ensure_ascii=False))
+        from src.engine import artifacts
+        public_ids = runner._public_identities(runner._last_artifact_identities or {})
+        meta = artifacts.pipeline_metadata(
+            complete=True,
+            plan_hash=fingerprint(plan),
+            audio_sha256=plan['audio_sha256'],
+            audio_seconds=plan['audio_seconds'],
+            recognition_coverage=material['recognition_coverage'],
+            review=review,
+            transcript=row['transcript'],
+            artifact_identities=public_ids or None,
+            extra={'backend': manifest['backend'],
+                   'mlx_batch_size': manifest.get('mlx_batch_size', 1)},
+        )
+        db.write_meta('qwen_pipeline:'+sub, json.dumps(meta, ensure_ascii=False))
         save()
         stage(stage_names.CANDIDATE_VALIDATION)
         candidate_files(store, target)

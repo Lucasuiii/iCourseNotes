@@ -91,19 +91,24 @@ def term_label(term):
 
 def _payload(row, title, terms, meta, source, revision=None):
     sid, cid = str(row['sub_id']), str(row['course_id'])
-    coverage = _json(meta.get('qwen_pipeline:' + sid)).get('recognition_coverage')
+    qp = _json(meta.get('qwen_pipeline:' + sid))
+    coverage = qp.get('recognition_coverage')
     coverage = coverage if isinstance(coverage, dict) else {}
     term = term_for(cid, row['date'], terms)
-    return {'sub_id': sid, 'course_id': cid, 'course_title': title or cid,
-            'date': row['date'], 'term': term, 'term_label': term_label(term),
-            'title': lecture_title(meta.get('summary_review:' + sid), row['sub_title']),
-            'summary': row['summary'] or '', 'transcript': row['transcript'] or '',
-            'summary_model': row['summary_model'], 'emailed': bool(row['emailed_at']),
-            'figures': figure_payload(meta.get('summary_figures:' + sid)),
-            'review': review_payload(meta.get('summary_review:' + sid)),
-            'coverage': {'missing_seconds': _number(coverage.get('missing_seconds')),
-                         'complete': coverage.get('complete')},
-            'source': source, 'revision': revision}
+    payload = {'sub_id': sid, 'course_id': cid, 'course_title': title or cid,
+               'date': row['date'], 'term': term, 'term_label': term_label(term),
+               'title': lecture_title(meta.get('summary_review:' + sid), row['sub_title']),
+               'summary': row['summary'] or '', 'transcript': row['transcript'] or '',
+               'summary_model': row['summary_model'], 'emailed': bool(row['emailed_at']),
+               'figures': figure_payload(meta.get('summary_figures:' + sid)),
+               'review': review_payload(meta.get('summary_review:' + sid)),
+               'coverage': {'missing_seconds': _number(coverage.get('missing_seconds')),
+                            'complete': coverage.get('complete')},
+               'source': source, 'revision': revision}
+    identities = qp.get('artifact_identities')
+    if isinstance(identities, dict) and isinstance(identities.get('publication'), str):
+        payload['publication_identity'] = identities['publication']
+    return payload
 
 
 def _open(db_path):

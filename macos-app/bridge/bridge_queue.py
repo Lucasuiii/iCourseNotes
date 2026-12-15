@@ -19,6 +19,7 @@ from bridge_runtime import Workspace, render_template
 # active source predates the engine module so an old project remains readable.
 try:
     from src.engine.progress import read_acquisition as _read_acquisition
+    from src.engine.progress import read_acquisition_for_stage as _read_acquisition_for_stage
     from src.engine.progress import read_stage as _read_stage
     from src.engine.stages import ACQUISITION_STEPS, LOCAL_STAGES, REVIEW_STAGES
     from src.engine.stages import TERMINAL_STATUSES, safe_to_pause
@@ -41,6 +42,8 @@ except ImportError:  # pragma: no cover - legacy active source
 
     def _read_acquisition(path):
         return Workspace.read_json(Path(path)/'acquisition-progress.json') or {}
+
+    _read_acquisition_for_stage = None
 _SETTLED = TERMINAL_STATUSES
 
 
@@ -50,6 +53,8 @@ def queue_dirs(b: Workspace):
 
 
 def read_acquisition_progress(b: Workspace, lecture_dir, phase, execution_started=None):
+    if _read_acquisition_for_stage is not None:
+        return _read_acquisition_for_stage(lecture_dir, phase, execution_started, allowed_steps=ACQUISITION_STEPS)
     stage = _read_stage(lecture_dir)
     if stage.get('stage') != phase or phase not in ('authentication', 'source_selection', 'acquisition'):
         return None

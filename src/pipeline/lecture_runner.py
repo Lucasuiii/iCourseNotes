@@ -64,6 +64,7 @@ from src.runtime import config
 from src.runtime.audio_preparation import AudioPreparationError
 from src.runtime.content_quality import assess_content_quality
 from src.runtime.transcript_policy import (
+    OFFICIAL_SUPPORT_MAX_CHARS,
     assess_official_transcript,
     supplement_asr_gaps,
 )
@@ -82,17 +83,18 @@ class LectureRunner:
     call ``run`` for each lecture in order."""
 
     def __init__(self, client: "ICourseClient", db: "Database",
-                 scheduler: "Scheduler", transcriber: "Transcriber",
+                 scheduler: "Scheduler" | None, transcriber: "Transcriber" | None,
                  summarizer: "Summarizer", reporter: "Reporter", *, media_client_factory=None, serial_recognition=False):
+        from src.engine.backends import NullScheduler, TranscriptOnlyBackend
         self._client = client
         self._media_client_factory = media_client_factory
         self._serial_recognition = serial_recognition
         self._db = db
-        self._scheduler = scheduler
-        self._transcriber = transcriber
+        self._scheduler = scheduler if scheduler is not None else NullScheduler()
+        self._transcriber = transcriber if transcriber is not None else TranscriptOnlyBackend()
         self._summarizer = summarizer
         self._reporter = reporter
-        self._ppt = PPTPipeline(db, scheduler, reporter)
+        self._ppt = PPTPipeline(db, self._scheduler, reporter)
         self._reset_lecture_state()
 
     def _reset_lecture_state(self):
@@ -112,6 +114,7 @@ class LectureRunner:
         self._summary_figure_frames = []
         self._summary_homework_frames = []
         self._reprocess_stage = None
+        self._last_artifact_identities = None
 
     # ── Public entry point ──────────────────────────────────────────────
 
@@ -126,7 +129,7 @@ class LectureRunner:
                    next_info: Optional[tuple[str, str]] = None, *,
                    prepared_asr: dict | None = None, review_state: dict | None = None,
                    checkpoint=None, prepared_ppt: bool = False, prepared_figures=None,
-                   reprocess_stage: str | None = None) -> LectureResult:
+                   reprocess_stage: str | None = None, automatic_terms: bool | None = None) -> LectureResult:
         """Process a lecture and report its outcome separately from delivery text."""
         sub_id = str(lecture["sub_id"])
         self._reset_lecture_state()
@@ -136,7 +139,7 @@ class LectureRunner:
         self._review_state = review_state
         self._checkpoint = checkpoint
         self._summary_figure_frames = list(prepared_figures or [])[:12]
-        if reprocess_stage not in (None, 'summary', 'review'):
+        if reprocess_stage not in (None, 'summary', 'figures', 'review'):
             raise ValueError('Unknown reprocess stage')
         self._reprocess_stage = reprocess_stage
         if prepared_asr is not None:
@@ -152,7 +155,9 @@ class LectureRunner:
             self._cloud_windows = {(a['interval']['start_ms'], a['interval']['end_ms'])
                                    for a in review_state.get('attempts', [])}
         self._transcriber.reset_lecture_state()
-        if os.environ.get('AUTO_COURSE_TERMS','').lower() == 'true':
+        auto_terms = (automatic_terms if automatic_terms is not None
+                      else os.environ.get('AUTO_COURSE_TERMS', '').lower() == 'true')
+        if auto_terms:
             from src.ai.automatic_glossary import AutomaticGlossary
             self._automatic_glossary = AutomaticGlossary(self._db,course_id)
             self._historical_terms = self._automatic_glossary.freeze(course_title, sub_id)['terms']
@@ -178,12 +183,15 @@ class LectureRunner:
         # ── Phase A — reuse a settled summary, or rebuild only the stage
         # whose model/configuration changed (ASR and its transcript survive) ──
         if self._has_summary(existing):
-            summary_stale, review_stale = self._summary_staleness(existing, sub_id)
+            summary_stale, figures_stale, review_stale = self._artifact_staleness(existing, sub_id)
             if self._reprocess_stage == 'summary':
-                summary_stale = True
+                summary_stale = figures_stale = review_stale = True
+            elif self._reprocess_stage == 'figures':
+                figures_stale = review_stale = True
             elif self._reprocess_stage == 'review':
                 review_stale = True
-            if not summary_stale and not review_stale:
+            if not summary_stale and not figures_stale and not review_stale:
+                self._sync_artifact_identities(existing, sub_id)
                 self._reporter.lecture_skip_v2_done(
                     sub_title, len(existing["summary"])
                 )
@@ -193,7 +201,7 @@ class LectureRunner:
                 # The return value feeds the email batch — suppress it when
                 # this summary already went out so it isn't re-sent.
                 return LectureResult(LectureStatus.SUMMARY, None if existing.get("emailed_at") else existing["summary"])
-            if not summary_stale and review_stale:
+            if not summary_stale and not figures_stale and review_stale:
                 try:
                     reviewed = self._review_existing_summary(course_id, course_title, sub_id, existing,
                                                              force=self._reprocess_stage == 'review')
@@ -210,6 +218,27 @@ class LectureRunner:
                                          None if existing.get("emailed_at") else reviewed)
                 if self._reprocess_stage == 'review':
                     raise ValueError('Stored summary review state is unavailable')
+            if not summary_stale and figures_stale:
+                try:
+                    rebuilt = self._reillustrate_existing_summary(
+                        course_id, course_title, sub_id, existing,
+                        force=self._reprocess_stage == 'figures',
+                    )
+                except Exception as error:
+                    from src.pipeline.summary_review import SummaryReviewBlocked
+                    if isinstance(error, SummaryReviewBlocked):
+                        self._db.update_error(sub_id, "summary_review", str(error))
+                        self._release_audio(sub_id)
+                        return LectureResult(LectureStatus.NEEDS_REVIEW, error=error)
+                    raise
+                if rebuilt is not None:
+                    self._schedule_next(next_info)
+                    self._db.mark_processed(sub_id)
+                    self._db.clear_error(sub_id)
+                    return LectureResult(LectureStatus.SUMMARY,
+                                         None if existing.get("emailed_at") else rebuilt)
+                if self._reprocess_stage == 'figures':
+                    raise ValueError('Stored summary draft is unavailable for figure reprocessing')
             # A changed summary configuration falls through to regenerate the
             # summary from the cached transcript without touching ASR.
 
@@ -470,7 +499,7 @@ class LectureRunner:
             if self._serial is not None:
                 from src.ai.recognition_policy import normalize_terms
 
-                support = official if isinstance(official, list) and len(json.dumps(official, ensure_ascii=False)) <= 20000 else []
+                support = official if isinstance(official, list) and len(json.dumps(official, ensure_ascii=False)) <= OFFICIAL_SUPPORT_MAX_CHARS else []
                 try:
                     material = self._serial.prepare(handle, normalize_terms(self._historical_terms), support)
                 except RecognitionNeedsReview:
@@ -725,28 +754,107 @@ class LectureRunner:
         text = transcript if isinstance(transcript, str) else ''
         return artifacts.transcript_identity(transcript=text)
 
-    def _artifact_identities(self, transcript=None):
+    def _figures_configuration(self, *, figures_enabled=None):
+        if figures_enabled is None:
+            figures_enabled = os.environ.get('SUMMARY_FIGURES', 'true').lower() == 'true'
+        config_val = self._model_configuration('figures')
+        if not figures_enabled:
+            return {'enabled': False}
+        return {'enabled': True, 'config': config_val}
+
+    def _publication_configuration(self):
+        scope = (getattr(self, '_prepared_asr', None) or {}).get('review_scope', 'theory')
+        return {'schema': 1, 'review_scope': scope}
+
+    def _artifact_identities(self, transcript=None, *, figures_enabled=None):
         from src.engine import artifacts
         summary_config = self._model_configuration('summary')
+        figures_config = self._figures_configuration(figures_enabled=figures_enabled)
         review_config = self._model_configuration('review')
+        publication_config = self._publication_configuration()
         transcript_id = self._transcript_identity(transcript)
-        summary_id = (artifacts.summary_identity(transcript_id, summary_config)
-                      if summary_config is not None else None)
-        review_id = (artifacts.review_identity(summary_id, review_config)
-                     if summary_id is not None and review_config is not None else None)
-        return {'transcript': transcript_id, 'summary': summary_id, 'review': review_id,
-                'summary_configuration': summary_config, 'review_configuration': review_config}
+        if summary_config is None:
+            result = {
+                'transcript': transcript_id, 'summary': None, 'figures': None,
+                'review': None, 'publication': None,
+                'summary_configuration': None, 'figures_configuration': figures_config,
+                'review_configuration': review_config,
+            }
+            self._last_artifact_identities = result
+            return result
+        ids = artifacts.pipeline_identities(
+            transcript=transcript_id,
+            summary_config=summary_config,
+            figures_config=figures_config,
+            review_config=review_config,
+            publication_config=publication_config,
+        )
+        result = {
+            **ids,
+            'summary_configuration': summary_config,
+            'figures_configuration': figures_config,
+            'review_configuration': review_config,
+        }
+        self._last_artifact_identities = result
+        return result
+
+    @staticmethod
+    def _public_identities(identities):
+        return {k: identities[k] for k in ('transcript', 'summary', 'figures', 'review', 'publication')
+                if identities.get(k) is not None}
+
+    def _sync_artifact_identities(self, existing, sub_id):
+        from src.engine import artifacts
+        from src.pipeline import summary_review
+        identities = self._artifact_identities(existing.get('transcript', ''))
+        public = self._public_identities(identities)
+        if not public:
+            return
+        raw = self._db.read_meta('qwen_pipeline:' + str(sub_id))
+        if isinstance(raw, str) and raw:
+            try:
+                meta = json.loads(raw)
+            except ValueError:
+                meta = None
+            if isinstance(meta, dict) and meta.get('artifact_identities') != public:
+                self._db.write_meta('qwen_pipeline:' + str(sub_id), json.dumps(
+                    artifacts.merge_pipeline_metadata(meta, artifact_identities=public), ensure_ascii=False))
+        state = summary_review.read_state(self._db, sub_id)
+        if isinstance(state, dict) and state.get('artifact_identities') != public:
+            state['artifact_identities'] = public
+            if 'figures' in public:
+                state['figures_identity'] = public['figures']
+            summary_review.save_state(self._db, state)
+
+    def _artifact_staleness(self, existing, sub_id):
+        from src.engine import artifacts
+        from src.engine.stages import FIGURE, REVIEW, SUMMARY
+        from src.pipeline import summary_figures, summary_review
+        if not existing or not existing.get('summary'):
+            return False, False, False
+        state = summary_review.read_state(self._db, sub_id)
+        if not state or state.get('status') not in summary_review.SETTLED_SUMMARY_STATUSES:
+            return False, False, False
+        identities = self._artifact_identities(existing.get('transcript', ''))
+        public = self._public_identities(identities)
+        previous = state.get('artifact_identities')
+        if isinstance(previous, dict) and previous and public:
+            _, affected = artifacts.changed_artifacts(previous, public)
+            return SUMMARY in affected, FIGURE in affected, REVIEW in affected
+        summary_is_stale = summary_review.summary_stale(state, identities['summary'])
+        raw_fig = self._db.read_meta(summary_figures.PREFIX + str(sub_id))
+        fig_state = json.loads(raw_fig) if isinstance(raw_fig, str) and raw_fig else None
+        figures_is_stale = summary_figures.figures_stale(fig_state, identities['figures'])
+        review_target = identities['review']
+        if ('figures_identity' not in state and 'artifact_identities' not in state
+                and identities['summary'] is not None and identities['review_configuration'] is not None):
+            review_target = artifacts.review_identity(identities['summary'], identities['review_configuration'])
+        review_is_stale = summary_review.review_stale(state, review_target)
+        return summary_is_stale, figures_is_stale or summary_is_stale, review_is_stale or figures_is_stale or summary_is_stale
 
     def _summary_staleness(self, existing, sub_id):
-        from src.pipeline import summary_review
-        if not existing or not existing.get('summary'):
-            return False, False
-        state = summary_review.read_state(self._db, sub_id)
-        if (not state or state.get('status') not in summary_review.SETTLED_SUMMARY_STATUSES):
-            return False, False
-        identities = self._artifact_identities(existing.get('transcript', ''))
-        return (summary_review.summary_stale(state, identities['summary']),
-                summary_review.review_stale(state, identities['review']))
+        summary_stale, _figures_stale, review_stale = self._artifact_staleness(existing, sub_id)
+        return summary_stale, review_stale
 
     def _summary_context(self, sub_id, course_title, transcript, transcript_segments):
         kept_pages = self._db.get_done_ppt_pages(sub_id)
@@ -799,11 +907,12 @@ class LectureRunner:
         raw = self._db.read_meta('summary_figures:' + str(sub_id))
         figure_state = json.loads(raw) if isinstance(raw, str) and raw else None
         identities = self._artifact_identities(transcript)
+        public = self._public_identities(identities)
         self._reporter.info('    [Summary review] configuration changed; reusing the generated summary')
         state = summary_review.review(
             self._db, self._summarizer, str(course_id), sub_id, course_title,
             context['prompt_text'], existing['summary'], state=state, figures=figure_state,
-            identity=identities['review'], force=force)
+            identity=identities['review'], force=force, identities=public)
         state = summary_review.revise(self._db, self._summarizer, str(course_id), sub_id,
                                       course_title, context['prompt_text'], state=state)
         summary_review.require_accepted(state)
@@ -814,10 +923,26 @@ class LectureRunner:
         self._db.update_summary(sub_id, summary, model_used)
         self._db.mark_processed(sub_id)
         self._db.clear_error(sub_id)
+        self._sync_artifact_identities(dict(existing, transcript=transcript, summary=summary), sub_id)
         return summary
 
+    def _reillustrate_existing_summary(self, course_id, course_title, sub_id, existing, *, force=False):
+        from src.pipeline import summary_review
+        state = summary_review.read_state(self._db, sub_id)
+        if not state or not state.get('draft_summary'):
+            return None
+        material = getattr(self, '_prepared_asr', None)
+        if isinstance(material, dict):
+            transcript, segments = material['transcript'], material.get('segments')
+        else:
+            transcript, segments = existing.get('transcript', ''), None
+        self._reporter.info('    [Summary figures] configuration changed; reusing summary draft')
+        return self._summarize(sub_id, course_title, transcript, segments,
+                               force_figures=force, force_review=True)
+
     def _summarize(self, sub_id: str, course_title: str, transcript: str,
-                   transcript_segments: list[dict] | None) -> Optional[str]:
+                   transcript_segments: list[dict] | None,
+                   *, force_figures: bool = False, force_review: bool = False) -> Optional[str]:
         try:
             from src.ai.homework_review import ensure_homework_notice
             from src.pipeline import summary_figures, summary_review
@@ -832,7 +957,8 @@ class LectureRunner:
                 f"{time.strftime('%H:%M:%S')}"
                 f" — mode={mode}, prompt={len(prompt_text)} chars"
             )
-            identities = self._artifact_identities(transcript)
+            identities = self._artifact_identities(transcript, figures_enabled=figures_enabled)
+            public = self._public_identities(identities)
             def generate():
                 material, options = prompt_text, {}
                 if figures_enabled and transcript_segments:
@@ -856,17 +982,27 @@ class LectureRunner:
             course = str(getattr(self, '_homework_course_id', ''))
             summary, model_used, keywords, review_state = summary_review.draft(
                 self._db, course, sub_id, prompt_text, generate, identity=identities['summary'],
-                force=self._reprocess_stage == 'summary')
+                force=self._reprocess_stage == 'summary', identities=public)
             self._reporter.info(
                 f"    [OK] Summary by {model_used}: {len(summary)} chars"
             )
             figure_state = None
+            figures_changed = force_figures
             if figures_enabled:
                 frames = self._summary_homework_frames + self._summary_figure_frames + self._ppt.figure_frames(sub_id)
+                raw_before = self._db.read_meta(summary_figures.PREFIX + str(sub_id))
+                before_fig = json.loads(raw_before) if isinstance(raw_before, str) and raw_before else None
                 summary, figure_state = summary_figures.add_figures(self._db, self._client, self._summarizer,
                     str(getattr(self, "_homework_course_id", "")), sub_id, summary, kept_pages, transcript_segments,
                     duration, retained=frames, media_client_factory=self._media_client_factory,
-                    windows=review_state.get('figure_windows', ()))
+                    windows=review_state.get('figure_windows', ()),
+                    identity=identities['figures'], force=force_figures)
+                if (before_fig is None and figure_state.get('status') == 'complete') or (
+                    isinstance(before_fig, dict)
+                    and (before_fig.get('figures_identity') != figure_state.get('figures_identity')
+                         or before_fig.get('figures') != figure_state.get('figures'))
+                ):
+                    figures_changed = True
                 self._reporter.info(f"    [Figures] {figure_state['status']}; selected={len(figure_state['figures'])}; candidates={figure_state['image_count']}")
                 if 'guided_candidate_count' in figure_state:
                     self._reporter.info(
@@ -885,11 +1021,16 @@ class LectureRunner:
                     except ValueError:
                         saved_state = {}
                     if (not isinstance(saved_state, dict)
-                            or saved_state.get('summary_sha256') != hashlib.sha256(summary.encode()).hexdigest()):
+                            or saved_state.get('summary_sha256') != hashlib.sha256(summary.encode()).hexdigest()
+                            or summary_figures.figures_stale(saved_state, identities['figures'])
+                            or force_figures):
                         self._db.delete_meta(figure_key)
+                        figures_changed = True
             review_state = summary_review.review(self._db, self._summarizer, course, sub_id,
                 course_title, prompt_text, summary, state=review_state, figures=figure_state,
-                identity=identities['review'])
+                identity=identities['review'],
+                force=(force_review or figures_changed or self._reprocess_stage == 'review'),
+                identities=public)
             self._reporter.info(f"    [Summary review] {review_state['status']}; issues="
                                 f"{len(review_state.get('result', {}).get('issues', []))}")
             review_state = summary_review.revise(self._db, self._summarizer, course, sub_id,

@@ -50,6 +50,11 @@ class StageProgress:
     def decoded_bytes(self):
         return self._acquisition.get('decoded_bytes')
 
+    def mark_resuming(self, resuming):
+        """Persist whether this run resumed an earlier checkpoint."""
+        atomic(self.root / 'resume-state.json',
+               json.dumps({'resuming': bool(resuming)}, allow_nan=False).encode())
+
     def begin_asr(self, plan, rows):
         self.points.clear()
         self._prior_elapsed = 0.0
@@ -125,6 +130,32 @@ def read_stage(root):
 def read_acquisition(root):
     acquisition = _read_json(root / 'acquisition-progress.json')
     return {key: acquisition[key] for key in ACQUISITION_FIELDS if key in acquisition}
+
+
+def read_acquisition_for_stage(root, phase, execution_started=None, *, allowed_steps=None, now=None):
+    """Validate acquisition sub-step against stage.json for Mac/Windows cards."""
+    from src.engine.stages import ACQUISITION_STEPS
+    root = Path(root)
+    stage = read_stage(root)
+    if stage.get('stage') != phase or phase not in ('authentication', 'source_selection', 'acquisition'):
+        return None
+    started = _number(stage.get('time'))
+    if started is None or (execution_started and started < execution_started):
+        return None
+    if phase != 'acquisition':
+        return {'step': phase, 'started': started, 'updated': started}
+    acquisition = read_acquisition(root)
+    step = acquisition.get('step')
+    step_started = _number(acquisition.get('started'))
+    updated = _number(acquisition.get('updated'))
+    steps = allowed_steps if allowed_steps is not None else ACQUISITION_STEPS
+    current_time = time.time() if now is None else now
+    if step not in steps or step_started is None or updated is None:
+        return None
+    if not started <= step_started <= updated <= current_time + 5:
+        return None
+    return {'step': step, 'started': step_started, 'updated': updated,
+            'decoded_bytes': _number(acquisition.get('decoded_bytes'))}
 
 
 def read_snapshot(root):

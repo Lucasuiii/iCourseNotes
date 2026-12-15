@@ -72,10 +72,25 @@ class SerialRecognition:
     def finish(self):
         if self.checkpoint is None or self.material is None:
             return
-        self.db.write_meta(self.key, json.dumps({
-            'complete': True, 'review': self.review,
-            **{key: self.material[key] for key in ('plan_hash', 'audio_sha256', 'audio_seconds', 'recognition_coverage')},
-        }, ensure_ascii=False))
+        from src.engine import artifacts
+        raw_rev = self.db.read_meta('summary_review:' + str(self.selection['sub_id']))
+        identities = None
+        if isinstance(raw_rev, str) and raw_rev:
+            try:
+                identities = json.loads(raw_rev).get('artifact_identities')
+            except ValueError:
+                identities = None
+        meta = artifacts.pipeline_metadata(
+            complete=True,
+            plan_hash=self.material['plan_hash'],
+            audio_sha256=self.material['audio_sha256'],
+            audio_seconds=self.material['audio_seconds'],
+            recognition_coverage=self.material['recognition_coverage'],
+            review=self.review,
+            transcript=self.material['transcript'],
+            artifact_identities=identities,
+        )
+        self.db.write_meta(self.key, json.dumps(meta, ensure_ascii=False))
 
     def prepare(self, handle, terms, official_support, *, timeout=18000):
         deadline = time.monotonic()+timeout

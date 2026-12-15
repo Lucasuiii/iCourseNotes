@@ -10,7 +10,7 @@
 真实课程与数据库快照放在加密 artifact 内；工作流重试复用原队列，不重新挑选课程。
 一次最多 256 个课次；超过时明确失败，避免静默丢课。
 
-默认 `shard_mode=shared` 调用 [全局 Runner 调度](global-runner-pool.md)：一台控制器派发准备、动态 ASR、独立汇总和发布子任务，同时最多十四个子任务，因此处理链含控制器不超过十五台。最多五个活跃课次，同一课程的不同课次也可以占用多个槽位；单堂 ASR 最多六台，空余容量可以补给其他课次。
+默认 `shard_mode=shared` 调用[共享 Runner 调度](#共享-runner-调度)：一台控制器派发准备、动态 ASR、独立汇总和发布子任务，同时最多十四个子任务，因此处理链含控制器不超过十五台。最多五个活跃课次，同一课程的不同课次也可以占用多个槽位；单堂 ASR 最多六台，空余容量可以补给其他课次。
 计划和批次收尾 job 不与本批次控制器重叠。父流程沿用已有数据锁；加密 owner 和派发日志阻止控制器失败后新批次与旧子任务叠加。
 
 Worker 数按 VAD 原块累计时长及历史／本堂实测推理速度估算，以约 75 分钟 ASR 为目标，未完成块不足时减少启动数量。没有历史时使用保守初始估计；不承诺固定提速或完成时间。继续使用原 Silero VAD、约两分钟切片、时间戳和全局去重。
@@ -101,3 +101,10 @@ SMTP 不提供恰好一次保证：若服务器已接收、客户端尚未来得
 隔离发布仍使用原 scoped merge 并保护历史；新识别结果以加密 state 产物为准。
 正式汇总只接收配置中的三家模型所需的密钥及 Base URL，不将全部仓库 Secrets 打包透传。
 新增自定义模型凭据时须同步更新 reusable workflow 的显式声明与转交名单。
+
+
+## 共享 Runner 调度
+
+- **池容量与并发**：`1` 台控制器 + 最多 `14` 台并发行程子任务（总并发不超过 `15` 台），最多同时推进 `5` 个活跃课次，单堂动态 ASR 最多 `6` 台，空闲槽位动态补给其他未完成课次。
+- **协调与防冲突**：通过短暂协调分支（`codex/runner-pool-*`）与加密分片协调动态领块、心跳、中断恢复及完成登记；桌面端启动本机识别时会登记 `local_claim`（48 小时有效），云端每日流程自动跳过对应课次。
+- **正式阶段拆分（`scripts/production/`）**：`python -m scripts.production_qwen <mode>` 分发至 `runtime.py`、`planning.py`、`preparation.py`、`recognition.py`、`finalization.py`、`publishing.py` 与 `recovery.py`，并复用共享复合 Actions（`qwen-cpu-model`、`qwen-asr-runtime`、`qwen-pilot-runtime`）。

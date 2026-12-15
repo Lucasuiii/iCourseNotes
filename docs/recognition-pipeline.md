@@ -33,7 +33,7 @@
 
 日常云端、手动云端和历史预览新任务默认启用自动术语，与本地应用一致。显式关闭选项仍有效。术语快照优先放入有证据的历史确认术语，再用基础术语填充，最多30项，排除当前课次、未来课次和已删除课次。候选术语的来源核验由 `AutomaticGlossary` 统一负责。
 
-直连和 WebVPN 共用[媒体恢复与认证规则](signed-media-transport.md)。
+直连和 WebVPN 共用[媒体获取、认证与续传](#媒体获取认证与续传)规则。
 
 平台课件图与作业图写入现有 `frames_only` 检查点，跨任务后可继续使用。合并缓存按图像指纹、作业线索及时间去重，优先保留作业证据。已有选图请求和完成结果继续使用原来的恢复规则。
 
@@ -76,3 +76,35 @@ Windows 客户端调用 Mac 使用的本机课堂流程，通过 PyTorch CUDA �
 完整回归通过 `scripts/ci_local.sh` 执行。`test_recognition_policy` 覆盖三个识别入口的一致决策、完整输入补救、子块边界与超时处理。其余测试覆盖实际 CPU 生成审计、MLX 双路补救、日期隔离术语、媒体恢复和跨任务图片恢复。
 
 真实整堂识别的文字质量还需结合课程音频、板书与人工审阅判断。自动化测试验证控制流和数据一致性。
+
+
+## 核心引擎与流水线模块
+
+公共引擎契约位于 `src/engine/`（`src/` 不依赖 `scripts/`），平台入口仅保留进程、凭据与界面差异：
+
+| 模块 | 职责 |
+|---|---|
+| `src/engine/stages.py` | 识别阶段、可中断阶段、队列重叠阶段及产物依赖图 |
+| `src/engine/manifest.py` | 冻结任务与参数、检查点迁移、无密钥模型提供方身份（轮换密钥不触发重摘） |
+| `src/engine/progress.py` | 统一阶段与获取进度文件 |
+| `src/engine/backends.py` | 模型后端注册表（Apple Silicon MLX、Windows CUDA、云端共享 CPU Worker） |
+| `src/engine/artifacts.py` | 转录、摘要、配图、审核与发布的内容身份及阶段依赖失效判定 |
+| `src/engine/queue.py` | 并行容量、下一堂启动条件与恢复参数 |
+| `src/runtime/files.py` / `campus_access.py` | 原子写入、私有目录、指纹及无凭据直连 / WebVPN 路由探测 |
+| `src/ai/qwen_*.py` & `src/pipeline/` | Qwen 模型配置、VAD 分块与边界去重、保守质量筛选、`CheckpointDatabase` 与预算调度 |
+
+## 媒体获取、认证与续传
+
+- **音频获取（`AUDIO_ACQUISITION=aac_auto` 默认）**：优先按字节范围流式拉取 AAC 音轨并直接管道送入 FFmpeg 解码为 16 kHz 单声道 PCM（单批最多 64 个范围、256 KiB AAC 载荷、4,096 个音频包；PCM 终点与音轨索引容差不超过 1 ms），无需落盘完整音视频，抽取课件和板书仍使用原视频时间戳（见 `src/runtime/aac_audio.py`、`aac_ranges.py`）。遇到多音轨、fragmented MP4 等 `FALLBACK_CODES` 时自动回退到本机签名 MP4 范围中转。
+- **签名 MP4 范围中转（`AUDIO_ACQUISITION=mp4`）**：仅监听本机，从媒体头开始按最多 8 MiB 封闭字节范围读取并校验强 ETag / Last-Modified（单堂进程内缓存最多 16 MiB、128 条范围），按顺序交给 FFmpeg 保留时间轴间隙（见 `src/runtime/media_protocol.py`、`media_transport.py`）。
+- **登录与媒体恢复**：初次登录先匿名探测门户及受信任 SSO 路径，每轮最多 3 次 Session 尝试，仅在提交凭据前的暂时故障阶段等待 30s / 60s 重试；媒体读取超时 60s，每次恢复上限 180s，单次下载连续无进展最多恢复 3 次、累计上限 8 次（见 `src/api/auth_recovery.py`、`media_client.py`）。
+
+## 课程术语库与作业复核
+
+- **自动术语库（`AutomaticGlossary`）**：本地及云端新任务默认开启（`automatic_terms=false` 关闭）。分三层：**基础库**（云端解密 `prompts/course_glossary.enc`，本地读取 `.local-history-refresh/course_glossary.json` 或 `COURSE_GLOSSARY_PATH`，可用 `python -m scripts.encrypt_course_glossary` 更新密文）、**候选库**（摘要同次请求最多返回 15 个非补充/非疑点段落术语，Python 校验引用哈希）、**确认库**（须同时获可见 PPT/OCR 与豆包支持，或至少两堂不同日期课次的外部引证支持；仅 Qwen 重复不晋升）。准备阶段调用 `freeze(course_title, sub_id)` 仅冻结本课更早日期的已确认记录（最多 30 个），同堂运行期间不改变提示词表。
+- **作业与课务复核**：检测到作业/课务线索时结合 Qwen ForcedAligner、豆包疑难短片复核（整课共享 900 秒 / 40 段，`volc.seedasr.auc`）以及 `deepseek-flash` 多帧视觉 / OCR 回退确认题号与依据，区分明确依据与待核引用，避免误删有效作业提示。
+
+## 笔记生成、配图与理论审核
+
+- **配图（`SUMMARY_FIGURES=false` 关闭）**：有时间轴时摘要阶段同次提出最多 4 个配图时段（或按图示线索/均匀采样），优先复用已有课件或作业截图，再为视觉模型提供最多 12 张候选图筛选章节配图与简短图注。正文通过 `#icourse-figure-<JPEG SHA256>` 引用，加密存储于 `summary_figures:<sub_id>`（单图上限 768 KiB，见 `src/pipeline/summary_figures.py`）。
+- **理论审核与修订**：配图完成后核对概念、公式、适用条件与推导；发现明确问题时基于原稿、问题清单和课堂材料执行一次修订并保留配图与识别缺口标注，生成绑定摘要指纹的 `summary_review:<sub_id>` 记录（状态 `passed` / `revised` / `unavailable`，见 `src/pipeline/summary_review.py`）。

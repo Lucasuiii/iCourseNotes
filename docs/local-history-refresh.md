@@ -61,7 +61,7 @@ chmod 600 .env.local
 
 ## 获取与复核
 
-默认 `--audio-mode aac_auto`，可用 `--audio-mode mp4` 显式切换。[媒体获取、认证与续传](signed-media-transport.md)说明完整性与回退规则。
+默认 `--audio-mode aac_auto`，可用 `--audio-mode mp4` 显式切换。[共用识别流程](recognition-pipeline.md#媒体获取认证与续传)说明完整性与回退规则。
 
 默认 `--campus-mode auto` 先做无凭据校园直连探测，不可达时使用 WebVPN。登录后沿用选定的接入方式。
 
@@ -73,7 +73,7 @@ chmod 600 .env.local
 
 ## 摘要理论审核与一次修订
 
-本地和线上共用[笔记生成、配图与理论审核](summary-figures.md)。本地预览保留原稿、审核和修订结果，供发布前查阅。
+本地和线上共用[笔记生成、配图与理论审核](recognition-pipeline.md#笔记生成配图与理论审核)。本地预览保留原稿、审核和修订结果，供发布前查阅。
 
 ## 审核后覆盖 data
 

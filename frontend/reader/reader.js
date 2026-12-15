@@ -97,6 +97,16 @@
     return raw.replace(new RegExp('^\\s*' + String(date).replace(/-/g, '-0?') + '\\s*'), '').trim();
   }
 
+  function markLeadIns(root) {
+    root.querySelectorAll('p > strong:first-child, li > strong:first-child').forEach(function (s) {
+      var before = s.previousSibling;
+      if (before && before.nodeType === 3 && before.textContent.trim()) return;
+      var after = s.nextSibling, text = s.textContent.trim();
+      var colon = /[：:]$/.test(text) || (after && after.nodeType === 3 && /^\s*[：:]/.test(after.textContent));
+      if (colon && text.length <= 14) s.classList.add('lead');
+    });
+  }
+
   function callouts(root) {
     Array.from(root.querySelectorAll(':scope > h3')).forEach(function (h) {
       var kind = /课程事项提醒/.test(h.textContent) ? 'callout' : /尚需确认/.test(h.textContent) ? 'callout pending' : null;
@@ -702,6 +712,7 @@
       }
       updateNeighbors();
       callouts(slots.prose);
+      markLeadIns(slots.prose);
       content.hidden = false;
       if (empty) empty.hidden = true;
       window.ICS.render.activateKaTeX(slots.prose);

@@ -1,0 +1,192 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { JSDOM } = require('jsdom');
+const { marked } = require('marked');
+const DOMPurify = require('dompurify');
+
+(async () => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <div id="progress"></div>
+    <button id="toc-toggle" type="button" hidden></button>
+    <div id="reader-pane">
+      <div id="page">
+        <article id="content" hidden>
+          <div data-reader-slot="head-extra"><div class="detail-view-tabs"><button type="button" class="tab-btn">AI 笔记</button></div></div>
+          <div class="note-meta"></div>
+          <div id="prose" class="prose"></div>
+          <div data-reader-slot="alt-views"><div id="custom-alt-view">转录视图</div></div>
+          <nav class="note-neighbors"><button type="button" data-direction="previous">上一讲</button><button type="button" data-direction="next">下一讲</button></nav>
+        </article>
+      </div>
+      <aside id="toc" hidden></aside>
+    </div>
+  </body></html>`, {
+    runScripts: 'outside-only',
+    url: 'https://example.github.io/notes/',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  let scrolledTo = null;
+  Object.assign(w, {
+    marked,
+    DOMPurify: DOMPurify(w),
+    scrollTo(x, y) {
+      scrolledTo = { x, y };
+      w.scrollY = y;
+    },
+  });
+  w.ResizeObserver = class { observe() {} disconnect() {} };
+  w.CSS = { highlights: new Map() };
+  w.Highlight = class {
+    constructor() { this.ranges = []; }
+    add(r) { this.ranges.push(r); }
+  };
+  w.Element.prototype.scrollIntoView = function () {};
+  w.Range.prototype.getBoundingClientRect = () => ({ top: 180, left: 100, width: 120, height: 22, bottom: 202, right: 220 });
+  w.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { top: 240, left: 80, width: 320, height: 26, bottom: 266, right: 400 };
+  };
+
+  const evalFile = file => w.eval(fs.readFileSync(file, 'utf8'));
+  evalFile('frontend/reader/vendor/katex/katex.min.js');
+  evalFile('frontend/reader/vendor/katex/auto-render.min.js');
+  evalFile('frontend/reader/render.js');
+  evalFile('frontend/reader/retrieval.js');
+  evalFile('frontend/reader/annotation-links.js');
+  evalFile('frontend/reader/annotations.js');
+  evalFile('frontend/reader/reader.js');
+
+  assert.equal(typeof w.ICSReader.mount, 'function');
+  assert.equal(w.ICSApp, undefined, 'Non-standalone body must not auto-mount window.ICSApp');
+
+  const events = [];
+  const positions = new Map();
+  const reader = w.ICSReader.mount({
+    pane: '#reader-pane',
+    topOffset: () => 56,
+    bottomOffset: () => 0,
+    onEvent: (msg) => {
+      events.push(msg);
+      if (msg.type === 'position' && msg.readerID) positions.set(msg.readerID, msg.position);
+    },
+  });
+
+  assert(events.some(e => e.type === 'ready'));
+
+  const note1 = {
+    id: 'd1',
+    courseTitle: '随机过程',
+    date: '2026-12-04',
+    title: '第 1 讲',
+    termLabel: '2026秋',
+    summary: [
+      '# 马尔可夫链',
+      '',
+      '## 转移概率',
+      '',
+      '第一段包含行内公式 $P_{ij}^{(n)} = \\sum_k P_{ik} P_{kj}^{(n-1)}$ 以及文字结束。',
+      '',
+      '## 极限分布',
+      '',
+      '$$\\pi = \\pi P, \\qquad \\sum_i \\pi_i = 1$$',
+      '',
+      '第二段收敛结论用于跨段选区测试。',
+      '',
+      '### 课程事项提醒',
+      '- 本周提交作业',
+    ].join('\n'),
+  };
+
+  reader.load(note1, { readerID: 'd1', marks: [], relatedLookup: false });
+
+  // 1. Verify Alpine slot preservation + callout normalization
+  assert(w.document.querySelector('[data-reader-slot="head-extra"] .tab-btn'));
+  assert(w.document.querySelector('[data-reader-slot="alt-views"] #custom-alt-view'));
+  assert(w.document.querySelector('.callout h3').textContent.includes('作业与课程事项'));
+  assert.equal(w.document.querySelectorAll('#prose .katex').length, 2);
+
+  // 2. Verify cross-paragraph selection paints CSS Highlight + .katex.selected without leaking outside #prose
+  const ps = Array.from(w.document.querySelectorAll('#prose > p')).filter(p => p.textContent.trim().length > 0 && !p.querySelector('.katex-display'));
+  assert.equal(ps.length, 2);
+  const crossRange = w.document.createRange();
+  crossRange.setStart(ps[0].firstChild, 0);
+  crossRange.setEnd(ps[1].firstChild, 4);
+  const sel = w.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(crossRange);
+  w.document.dispatchEvent(new w.Event('selectionchange'));
+  await new Promise(res => setTimeout(res, 25));
+  assert(w.document.documentElement.classList.contains('split-selection'), 'split-selection must activate for cross-node ranges');
+  assert(w.CSS.highlights.has('reader-selection'), 'CSS.highlights must receive reader-selection');
+  assert(ps[0].querySelector('.katex').classList.contains('selected'), 'inline KaTeX inside cross range must get .selected');
+
+  // 3. Copy event serializes LaTeX source ($...$ / $$...$$)
+  let copiedText = '';
+  const copyEvent = new w.Event('copy', { bubbles: true, cancelable: true });
+  copyEvent.clipboardData = { setData(type, val) { if (type === 'text/plain') copiedText = val; } };
+  w.document.dispatchEvent(copyEvent);
+  assert(copyEvent.defaultPrevented);
+  assert(copiedText.includes('$P_{ij}^{(n)}'), 'copied text must include raw LaTeX source');
+  assert(!copiedText.includes('AI 笔记'), 'copied text must strip head-extra tab UI');
+
+  // 4. Formula hover ghost hides when drag/select starts and Escape clears selection
+  const katexEl = ps[0].querySelector('.katex');
+  katexEl.dispatchEvent(new w.MouseEvent('mouseenter', { bubbles: true }));
+  await new Promise(res => setTimeout(res, 25));
+  w.document.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+  const ghost = w.document.querySelector('.ics-formula-ghost');
+  if (ghost) assert.equal(ghost.hidden, true, 'formula ghost must hide during mouse drag');
+
+  // Clicking blank #page clears selection / Esc closes UI
+  sel.removeAllRanges();
+  w.document.dispatchEvent(new w.Event('selectionchange'));
+  await new Promise(res => setTimeout(res, 25));
+  assert(!w.document.documentElement.classList.contains('split-selection'));
+  assert(!ps[0].querySelector('.katex').classList.contains('selected'));
+
+  // 5. Appearance controls + reading position save/restore + neighbor navigation
+  reader.setScale(1.15);
+  assert.equal(w.document.documentElement.style.getPropertyValue('--scale'), '1.15');
+  reader.setAccent('linear');
+  assert.equal(w.document.documentElement.dataset.accent, 'linear');
+  reader.setAccent('clay');
+  assert.equal(w.document.documentElement.dataset.accent, undefined);
+  reader.setTheme('dark');
+  assert.equal(w.document.documentElement.dataset.theme, 'dark');
+
+  reader.setNeighbors({ previous: { id: 'd0', title: '第 0 讲' }, next: { id: 'd2', title: '第 2 讲' } });
+  const nextBtn = w.document.querySelector('.note-neighbors button[data-direction="next"]');
+  assert.equal(nextBtn.disabled, false);
+  nextBtn.click();
+  assert(events.some(e => e.type === 'navigate' && e.direction === 'next'));
+
+  reader.openLocation({ noteId: 'd1', position: { heading: '极限分布', index: 2, offset: 40, fraction: 0.5 } });
+  assert(scrolledTo && scrolledTo.y > 0, 'openLocation with position must scroll');
+
+  // Switching note saves position / preserves slots
+  w.dispatchEvent(new w.Event('wheel'));
+  w.scrollY = 250;
+  w.dispatchEvent(new w.Event('scroll'));
+  await new Promise(res => setTimeout(res, 220));
+  assert(positions.has('d1'), 'scroll in reader must emit position event');
+
+  // Session cleanup must remove decrypted content without destroying host slots.
+  reader.load({...note1, transcript: 'PRIVATE_TRANSCRIPT', ppt_pages: [{page_num: 1, text: 'PRIVATE_SLIDE'}]}, { readerID: 'd1' });
+  const article = w.document.getElementById('content');
+  assert(article.textContent.includes('PRIVATE_SLIDE'));
+  const draft = w.document.getElementById('ics-modal-input');
+  draft.value = 'PRIVATE_DRAFT';
+  w.document.getElementById('ics-modal-quote').textContent = 'PRIVATE_QUOTE';
+  reader.clear();
+  assert.equal(draft.value, '');
+  assert.doesNotMatch(w.document.body.textContent, /PRIVATE_|马尔可夫链|极限分布|第 1 讲/);
+  assert(w.document.querySelector('[data-reader-slot="head-extra"] .tab-btn'));
+  reader.load(note1, { readerID: 'd1' });
+  assert(article.querySelector('#prose .katex'));
+  assert(!article.hidden);
+  dom.window.close();
+  console.log('Mounted reader shell, selection highlight, LaTeX copy, appearance, and position restore passed');
+})().catch(e => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -161,181 +161,6 @@ function _lectureSessionLabel(lec) {
   return raw.replace(new RegExp("^\\s*" + iso.replace(/-/g, "-0?") + "\\s*"), "").trim();
 }
 
-/* Editorial prose enhancements (ported from macOS web/note.js). */
-function _texOfFormula(el) {
-  var ann = el.querySelector('annotation[encoding="application/x-tex"]');
-  return ann ? ann.textContent.trim() : el.textContent;
-}
-const _TEX_SYMBOLS = {
-  Rightarrow: "⇒", Leftarrow: "⇐", Leftrightarrow: "⇔", iff: "⇔", implies: "⇒",
-  to: "→", rightarrow: "→", leftarrow: "←", leftrightarrow: "↔", mapsto: "↦",
-  uparrow: "↑", downarrow: "↓", nearrow: "↗", searrow: "↘",
-  le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠",
-  approx: "≈", equiv: "≡", sim: "∼", simeq: "≃", cong: "≅", propto: "∝",
-  pm: "±", mp: "∓", times: "×", cdot: "·", div: "÷", circ: "∘",
-  oplus: "⊕", otimes: "⊗", infty: "∞", partial: "∂", nabla: "∇",
-  forall: "∀", exists: "∃", neg: "¬", lnot: "¬", land: "∧", wedge: "∧", lor: "∨", vee: "∨",
-  cup: "∪", cap: "∩", setminus: "∖", subset: "⊂", subseteq: "⊆", supset: "⊃", supseteq: "⊇",
-  "in": "∈", notin: "∉", emptyset: "∅", varnothing: "∅",
-  sum: "∑", prod: "∏", "int": "∫", bigcup: "⋃", bigcap: "⋂", sqcup: "⊔", bigsqcup: "⨆",
-  perp: "⊥", parallel: "∥", angle: "∠", triangle: "△", ldots: "…", dots: "…", cdots: "…", mid: "|", ell: "ℓ",
-  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε",
-  zeta: "ζ", eta: "η", theta: "θ", vartheta: "θ", iota: "ι", kappa: "κ",
-  lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", varpi: "ϖ",
-  rho: "ρ", varrho: "ρ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ",
-  phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
-  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ",
-  Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
-};
-const _TEX_BB = { R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ", E: "𝔼", P: "ℙ", "1": "1" };
-const _TEX_CAL = { A: "𝒜", B: "ℬ", C: "𝒞", F: "ℱ", G: "𝒢", H: "ℋ", L: "ℒ", N: "𝒩", O: "𝒪", P: "𝒫", S: "𝒮" };
-const _TEX_SUP = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "+": "⁺", "-": "⁻", "(": "⁽", ")": "⁾", n: "ⁿ", i: "ⁱ", p: "ᵖ", k: "ᵏ", T: "ᵀ", "*": "∗" };
-const _TEX_SUB = { "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉", "+": "₊", "-": "₋", "(": "₍", ")": "₎", a: "ₐ", e: "ₑ", i: "ᵢ", j: "ⱼ", k: "ₖ", m: "ₘ", n: "ₙ", p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", x: "ₓ" };
-
-function _mapScript(str, table) {
-  var out = "";
-  for (var i = 0; i < str.length; i++) {
-    if (!table[str[i]]) return null;
-    out += table[str[i]];
-  }
-  return out;
-}
-function _prettyTex(tex) {
-  var s = String(tex || "").trim();
-  if (!s) return "";
-  s = s.replace(/\\\{/g, "\uE000").replace(/\\\}/g, "\uE001");
-  s = s.replace(/\\(?:left|right|bigl?|bigr?|Bigl?|Bigr?|biggl?|biggr?)(?![A-Za-z])/g, "");
-  s = s.replace(/\\(?:quad|qquad|,|;|:|!| )/g, " ");
-  s = s.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "$1/$2");
-  s = s.replace(/\\sqrt\s*\{([^{}]+)\}/g, "√($1)");
-  s = s.replace(/\\mathbb\s*\{([A-Za-z0-9])\}/g, function (_, c) { return _TEX_BB[c] || c; });
-  s = s.replace(/\\mathcal\s*\{([A-Za-z])\}/g, function (_, c) { return _TEX_CAL[c] || c; });
-  s = s.replace(/\\(?:text|mathrm|mathbf|boldsymbol|mathit|mathsf|operatorname|bar|overline|hat|tilde|vec|underline)\s*\{([^{}]*)\}/g, "$1");
-  s = s.replace(/\\([A-Za-z]+)/g, function (full, name) { return _TEX_SYMBOLS[name] != null ? _TEX_SYMBOLS[name] : full; });
-  s = s.replace(/\^\{([^{}]+)\}|\^([A-Za-z0-9*])/g, function (_, grp, ch) {
-    var raw = grp != null ? grp : ch;
-    var mapped = _mapScript(raw, _TEX_SUP);
-    return mapped != null ? mapped : "^" + raw;
-  });
-  s = s.replace(/_\{([^{}]+)\}|_([A-Za-z0-9])/g, function (_, grp, ch) {
-    var raw = grp != null ? grp : ch;
-    var mapped = _mapScript(raw, _TEX_SUB);
-    return mapped != null ? mapped : "_" + raw;
-  });
-  return s.replace(/[{}]/g, "").replace(/\uE000/g, "{").replace(/\uE001/g, "}").replace(/\s+/g, " ").trim();
-}
-function _headingBlockText(node) {
-  var copy = node.cloneNode(true);
-  copy.querySelectorAll(".katex").forEach(function (formula) {
-    formula.replaceWith(node.ownerDocument.createTextNode(_prettyTex(_texOfFormula(formula))));
-  });
-  return (copy.textContent || "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
-}
-function _markLeadIns(root) {
-  if (!root) return;
-  root.querySelectorAll("p > strong:first-child, li > strong:first-child").forEach(function (s) {
-    var before = s.previousSibling;
-    if (before && before.nodeType === 3 && before.textContent.trim()) return;
-    var after = s.nextSibling, text = s.textContent.trim();
-    var colon = /[：:]$/.test(text) || (after && after.nodeType === 3 && /^\s*[：:]/.test(after.textContent));
-    if (colon && text.length <= 14) s.classList.add("lead");
-  });
-}
-function _applyCallouts(root) {
-  if (!root) return;
-  Array.from(root.querySelectorAll(":scope > h3")).forEach(function (h) {
-    var kind = /课程事项提醒/.test(h.textContent)
-      ? "callout"
-      : /尚需确认/.test(h.textContent)
-        ? "callout pending"
-        : null;
-    if (!kind) return;
-    if (/课程事项提醒/.test(h.textContent)) h.textContent = "作业与课程事项";
-    var box = root.ownerDocument.createElement("section");
-    box.className = kind;
-    h.parentNode.insertBefore(box, h);
-    var node = h;
-    while (node && !(node !== h && node.tagName === "H3")) {
-      var next = node.nextSibling;
-      box.appendChild(node);
-      node = next;
-    }
-  });
-}
-
-var _editorialObserversInstalled = false;
-function _installEditorialEnhancers() {
-  if (_editorialObserversInstalled || typeof document === "undefined") return;
-  _editorialObserversInstalled = true;
-
-  // Enhance classroom figure lightbox dialog with caption, hint, and click-to-zoom.
-  if (typeof MutationObserver === "function" && document.body) {
-    new MutationObserver(function (records) {
-      records.forEach(function (r) {
-        r.addedNodes.forEach(function (node) {
-          if (!node || node.tagName !== "DIALOG" || !node.classList || !node.classList.contains("summary-figure-modal")) return;
-          var img = node.querySelector("img");
-          if (!img) return;
-          if (img.alt && !node.querySelector(".modal-caption")) {
-            var cap = document.createElement("div");
-            cap.className = "modal-caption";
-            cap.textContent = img.alt;
-            node.appendChild(cap);
-          }
-          if (!node.querySelector(".modal-hint")) {
-            var hint = document.createElement("div");
-            hint.className = "modal-hint";
-            hint.textContent = "点击图片查看原始尺寸 · Esc 关闭";
-            node.appendChild(hint);
-          }
-          img.addEventListener("click", function (e) {
-            e.stopPropagation();
-            node.classList.toggle("zoomed");
-          });
-        });
-      });
-    }).observe(document.body, { childList: true });
-  }
-
-  // Copy KaTeX formulas inside the reader as clean LaTeX ($...$ / $$...$$).
-  document.addEventListener("copy", function (e) {
-    var prose = document.getElementById("detail-prose");
-    if (!prose || !e.clipboardData) return;
-    var selection = typeof window.getSelection === "function" ? window.getSelection() : null;
-    if (!selection || !selection.rangeCount || selection.isCollapsed) return;
-    var range = selection.getRangeAt(0).cloneRange();
-    if (!range.intersectsNode(prose)) return;
-    if (!prose.contains(range.startContainer)) range.setStart(prose, 0);
-    if (!prose.contains(range.endContainer)) range.setEnd(prose, prose.childNodes.length);
-    if (range.collapsed) return;
-    var edge = function (node) {
-      var el = node.nodeType === 1 ? node : node.parentElement;
-      return el && (el.closest(".katex-display") || el.closest(".katex"));
-    };
-    var a = edge(range.startContainer), b = edge(range.endContainer);
-    if (a) range.setStartBefore(a);
-    if (b) range.setEndAfter(b);
-    var box = document.createElement("div");
-    box.style.cssText = "position:fixed;left:-99999px;top:0;width:700px;white-space:normal";
-    box.appendChild(range.cloneContents());
-    if (!box.querySelector(".katex")) return;
-    box.querySelectorAll(".katex-display").forEach(function (d) {
-      var p = document.createElement("p");
-      p.textContent = "$$" + _texOfFormula(d) + "$$";
-      d.replaceWith(p);
-    });
-    box.querySelectorAll(".katex").forEach(function (k) {
-      k.replaceWith("$" + _texOfFormula(k) + "$");
-    });
-    box.querySelectorAll(".summary-figure-button, button").forEach(function (n) { n.remove(); });
-    document.body.appendChild(box);
-    var text = (box.innerText || box.textContent || "").replace(/\n{3,}/g, "\n\n").trim();
-    document.body.removeChild(box);
-    e.clipboardData.setData("text/plain", text);
-    e.preventDefault();
-  });
-}
-
 function _relativeTime(iso) {
   if (!iso) return "";
   const d = Date.now() - new Date(iso).getTime();
@@ -500,7 +325,9 @@ async function _loadFromLegacyBlob(manifest, owner, repo, secrets, token) {
 
 /* ── Alpine app ── */
 document.addEventListener("alpine:init", () => {
-  Alpine.data("app", () => ({
+  // Decrypted data and navigation belong to one unlock session. Preserve
+  // the mounted reader and appearance preferences across sign-outs.
+  const freshSession = () => ({
     marksDirty: false, marksEditable: false, marksBusy: false, marksMessage: "", includeMarks: false,
     view: "loading", error: null, loadingMsg: "",
     toast: null, toastType: "success",
@@ -521,7 +348,6 @@ document.addEventListener("alpine:init", () => {
     deleteDialogOpen: false, deleteSelection: {}, deletingCourses: false,
     courseDeleteTarget: null, courseDeleteBusy: false, courseDeleteError: "",
     courseDeleteRequested: [], courseDeleteTrigger: null,
-    repoOwner: "", repoName: "", dataBranch: "data",
     _history: [],
     /* Subscriptions editor state — three-column layout:
        left (subscribed) | middle (catalog search) | right (single-run).
@@ -542,6 +368,13 @@ document.addEventListener("alpine:init", () => {
     subsSaving: false, subsError: "",
     singleRunTriggering: false,
     singleRunUseOfficial: true,
+    sidebarExpandedCourses: {}, sidebarLecturesMap: {},
+    _readerPositions: new Map(),
+    draggingCourse: null, courseDropTarget: null, hasManualOrder: false,
+  });
+  Alpine.data("app", () => ({
+    ...freshSession(),
+    repoOwner: "", repoName: "", dataBranch: "data",
     /* Per-browser pinned-courses set, lazily synced to localStorage. */
     starred: _loadStarred(),
     /* Reader appearance & layout state (non-secret UI preferences). */
@@ -572,17 +405,13 @@ document.addEventListener("alpine:init", () => {
       if (!wide) return false;
       return typeof prefs.sidebarOpen === "boolean" ? prefs.sidebarOpen : true;
     })(),
-    sidebarExpandedCourses: {},
-    sidebarLecturesMap: {},
-    _readerHeads: [],
-    tocExpanded: false,
-    _readerListenersBound: false,
-    _paneResizeObserver: null,
+    _reader: null,
+    _appListenersBound: false,
 
     async init() {
       _purgeLegacyPersistentSecrets();
-      _installEditorialEnhancers();
-      this._bindReaderListeners();
+      this._mountReader();
+      this._bindAppListeners();
       _applyThemeToDocument(this.themeMode);
       _applyScaleToDocument(this.readerScale);
       const detected = ICS.github.detectRepo();
@@ -620,7 +449,7 @@ document.addEventListener("alpine:init", () => {
           _saveCreds(creds);
           _saveSettings({owner, repo, branch});
         }
-        this._clearTocUi();
+        this._reader?.clear();
         this.view = "courses";
         void ICS.webMarks?.connect(this, creds);
         return true;
@@ -648,10 +477,11 @@ document.addEventListener("alpine:init", () => {
 
     navigate(view, params) {
       params = params || {};
+      if (this.view === "detail" && this.currentLecture && this._reader) {
+        this._readerPositions.set("data:" + this.currentLecture.sub_id, this._reader.currentPosition());
+      }
       this._history.push({
         view: this.view, courseId: this.currentCourse?.course_id, lectureId: this.currentLecture?.sub_id,
-        scroll: this.view === "detail" ? window.scrollY : 0,
-        mainScroll: this.view === "detail" ? document.querySelector("main")?.scrollTop : 0
       });
       this._go(view, params);
     },
@@ -700,14 +530,14 @@ document.addEventListener("alpine:init", () => {
       this.view = view;
       if (view !== "lectures") this.exportDialogOpen = false;
       if (view !== "detail") {
-        this._clearTocUi();
+        this.tocDrawerActive = false;
+        this.tocDrawerOpen = false;
+        this._reader?.clear();
       } else {
-        this.$nextTick?.(() => this._layoutDetailReader());
+        this.$nextTick?.(() => this._loadIntoReader());
       }
     },
-    draggingCourse: null,
-    courseDropTarget: null,
-    hasManualOrder: false,
+
     _courseOrderKey() {
       return _LS + "courseOrder:" + JSON.stringify([
         this.repoOwner.toLowerCase(), this.repoName.toLowerCase(), this.dataBranch
@@ -759,15 +589,7 @@ document.addEventListener("alpine:init", () => {
     },
     goBack() {
       const p = this._history.pop();
-      if (p) {
-        this._go(p.view, { courseId: p.courseId, subId: p.lectureId });
-        if (p.view === "detail") this.$nextTick(() => requestAnimationFrame(() => {
-          if (this.view !== "detail" || this.currentLecture?.sub_id !== p.lectureId) return;
-          window.scrollTo(0, p.scroll || 0);
-          const main = document.querySelector("main");
-          if (main) main.scrollTop = p.mainScroll || 0;
-        }));
-      }
+      if (p) this._go(p.view, { courseId: p.courseId, subId: p.lectureId });
       else this._go("courses");
     },
 
@@ -795,19 +617,11 @@ document.addEventListener("alpine:init", () => {
     },
     gotoPrevLecture() {
       var lec = this.prevLecture();
-      if (lec) { this._go("detail", { subId: lec.sub_id }); this._scrollToTop(); }
+      if (lec) this._go("detail", { subId: lec.sub_id });
     },
     gotoNextLecture() {
       var lec = this.nextLecture();
-      if (lec) { this._go("detail", { subId: lec.sub_id }); this._scrollToTop(); }
-    },
-    _scrollToTop() {
-      var self = this;
-      this.$nextTick(function () {
-        window.scrollTo(0, 0);
-        var el = document.querySelector("main");
-        if (el) el.scrollTop = 0;
-      });
+      if (lec) this._go("detail", { subId: lec.sub_id });
     },
 
     /* Star/pin a course.  Per-browser localStorage state; no roundtrip
@@ -831,12 +645,7 @@ document.addEventListener("alpine:init", () => {
       if (!_DETAIL_VIEW_CYCLE.includes(mode)) return;
       this.detailView = mode;
       this.$nextTick?.(() => {
-        if (this.detailView === "summary") {
-          this._layoutDetailReader();
-          this._onDetailScroll();
-        } else {
-          this._clearTocUi();
-        }
+        this._reader?.setOutlineEnabled(this.detailView === "summary");
       });
     },
     cycleDetailView() {
@@ -859,6 +668,7 @@ document.addEventListener("alpine:init", () => {
     setThemeMode(mode) {
       this.themeMode = (mode === "light" || mode === "dark") ? mode : "system";
       _applyThemeToDocument(this.themeMode);
+      this._reader?.setTheme(this.themeMode);
       var prefs = _loadUiPrefs();
       if (this.themeMode === "system") delete prefs.theme;
       else prefs.theme = this.themeMode;
@@ -868,6 +678,7 @@ document.addEventListener("alpine:init", () => {
       var next = _VALID_ACCENTS.includes(name) ? name : "clay";
       this.accentMode = next;
       _applyAccentToDocument(next);
+      this._reader?.setAccent(next);
       var prefs = _loadUiPrefs();
       if (next === "clay") delete prefs.accent;
       else prefs.accent = next;
@@ -877,10 +688,8 @@ document.addEventListener("alpine:init", () => {
       this.setThemeMode(this.isDarkTheme() ? "light" : "dark");
     },
     toggleTocDrawer() {
-      if (typeof document === "undefined" || !this.tocDrawerActive) return;
-      var next = !document.documentElement.classList.contains("toc-open");
-      document.documentElement.classList.toggle("toc-open", next);
-      this.tocDrawerOpen = next;
+      if (!this.tocDrawerActive) return;
+      this._reader?.toggleToc();
     },
     setReaderScale(scale) {
       var numeric = _VALID_SCALES.includes(Number(scale)) ? Number(scale) : 1;
@@ -891,8 +700,7 @@ document.addEventListener("alpine:init", () => {
       prefs.scale = numeric;
       _saveUiPrefs(prefs);
       this.$nextTick?.(() => {
-        this._layoutDetailReader();
-        this._onDetailScroll();
+        this._reader?.setScale(numeric);
       });
     },
 
@@ -905,8 +713,8 @@ document.addEventListener("alpine:init", () => {
         _saveUiPrefs(prefs);
       }
       this.$nextTick?.(() => {
-        this._layoutDetailReader();
-        setTimeout(() => this._layoutDetailReader(), 220);
+        this._reader?.layout();
+        setTimeout(() => this._reader?.layout(), 220);
       });
     },
     isSidebarCourseExpanded(courseId) {
@@ -935,265 +743,108 @@ document.addEventListener("alpine:init", () => {
         return;
       }
       this._go("detail", { subId: lec.sub_id });
-      this._scrollToTop();
       if (!this.isWideDesktop) this.sidebarOpen = false;
     },
 
-    /* ── Editorial Reader: Callouts, Lead-ins, TOC & Scheme B Layout ── */
-    enhanceDetailProse(el) {
-      if (!el) return;
-      ICS.render.activateKaTeX(el);
-      _applyCallouts(el);
-      _markLeadIns(el);
-      this._buildToc(el);
-      ICS.webMarks?.render(this.currentLecture);
-    },
-    _buildToc(root) {
-      if (!root) { this._readerHeads = []; this._clearTocUi(); return; }
-      this._readerHeads = Array.from(root.querySelectorAll("h1, h2, h3, h4, h5, h6")).map(function (node, index) {
-        node.id = "sec-" + index;
-        return { node: node, heading: _headingBlockText(node), level: Number(node.tagName[1]) };
-      });
-      if (!this._readerHeads.length) {
-        this._clearTocUi();
-        return;
-      }
-      this._drawOutline();
-    },
-    _drawOutline() {
-      if (typeof document === "undefined") return;
-      var toc = document.getElementById("toc");
-      if (!toc) return;
-      if (!this._readerHeads.length) {
-        this._clearTocUi();
-        return;
-      }
-      var esc = function (s) { return ICS.render.escapeHtmlText(s == null ? "" : s); };
-      var shallow = this._readerHeads.filter(function (item) { return item.level <= 3; });
-      if (!shallow.length) shallow = this._readerHeads;
-      var toggle = shallow.length < this._readerHeads.length
-        ? '<span class="toc-depth-group" role="group" aria-label="目录层级">' +
-            '<button type="button" class="toc-depth" data-depth="shallow" aria-pressed="' + (!this.tocExpanded) + '">章节</button>' +
-            '<button type="button" class="toc-depth" data-depth="all" aria-pressed="' + this.tocExpanded + '">全部</button>' +
-          "</span>"
-        : "";
-      var items = this.tocExpanded ? this._readerHeads : shallow;
-      toc.innerHTML = '<div class="toc-title"><span>目录</span>' + toggle + "</div>" +
-        items.map(function (item) {
-          var label = esc(item.heading);
-          return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + "</a>";
-        }).join("");
-      toc.hidden = false;
-      this._layoutDetailReader();
-      this._onDetailScroll();
-    },
-    _clearTocUi() {
-      if (typeof document === "undefined") return;
-      var root = document.documentElement;
-      if (root) {
-        root.classList.remove("toc-open");
-        root.classList.remove("toc-drawer");
-      }
-      this.tocDrawerActive = false;
-      this.tocDrawerOpen = false;
-      var toc = document.getElementById("toc");
-      if (toc) { toc.hidden = true; toc.style.left = ""; toc.style.width = ""; }
-      var toggle = document.getElementById("toc-toggle");
-      if (toggle) toggle.hidden = true;
-      var bar = document.getElementById("reading-progress");
-      if (bar) {
-        bar.style.width = "0";
-        bar.classList.remove("visible", "active");
-      }
-      clearTimeout(this._progressFadeTimer);
-      var page = document.getElementById("reader-page");
-      if (page) {
-        page.style.maxWidth = "";
-        page.style.marginLeft = "";
-        page.style.marginRight = "";
-      }
-    },
-    _layoutDetailReader() {
-      if (typeof document === "undefined") return;
-      var root = document.documentElement;
+    /* ── Shared Reader Mount & Lifecycle ── */
+    _mountReader() {
+      if (this._reader || typeof window === "undefined" || !window.ICSReader) return;
       var pane = document.getElementById("reader-pane");
-      var page = document.getElementById("reader-page");
-      var toc = document.getElementById("toc");
-      var tocToggle = document.getElementById("toc-toggle");
-      if (!pane || !page || !toc || !tocToggle) return;
-      var hasOutline = this.view === "detail" && this.detailView === "summary" && this._readerHeads.length > 0;
-      if (!hasOutline) {
-        this._clearTocUi();
+      var page = document.getElementById("page");
+      var content = document.getElementById("content");
+      if (!pane || !page || !content) return;
+      var self = this;
+      var reader = window.ICSReader.mount({
+        pane: pane,
+        page: page,
+        content: content,
+        empty: null,
+        toc: document.getElementById("toc"),
+        tocToggle: document.getElementById("toc-toggle"),
+        progress: document.getElementById("progress"),
+        hostsTocToggle: true,
+        isActive: function () { return self.view === "detail"; },
+        isOutlineEnabled: function () { return self.view === "detail" && self.detailView === "summary"; },
+        onCourseClick: function () { if (self.currentCourse) self.openCourse(self.currentCourse.course_id); },
+        onEvent: function (msg) {
+          if (msg.type === "navigate") {
+            if (msg.direction === "previous") self.gotoPrevLecture();
+            else if (msg.direction === "next") self.gotoNextLecture();
+          } else if (msg.type === "tocDrawer") {
+            self.tocDrawerActive = !!msg.active;
+            self.tocDrawerOpen = !!msg.open;
+          } else if (msg.type === "position" && msg.readerID && msg.position) {
+            self._readerPositions.set(msg.readerID, msg.position);
+          }
+        },
+      });
+      reader.setAccent(this.accentMode);
+      reader.setScale(this.readerScale);
+      this._reader = reader;
+      window.ICSApp = reader;
+    },
+    _toReaderNote(lec) {
+      if (!lec) return null;
+      return {
+        id: "data:" + lec.sub_id,
+        sub_id: String(lec.sub_id),
+        course_id: String(lec.course_id),
+        course_title: this.currentCourse?.title || lec.course_title || "课程笔记",
+        title: lec.sub_title || "Untitled",
+        date: _extractIsoDate(lec),
+        teacher: this.currentCourse?.teacher || lec.teacher || "",
+        summary: lec.summary || "",
+        figures: { status: "complete", figures: lec.summary_figures || [] },
+        summary_model: lec.summary_model || "",
+        transcript: lec.transcript || "",
+        ppt_pages: this.currentPptPages || [],
+      };
+    },
+    _loadIntoReader() {
+      this._mountReader();
+      if (!this._reader) return;
+      if (!this.currentLecture) {
+        this._reader.clear();
         return;
       }
-      var scale = parseFloat(getComputedStyle(root).getPropertyValue("--scale")) || 1;
-      var paneRect = pane.getBoundingClientRect();
-      var width = Math.round(paneRect.width) || document.documentElement.clientWidth;
-      var paneLeft = Math.round(paneRect.left);
-      var minReading = 620 * scale;
-      var maxPageWidth = Math.round(1000 * scale);
-      var outlineWidth = Math.min(252, Math.max(176, Math.round(width * 0.175)));
-      var minGap = 16, minLeft = 20, minRight = 18;
-      var available = width - outlineWidth - minGap - minLeft - minRight;
-      var alongside = available >= minReading;
-      var drawer = !alongside;
-
-      root.classList.toggle("toc-drawer", drawer);
-      if (!drawer) root.classList.remove("toc-open");
-      this.tocDrawerActive = drawer;
-      this.tocDrawerOpen = drawer && root.classList.contains("toc-open");
-      toc.hidden = false;
-      // Scheme 3A: top header hosts the narrow-screen TOC button; keep floating pill hidden.
-      tocToggle.hidden = true;
-
-      if (alongside) {
-        var pageWidth = Math.min(maxPageWidth, available);
-        var free = width - pageWidth - outlineWidth;
-        var right = Math.min(56, Math.max(minRight, Math.round((free - minGap) * 0.24)));
-        var tocOffset = width - right - outlineWidth;
-        var mainFree = tocOffset - pageWidth;
-        var gap = Math.min(56, Math.max(minGap, Math.round(mainFree * 0.28)));
-        var left = Math.max(minLeft, mainFree - gap);
-
-        page.style.maxWidth = pageWidth + "px";
-        page.style.marginLeft = left + "px";
-        page.style.marginRight = "0";
-        toc.style.left = (paneLeft + tocOffset) + "px";
-        toc.style.width = outlineWidth + "px";
-      } else {
-        page.style.maxWidth = "";
-        page.style.marginLeft = "";
-        page.style.marginRight = "";
-        toc.style.left = "";
-        toc.style.width = "";
-      }
-    },
-    _onDetailScroll(fromUserScroll) {
-      if (typeof document === "undefined" || this.view !== "detail") return;
-      var bar = document.getElementById("reading-progress");
-      var max = document.documentElement.scrollHeight - window.innerHeight;
-      var pct = max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0;
-      if (bar) {
-        bar.style.width = pct + "%";
-        var showProgress = window.scrollY > 12 && pct > 0;
-        bar.classList.toggle("visible", showProgress);
-        if (showProgress && fromUserScroll) {
-          bar.classList.add("active");
-          clearTimeout(this._progressFadeTimer);
-          this._progressFadeTimer = setTimeout(function () { bar.classList.remove("active"); }, 1200);
-        } else if (!showProgress) {
-          clearTimeout(this._progressFadeTimer);
-          bar.classList.remove("active");
-        }
-      }
-      var toc = document.getElementById("toc");
-      var tocToggle = document.getElementById("toc-toggle");
-      if (!toc || toc.hidden) return;
-      var links = toc.querySelectorAll("a");
-      var current = null;
-      links.forEach(function (link) {
-        var id = (link.getAttribute("href") || "").replace(/^#/, "");
-        var heading = id ? document.getElementById(id) : null;
-        if (heading && heading.getBoundingClientRect().top < 150) current = heading.id;
+      var payload = this._toReaderNote(this.currentLecture);
+      var opts = ICS.webMarks?.readerOptions
+        ? ICS.webMarks.readerOptions(this.currentLecture)
+        : { readerID: payload.id, relatedLookup: true, readOnly: true, allAnnotations: [] };
+      opts.position = this._readerPositions.get(payload.id) || null;
+      var prev = this.prevLecture();
+      var next = this.nextLecture();
+      this._reader.setNeighbors({
+        previous: prev ? this.lectureEditorialTitle(prev) : null,
+        next: next ? this.lectureEditorialTitle(next) : null,
       });
-      var label = "";
-      links.forEach(function (a) {
-        var on = current && a.getAttribute("href") === "#" + current;
-        a.classList.toggle("active", !!on);
-        if (on) label = a.textContent;
-      });
-      var curEl = tocToggle && tocToggle.querySelector(".toc-current");
-      if (curEl) curEl.textContent = label;
+      this._reader.setOutlineEnabled(this.detailView === "summary");
+      this._reader.load(payload, opts);
     },
-    _bindReaderListeners() {
-      if (this._readerListenersBound || typeof window === "undefined" || typeof document === "undefined") return;
-      this._readerListenersBound = true;
+    _bindAppListeners() {
+      if (this._appListenersBound || typeof window === "undefined" || typeof document === "undefined") return;
+      this._appListenersBound = true;
       var self = this;
-
       if (typeof window.matchMedia === "function") {
         var mq = window.matchMedia("(prefers-color-scheme: dark)");
         var onScheme = function (e) { self.systemDark = !!e.matches; };
         if (typeof mq.addEventListener === "function") mq.addEventListener("change", onScheme);
       }
-
-      window.addEventListener("scroll", function () {
-        if (self.view === "detail") self._onDetailScroll(true);
-      }, { passive: true });
-
       window.addEventListener("resize", function () {
         var wide = window.innerWidth >= 1280;
         if (wide !== self.isWideDesktop) {
           self.isWideDesktop = wide;
           if (!wide) self.sidebarOpen = false;
         }
-        if (self.view === "detail") self._layoutDetailReader();
-      });
-
-      if (typeof ResizeObserver === "function") {
-        var pane = document.getElementById("reader-pane");
-        if (pane) {
-          this._paneResizeObserver = new ResizeObserver(function () {
-            if (self.view === "detail") self._layoutDetailReader();
-          });
-          this._paneResizeObserver.observe(pane);
-        }
-      }
-
-      var tocToggle = document.getElementById("toc-toggle");
-      if (tocToggle) {
-        tocToggle.addEventListener("click", function (e) {
-          e.stopPropagation();
-          document.documentElement.classList.toggle("toc-open");
-        });
-      }
-      var toc = document.getElementById("toc");
-      if (toc) {
-        toc.addEventListener("click", function (e) {
-          if (e.target.closest("a")) {
-            document.documentElement.classList.remove("toc-open");
-            self.tocDrawerOpen = false;
-          }
-          var depthBtn = e.target.closest(".toc-depth");
-          if (depthBtn) {
-            var wantExpanded = depthBtn.dataset.depth === "all";
-            if (wantExpanded !== self.tocExpanded) {
-              self.tocExpanded = wantExpanded;
-              self._drawOutline();
-            }
-            var nextBtn = toc.querySelector('.toc-depth[data-depth="' + depthBtn.dataset.depth + '"]');
-            if (nextBtn) nextBtn.focus({ preventScroll: true });
-          }
-        });
-      }
-      document.addEventListener("click", function (e) {
-        if (!e.target.closest("#toc") && !e.target.closest("#toc-toggle")) {
-          document.documentElement.classList.remove("toc-open");
-          self.tocDrawerOpen = false;
-        }
+        if (self.view === "detail") self._reader?.layout();
       });
       window.addEventListener("keydown", function (e) {
         if (e.key === "Escape") {
-          document.documentElement.classList.remove("toc-open");
-          self.tocDrawerOpen = false;
           self.fontMenuOpen = false;
           self.appearanceMenuOpen = false;
           if (!self.isWideDesktop && self.sidebarOpen) self.sidebarOpen = false;
           if (self.exportDialogOpen) self.closeExportDialog();
           if (self.deleteDialogOpen) self.closeDeleteDialog();
-          return;
-        }
-        if (self.view !== "detail" || !self.currentLecture) return;
-        if (e.defaultPrevented || e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-        if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
-        if (document.querySelector("dialog[open]") || self.exportDialogOpen || self.deleteDialogOpen || self.courseDeleteTarget) return;
-        var sel = typeof window.getSelection === "function" ? window.getSelection() : null;
-        if (sel && !sel.isCollapsed) return;
-        if (e.key === "ArrowLeft" && self.prevLecture()) {
-          e.preventDefault();
-          self.gotoPrevLecture();
-        } else if (e.key === "ArrowRight" && self.nextLecture()) {
-          e.preventDefault();
-          self.gotoNextLecture();
         }
       });
     },
@@ -1216,28 +867,6 @@ document.addEventListener("alpine:init", () => {
       var session = _lectureSessionLabel(lec);
       if (iso) return _chineseDate(iso) + (session ? "　" + session : "");
       return lec.sub_title || "Untitled";
-    },
-    lectureMetaParts(lec) {
-      if (!lec) return [];
-      var parts = [];
-      var iso = _extractIsoDate(lec);
-      if (iso) {
-        var wk = _weekdayFromIso(iso);
-        parts.push(iso + (wk ? " " + wk : ""));
-      }
-      var teacher = this.currentCourse?.teacher || lec.teacher;
-      if (teacher) parts.push(teacher);
-      var figs = Array.isArray(lec.summary_figures) ? lec.summary_figures.length : 0;
-      if (figs > 0) parts.push(figs + " 张课堂配图");
-      if (lec.summary_model) parts.push(lec.summary_model);
-      return parts;
-    },
-    transcriptParagraphs() {
-      var raw = String(this.currentLecture?.transcript || "").replace(/^#\s*课堂整理转录\s*/, "");
-      return raw.split(/\n+/).map(function (s) { return s.trim(); }).filter(Boolean);
-    },
-    transcriptCharCount() {
-      return this.transcriptParagraphs().join("").length;
     },
 
     getExportableLectures() {
@@ -1623,8 +1252,10 @@ document.addEventListener("alpine:init", () => {
     clearAllData() {
       if (!confirm(this.marksDirty ? "尚有未同步批注。确认放弃并清除凭据？" : "Clear all saved credentials?")) return;
       ICS.webMarks?.reset();
-      this.marksDirty = this.marksEditable = this.includeMarks = false;
-      this.currentLecture = null;
+      clearTimeout(this._searchTimeout);
+      clearTimeout(this._subsFilterTimer);
+      clearTimeout(this._deptFilterTimer);
+      this._reader?.clear();
       sessionStorage.removeItem(_LS + "creds");
       localStorage.removeItem(_LS + "creds");
       localStorage.removeItem(_LS + "settings");
@@ -1633,13 +1264,11 @@ document.addEventListener("alpine:init", () => {
       for (var key of Object.keys(sessionStorage)) {
         if (key.startsWith(_LS + "lastSubscribed:")) sessionStorage.removeItem(key);
       }
-      this.settingsForm = {};
       ICS.db.close();
       try { indexedDB.deleteDatabase(_legacyIdbName); } catch (e) {}
-      this._clearTocUi();
-      this.sidebarLecturesMap = {};
-      this.view = "setup";
-      this.setup = { token: "", dbkey: "" };
+      Object.assign(this, freshSession(), {
+        tocDrawerActive: false, tocDrawerOpen: false, view: "setup",
+      });
     },
 
     // ── Subscriptions editor (three-column) ──────────────────────────
@@ -1883,9 +1512,6 @@ document.addEventListener("alpine:init", () => {
       setTimeout(() => { this.toast = null; }, 3000);
     },
 
-    // Template helpers
-    renderMd(s, figures) { return ICS.render.renderMarkdown(s, figures); },
-    activateKaTeX(el) { ICS.render.activateKaTeX(el); },
     snippet(s, n) { return ICS.render.plainSnippet(s, n); },
     searchPreview(el, text, query) {
       if (/[$]|\\[([]/.test(text || "")) ICS.render.mathPreview(el, text, query);

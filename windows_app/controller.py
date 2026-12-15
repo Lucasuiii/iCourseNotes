@@ -26,7 +26,7 @@ class Controller:
     def __init__(self, workspace):
         self.work = Settings(workspace)
         self.workspace = self.work.root
-        self.web_root = ROOT / 'macos-app/web'
+        self.web_root = ROOT / 'frontend/reader'
         self._key = self.work.load()['local_key']
         self._store = Store(self.workspace / 'queue', self._key)
         self._annotations_store = Store(self.workspace / 'annotations', self._key)

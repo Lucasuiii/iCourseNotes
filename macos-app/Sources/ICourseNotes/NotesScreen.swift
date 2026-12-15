@@ -67,6 +67,8 @@ struct NotesScreen: View {
     @FocusState private var searchFocused: Bool
     @State private var searchInCourse = false
     @State private var relatedPassages = false
+    @State private var awaitingCatalog: UUID?
+    @State private var semanticRevision = 0
     @State private var historyAnchor: NoteRow?
     @State private var searchResults: [NoteSearchResult] = []
     @State private var completedSearch: SearchKey?
@@ -97,6 +99,7 @@ struct NotesScreen: View {
         let courseID: String?
         let term: String?
         let revision: Int
+        let semanticRevision: Int
         let related: Bool
         let before: String?
     }
@@ -120,7 +123,7 @@ struct NotesScreen: View {
         let course = searchInCourse ? (historyAnchor ?? model.selectedNote) : nil
         return SearchKey(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
                          courseID: course?.courseId, term: course?.term, revision: model.noteSearchRevision,
-                         related: relatedPassages, before: historyAnchor?.date)
+                         semanticRevision: semanticRevision, related: relatedPassages, before: historyAnchor?.date)
     }
 
     private var positionKey: String { ReaderPosition.storageKey(model.bridge?.projectRoot) }
@@ -290,6 +293,12 @@ struct NotesScreen: View {
         }
         .onChange(of: query) { _, value in if value.isEmpty { historyAnchor = nil } }
         .task(id: searchKey) { await search(searchKey) }
+        .onReceive(NotificationCenter.default.publisher(for: SemanticReader.finished)) { event in
+            guard let id = event.object as? UUID, id == awaitingCatalog else { return }
+            awaitingCatalog = nil
+            if event.userInfo?["ready"] as? Bool == true { semanticRevision += 1 }
+            else { searchMessage = "语义索引不可用，已保留关键词结果" }
+        }
         .task(id: readerLoadKey) { [request = readerLoadKey] in await load(request) }
         .onChange(of: model.selectedNote) { _, row in
             relatedLookupTask?.cancel()
@@ -323,21 +332,34 @@ struct NotesScreen: View {
     }
 
     private func search(_ key: SearchKey) async {
+        awaitingCatalog = nil
         guard !key.query.isEmpty else { return }
         do {
             try await Task.sleep(for: .milliseconds(220))
             let index = try await model.noteSearchIndex()
             guard !Task.isCancelled, key == searchKey else { return }
             let rows = searchRows(key)
-            let scores = key.related ? await semanticScores(key.query, index: index) : []
-            guard !Task.isCancelled, key == searchKey else { return }
-            let matches = await Task.detached(priority: .userInitiated) {
-                key.related ? index.related(key.query, rows: rows, similarities: scores) : index.search(key.query, rows: rows)
+            let literal = await Task.detached(priority: .userInitiated) {
+                key.related ? [] : index.search(key.query, rows: rows)
             }.value
             guard !Task.isCancelled, key == searchKey else { return }
-            searchResults = matches
             var messages: [String] = []
-            if let correction = matches.first?.correction { messages.append("近似匹配 · " + correction) }
+            var matches = literal
+            if key.related || (literal.isEmpty && key.query.count >= 2) {
+                let scores = await semanticScores(key.query, index: index)
+                guard !Task.isCancelled, key == searchKey else { return }
+                if scores.isEmpty && SemanticReader.shared.isBuilding(index.catalogID) {
+                    awaitingCatalog = index.catalogID
+                    messages.append("正在准备语义索引，完成后自动补充结果")
+                }
+                matches = await Task.detached(priority: .userInitiated) {
+                    index.related(key.query, rows: rows, similarities: scores)
+                }.value
+                guard !Task.isCancelled, key == searchKey else { return }
+                if !key.related && !matches.isEmpty { messages.append("未找到原文，显示相关段落") }
+            }
+            searchResults = matches
+            if let correction = matches.compactMap(\.correction).first { messages.append("相关概念 · " + correction) }
             if index.omitted > 0 { messages.append("部分笔记正文暂时无法读取") }
             searchMessage = messages.isEmpty ? nil : messages.joined(separator: " · ")
             completedSearch = key
@@ -581,7 +603,7 @@ struct NotesScreen: View {
             }
             if !searchKey.query.isEmpty {
                 Picker("匹配方式", selection: $relatedPassages) {
-                    Text("原文搜索").tag(false)
+                    Text("综合搜索").tag(false)
                     Text("相关段落").tag(true)
                 }
                 .pickerStyle(.segmented).labelsHidden()

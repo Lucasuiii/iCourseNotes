@@ -8,7 +8,7 @@ const {marked} = require('marked');
  const dom = new JSDOM('<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css"><main></main>',{url:'https://notes.invalid/',runScripts:'outside-only'});
  const w=dom.window;let appFactory;w.Alpine={data:(name,factory)=>{appFactory=factory;}};w.marked=marked;w.DOMPurify=createDOMPurify(w);w.TextEncoder=TextEncoder;w.Blob=Blob;
  let revoked=0;w.URL.createObjectURL=()=> 'blob:classroom';w.URL.revokeObjectURL=()=>revoked++;
- for(const f of ['render.js','export.js','app.js']) w.eval(fs.readFileSync(path.join(__dirname,'../frontend/js',f),'utf8'));
+ for(const f of ['frontend/reader/render.js','frontend/js/export.js','frontend/js/app.js']) w.eval(fs.readFileSync(path.join(__dirname,'..',f),'utf8'));
  const id='a'.repeat(64), asset={id,mime:'image/jpeg',data:'/9j/2Q=='};
  const lecture={sub_id:'2',date:'2026-09-29',summary:'### QR\n\n$A=QR$\n\n![矩阵](#icourse-figure-'+id+')',summary_figures:[asset]};
  const course={title:'数值算法/复习',course_id:'1'};

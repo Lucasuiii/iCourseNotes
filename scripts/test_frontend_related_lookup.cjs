@@ -5,10 +5,10 @@ const { marked } = require('marked');
 const DOMPurify = require('dompurify');
 
 (async () => {
-  const html = fs.readFileSync('macos-app/web/note.html', 'utf8');
+  const html = fs.readFileSync('frontend/reader/reader.html', 'utf8');
   const dom = new JSDOM(html, {
     runScripts: 'outside-only',
-    url: 'file:///tmp/note.html',
+    url: 'file:///tmp/reader.html',
     pretendToBeVisual: true,
   });
   const w = dom.window;
@@ -40,13 +40,13 @@ const DOMPurify = require('dompurify');
   };
 
   const evalFile = file => w.eval(fs.readFileSync(file, 'utf8'));
-  evalFile('macos-app/web/vendor/katex/katex.min.js');
-  evalFile('macos-app/web/vendor/katex/auto-render.min.js');
-  evalFile('frontend/js/render.js');
-  evalFile('frontend/js/retrieval.js');
-  evalFile('frontend/js/annotation-links.js');
-  evalFile('frontend/js/annotations.js');
-  evalFile('macos-app/web/note.js');
+  evalFile('frontend/reader/vendor/katex/katex.min.js');
+  evalFile('frontend/reader/vendor/katex/auto-render.min.js');
+  evalFile('frontend/reader/render.js');
+  evalFile('frontend/reader/retrieval.js');
+  evalFile('frontend/reader/annotation-links.js');
+  evalFile('frontend/reader/annotations.js');
+  evalFile('frontend/reader/reader.js');
 
   const note1 = {
     id: 'd1',
@@ -151,6 +151,55 @@ const DOMPurify = require('dompurify');
   await new Promise(res => setTimeout(res, 25));
   assert.equal(relBtn.hidden, false, 'Mac host must show related lookup button');
 
+  const toolbar = relBtn.parentElement;
+  const mouse = (target,type,options={})=>target.dispatchEvent(new w.MouseEvent(type,{bubbles:true,detail:1,...options}));
+  const selectText = () => {
+    w.getSelection().removeAllRanges();
+    w.getSelection().addRange(r2.cloneRange());
+    mouse(p2,'mouseup');
+  };
+  const tick = () => new Promise(resolve=>setTimeout(resolve,30));
+  const escape = () => w.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert(!toolbar.hidden);
+  escape();
+  assert(w.getSelection().isCollapsed && toolbar.hidden,'Escape must clear both selection and toolbar');
+  selectText();
+  escape();
+  await tick();
+  assert(toolbar.hidden,'late mouseup must not reopen dismissed toolbar');
+  selectText();
+  await tick();
+  mouse(w.document.body,'mousedown');
+  mouse(w.document.body,'mouseup');
+  await tick();
+  assert(w.getSelection().isCollapsed && toolbar.hidden,'clicking the gutter clears stale selection');
+  selectText();
+  await tick();
+  mouse(p2,'mousedown',{shiftKey:true});
+  assert(!w.getSelection().isCollapsed,'shift extension preserves the native range');
+  w.getSelection().removeAllRanges();
+  w.document.dispatchEvent(new w.Event('selectionchange'));
+  assert(toolbar.hidden);
+
+  // A drag across paragraphs paints only text runs and one box per formula.
+  w.CSS = {highlights: new Map(), escape: s => s};
+  w.Highlight = Set;
+  const multi = r2.cloneRange();
+  multi.setEndAfter(w.document.querySelector('#prose .katex-display'));
+  w.getSelection().addRange(multi);
+  mouse(p2,'mouseup');
+  const runs = [...w.CSS.highlights.get('reader-selection')];
+  assert(runs.length && runs.every(r=>r.startContainer === r.endContainer &&
+    !r.startContainer.parentElement.closest('.katex')));
+  assert.equal(w.document.querySelectorAll('.katex.selected').length, 2);
+  mouse(w.document.querySelector('.katex-display'),'mousemove');
+  assert(w.document.querySelector('.ics-formula-ghost').hidden);
+  escape();
+  await tick();
+  assert(!w.CSS.highlights.has('reader-selection'));
+  assert(!w.document.querySelector('.katex.selected, .split-selection'));
+  selectText();
+  await tick();
   posted.length = 0;
   relBtn.click();
   const lookupMsg1 = posted.find(m => m.type === 'lookupRelated');

@@ -259,7 +259,7 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
 }
 
 .ics-rebind-toast, .ics-mini-toast {
-  position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 25;
+  position: fixed; bottom: calc(22px + var(--reader-bottom, 0px)); left: 50%; transform: translateX(-50%); z-index: 25;
   padding: 7px 16px; border-radius: 999px; border: 1px solid var(--rule);
   background: var(--card); color: var(--text); box-shadow: var(--shadow);
   font: 500 12.5px/1.4 var(--sans); display: flex; align-items: center; gap: 10px;
@@ -375,7 +375,7 @@ html.print .ics-margin-actions {
 .ics-web-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:18px; }
 .ics-web-controls button { padding:5px 12px; font-size:13px; }
 .ics-web-controls button:disabled { opacity:.55; }
-#reader-page #content[hidden], #ics-annotation-summary[hidden] { display:none !important; }
+#page #content[hidden], #ics-annotation-summary[hidden] { display:none !important; }
 
 /* Links stay collapsed while reading. The editor only expands on demand. */
 .ics-links, .ics-link-picker { font: 12px/1.55 var(--sans); color: var(--muted); }

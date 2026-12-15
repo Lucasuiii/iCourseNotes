@@ -219,15 +219,17 @@ struct NoteSearchIndex: Sendable {
 
     func search(_ query: String, rows: [NoteRow]) -> [NoteSearchResult] {
         let literal = exact(query, rows: rows)
-        guard literal.isEmpty else { return literal }
         let titles = Dictionary(rows.map { ($0.id, $0.title) }, uniquingKeysWith: { first,_ in first })
-        let corrected = passages.resolved(query, allowed: Set(titles.keys), titles: titles)
-        guard corrected != query else { return [] }
-        return related(query, rows: rows, perLectureLimit: 1).map { hit in
+        let alternatives = passages.variants(query, allowed: Set(titles.keys), titles: titles).filter { $0 != query }
+        guard let first = alternatives.first else { return literal }
+        var ids = Set(literal.map(\.row.id))
+        let extra = related(query, rows: rows, perLectureLimit: 1).compactMap { hit -> NoteSearchResult? in
+            guard ids.insert(hit.row.id).inserted else { return nil }
             var match = hit
-            match.correction = corrected
+            match.correction = alternatives.first { hit.excerpt?.localizedCaseInsensitiveContains($0) == true } ?? first
             return match
         }
+        return literal + extra
     }
 
     private func exact(_ query: String, rows: [NoteRow]) -> [NoteSearchResult] {

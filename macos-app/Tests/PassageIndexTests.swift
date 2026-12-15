@@ -35,6 +35,24 @@ final class PassageIndexTests: XCTestCase {
         XCTAssertTrue(changed.search("Rimaan积分", rows: [row]).isEmpty)
     }
 
+    func testConceptSearchAcrossLanguagesAndDescriptions() {
+        let rows = ["1", "2", "3"].map { id in
+            NoteRow(subId: id, courseId: "1", courseTitle: "分析", date: "2026-12-01",
+                    title: "积分", source: .data, status: nil, figures: nil, emailed: false)
+        }
+        let index = NoteSearchIndex(NoteSearchCorpus(ok: true, entries: [
+            .init(id: "d1", summary: "## Lebesgue integral\n\n取非负简单函数积分的上确界。"),
+            .init(id: "d2", summary: "勒贝格积分与可测函数。"),
+            .init(id: "d3", summary: "欧拉积分。")
+        ], omitted: 0))
+        for query in ["勒贝格","拉贝格","lebeagues","Lebesgue","按函数值分层计算面积"] {
+            XCTAssertEqual(index.search(query, rows: rows).map { $0.row.id }.sorted(), ["d1","d2"], query)
+            XCTAssertEqual(index.related(query, rows: rows).map { $0.row.id }.sorted(), ["d1","d2"], query)
+            XCTAssertTrue(index.related(query, rows: [rows[2]]).isEmpty)
+        }
+        XCTAssertTrue(index.related("低秩矩阵的奇异值分解", rows: rows, similarities: [0.66,0.65,0.64]).isEmpty)
+    }
+
     func testOptionalSemanticWorker() async throws {
         guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"] else {
             throw XCTSkip("Requires an offline CPU encoder and project Python")
@@ -64,6 +82,34 @@ final class PassageIndexTests: XCTestCase {
             }
         }
         XCTFail("No scores returned from CPU worker")
+    }
+
+    func testDescriptionWithoutLiteralMatch() async throws {
+        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"] else {
+            throw XCTSkip("Requires the offline encoder")
+        }
+        let bridge = Bridge(projectRoot: URL(fileURLWithPath: path))
+        let texts = ["反复抛掷一枚硬币，正面出现的频率逐渐接近二分之一。", "样本均值依概率收敛到总体期望。", "独立随机变量相加后经标准化趋于正态分布。"]
+        let rows = texts.indices.map { i in
+            NoteRow(subId: String(i), courseId: "1", courseTitle: "概率论", date: "2026-12-01",
+                    title: "概率", source: .data, status: nil, figures: nil, emailed: false)
+        }
+        let index = NoteSearchIndex(NoteSearchCorpus(ok: true, entries: texts.indices.map { i in
+            .init(id:rows[i].id, summary:texts[i])
+        }, omitted: 0))
+        let reader = SemanticReader()
+        let q = "多次扔钱币为什么一半是正面"
+        XCTAssertTrue(index.related(q, rows: rows).isEmpty)
+        for _ in 0..<60 {
+            let scores = await reader.scores(for:q, index:index, rows:rows, bridge:bridge)
+            if !scores.isEmpty {
+                let result = index.related(q, rows:rows, similarities:scores)
+                XCTAssertEqual(result.first?.row.id, rows[0].id, "\(scores)")
+                return
+            }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        XCTFail("No CPU scores")
     }
 
     func testReaderReferences() {

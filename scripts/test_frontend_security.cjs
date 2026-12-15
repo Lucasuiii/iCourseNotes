@@ -11,8 +11,8 @@ const dom = new JSDOM('<main id="result"></main>', {
 const { window } = dom;
 window.DOMPurify = createDOMPurify(window);
 window.marked = marked;
-for (const file of ['render.js', 'app.js']) {
-  window.eval(fs.readFileSync(path.join(root, 'frontend/js', file), 'utf8'));
+for (const file of ['frontend/reader/render.js', 'frontend/js/app.js']) {
+  window.eval(fs.readFileSync(path.join(root, file), 'utf8'));
 }
 const target = window.document.getElementById('result');
 const payloads = ['<img src=x onerror=alert(1)>', '<svg onload=alert(1)>',
@@ -156,7 +156,20 @@ async function checkSubscriptions() {
   app.openSubscriptions();
   assert.deepEqual(Array.from(app.subscribedIds), ['old-1','old-2'], 'invalid cache must fall back to metadata');
   window.confirm = () => true;
+  app.currentLecture = {summary:'private'};
+  app.currentCourse = {title:'private'};
+  app.currentPptPages = app.searchResults = app.lectures = app.courses = [{text:'private'}];
+  app.searchQuery = 'private';
+  app._history.push({view:'detail'});
+  // The reader may emit a final position during teardown.
+  app._reader = {clear: () => app._readerPositions.set('old', {})};
   app.clearAllData();
+  assert.equal(app.currentLecture, null);
+  assert.equal(app.currentCourse, null);
+  assert.equal(app.searchQuery, '');
+  assert.equal(app._readerPositions.size, 0);
+  for (const rows of [app.currentPptPages, app.searchResults, app.lectures, app.courses, app._history, app.subscribedIds])
+    assert.equal(rows.length, 0);
   assert.ok(closed);
   assert.equal(Object.keys(window.sessionStorage).filter(k => k.startsWith('ics_lastSubscribed:')).length, 0);
 }

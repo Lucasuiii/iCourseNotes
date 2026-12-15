@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="ics-reader-standalone">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src blob: data:">
 <title>课程笔记</title>
 <link rel="stylesheet" href="vendor/katex/katex.min.css">
-<link rel="stylesheet" href="note.css">
-<link rel="stylesheet" href="../../frontend/css/annotations.css">
+<link rel="stylesheet" href="reader.css">
+<link rel="stylesheet" href="annotations.css">
 </head>
-<body>
+<body data-ics-reader="standalone">
 <div id="progress"></div>
 <nav id="toc" hidden></nav>
 <button id="toc-toggle" type="button" hidden aria-label="目录"><span class="toc-label">目录</span><span class="toc-current"></span></button>
@@ -24,10 +24,10 @@
 <script src="vendor/purify.min.js"></script>
 <script src="vendor/katex/katex.min.js"></script>
 <script src="vendor/katex/auto-render.min.js"></script>
-<script src="../../frontend/js/render.js"></script>
-<script src="../../frontend/js/retrieval.js"></script>
-<script src="../../frontend/js/annotation-links.js"></script>
-<script src="../../frontend/js/annotations.js"></script>
-<script src="note.js"></script>
+<script src="render.js"></script>
+<script src="retrieval.js"></script>
+<script src="annotation-links.js"></script>
+<script src="annotations.js"></script>
+<script src="reader.js"></script>
 </body>
 </html>

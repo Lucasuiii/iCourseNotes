@@ -225,6 +225,7 @@ function _plainSnippet(mdText, maxLen) {
 }
 
 window.ICS.render = {
+  clearFigures() { _releaseFigureUrls(new Set()); },
   renderMarkdown: _renderMarkdown,
   mathPreview: _mathPreview,
   annotationMarkdown: _annotationMarkdown,

@@ -98,7 +98,7 @@ struct NoteWebView: NSViewRepresentable {
         web.navigationDelegate = context.coordinator
         web.setValue(false, forKey: "drawsBackground")
         if let dir = Bundle.main.resourceURL?.appending(path: "web") {
-            web.loadFileURL(dir.appending(path: "note.html"), allowingReadAccessTo: dir)
+            web.loadFileURL(dir.appending(path: "reader.html"), allowingReadAccessTo: dir)
         }
         context.coordinator.web = web
         context.coordinator.installKeyboardMonitor()

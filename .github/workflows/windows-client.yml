@@ -71,7 +71,7 @@ jobs:
         $py = "$install\runtime\python.exe"
         Push-Location $env:RUNNER_TEMP
         try {
-          & $py -c "import torch, PySide6.QtWebEngineWidgets, qwen_asr, win32crypt; assert torch.version.cuda; from windows_app.settings import ROOT, DEFAULT_VAD; assert DEFAULT_VAD.is_file(); assert (ROOT / 'macos-app/web/note.html').is_file(); from src.pipeline.summary_figures import WINDOW_GUIDANCE; assert WINDOW_GUIDANCE"
+          & $py -c "import torch, PySide6.QtWebEngineWidgets, qwen_asr, win32crypt; assert torch.version.cuda; from windows_app.settings import ROOT, DEFAULT_VAD; assert DEFAULT_VAD.is_file(); assert (ROOT / 'frontend/reader/reader.html').is_file(); from src.pipeline.summary_figures import WINDOW_GUIDANCE; assert WINDOW_GUIDANCE"
           if ($LASTEXITCODE) { throw 'Installed imports or assets failed' }
           & $py -m windows_app --workspace "$env:RUNNER_TEMP\client-workspace" --doctor
           if ($LASTEXITCODE) { throw 'Installed doctor failed' }

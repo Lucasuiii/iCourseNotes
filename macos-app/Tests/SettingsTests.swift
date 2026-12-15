@@ -265,3 +265,59 @@ final class SidebarAccountTests: XCTestCase {
         XCTAssertEqual(GitHubProfile(id: 42, login: "demo", name: nil).displayName, "demo")
     }
 }
+
+extension SettingsTests {
+    @MainActor
+    func testMixedSaveRestoresCredentialsWhenPromptWriteFails() async throws {
+        let restored = expectation(description: "restore previous credentials")
+        let saved = expectation(description: "write validated credentials")
+        do {
+            try await AccountSettings.saveWithPrompts(
+                credentials: ["STUID": "new"], read: { ["STUID": "old"] },
+                write: { record in
+                    if record["STUID"] == "new" { saved.fulfill() }
+                    if record["STUID"] == "old" { restored.fulfill() }
+                }
+            ) { () async throws -> Void in throw DesktopCredentials.Failure.invalid }
+            XCTFail("expected prompt failure")
+        } catch DesktopCredentials.Failure.invalid {}
+        await fulfillment(of: [saved, restored], timeout: 1, enforceOrder: true)
+    }
+
+    @MainActor
+    func testCredentialFailureDoesNotSavePrompts() async throws {
+        do {
+            try await AccountSettings.saveWithPrompts(
+                credentials: ["STUID": "new"], read: { [:] },
+                write: { _ in throw DesktopCredentials.Failure.keychain }
+            ) { XCTFail("must not write prompts") }
+            XCTFail("expected credential failure")
+        } catch DesktopCredentials.Failure.keychain {}
+    }
+}
+
+extension SettingsTests {
+    func testNamedStylesKeepDraftsAndCourseInstructions() throws {
+        let data = Data(#"{"config_path":"fixture","max_chars":2000,"default_profile":"原文","profiles":[],"active_profile":"default","course_instructions":{"12":{"course_title":"概率论","instructions":"保留条件"}}}"#.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var draft = SummaryPromptsDraft(from: try decoder.decode(SummaryPromptsSnapshot.self, from: data))
+        XCTAssertNil(draft.selected)
+        draft.setStyle(NoteStyle(id: "a", name: "复习", content: "提纲"))
+        draft.setStyle(NoteStyle(id: "b", name: "推导", content: "逐步分析"))
+        draft.activeProfile = "a"
+        var style = try XCTUnwrap(draft.selected)
+        XCTAssertEqual(style.content, "提纲")
+        style.name = "速查"
+        draft.setStyle(style)
+        XCTAssertThrowsError(try draft.encodedPayload(maxChars: 2))
+        let saved = try draft.encodedPayload(maxChars: 2000)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        XCTAssertEqual(payload["active_profile"] as? String, "a")
+        XCTAssertEqual((payload["profiles"] as? [[String: String]])?.map { $0["name"] }, ["速查", "推导"])
+        draft.deleteSelected()
+        XCTAssertEqual(draft.activeProfile, "default")
+        XCTAssertEqual(draft.profiles.map { $0.id }, ["b"])
+        XCTAssertEqual(draft.courseInstructions["12"]?.instructions, "保留条件")
+    }
+}

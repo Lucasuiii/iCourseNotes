@@ -13,24 +13,40 @@ from src.ai.agy_provider import AgyVisionClient, is_agy_enabled, normalize_agy_m
 from src.ai.tavily_enrichment import enrich_summary
 from src.ai.asr_review import review_windows
 from src.ai.course_glossary import course_terms, terminology_reference
-
-_DEFAULT_PROMPT_PATH = (
-    Path(__file__).resolve().parents[2] / "prompts" / "lecture_summary.md"
-)
+from src.ai.summary_prompts import assemble_summary_prompt, load_contract
 
 
-def load_system_prompt(path: str | Path | None = None) -> str:
-    """Load the DeepSeek-compatible system prompt from Markdown.
+def load_system_prompt(
+    path: str | Path | None = None,
+    *,
+    course_id: str | None = None,
+    course_title: str | None = None,
+) -> str:
+    """Load the summary system prompt from a custom file or the three-layer builder.
 
-    Keeping the prompt outside Python makes writing changes reviewable without
-    touching provider or pipeline logic.  Missing or empty prompts fail closed
-    instead of silently sending the model an ungoverned request.
+    When ``path`` is omitted, ``System Contract > Course Instructions > Personal
+    Profile`` are assembled from the immutable contract plus the user's shared
+    prompt configuration.  Missing or empty prompts fail closed instead of
+    silently sending the model an ungoverned request.
     """
-    prompt_path = Path(path) if path is not None else _DEFAULT_PROMPT_PATH
-    prompt = prompt_path.read_text(encoding="utf-8").strip()
+    if path is not None:
+        prompt_path = Path(path)
+        prompt = prompt_path.read_text(encoding="utf-8").strip()
+        if not prompt:
+            raise ValueError(f"Summary prompt is empty: {prompt_path}")
+        return prompt
+    prompt = assemble_summary_prompt(course_id=course_id, course_title=course_title).strip()
     if not prompt:
-        raise ValueError(f"Summary prompt is empty: {prompt_path}")
+        raise ValueError("Summary prompt is empty")
     return prompt
+
+
+def _lecture_material(title: str, content: str) -> str:
+    return (
+        f"请按上述要求整理《{title}》的课程笔记。\n\n"
+        f"<course_material>\n{content}\n</course_material>"
+        + terminology_reference(title)
+    )
 
 
 class Summarizer:
@@ -42,8 +58,11 @@ class Summarizer:
     MODEL_PROVIDERS list ships a modelscope entry that reads it.
     """
 
-    def __init__(self):
-        self.system_prompt = load_system_prompt()
+    def __init__(self, *, course_id: str | None = None, course_title: str | None = None):
+        self._base_course_id = course_id
+        self._base_course_title = course_title
+        self.system_prompt = load_system_prompt(course_id=course_id, course_title=course_title)
+        self._default_system_prompt = self.system_prompt
         self.use_agy = is_agy_enabled()
         custom = desktop_api.route('summary')
         if custom:
@@ -64,7 +83,19 @@ class Summarizer:
             for p in self.providers
         }
 
-    def configuration(self, task: str) -> dict:
+    def system_prompt_for(self, course_id: str | None = None, course_title: str | None = None) -> str:
+        """Resolve the effective system prompt for a lecture, respecting manual overrides."""
+        default_prompt = getattr(self, "_default_system_prompt", None)
+        if default_prompt is None or self.system_prompt != default_prompt:
+            return self.system_prompt
+        if course_id is None:
+            return self.system_prompt
+        if course_id == getattr(self, "_base_course_id", None) and not course_title:
+            course_title = self._base_course_title
+        return load_system_prompt(course_id=course_id, course_title=course_title)
+
+    def configuration(self, task: str, *, course_id: str | None = None,
+                      course_title: str | None = None, system_prompt: str | None = None) -> dict:
         """Secret-free identity inputs for one generation task.
 
         Downstream reuse compares these structures: a new summary model keeps
@@ -109,7 +140,8 @@ class Summarizer:
                 output.update(use_agy=fallback_config['agy_enabled'],
                               agy_model=fallback_config['agy_model'],
                               providers=fallback_config['providers'])
-            output['prompt_sha256'] = sha(self.system_prompt)
+            output['prompt_sha256'] = sha(system_prompt or self.system_prompt_for(course_id, course_title))
+            output['contract_sha256'] = sha(load_contract())
             figures = os.environ.get('SUMMARY_FIGURES', 'true').lower() == 'true'
             output['figures_enabled'] = figures
             output['automatic_terms'] = os.environ.get('AUTO_COURSE_TERMS', '').lower() == 'true'
@@ -155,22 +187,15 @@ class Summarizer:
         raise ValueError('Unknown model configuration task')
 
     def _call_llm(self, client: OpenAI, model: str,
-                  title: str, content: str, *, figure_guidance: str = "") -> str:
+                  title: str, content: str, *, figure_guidance: str = "",
+                  course_id: str | None = None, system_prompt: str | None = None) -> str:
         t0 = time.time()
+        system_prompt = system_prompt or self.system_prompt_for(course_id, title)
         response = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": self.system_prompt + figure_guidance},
-                {
-                    "role": "user",
-                    "content": (
-                        f"以下是课程《{title}》的原始材料。请沿能够确认"
-                        "的授课脉络，将其整理为详细、连贯、适合复习的"
-                        "课程笔记。\n\n"
-                        f"<course_material>\n{content}\n</course_material>"
-                        + terminology_reference(title)
-                    ),
-                },
+                {"role": "system", "content": system_prompt + figure_guidance},
+                {"role": "user", "content": _lecture_material(title, content)},
             ],
             temperature=0.2,
             timeout=180,
@@ -200,7 +225,8 @@ class Summarizer:
             )
         return result
 
-    def summarize(self, title: str, content: str, *, figure_guidance: str = "") -> tuple[str, str]:
+    def summarize(self, title: str, content: str, *, figure_guidance: str = "",
+                  course_id: str | None = None, system_prompt: str | None = None) -> tuple[str, str]:
         """Summarize lecture, trying providers in MODEL_PROVIDERS order.
 
         Returns (summary, model_used) where model_used is "{provider}/{model}".
@@ -211,16 +237,10 @@ class Summarizer:
         if not content or not content.strip():
             return ("（内容为空）", "")
 
+        system_prompt = system_prompt or self.system_prompt_for(course_id, title)
         errors = []
         if getattr(self, "use_agy", False):
-            prompt = (
-                f"{self.system_prompt}{figure_guidance}\n\n"
-                f"以下是课程《{title}》的原始材料。请沿能够确认的授课脉络，"
-                "将其整理为详细、连贯、适合复习的中文课程笔记。直接输出完整 Markdown 正文，"
-                "不要包裹在最外层代码块中。\n\n"
-                f"<course_material>\n{content}\n</course_material>"
-                + terminology_reference(title)
-            )
+            prompt = f"{system_prompt}{figure_guidance}\n\n{_lecture_material(title, content)}"
             try:
                 return summarize_with_agy(prompt)
             except Exception as e:
@@ -232,7 +252,10 @@ class Summarizer:
             for model in provider["models"]:
                 model_id = f"{provider['name']}/{model}"
                 try:
-                    result = self._call_llm(client, model, title, content, figure_guidance=figure_guidance)
+                    result = self._call_llm(
+                        client, model, title, content,
+                        figure_guidance=figure_guidance, system_prompt=system_prompt,
+                    )
                     result = enrich_summary(
                         result,
                         api_key=config.TAVILY_API_KEY,
@@ -291,7 +314,8 @@ class Summarizer:
     def summary_review_client(self):
         return desktop_api.route('review') or self.summary_figure_client()
 
-    def summarize_with_keywords(self, title, content, sources, terms, *, figure_guidance=""):
+    def summarize_with_keywords(self, title, content, sources, terms, *, figure_guidance="",
+                                course_id: str | None = None, system_prompt: str | None = None):
         """One summary request also returns separately validated keyword metadata.
 
         When AGY is enabled, requests structured summary+keywords JSON first and
@@ -301,6 +325,8 @@ class Summarizer:
         from src.ai.agy_provider import AgyProviderError
         from src.ai.automatic_glossary import INSTRUCTION, validated_keywords
         from src.pipeline.summary_review import loads_model_json
+
+        system_prompt = system_prompt or self.system_prompt_for(course_id, title)
 
         payload = json.dumps({
             'course': title,
@@ -315,7 +341,7 @@ class Summarizer:
         errors = []
         if getattr(self, 'use_agy', False):
             agy_prompt = (
-                f"{self.system_prompt}\n\n{INSTRUCTION}{figure_guidance}\n\n"
+                f"{system_prompt}\n\n{INSTRUCTION}{figure_guidance}\n\n"
                 '最终回复请严格只输出一个合法 JSON 对象（不要加解释性前后缀）。\n\n'
                 f"{payload}"
             )
@@ -334,7 +360,9 @@ class Summarizer:
                     # In AGY-only mode, if agy returned prose instead of JSON,
                     # fall back once to plain summarization without inventing keywords.
                     try:
-                        summary, model_id = self.summarize(title, content, figure_guidance=figure_guidance)
+                        summary, model_id = self.summarize(
+                            title, content, figure_guidance=figure_guidance, system_prompt=system_prompt,
+                        )
                         return summary, model_id, []
                     except Exception as plain_error:
                         errors.append(type(plain_error).__name__)
@@ -346,7 +374,7 @@ class Summarizer:
                                 'reasoning_effort':'high'}
                                if provider['name']=='deepseek' else {})
                     response=client.chat.completions.create(model=model,
-                        messages=[{'role':'system','content':self.system_prompt+'\n\n'+INSTRUCTION+figure_guidance},
+                        messages=[{'role':'system','content':system_prompt+'\n\n'+INSTRUCTION+figure_guidance},
                                   {'role':'user','content':payload}],
                         response_format={'type':'json_object'},timeout=600,**options)
                     if not response.choices or response.choices[0].finish_reason!='stop':

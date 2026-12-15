@@ -1725,7 +1725,8 @@ class MainWindow(QMainWindow):
             self._call(github_profile, loaded, error=False)
 
     def open_settings(self, *, first_launch=False):
-        dialog = SetupDialog(self.controller, self._call, self._settings_data, first_launch=first_launch, parent=self)
+        dialog = SetupDialog(self.controller, self._call, self._settings_data,
+                             first_launch=first_launch, notes=self._notes, parent=self)
         dialog.exec()
         self._settings_data = dialog.status
         self._refresh_account()

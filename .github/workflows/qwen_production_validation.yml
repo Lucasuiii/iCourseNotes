@@ -63,7 +63,7 @@ name: Qwen Production Pipeline Validation
     - 'tests/test_qwen_missing_fallback.py'
     - 'tests/test_qwen_short_rescue.py'
     - 'src/ai/homework_review.py'
-    - 'prompts/lecture_summary.md'
+    - 'prompts/lecture_summary*.md'
     - 'tests/test_summarizer_prompt.py'
     - 'src/ai/automatic_glossary.py'
     - 'src/ai/qwen_transcriber.py'
@@ -97,7 +97,7 @@ name: Qwen Production Pipeline Validation
   pull_request:
     paths:
     - '.github/**'
-    - 'prompts/lecture_summary.md'
+    - 'prompts/lecture_summary*.md'
     - 'tests/test_summarizer_prompt.py'
     - 'scripts/production_*.py'
     - 'scripts/production/**'

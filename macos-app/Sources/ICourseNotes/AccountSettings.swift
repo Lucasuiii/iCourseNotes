@@ -8,7 +8,7 @@ struct AccountSettings: View {
     var onboarding = false
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
+        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
         var icon: String {
             switch self {
             case .welcome: "sun.horizon"
@@ -20,6 +20,7 @@ struct AccountSettings: View {
             case .updates: "arrow.triangle.2.circlepath"
             case .health: "internaldrive"
             case .api: "sparkles"
+            case .prompts: "text.alignleft"
             }
         }
         var hint: String {
@@ -32,6 +33,7 @@ struct AccountSettings: View {
             case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "选择本机识别模式和摘要服务，保存后用于新任务。"
+            case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
             case .updates: "从官方 GitHub Releases 获取 macOS 正式版。"
             }
         }
@@ -48,7 +50,7 @@ struct AccountSettings: View {
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
         if onboarding { return [.welcome, .campus, .courses, .api, .resources, .ready] }
-        return personal ? [.workspace, .campus, .courses, .api, .resources, .ready, .health, .updates] : [.workspace, .campus, .courses, .api, .health, .updates]
+        return personal ? [.workspace, .campus, .courses, .api, .prompts, .resources, .ready, .health, .updates] : [.workspace, .campus, .courses, .api, .prompts, .health, .updates]
     }
     private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
@@ -74,8 +76,13 @@ struct AccountSettings: View {
     @State private var confirmReset = false
     @State private var confirmCampusReload = false
     @State private var confirmSwitch = false
+    @State private var promptSnapshot: SummaryPromptsSnapshot?
+    @State private var promptDraft: SummaryPromptsDraft?
+    @State private var savedPromptDraft: SummaryPromptsDraft?
+    @State private var promptLoadError: String?
+    private var promptsChanged: Bool { promptDraft != savedPromptDraft }
     private var workspaceChanged: Bool { ai != savedAI || draft != saved || followCloud != savedFollowCloud || courses != savedCourses }
-    private var changed: Bool { workspaceChanged || provider != savedProvider || options != savedOptions }
+    private var changed: Bool { workspaceChanged || provider != savedProvider || options != savedOptions || promptsChanged }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -164,6 +171,15 @@ struct AccountSettings: View {
                             case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
                             case .api: api
+                            case .prompts:
+                                SummaryPromptsSettings(
+                                    model: model,
+                                    snapshot: promptSnapshot,
+                                    loadError: promptLoadError,
+                                    draft: $promptDraft,
+                                    accent: accent,
+                                    retryLoad: { perform(.loadPrompts) }
+                                )
                             case .courses:
                                 card {
                                     if !personal {
@@ -205,7 +221,7 @@ struct AccountSettings: View {
                     } else if page == .updates {
                         Text("更新偏好自动保存").foregroundStyle(.secondary)
                     } else if loaded {
-                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; options = savedOptions; catalog = [:]; checks = [:]; message = "" }
+                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; options = savedOptions; promptDraft = savedPromptDraft; catalog = [:]; checks = [:]; message = "" }
                             .disabled(!changed)
                         Button("保存") { perform(.save) }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!changed)
@@ -221,7 +237,7 @@ struct AccountSettings: View {
             if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
             perform(.load)
         }
-        .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; catalog = [:]; checks = [:]; loaded = false }
+        .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
         .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
         } message: { Text("笔记库密钥和原项目文件均保留。") }
@@ -545,16 +561,59 @@ struct AccountSettings: View {
             }
             finishAfterSave = true
             perform(.save)
-        case .workspace, .health, .updates: break
+        case .workspace, .prompts, .health, .updates: break
         }
         failed = false
     }
 
-    private enum Operation: Equatable { case load, save, reset, importLegacy, reloadCampus, importOTP(String), check(Page), changeWorkspace }
+    // Validate both drafts before changing either store. Keep the previous Keychain
+    // record in memory only until the prompt file has been committed.
+    static func saveWithPrompts<T>(
+        credentials: DesktopCredentials.Values?,
+        read: @escaping @Sendable () throws -> DesktopCredentials.Values,
+        write: @escaping @Sendable (DesktopCredentials.Values) throws -> Void,
+        savePrompts: () async throws -> T
+    ) async throws -> T {
+        guard let credentials else { return try await savePrompts() }
+        let previous = try await Task.detached {
+            let previous = try read()
+            try write(credentials)
+            return previous
+        }.value
+        do {
+            return try await savePrompts()
+        } catch {
+            do {
+                try await Task.detached { try write(previous) }.value
+            } catch {
+                throw BridgeError(message: "摘要风格保存失败，钥匙串未能恢复，请重新检查设置。")
+            }
+            throw error
+        }
+    }
+
+    private enum Operation: Equatable { case load, loadPrompts, save, reset, importLegacy, reloadCampus, importOTP(String), check(Page), changeWorkspace }
 
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
-        if action == .save && !onboarding && !workspaceChanged {
+        if case .loadPrompts = action {
+            busy = true
+            promptLoadError = nil
+            Task { @MainActor in
+                defer { busy = false }
+                do {
+                    let snap = try await bridge.run(["summary-prompts-get"], as: SummaryPromptsSnapshot.self)
+                    promptSnapshot = snap
+                    let next = SummaryPromptsDraft(from: snap)
+                    promptDraft = next
+                    savedPromptDraft = next
+                } catch {
+                    promptLoadError = error.localizedDescription
+                }
+            }
+            return
+        }
+        if action == .save && !onboarding && !workspaceChanged && !promptsChanged {
             options.save()
             savedOptions = options
             UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
@@ -567,6 +626,9 @@ struct AccountSettings: View {
         let settings = ai
         let values = draft
         let requestedTerm = term
+        let shouldSavePrompts = action == .save && promptsChanged
+        let currentPromptDraft = promptDraft
+        let currentPromptSnapshot = promptSnapshot
         if case .check(let item) = action { checks[item] = nil }
         busy = true
         failed = false
@@ -584,16 +646,18 @@ struct AccountSettings: View {
                     switchWorkspace(!personal)
                     return
                 }
-                let ids = try action == .save ? PersonalWorkspace.normalize(courses) : ""
+                let promptsOnly = shouldSavePrompts && !workspaceChanged && !onboarding
+                let ids = try action == .save && !promptsOnly ? PersonalWorkspace.normalize(courses) : ""
                 let result = try await Task.detached {
                     switch action {
                     case .load: return try store.read()
                     case .reset: try store.write([:]); return [:]
                     case .save:
+                        if promptsOnly { return [:] }
                         _ = try settings.resolved(values[DesktopCredentials.api])
                         var valid = try store.validated(values)
                         valid[AISettings.storage] = try settings.encoded()
-                        try store.write(valid)
+                        if !shouldSavePrompts { try store.write(valid) }
                         return valid
                     case .importOTP(let student):
                         return try store.projectOTP(at: bridge.engineRoot, student: student, reveal: true)
@@ -601,9 +665,43 @@ struct AccountSettings: View {
                     case .check(let item):
                         let subset = values.filter { ($0.key == DesktopCredentials.api) == (item == .api) }
                         return try store.validated(subset, importing: item == .courses && !bridge.personal && subset["STUID"] == nil, check: item == .api ? "api" : item == .courses ? "courses" : "campus", term: requestedTerm)
-                    case .changeWorkspace: return [:]
+                    case .loadPrompts, .changeWorkspace: return [:]
                     }
                 }.value
+                if shouldSavePrompts, let currentPromptDraft, let currentPromptSnapshot {
+                    let payload = try currentPromptDraft.encodedPayload(maxChars: currentPromptSnapshot.maxChars)
+                    let updated = try await Self.saveWithPrompts(
+                        credentials: promptsOnly ? nil : result,
+                        read: { try store.read() }, write: { try store.write($0) }
+                    ) {
+                        try await bridge.run(["summary-prompts-save"], input: payload, as: SummaryPromptsSnapshot.self)
+                    }
+                    promptSnapshot = updated
+                    let next = SummaryPromptsDraft(from: updated)
+                    promptDraft = next
+                    savedPromptDraft = next
+                    if promptsOnly {
+                        options.save()
+                        savedOptions = options
+                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+                        savedProvider = provider
+                        failed = false
+                        message = "已保存，下次启动或重生成摘要时生效。"
+                        return
+                    }
+                }
+                if case .load = action, !onboarding {
+                    do {
+                        let snap = try await bridge.run(["summary-prompts-get"], as: SummaryPromptsSnapshot.self)
+                        promptSnapshot = snap
+                        let next = SummaryPromptsDraft(from: snap)
+                        promptDraft = next
+                        savedPromptDraft = next
+                        promptLoadError = nil
+                    } catch {
+                        promptLoadError = error.localizedDescription
+                    }
+                }
                 if case .check = action, let status = result["status"],
                    ["otp_required", "otp_invalid", "otp_rejected", "otp_cancelled"].contains(status) {
                     page = .campus

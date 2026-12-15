@@ -44,6 +44,7 @@ import bridge_cloud
 import bridge_external
 import bridge_mcp
 import bridge_notes
+import bridge_prompts
 import bridge_publish
 import bridge_review
 import bridge_queue
@@ -91,6 +92,8 @@ COMMANDS = {
     'annotations-list': bridge_annotations.cmd_annotations_list,
     'annotations-upsert': bridge_annotations.cmd_annotations_upsert,
     'annotations-delete': bridge_annotations.cmd_annotations_delete,
+    'summary-prompts-get': bridge_prompts.cmd_summary_prompts_get,
+    'summary-prompts-save': bridge_prompts.cmd_summary_prompts_save,
 }
 
 
@@ -149,6 +152,8 @@ def main():
     s.add_argument('--unresolved-only', action='store_true')
     sub.add_parser('annotations-upsert')
     s = sub.add_parser('annotations-delete'); s.add_argument('--id', required=True)
+    sub.add_parser('summary-prompts-get')
+    sub.add_parser('summary-prompts-save')
     args = p.parse_args()
     routes = os.environ.pop('ICOURSE_AI_ROUTES', None)
     try:
@@ -159,6 +164,7 @@ def main():
             'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'edit-queue', 'notes-list', 'note',
             'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary',
             'annotations-list', 'annotations-upsert', 'annotations-delete',
+            'summary-prompts-get', 'summary-prompts-save',
         }:
             raise Refused('个人工作区不连接 GitHub，也不发布笔记。')
         COMMANDS[args.command](workspace, args)

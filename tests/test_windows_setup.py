@@ -19,6 +19,7 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.settings = Settings(self.root/'workspace')
+        self.enterContext(patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(self.root/'summary-prompts.json')}))
 
     def test_custom_ai_routes_and_key_isolation(self):
         from windows_app.ai_services import public_profiles, available_models
@@ -217,3 +218,153 @@ worker.main()
         saved = self.settings.load()['values']
         self.assertEqual(saved['AGY_ENABLED'], 'true')
         self.assertEqual(saved['AGY_MODEL'], 'gemini-4-hydrogen-high')
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
+    def test_invalid_otp_does_not_commit_prompt_draft(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from windows_app.controller import Controller
+        from windows_app.setup_ui import SetupDialog
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        ctrl = Controller(self.settings.root)
+        self.addCleanup(ctrl.close)
+        dialog = SetupDialog(ctrl, lambda action, done, **kw: done(action()), {}, first_launch=False)
+        self.addCleanup(dialog.close)
+        with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('提纲', True)):
+            dialog.prompts_panel._name_style('new')
+        dialog.prompts_panel.profile_edit.setPlainText('只写提纲')
+        dialog.edits['UIS_OTP_SECRET'].setText('123456')
+        dialog._save()
+        self.assertIn('Base32', dialog.feedback.text())
+        self.assertTrue(dialog.prompts_panel.dirty)
+        self.assertTrue(ctrl.summary_prompts()['using_default_profile'])
+        dialog.edits['UIS_OTP_SECRET'].clear()
+        dialog._save()
+        self.assertEqual(ctrl.summary_prompts()['personal_profile'], '只写提纲')
+
+    def test_joint_save_validates_both_and_restores_private_settings_on_io_failure(self):
+        from src.ai import summary_prompts
+        cfg = self.root / 'summary-prompts.json'
+        with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            original = self.settings.path.read_bytes()
+            prompts = {'personal_profile': '仅用英文'}
+            changes = {'COURSE_IDS': '123'}
+            with self.assertRaises(ClientError):
+                self.settings.save({'UIS_OTP_SECRET': '123456'}, prompts=prompts)
+            self.assertFalse(cfg.exists())
+            with self.assertRaises(ClientError):
+                self.settings.save(changes, prompts={'personal_profile': 'x' * 2001})
+            self.assertEqual(self.settings.path.read_bytes(), original)
+            with patch.object(summary_prompts, 'save_config', side_effect=OSError), self.assertRaises(ClientError):
+                self.settings.save(changes, prompts=prompts)
+            self.assertEqual(self.settings.path.read_bytes(), original)
+            self.settings.save(changes, prompts=prompts)
+            self.assertEqual(self.settings.load()['values']['COURSE_IDS'], '123')
+            self.assertEqual(summary_prompts.load_config()['personal_profile'], '仅用英文')
+
+    def test_controller_summary_prompts_round_trip(self):
+        from windows_app.controller import Controller
+        cfg = self.root / 'summary-prompts.json'
+        with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            ctrl = Controller(self.root / 'win-ws')
+            try:
+                snap = ctrl.summary_prompts()
+                self.assertTrue(snap['using_default_profile'])
+                self.assertEqual(snap['profiles'], [])
+                updated = ctrl.save_summary_prompts({
+                    'personal_profile': '每节先列三条核心结论。',
+                    'course_instructions': {
+                        '38102': {
+                            'course_title': '高等代数（上）',
+                            'term_label': '2026–2027 秋季学期',
+                            'instructions': '保留反例与前提条件。',
+                        }
+                    },
+                })
+                self.assertFalse(updated['using_default_profile'])
+                self.assertEqual(updated['course_instructions']['38102']['term_label'], '2026–2027 秋季学期')
+                with self.assertRaises(ClientError):
+                    ctrl.save_summary_prompts({'personal_profile': 'x' * 2500})
+            finally:
+                ctrl.close()
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
+    def test_setup_dialog_named_styles_and_term_filter(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from windows_app.setup_ui import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        cfg = self.root / 'summary-prompts.json'
+        notes = [
+            {'course_id': '38102', 'course_title': '高等代数（上）', 'term_label': '2026–2027 秋季学期'},
+            {'course_id': '35210', 'course_title': '概率论', 'term_label': '2025–2026 春季学期'},
+        ]
+        saved_payloads = []
+        controller = unittest.mock.Mock(workspace=self.settings.root)
+        controller.save_summary_prompts.side_effect = lambda payload: saved_payloads.append(payload) or payload
+        controller.save_settings.side_effect = self._save_and_diagnose
+
+        def call(action, callback, **_):
+            callback(action())
+
+        with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            controller.summary_prompts.side_effect = ClientError('配置损坏')
+            cfg.write_text('{', encoding='utf-8')
+            dialog = SetupDialog(controller, call, {}, first_launch=False, notes=notes)
+            self.assertFalse(dialog.prompts_panel.isEnabled())
+            controller.summary_prompts.assert_called_once()
+            self.assertEqual(cfg.read_text(encoding='utf-8'), '{')
+            cfg.unlink()
+            from src.ai.summary_prompts import prompt_snapshot
+            controller.summary_prompts.side_effect = prompt_snapshot
+            controller.settings.return_value = {}
+            dialog._recheck()
+            self.assertTrue(dialog.prompts_panel.isEnabled())
+            panel = dialog.prompts_panel
+            self.assertEqual(panel.term_combo.currentText(), '2026–2027 秋季学期')
+            self.assertEqual(panel.course_combo.count(), 1)
+            panel.term_combo.setCurrentText('全部学期')
+            self.assertEqual(panel.course_combo.count(), 2)
+            panel.course_search.setText('35210')
+            self.assertEqual(panel.course_combo.count(), 1)
+            self.assertEqual(panel.course_combo.currentData(), '35210')
+
+            self.assertTrue(panel.profile_edit.isReadOnly())
+            self.assertEqual(panel.style_combo.count(), 1)
+            with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('数学课', True)):
+                panel._name_style('new')
+            self.assertEqual(panel.profile_edit.toPlainText(), '')
+            panel.profile_edit.setPlainText('用大白话拆解难点。')
+            with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('数学副本', True)):
+                panel._name_style('copy')
+            self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
+            panel.profile_edit.setPlainText('简写')
+            with patch('windows_app.prompts_ui.QInputDialog.getText', return_value=('速查', True)):
+                panel._name_style('rename')
+            self.assertEqual(panel.style_combo.currentText(), '速查')
+            panel.style_combo.setCurrentIndex(0)
+            self.assertTrue(panel.profile_edit.isReadOnly())
+            panel.style_combo.setCurrentIndex(1)
+            self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
+            panel.course_edit.setPlainText('重点写清中心极限定理条件。')
+            dialog._download()
+            self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
+            self.assertEqual(panel.course_edit.toPlainText(), '重点写清中心极限定理条件。')
+            self.assertTrue(panel.dirty)
+            dialog._save()
+            self.assertEqual(len(saved_payloads), 1)
+            self.assertEqual(saved_payloads[0]['profiles'][0]['content'], '用大白话拆解难点。')
+            self.assertEqual(saved_payloads[0]['profiles'][1]['content'], '简写')
+            self.assertEqual(saved_payloads[0]['active_profile'], saved_payloads[0]['profiles'][0]['id'])
+            from PySide6.QtWidgets import QMessageBox
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel):
+                panel._delete_style()
+            self.assertEqual(panel.style_combo.count(), 3)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                panel._delete_style()
+            self.assertEqual(panel.style_combo.currentData(), 'default')
+            self.assertEqual(panel.style_combo.count(), 2)
+            self.assertEqual(saved_payloads[0]['course_instructions']['35210']['term_label'], '2025–2026 春季学期')

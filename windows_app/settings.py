@@ -117,7 +117,7 @@ class Settings:
         except Exception:
             raise ClientError('无法解开本机私密设置。请使用原 Windows 用户。') from None
 
-    def save(self, payload):
+    def save(self, payload, *, prompts=None):
         if not isinstance(payload, dict):
             raise ClientError('设置格式错误。')
         fields = dict(payload)
@@ -170,7 +170,26 @@ class Settings:
                       if name == 'model' else path.is_file())
             if not path.is_absolute() or not usable:
                 raise ClientError('请选择完整的 Qwen 权重目录或有效的 Silero VAD 文件。')
-        atomic(self.path, _encode(json.dumps(dict(current, values=updated), ensure_ascii=False).encode()))
+        encoded = _encode(json.dumps(dict(current, values=updated), ensure_ascii=False).encode())
+        if prompts is None:
+            atomic(self.path, encoded)
+            return
+
+        from src.ai import summary_prompts
+        try:
+            summary_prompts.normalize_config(prompts)
+        except ValueError as error:
+            raise ClientError(str(error)) from None
+        original = self.path.read_bytes()
+        atomic(self.path, encoded)
+        try:
+            summary_prompts.save_config(prompts)
+        except Exception as error:
+            try:
+                atomic(self.path, original)
+            except (ValueError, OSError):
+                raise ClientError('摘要风格保存失败，原设置未能恢复，请重新检查设置。') from None
+            raise ClientError('摘要风格保存失败，已恢复原设置。') from error
 
     def update_cloud(self, repo, ids):
         current = self.load()

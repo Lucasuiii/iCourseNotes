@@ -356,6 +356,31 @@ class ReprocessServiceTests(unittest.TestCase):
         with self.assertRaises(summary_review.SummaryReviewBlocked):
             self.run_reprocess('summary')
 
+    def test_process_exit_during_review_removes_private_copy_on_next_lock(self):
+        self.store.save_bytes('candidate.db.enc', self.db_path.read_bytes())
+        self.db_path.unlink()
+        code = """
+import json, os, sys
+from pathlib import Path
+from scripts.local_history.storage import Store
+from scripts.local_history.reprocess import reprocess
+sys.path.insert(0, 'tests')
+from test_engine_shared import FakeSummarizer
+os.environ['SUMMARY_FIGURES'] = 'false'
+model = FakeSummarizer()
+model.api.create = lambda **kw: os._exit(27)
+store = Store(Path(sys.argv[1]), 'k' * 64)
+reprocess(store, {}, json.loads(sys.argv[2]), 'review', summarizer_factory=lambda: model)
+"""
+        result = subprocess.run([sys.executable, '-c', code, str(self.store.root), json.dumps(self.target)],
+                                cwd=Path(__file__).resolve().parents[1], timeout=30)
+        self.assertEqual(result.returncode, 27)
+        with self.assertRaises(summary_review.SummaryReviewBlocked):
+            self.run_reprocess('review')
+        self.assertFalse(any(p.suffix in ('.db', '.db-wal', '.db-shm', '.db-journal')
+                             for p in self.store.root.rglob('*')))
+        self.assertTrue(self.store.exists('candidate.db.enc'))
+
     def test_process_exit_during_commit_recovers_before_next_writer(self):
         self.store.save('note.enc', {'summary': 'old'})
         self.store.save('approval.enc', {'approval': 'old'})

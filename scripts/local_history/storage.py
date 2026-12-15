@@ -38,6 +38,27 @@ class Store:
     def exists(self, name):
         return (self.root/name).is_file()
 
+    def _clear_scratch(self):
+        # Only touch the engine's private workspace, never a lecture's
+        # candidate.db. A process kill bypasses the context manager below.
+        folder = self.root / '.reprocess-scratch'
+        if folder.is_symlink():
+            raise ValueError('Invalid scratch directory')
+        if folder.exists():
+            for suffix in ('-wal', '-shm', '-journal', ''):
+                (folder / ('candidate.db' + suffix)).unlink(missing_ok=True)
+            folder.rmdir()
+
+    @contextmanager
+    def scratch_candidate(self):
+        """One temporary SQLite copy per task, protected by run.lock."""
+        folder = self.root / '.reprocess-scratch'
+        folder.mkdir(mode=0o700)
+        try:
+            yield folder / 'candidate.db'
+        finally:
+            self._clear_scratch()
+
     def recover_replacements(self):
         """Undo an interrupted multi-file replacement under the run lock."""
         undo = self.root / '.replace-undo'
@@ -109,6 +130,7 @@ class Store:
             raise RuntimeError('Another local history command is running') from None
         try:
             if name == 'run.lock':
+                self._clear_scratch()
                 self.recover_replacements()
             yield
         finally:

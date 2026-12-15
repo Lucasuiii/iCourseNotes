@@ -5,17 +5,15 @@ summary model regenerates only summary, figures and review; changing the
 vision/figures configuration keeps the summary draft and rebuilds figures and
 review; changing the review model reuses the generated summary and figures.
 Work happens inside a private temporary copy so a failed request leaves the
-reviewed candidate intact and never re-creates plaintext databases on
-encrypted-only installations.
+reviewed candidate intact. Encrypted-only stores never publish the temporary
+plaintext copy as a permanent candidate.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import secrets
 import shutil
-import tempfile
 import time
 
 from scripts.validate_db import validate_database
@@ -130,8 +128,7 @@ def reprocess_locked(store, manifest, target, stage, *, summarizer_factory=None,
         raise ValueError('Unsupported reprocess stage')
     tag, state, spec, rows, material, review = _checkpoint(store, target)
     _ensure_not_published(store, tag)
-    with tempfile.TemporaryDirectory(prefix='reprocess-', dir=store.root) as tmp:
-        work = Path(tmp) / 'candidate.db'
+    with store.scratch_candidate() as work:
         encrypted, had_plain = _copy_candidate(store, tag, work)
         database = None
         try:

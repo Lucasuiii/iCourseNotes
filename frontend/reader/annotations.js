@@ -188,8 +188,10 @@
     if (!el || !el.matches) return false;
     if (!el.matches('p, li')) return false;
     if (el.closest('.ics-margin-note, .ics-orphan-box, .note-neighbors, .appendix, #ics-annotation-summary')) return false;
-    if (el.querySelector('.summary-figure-button, .katex-display')) return false;
     if (el.tagName === 'LI' && el.querySelector(':scope > p')) return false;
+    if (el.querySelector('.summary-figure-button, .katex-display')) {
+      return buildCanonicalMap(el).fullText.trim().length > 0;
+    }
     return true;
   }
 
@@ -278,8 +280,8 @@
       var tk = map.tokens[k];
       var targetNode = tk.kind === 'math' ? tk.el : tk.node;
       try {
-        if (probe.comparePoint(targetNode, 0) >= 0) {
-          lastEnd = tk.kind === 'math' ? tk.end : tk.end;
+        if (probe.comparePoint(targetNode, 0) <= 0) {
+          lastEnd = tk.end;
         }
       } catch (e) {}
     }
@@ -306,7 +308,8 @@
     }
     var startBlock = startEl && startEl.closest('p, li');
     var endBlock = endEl && endEl.closest('p, li');
-    if (disp && currentOpts.relatedLookup === true && (!startBlock || !isAnnotatableBlock(startBlock))) {
+    var dispOnly = !!(disp && startEl && endEl && disp.contains(startEl) && disp.contains(endEl));
+    function formulaOnlyAnchor() {
       var tex = texOf(disp);
       if (!tex) return null;
       return {
@@ -321,6 +324,10 @@
         rect: disp.getBoundingClientRect()
       };
     }
+    if (disp && currentOpts.relatedLookup === true && (!startBlock || !isAnnotatableBlock(startBlock) || dispOnly)) {
+      return formulaOnlyAnchor();
+    }
+    if (dispOnly) return null;
     if (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock)) return null;
 
     var map = buildCanonicalMap(startBlock);
@@ -330,7 +337,9 @@
     while (s < e && /\s/.test(map.fullText[s])) s++;
     while (e > s && /\s/.test(map.fullText[e - 1])) e--;
     var quote = map.fullText.slice(s, e);
-    if (quote.length < 2) return null;
+    if (quote.length < 2) {
+      return disp && currentOpts.relatedLookup === true ? formulaOnlyAnchor() : null;
+    }
 
     return {
       kind: 'highlight',

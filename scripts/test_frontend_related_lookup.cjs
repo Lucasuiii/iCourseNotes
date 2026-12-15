@@ -353,6 +353,71 @@ const DOMPurify = require('dompurify');
   $('.ics-chosen button').click();
   $('dialog form').requestSubmit();
   assert.equal(posted.filter(m => m.type === 'annotationUpsert').at(-1).item.passages.length, 0);
+
+  // Mixed paragraph/list item containing both prose and display math without blank lines
+  // must remain annotatable while keeping display-formula-only selection formulaOnly.
+  const mixedNote = {
+    ...note1,
+    id: 'd_mixed',
+    sub_id: '99',
+    summary: [
+      '# 母函数',
+      '',
+      '前文说明 $a_0=1$',
+      '$$g_\\xi(t)=\\sum_{k=0}^\\infty p_k t^k.$$',
+      '因为 $\\sum_{k=0}^\\infty p_k = 1$，该幂级数至少在单位圆 $|t| \\le 1$ 上绝对收敛，且在 $|t| < 1$ 内无穷次可微。',
+      '',
+      '1. **数学期望**：对母函数求导得',
+      '   $$\\mathbb{E}\\xi = g_\\xi\'(1).$$',
+      '   由此直接算出均值。',
+    ].join('\n'),
+  };
+  w.ICSApp.load(mixedNote, { readerID: 'd_mixed', allAnnotations: [], relatedLookup: true });
+  const mixedP = w.document.querySelector('#prose p');
+  const mixedDisp = mixedP.querySelector('.katex-display');
+  assert(mixedDisp, 'mixed paragraph must contain inline display math');
+  const mixedTail = Array.from(mixedP.childNodes).find(n => n.nodeType === 3 && n.data.includes('该幂级数至少在单位圆'));
+  assert(mixedTail, 'prose tail after display math must share the same paragraph');
+  const rMixed = w.document.createRange();
+  rMixed.setStart(mixedTail, mixedTail.data.indexOf('该幂级数至少在单位圆'));
+  rMixed.setEnd(mixedTail, mixedTail.data.indexOf('该幂级数至少在单位圆') + 10);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(rMixed);
+  mouse(mixedP, 'mouseup');
+  await tick();
+  assert.equal(toolbar.hidden, false, 'mixed paragraph prose selection must show toolbar');
+  assert.equal($('[data-act="hl"]').hidden, false, 'mixed paragraph prose must allow highlight');
+  assert.equal($('[data-act="note"]').hidden, false, 'mixed paragraph prose must allow annotation');
+  $('[data-act="note"]').click();
+  $('#ics-modal-input').value = '单位圆内可逐项求导';
+  $('dialog form').requestSubmit();
+  assert(w.document.querySelector('#prose mark.ics-user-hl'), 'mixed paragraph must paint highlight');
+  assert(w.document.querySelector('#prose .ics-margin-note')?.textContent.includes('单位圆内可逐项求导'), 'mixed paragraph must paint margin note');
+
+  const rMixedDisp = w.document.createRange();
+  rMixedDisp.selectNodeContents(mixedDisp);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(rMixedDisp);
+  mouse(mixedDisp, 'mouseup');
+  await tick();
+  assert.equal(toolbar.hidden, false, 'display formula inside mixed paragraph must show toolbar');
+  assert.equal($('[data-act="hl"]').hidden, true, 'display formula inside mixed paragraph remains formula-only');
+  assert.equal($('[data-act="related"]').hidden, false, 'display formula inside mixed paragraph supports related lookup');
+
+  const mixedLi = w.document.querySelector('#prose li');
+  assert(mixedLi.querySelector('.katex-display'), 'mixed list item must contain display math');
+  const liTail = Array.from(mixedLi.childNodes).find(n => n.nodeType === 3 && n.data.includes('由此直接算出均值'));
+  const rLi = w.document.createRange();
+  rLi.setStart(liTail, liTail.data.indexOf('由此直接算出均值'));
+  rLi.setEnd(liTail, liTail.data.indexOf('由此直接算出均值') + 8);
+  w.getSelection().removeAllRanges();
+  w.getSelection().addRange(rLi);
+  mouse(mixedLi, 'mouseup');
+  await tick();
+  assert.equal($('[data-act="hl"]').hidden, false, 'mixed list item prose must allow highlight');
+  $('[data-act="hl"]').click();
+  assert(mixedLi.querySelector('mark.ics-user-hl'), 'mixed list item must paint highlight');
+
   dom.window.close();
   console.log('Stage 3 related lookup, capability gate, anti-race, fallback & return passed');
 })().catch(e => {

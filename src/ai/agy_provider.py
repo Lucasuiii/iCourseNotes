@@ -44,7 +44,8 @@ AGY_MODELS: tuple[tuple[str, str], ...] = (
 AGY_TIMEOUT = 720
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 INLINE_PROMPT_MAX_BYTES = 48 * 1024
-_PROMPT_PAYLOAD_FILE = 'prompt_payload.txt'
+_PART_BYTES = 16 * 1024
+_PART_LINES = 250
 
 _ENV_ALLOWLIST = frozenset({
     'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT', 'WINDIR',
@@ -150,6 +151,24 @@ def _stage_workspace_files(workspace: Path, staged_files: dict[str, bytes | Path
     return staged_map
 
 
+def _prompt_parts(data: bytes) -> dict[str, bytes]:
+    """Bound both bytes and lines so each read can fetch a whole UTF-8 part."""
+    parts = {}
+    start = 0
+    while start < len(data):
+        end = min(start + _PART_BYTES, len(data))
+        while end < len(data) and data[end] & 0xC0 == 0x80:
+            end -= 1
+        lines = data[start:end].splitlines(keepends=True)
+        if len(lines) > _PART_LINES:
+            end = start + sum(map(len, lines[:_PART_LINES]))
+        elif end < len(data) and len(lines) > 1 and not lines[-1].endswith(b'\n'):
+            end -= len(lines[-1])
+        parts[f'prompt/{len(parts)+1:06d}.txt'] = data[start:end]
+        start = end
+    return parts
+
+
 def _parse_stream_events(stdout: bytes, workspace_root: Path, staged_map: dict[Path, str]) -> tuple[list[dict], set[str]]:
     results: list[dict] = []
     read_paths: set[str] = set()
@@ -176,7 +195,8 @@ def _parse_stream_events(stdout: bytes, workspace_root: Path, staged_map: dict[P
                 params = info.get('parameters') if isinstance(info, dict) else None
                 if not isinstance(params, dict):
                     continue
-                raw_path = params.get('Path') or params.get('path') or params.get('file_path') or params.get('target_file')
+                path_keys = ('Path', 'path', 'file_path', 'target_file')
+                raw_path = next((params[k] for k in path_keys if params.get(k)), None)
                 if not isinstance(raw_path, str) or not raw_path.strip():
                     continue
                 candidate = Path(raw_path)
@@ -184,8 +204,13 @@ def _parse_stream_events(stdout: bytes, workspace_root: Path, staged_map: dict[P
                     candidate = workspace_root / candidate
                 with contextlib.suppress(OSError, RuntimeError):
                     resolved = candidate.resolve()
-                    if resolved in staged_map:
-                        read_paths.add(staged_map[resolved])
+                    rel = staged_map.get(resolved)
+                    if not rel:
+                        continue
+                    # A completed range request does not prove the whole part was read.
+                    if rel.startswith('prompt/') and set(params) - set(path_keys):
+                        continue
+                    read_paths.add(rel)
     return results, read_paths
 
 
@@ -222,22 +247,21 @@ def _run_agy_turn(
     chosen_model = normalize_agy_model(raw_model)
     env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOWLIST}
     workspace_files: dict[str, bytes | Path] = dict(staged_files or {})
-    payload_staged = False
     prompt_bytes = prompt.encode('utf-8')
     effective_prompt = prompt
-    if len(prompt_bytes) > INLINE_PROMPT_MAX_BYTES and _PROMPT_PAYLOAD_FILE not in workspace_files:
-        workspace_files[_PROMPT_PAYLOAD_FILE] = prompt_bytes
-        payload_staged = True
-        extra_note = (
-            '工作区里还包含本次请求附带的参考图片文件，请按载荷说明需要时一并用 read_file 查看。'
-            if staged_files else ''
-        )
+    parts = {}
+    if len(prompt_bytes) > INLINE_PROMPT_MAX_BYTES:
+        parts = _prompt_parts(prompt_bytes)
+        if any(Path(name).parts and Path(name).parts[0].casefold() == 'prompt' for name in workspace_files):
+            raise AgyProviderError('请求材料与临时指令目录重名。')
+        workspace_files.update(parts)
         effective_prompt = (
-            f'本次任务的完整指令与材料较长（共 {len(prompt_bytes)} 字节），已完整写入当前临时工作区文件 '
-            f'`{_PROMPT_PAYLOAD_FILE}`，避免单条命令行输入被截断。\n'
-            f'请先使用 `read_file` 工具分段完整读取 `{_PROMPT_PAYLOAD_FILE}` 的全部内容（务必读到文件末尾，不要遗漏待核验的正文或最终输出格式要求），'
-            f'{extra_note}然后严格按照其中的指令直接输出最终结果。'
+            f'完整任务按原顺序拆成 {len(parts)} 个 UTF-8 文件，从 prompt/000001.txt 到 '
+            f'prompt/{len(parts):06d}.txt。请用 read_file 逐个读取所有文件，每次只传文件路径，'
+            '不要指定行号、偏移或长度。按编号原样拼接，读完全部材料和末尾要求后再作答。'
         )
+        if staged_files:
+            effective_prompt += '请按任务中的要求另行读取配图。'
     deny = list(_BASE_DENY_TOOLS) if workspace_files else ['read_file', *_BASE_DENY_TOOLS]
     settings = {
         'allowNonWorkspaceAccess': False,
@@ -282,9 +306,10 @@ def _run_agy_turn(
     result = results[-1] if len(results) == 1 else (results[-1] if workspace_files and results else {})
     if proc.returncode != 0 or result.get('status') != 'SUCCESS':
         raise _diagnose_failure(chosen_model, result, stderr, timeout_message=timeout_message)
-    if payload_staged and _PROMPT_PAYLOAD_FILE not in read_paths:
-        raise AgyProviderError('Antigravity 未读取完整请求载荷文件，已拒绝不完整的回复。')
-    read_paths.discard(_PROMPT_PAYLOAD_FILE)
+    missing = parts.keys() - read_paths
+    if missing:
+        raise AgyProviderError(f'Antigravity 未完整读取 {len(missing)}/{len(parts)} 段请求材料，已拒绝回复。')
+    read_paths.difference_update(parts)
 
     response = result.get('response')
     if not isinstance(response, str) or not response.strip() or len(response.encode('utf-8')) > MAX_RESPONSE_BYTES:

@@ -32,6 +32,19 @@ def budget(deadline):
     return remaining
 
 
+def _only_preflight_failures(error):
+    # The top-level flag describes the last attempt only. Never try another
+    # route if an earlier attempt reached login or its audit is missing.
+    audit = getattr(error, 'auth_failure_diagnostics', None)
+    if not isinstance(audit, dict) or audit.get('precredential_failure') is not True:
+        return False
+    attempts = audit.get('attempt_failures')
+    return (isinstance(attempts, list) and len(attempts) > 0
+            and len(attempts) == audit.get('auth_attempts')
+            and all(isinstance(row, dict) and row.get('precredential_failure') is True
+                    for row in attempts))
+
+
 def choose_access_mode(requested):
     """Use a credential-free campus probe; never fall back after login starts."""
     if requested in ('direct','webvpn'):return requested
@@ -253,19 +266,15 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             print('按本次授权继续本地登录；同时运行的 Actions：'+', '.join(active), flush=True)
         stage('authentication')
         requested_access = manifest.get('campus_access', 'auto')
-        mode = state.get('access_mode') or choose_access_mode(requested_access)
+        mode = state.get('access_mode') if requested_access == 'auto' else requested_access
+        if mode not in ('direct', 'webvpn'):
+            mode = choose_access_mode(requested_access)
         state['access_mode'] = mode; save()
-        import requests
         from src.api.webvpn import WebVPNSession
         try:
             vpn = initial_authenticated_session(factory=partial(WebVPNSession, access_mode=mode))
         except Exception as exc:
-            diag = getattr(exc, 'auth_failure_diagnostics', None)
-            if isinstance(diag, dict):
-                can_reprobe = diag.get('precredential_failure') is True
-            else:
-                can_reprobe = isinstance(exc, (requests.RequestException, OSError))
-            if requested_access != 'auto' or not can_reprobe:
+            if requested_access != 'auto' or not _only_preflight_failures(exc):
                 raise
             fallback_mode = choose_access_mode('auto')
             if fallback_mode == mode:
@@ -316,9 +325,8 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
                 raise RuntimeError('Audio acquisition did not start')
             reader = getattr(handle, 'media_transport', None)
             transport = reader.audit() if reader is not None else {}
-            mode = transport.get('mode')
             step = {'aac_ranges': 'aac_decode', 'aac_mp4_fallback': 'mp4_fallback',
-                    'signed_range_relay': 'mp4_decode'}.get(mode, 'audio_decode')
+                    'signed_range_relay': 'mp4_decode'}.get(transport.get('mode'), 'audio_decode')
             last_size, changed = -1, time.monotonic()
             reported = changed
             acquisition_progress(step, 0)

@@ -82,7 +82,7 @@ def install_publisher(b: Workspace, control):
     previous = control / 'publisher-history'
     files = b.read_json(control / 'control-files.json') or {}
     for name in ('app_publish.py', 'publication_support.py'):
-        text = render_template((b.TEMPLATES / name).read_text(), b.read_json(control / 'selection.json'), control.name, '')
+        text = render_template((b.TEMPLATES / name).read_text(), b.read_json(control / 'selection.json'), control.name)
         compile(text, str(control / name), 'exec')
         target = control / name
         if target.exists() and target.read_text() != text:

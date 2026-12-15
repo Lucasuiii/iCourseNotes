@@ -14,7 +14,11 @@ from src.ai import agy_provider as agy
 from src.api.webvpn import AuthenticationError
 
 
-def _stream(response, *, read_paths=()):
+def _parts(cwd):
+    return sorted((cwd / 'prompt').glob('*.txt'))
+
+
+def _stream(response, *, read_paths=(), **params):
     lines = []
     for path in read_paths:
         lines.append(json.dumps({
@@ -23,7 +27,7 @@ def _stream(response, *, read_paths=()):
                 'step_type': 'tool',
                 'tool_name': 'read_file',
                 'state': 'DONE',
-                'tool_info': {'parameters': {'Path': str(path)}},
+                'tool_info': {'parameters': {'Path': str(path), **params}},
             },
         }))
     lines.append(json.dumps({
@@ -42,8 +46,7 @@ class _FakePopen:
     def __init__(self, args, *, cwd, **_kwargs):
         _FakePopen.last_args = args
         self._cwd = Path(cwd)
-        payload = self._cwd / agy._PROMPT_PAYLOAD_FILE
-        _FakePopen.last_staged_payload = payload.read_text(encoding='utf-8') if payload.is_file() else None
+        _FakePopen.last_staged_payload = ''.join(p.read_bytes().decode() for p in _parts(self._cwd))
         self.returncode = 0
 
     def __enter__(self):
@@ -86,7 +89,7 @@ class AgyReviewAndPayloadTests(unittest.TestCase):
         huge_prompt = '数学推导材料\n' + ('x' * (agy.INLINE_PROMPT_MAX_BYTES + 4096)) + '\nEND_MARKER'
         _FakePopen.reply_factory = lambda cwd: _stream(
             '{"verdict":"pass","issues":[]}',
-            read_paths=[cwd / agy._PROMPT_PAYLOAD_FILE],
+            read_paths=_parts(cwd),
         )
         with patch.object(agy, 'find_agy_executable', return_value='agy'), \
                 patch.object(agy.subprocess, 'Popen', _FakePopen):
@@ -99,6 +102,30 @@ class AgyReviewAndPayloadTests(unittest.TestCase):
         self.assertFalse(settings['allowNonWorkspaceAccess'])
         self.assertNotIn('read_file(*)', settings['permissions']['deny'])
         self.assertIn('command(*)', settings['permissions']['deny'])
+
+    def test_unicode_parts_are_bounded_and_lossless(self):
+        data = ('课😀' * 6000 + '\r\n' + '核验\n' * 800 + '结尾').encode()
+        parts = agy._prompt_parts(data)
+        self.assertEqual(b''.join(parts.values()), data)
+        for part in parts.values():
+            self.assertLessEqual(len(part), agy._PART_BYTES)
+            self.assertLessEqual(len(part.decode().splitlines()), agy._PART_LINES)
+
+    def test_missing_middle_or_reading_only_first_line_rejects_success(self):
+        huge = 'lecture line\n' * 5000
+        for partial in (False, True):
+            def reply(cwd):
+                paths = _parts(cwd)
+                self.assertGreater(len(paths), 2)
+                if not partial:
+                    paths.pop(1)
+                return _stream('{"verdict":"pass"}', read_paths=paths,
+                               **({'StartLine': 1, 'EndLine': 1} if partial else {}))
+            _FakePopen.reply_factory = reply
+            with self.subTest(partial=partial), patch.object(agy, 'find_agy_executable', return_value='agy'), \
+                    patch.object(agy.subprocess, 'Popen', _FakePopen):
+                with self.assertRaises(agy.AgyProviderError):
+                    agy.summarize_with_agy(huge, extract_json=True, quiet=True)
 
     def test_oversized_prompt_rejected_when_payload_file_was_not_read(self):
         huge_prompt = 'y' * (agy.INLINE_PROMPT_MAX_BYTES + 1024)
@@ -123,7 +150,7 @@ class AgyReviewAndPayloadTests(unittest.TestCase):
         ]}]
         _FakePopen.reply_factory = lambda cwd: _stream(
             '{"verdict":"pass","issues":[],"figures":[]}',
-            read_paths=[cwd / agy._PROMPT_PAYLOAD_FILE],
+            read_paths=_parts(cwd),
         )
         with patch.object(agy, 'find_agy_executable', return_value='agy'), \
                 patch.object(agy.subprocess, 'Popen', _FakePopen):
@@ -173,10 +200,33 @@ class AccessModeResumeTests(unittest.TestCase):
                 except Exception as exc:
                     return seen_modes, store.read('40103-100.enc')['access_mode'], (probe.call_count, type(exc))
 
+    @staticmethod
+    def _audit(*flags):
+        return dict(precredential_failure=flags[-1], auth_attempts=len(flags),
+                    attempt_failures=[dict(precredential_failure=flag) for flag in flags])
+
+    def test_no_route_change_after_mixed_or_incomplete_auth_history(self):
+        for audit in (None, self._audit(False, True, True), dict(self._audit(True), auth_attempts=3)):
+            def fail(mode):
+                error = requests.exceptions.SSLError('transport failed')
+                error.auth_failure_diagnostics = audit
+                raise error
+            seen, saved, info = self._run_process_until_detail(
+                campus_access='auto', cached_mode='direct', auth_side_effect=fail, probe_return='webvpn')
+            self.assertEqual((seen, saved, info), (['direct'], 'direct', (0, requests.exceptions.SSLError)))
+
+    def test_explicit_mode_overrides_stale_checkpoint(self):
+        seen, saved, _ = self._run_process_until_detail(
+            campus_access='direct', cached_mode='webvpn', auth_side_effect=lambda mode: MagicMock(),
+            probe_return='direct')
+        self.assertEqual((seen, saved), (['direct'], 'direct'))
+
     def test_auto_access_mode_switches_from_stale_direct_on_ssl_error(self):
         def auth(mode):
             if mode == 'direct':
-                raise requests.exceptions.SSLError('EOF occurred in violation of protocol')
+                error = requests.exceptions.SSLError('EOF occurred in violation of protocol')
+                error.auth_failure_diagnostics = self._audit(True)
+                raise error
             return MagicMock(session=MagicMock())
 
         seen, saved, probe_calls = self._run_process_until_detail(
@@ -211,7 +261,7 @@ class AccessModeResumeTests(unittest.TestCase):
         def precredential_unavailable(mode):
             if mode == 'direct':
                 err = AuthenticationError('service_unavailable')
-                err.auth_failure_diagnostics = {'precredential_failure': True}
+                err.auth_failure_diagnostics = self._audit(True, True)
                 raise err
             return MagicMock(session=MagicMock())
 

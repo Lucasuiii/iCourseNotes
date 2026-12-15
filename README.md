@@ -1,115 +1,100 @@
 # iCourseNotes
 
-> 自动获取复旦 iCourse 课堂回放、课件与作业画面线索，通过本地语音识别与多模型协同生成结构化课程笔记、配图与理论复核，支持 **macOS（Apple Silicon MLX）**、**Windows（x64 CUDA）** 与 **GitHub Pages + Actions** 三端协同与端到端加密同步。
+> 自动整理复旦 iCourse 课堂回放的笔记工具：在本机或云端把课堂录音转成文字，结合课件截图和板书，生成带公式、配图和重点校对的结构化笔记。支持 **macOS（Apple Silicon）**、**Windows（NVIDIA 显卡）** 和 **网页端（GitHub Pages + Actions）**。
 
 > [!IMPORTANT]
-> 本项目仅限本人学习与整理有权访问的课程资料，请遵守[上游来源与传播说明](docs/upstream-permission.md)，勿在公开渠道扩散校内录播、课件或整理内容。
+> 请只用来整理你自己选修、且有权访问的课程内容，不要在树洞、班级群或社交平台传播录播、课件或整理后的笔记。详情见[上游来源与传播说明](docs/upstream-permission.md)。
 
-## 效果展示
+## 界面预览
 
 ### 网页端加密阅读器
 
-浏览器端本地读取并解密 `data` 分支中的课程分片，支持离线排版数学公式、缩放配图、关键词与概念关联检索以及单课加密导出 / 删除。
+不用在 GitHub 上明文公开笔记——笔记以密文形式放在 `data` 分支里，打开你的 GitHub Pages 页面后，输入自己的数据库密钥即可在浏览器本地解密阅读、搜索知识点、导出或清理单节课数据。
 
 ![课程与笔记网页查看器](docs/frontend.png)
 
 ### macOS 与 Windows 桌面端
 
-两端共享同一套离线阅读器（`frontend/reader/`）与公共识别引擎（`src/engine/`），内置本地课表检索、语音识别进度与硬件监控、待审核管理及冲突比对推送。
+如果平时习惯直接在电脑上看回放、跑识别，Mac 和 Windows 客户端把「检查新回放 → 本机语音识别 → 审核笔记 → 同步推送」做成了一套完整界面，支持硬件占用监控和批量导出带书签目录的 PDF。
 
-| macOS 笔记阅读器 | macOS 识别与监控 |
+| macOS 笔记阅读器 | macOS 识别与硬件监控 |
 | :---: | :---: |
 | ![macOS 桌面端笔记阅读器](docs/macos-notes-preview.png) | ![macOS 桌面端识别与监控](docs/macos-recognize-preview.png) |
 
 ![Windows 桌面端深色模式预览](docs/windows-dark-preview.png)
 
-## 核心能力
-
-### 共享阅读器与知识检索
-
-- **三端统一阅读器（`frontend/reader/`）**：macOS SwiftUI、Windows Qt 与 GitHub Pages 网页端共用统一排版样式，支持 KaTeX 离线公式渲染、章节目录、配图点击放大、阅读位置记忆与折叠整理转录 / 本机识别原文。
-- **概念名称搜索与跨段关联**：支持跨学期搜索课程与知识点，支持段内查找相关内容与本地语义关联检索；检索结果与引用链接支持行内公式预览，且退出登录时自动清理已解密的阅读状态与会话缓存。
-- **批量导出**：桌面端支持按学期、课程或全部课次批量导出 Markdown 与带书签目录的 A4 PDF。
-
 ### 跨设备批注
 
-- **私有批注与复习标记**：阅读器支持文本段落划词高亮、批注卡片、待复习（Review Mark）标记与同课程知识点引用跳转，并支持导出时附带批注内容。
-- **本地加密缓存与双向合并**：批注与笔记正文独立加密缓存于各端本地工作区；桌面端在「同步笔记与批注」时基于当前仓库的 `DB_ENCRYPTION_KEY` 与 `data` 分支执行双向合并，自动Pull不上传本地修改，更换同步仓库时按仓库隔离本地状态。
+看笔记的时候，划选段落或点一下公式就能加上高亮、`★ 重点`、`★★ 核心`、`待复习`、`已掌握` 和手写想法，也可以把同一门课里前后相关的概念串起来跳转；按一下 `M` 键就能暂时隐藏批注，还原干净阅读界面。所有批注都会用当前仓库的 `DB_ENCRYPTION_KEY` 加密存储，点击「同步笔记与批注」即可在 Mac、Windows 和网页端之间双向合并，导出 PDF 时也能一并带上。
 
-### 统一识别引擎与阶段重跑
+![跨设备批注与复习清单示例（Mock 界面）](docs/annotations-preview.png)
 
-- **统一调度契约（`src/engine/`）**：macOS（Apple Silicon MLX）、Windows（NVIDIA CUDA）与 GitHub Actions 共享 CPU Worker 共用同一套阶段状态机、产物身份图（`artifacts.py`）与无密钥模型配置指纹（轮换 API Key 不触发重摘）。
-- **流式媒体获取与校园路由自适应**：优先通过 `aac_auto` 按字节范围流式拉取 AAC 音轨直接送入 FFmpeg 解码（无需落盘完整音视频），不支持时自动回退至本机签名 MP4 范围中转；校园接入支持无凭据直连与 WebVPN 自动探测及故障切换。
-- **多源证据与自动术语库（`AutomaticGlossary`）**：本地默认由 Qwen3-ASR-1.7B + Silero VAD 完成转写，可选豆包 ASR 对疑难短片段定点复核（整课共享上限 900 秒 / 40 段），结合课件 OCR、作业多帧视觉识别与联网术语核查，并按“基础库 → 候选库 → 确认库”跨课次增量沉淀专业术语。
-- **配图与理论审核**：在时间轴区间智能匹配课件截图或视频画面作为章节配图；成稿后执行理论审核，针对概念、公式与推导问题保留原稿并触发一次修订。
-- **阶段重跑与复用**：支持按需重跑「重新生成摘要」「重新配图」「重新理论核验」，自动复用已验证的 ASR 转录产物；重跑前核对付费服务预算，写入中断时自动回滚不完整状态。
+## 平时用起来顺手在哪
 
-### 审核、冲突防护与端到端加密
+- **三端一致的阅读与检索体验**：macOS、Windows 和网页端共用同一套阅读器排版（`frontend/reader/`），公式离线渲染不卡顿，配图支持点击放大看原图；支持跨学期搜索课程与概念名，选中段落还能直接点「查找相关内容」翻找以前学过的相关片段。
+- **语音识别尽量放本机，省时间也省 API 费用**：Mac 用 MLX、Windows 用 CUDA 在本机运行 Qwen3-ASR-1.7B，尽量只用流式音频解码而不把整段大视频落盘；实在听不清的专业词或疑难短片，才会按需送去豆包语音（每节课限额 900 秒 / 40 段）或联网/视觉模型复核。
+- **写歪了不用从头重来**：如果觉得某节课的摘要太简略、配图没选准，或者想换个大模型重新检查公式推导，在客户端里直接点「重新生成摘要」「重新配图」「重新理论核验」就行，会自动复用之前已经跑好的语音转录，不用再等半小时。
+- **多课批量审核，推送前防撞车**：本机刚跑完的笔记会先停在“待审核”列表，支持多门课一起勾选确认后推送；本机开跑时会自动向云端登记一个 48 小时的占用标记，云端每日任务看到后就会跳过同一节课；万一两边都跑了，推送前也会并排亮出字数、配图和模型信息，由你决定留云端还是覆盖。
+- **端到端加密缓存**：所有课次笔记与批注默认走 AES-256-GCM 加密存放；网页端用浏览器自带的 IndexedDB 只缓存加密后的分片，退出登录即清理本地解密状态。
 
-- **版本绑定单堂与批量审核**：桌面端新识别结果默认停留在待审核状态；支持单堂审核确认及多课程「批量审核…」，每次审核绑定当前内容的加密指纹，内容重跑或变更后自动失效，防止未阅修订被误推。
-- **云端并发保护与局部覆盖**：桌面端启动本机识别时会向云端登记 48 小时有效的 `local_claim`，云端每日流程自动跳过，避免重复计费；推送前比对远端最新版本，云端已有笔记时并排展示字数、配图与模型信息供选择保留或覆盖，且仅以 AES-256-GCM（`ICSGCM01`）更新受影响分片。
-- **网页密文缓存与快速同步**：网页端通过 IndexedDB（`cipher-cache.js`）缓存已验证的加密分片减少重复下载；同步流程内置 Git 裸仓库复用与状态缓存清理。
+## 怎么开始用
 
-## 快速开始
+### Mac 用户（Apple Silicon）
 
-根据使用场景选择以下任一方式：
+1. 去 Releases 下载安装包，或按 [macOS 应用说明](macos-app/README.md) 用 `macos-app/build.sh` 从源码自己打包。
+2. 首次打开会带你配好复旦校园账号（切换校园内外网会自动识别直连或 WebVPN）、大模型接口（DeepSeek、任意 OpenAI/Anthropic 兼容接口，或本机 Antigravity），以及下载约 4.08 GB 的 Qwen3-ASR 模型。
+3. 既可以只在本机建一个「个人工作区」自己看，也可以关联自己的 GitHub 仓库做多端同步和批注合并。
 
-### 1. macOS 桌面应用（Apple Silicon）
+### Windows 用户（x64 + NVIDIA 显卡）
 
-1. 前往 GitHub Releases 下载安装包（或按 [macOS 应用说明](macos-app/README.md) 从源码执行 `macos-app/build.sh` 构建）。
-2. 首次启动按引导填写复旦校园账号、AI 模型服务（支持 DeepSeek、OpenAI / Anthropic 兼容接口或本机 Antigravity）并下载 Qwen3-ASR 模型（约 4.08 GB）。
-3. 可按个人工作区独立使用，或关联已有 GitHub 同步仓库以协同审核、推送与双向合并批注。
+1. 下载 `iCourseNotes-Setup.exe` 安装，或参照 [Windows 客户端说明](windows_app/README.md) 执行 `.\windows_app\install.ps1` 和 `.\windows_app\launch.ps1`。
+2. 跑语音识别需要提前装好 NVIDIA 驱动和命令行里的 `FFmpeg`；如果还要跟 GitHub 同步，再准备 `Git` 和 `GitHub CLI` 即可（仅用来看笔记不需要显卡）。
+3. 账号、二次验证密钥和 API Key 都会用 Windows DPAPI 加密存在本机。
 
-### 2. Windows 桌面客户端（NVIDIA CUDA）
+### 想用 GitHub 自动每日更新 + 网页看笔记
 
-1. 在 Windows x64 环境运行安装包 `iCourseNotes-Setup.exe`，或参照 [Windows 客户端说明](windows_app/README.md) 使用 `.\windows_app\install.ps1` 与 `.\windows_app\launch.ps1` 从源码启动。
-2. 确保已安装兼容 NVIDIA 驱动与 PATH 中的 `FFmpeg`；如需云端同步还需安装 `Git` 与 `GitHub CLI`。
-3. 首次启动将通过 DPAPI 安全保存校园账号、TOTP 密钥及模型配置，在「识别」页即可检查回放并队列识别。
+1. Fork 本仓库，开启 GitHub Actions 和 GitHub Pages（把 `frontend/` 设为站点目录）。
+2. 在仓库的 `Settings → Secrets and variables → Actions` 里填好校园账号、模型密钥和你自己生成的 `DB_ENCRYPTION_KEY`，详细步骤看[个人部署指南](PERSONAL_DEPLOYMENT.md)。
+3. 建议先用 `iCourse Parallel Pilot` 单独试跑一门课确认效果和账单，没问题再交给 `iCourse Check` 每天北京时间 18:00 自动查漏补缺。
 
-### 3. 云端自动化与 GitHub Pages 网页阅读器
+## 常用配置参考
 
-1. Fork 本仓库并启用 GitHub Actions 与 GitHub Pages（将 `frontend/` 部署为站点）。
-2. 在仓库 `Settings → Secrets and variables → Actions` 配置校园账号、模型密钥及独立生成的随机 `DB_ENCRYPTION_KEY`，详见 [个人部署指南](PERSONAL_DEPLOYMENT.md)。
-3. 先通过 `iCourse Parallel Pilot` 验证单门课程，确认转录、摘要、配图及邮件通知正常后再启用每日定时任务 `iCourse Check`（默认北京时间每日 18:00 运行）。
+### 主要 Secrets / 配置项
 
-## 配置参考
-
-### 常用 Secrets 与环境变量
-
-| 配置项 | 必填 | 说明 |
+| 名称 | 是否必须 | 用途说明 |
 | --- | :---: | --- |
-| `STUID` / `UISPSW` | 是 | 复旦学号与 UIS 登录密码（仅存入私密 Secrets 或本机钥匙串/DPAPI） |
-| `COURSE_IDS` | 是 | 订阅课程的 iCourse 数字 ID，多个使用英文逗号分隔 |
-| `DB_ENCRYPTION_KEY` | 是 | 数据库与跨端批注主密钥，建议使用 `openssl rand -hex 32` 生成，**不可与 UIS 密码相同** |
-| `DEEPSEEK_API_KEY` | 是* | DeepSeek 摘要与复核密钥（*桌面端亦可改配兼容 OpenAI / Anthropic 接口或本机模型） |
-| `DOUBAO_ASR_API_KEY` | 否 | 豆包语音 2.0 标准版密钥（`volc.seedasr.auc`），仅用于 Qwen 疑难短片段复核 |
-| `TAVILY_API_KEY` | 否 | 可选联网术语检索（每节课上限 2 次基础查询，不上传课堂正文） |
-| `SMTP_EMAIL` / `SMTP_PASSWORD` / `RECEIVER_EMAILS` | 否 | 邮箱推送与失败摘要通知（QQ 邮箱需使用 SMTP 授权码） |
+| `STUID` / `UISPSW` | 是 | 复旦学号与 UIS 密码（只存在仓库私密 Secrets 或本机钥匙串/DPAPI 里） |
+| `COURSE_IDS` | 是 | 想订阅的 iCourse 课程数字 ID，多门课用英文逗号隔开 |
+| `DB_ENCRYPTION_KEY` | 是 | 给笔记和批注加密的密钥，可用 `openssl rand -hex 32` 随机生成，**不要和 UIS 密码一样** |
+| `DEEPSEEK_API_KEY` | 是* | 用于整理笔记和检查公式（*桌面端也可以在设置里换成其他兼容接口） |
+| `DOUBAO_ASR_API_KEY` | 否 | 可选的豆包语音 2.0 密钥（`volc.seedasr.auc`），专门用来补救听不清的疑难片段 |
+| `TAVILY_API_KEY` | 否 | 可选联网查专业名词（每节课最多查 2 次，不会上传整段课堂内容） |
+| `SMTP_EMAIL` / `SMTP_PASSWORD` / `RECEIVER_EMAILS` | 否 | 笔记邮件推送和连续失败提醒（QQ 邮箱需要用 SMTP 授权码） |
 
-### 课次筛选与调课规则
+### 按课表筛选与调课
 
-| 变量名 | 格式示例 | 规则优先级与行为 |
+| 配置项 | 写法举例 | 怎么生效 |
 | --- | --- | --- |
-| `COURSE_SESSION_EXCLUSIONS` | `12345=周一第6-10节` | **最高优先级**：固定排除对应时段，优先级高于白名单与调课例外 |
-| `COURSE_SESSION_RULES` | `12345=周一第1-2节\|周三第6-8节` | 按课程设置白名单（多条以 `\|` 分隔，或填 `全部`）；未列出的课程处理全部可播课次 |
-| `COURSE_SESSION_OVERRIDE_DATES` | `2026-09-20,2026-10-01` | 调课 / 补课日期白名单，对所有已配置课程放行，但不绕过固定排除时段 |
+| `COURSE_SESSION_EXCLUSIONS` | `12345=周一第6-10节` | **最优先排除**：这个时段的录播一律不处理（哪怕调课也不绕过） |
+| `COURSE_SESSION_RULES` | `12345=周一第1-2节\|周三第6-8节` | 只看指定周几和节次；多条用 `\|` 隔开，想全要就写 `全部`；没列在里面的课默认全处理 |
+| `COURSE_SESSION_OVERRIDE_DATES` | `2026-09-20,2026-10-01` | 遇到调休补课把实际日期填进来即可放行（同样受排除规则约束） |
 
 > [!NOTE]
-> 如复旦 UIS 启用了双因素验证器，可在桌面端设置填写绑定验证器时的 Base32 密钥（TOTP），或在登录弹窗中手动输入动态口令。同一云端课次连续失败 3 次后会自动暂停重试并邮件提醒。
+> 如果你的复旦 UIS 开了双因素动态码（TOTP），可以在桌面端设置里填一次绑定时的 Base32 密钥自动验证，或者登录弹窗时直接手输 6 位验证码。云端某节课连续失败 3 次会自动暂停并发邮件通知，不会一直死磕重试。
 
-## 技术文档
+## 延伸阅读
 
-| 文档 | 说明 |
+| 文档 | 内容 |
 | --- | --- |
-| [macOS 应用文档](macos-app/README.md) | 首次引导、工作区隔离、AI 服务路由、更新签名验证与构建打包 |
-| [Windows 客户端文档](windows_app/README.md) | 安装包与源码运行、CUDA 驱动要求、兼容 API 与 GPU 遥测监控 |
-| [个人部署指南](PERSONAL_DEPLOYMENT.md) | GitHub Actions Secrets、每日调度、单课验证、前端导出/删除与停用规范 |
-| [共用识别流程与引擎架构](docs/recognition-pipeline.md) | `src/engine/` 模块职责、AAC/MP4 流式获取、自动术语库、配图、理论审核与阶段重跑 |
-| [本机安装与命令行工具](docs/local-history-refresh.md) | Apple Silicon CLI 环境、`local-history.command` 使用及离线预览 |
-| [云端正式处理链与调度池](docs/parallel-course-pilot.md) | 共享 Runner 队列（1+14 并发调度）、协调分支、检查点恢复与分段发布 |
-| [上游来源与传播说明](docs/upstream-permission.md) | 项目来源声明与合规使用边界 |
+| [macOS 应用文档](macos-app/README.md) | 首次设置、个人/项目工作区切换、模型按任务分配、更新签名与本地构建 |
+| [Windows 客户端文档](windows_app/README.md) | 安装包与源码运行、CUDA 要求、兼容 API 与 GPU 实时监控 |
+| [个人部署指南](PERSONAL_DEPLOYMENT.md) | GitHub Secrets、Pages 部署、每日调度、单课验证与停用清理 |
+| [共用识别流程](docs/recognition-pipeline.md) | 公共识别引擎结构、流式音频、术语自动积累、配图选择与理论审核机制 |
+| [本机安装与命令行](docs/local-history-refresh.md) | Apple Silicon CLI 环境、`local-history.command` 与本地对照预览 |
+| [云端处理链与并发调度](docs/parallel-course-pilot.md) | Actions 多机协作队列（1+14 并发）、中断恢复与分段发布 |
+| [上游来源与传播说明](docs/upstream-permission.md) | 项目由来与使用边界 |
 
-## 上游来源与许可证
+## 致谢与许可
 
-- **上游项目**：基于 [LeafCreeper/Fudan_iCourse_Subscriber](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) 独立演进维护，保留原作者及贡献者的署名与 Git 历史 · [来源与传播说明](docs/upstream-permission.md)。
-- **开源许可**：项目代码遵循 [MIT 许可证](LICENSE)，随附第三方组件（包括 `frontend/reader/vendor/` 离线静态库等）沿用各自原始许可。
+- **上游项目**：基于 [LeafCreeper/Fudan_iCourse_Subscriber](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) 持续维护，完整保留原作者及贡献者的署名与 Git 提交历史 · [来源与传播说明](docs/upstream-permission.md)。
+- **开源许可**：代码基于 [MIT 许可证](LICENSE) 开源；引用的第三方前端静态资源（见 `frontend/reader/vendor/`）沿用各自原许可。

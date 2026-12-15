@@ -5,7 +5,7 @@ import unittest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 try:
     from PySide6.QtWidgets import QApplication
-    from windows_app.sync_ui import PublishDialog
+    from windows_app.sync_ui import BatchReviewDialog, PublishDialog
 except ImportError:
     QApplication = None
 
@@ -15,6 +15,17 @@ class PublicationDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_review_starts_empty_and_selects_displayed_versions(self):
+        dialog = BatchReviewDialog([dict(id='local:1', review_version='v1', title='数学'),
+                                    dict(id='local:2', review_version='v2', title='历史')], None)
+        self.addCleanup(dialog.close)
+        self.assertFalse(dialog.submit.isEnabled())
+        dialog.toggle.click()
+        self.assertEqual(dialog.selection(), {'local:1': 'v1', 'local:2': 'v2'})
+        self.assertTrue(dialog.submit.isEnabled())
+        dialog.toggle.click()
+        self.assertEqual(dialog.selection(), {})
 
     def dialog(self, comparison):
         class Controller:

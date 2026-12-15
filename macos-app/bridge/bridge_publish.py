@@ -16,11 +16,20 @@ from bridge_runtime import Workspace, render_template
 def cmd_approve(b: Workspace, args):
     """Local review decision only; nothing leaves this Mac until `push`."""
     control = b.lecture_control(args.control)
+    from bridge_review import editing
+    with editing(control):
+        _approve_locked(b, args, control)
+
+
+def _approve_locked(b, args, control):
     if not (control / 'app_publish.py').exists():
         raise b.Refused('该课次不是由本地应用启动，请沿用原有交付流程')
     note = bridge_notes.local_note(b, control)
     if not note['publishable']:
         raise b.Refused(note.get('publish_block_reason') or '当前不可审核通过')
+    if getattr(args, 'version', None) and (note['approved'] or note.get('publication')
+                                         or args.version != note.get('review_version')):
+        raise b.Refused('笔记或审核状态已变化，请刷新')
     if args.summary_sha256 != note.get('summary_sha256'):
         raise b.Refused('内容已变化，请重新阅读后再审核')
     checks = [c for c in json.loads(args.checks or '[]') if isinstance(c, str) and c.strip()]

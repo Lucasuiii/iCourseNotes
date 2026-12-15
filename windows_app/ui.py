@@ -624,6 +624,19 @@ class MainWindow(QMainWindow):
         row.addWidget(self.scale_reset_button)
         row.addWidget(self.scale_up_button)
         row.addStretch()
+        self._reprocessing = False
+        self.reprocess_button = QPushButton('重新处理')
+        menu = QMenu(self.reprocess_button)
+        for stage, label, detail in (
+            ('summary', '重新生成摘要', '沿用转录，重新生成摘要、配图和审核。'),
+            ('figures', '重新配图', '沿用摘要草稿，重新选图和审核。'),
+            ('review', '重新理论核验', '沿用摘要和配图，只重新审核，必要时修订正文。'),
+        ):
+            menu.addAction(label + '…').triggered.connect(
+                lambda checked=False, key=stage, name=label, info=detail: self.reprocess_note(key, name, info))
+        self.reprocess_button.setMenu(menu)
+        self.reprocess_button.hide()
+        row.addWidget(self.reprocess_button)
         self.approve_button = _button('审核通过', self.approve)
         row.addWidget(self.approve_button)
         self.export_ann_check = QCheckBox('含批注')
@@ -817,6 +830,14 @@ class MainWindow(QMainWindow):
         self.terms.blockSignals(False)
         self._fill_notes()
         self.sync_panel.set_notes(self._notes)
+        if self._note_payload and self._selected_note and self._selected_note.startswith('local:'):
+            current = next((n for n in self._notes if n['id'] == self._selected_note), {})
+            if current.get('review_version') != self._note_payload.get('review_version'):
+                if current:
+                    self._load_selected_note(self._selected_note)
+            elif current.get('status') != 'awaiting_content_review':
+                self._set_approve_state(False)
+                self.reprocess_button.hide()
         if self.search.text().strip():
             self._queue_search()
         if self._pending_open_note and any(n.get('id') == self._pending_open_note for n in self._notes):
@@ -1144,6 +1165,7 @@ class MainWindow(QMainWindow):
             self._fill_notes()
 
     def _set_approve_state(self, can_approve: bool):
+        can_approve = can_approve and not self._reprocessing
         self.approve_button.setEnabled(can_approve)
         self.approve_button.setObjectName('primary' if can_approve else '')
         self.approve_button.style().unpolish(self.approve_button)
@@ -1154,15 +1176,18 @@ class MainWindow(QMainWindow):
         note_id = items[0].data(0, Qt.ItemDataRole.UserRole) if items else None
         if not note_id:
             return
+        self._load_selected_note(note_id)
+
+    def _load_selected_note(self, note_id):
         self._pending_open_note = None
         self._selected_note = note_id
         self._reader_positions.setValue(self._position_prefix + '/last_note', note_id)
         self._note_payload = None
         self._render_note()
-        note = next((n for n in self._notes if n.get('id') == note_id), {})
         self.export_button.setEnabled(False)
         self.pdf_button.setEnabled(False)
         self._set_approve_state(False)
+        self.reprocess_button.hide()
 
         def loaded(payload):
             if self._selected_note == note_id:
@@ -1170,7 +1195,7 @@ class MainWindow(QMainWindow):
                 self._render_note()
                 self.export_button.setEnabled(True)
                 self.pdf_button.setEnabled(True)
-                self._set_approve_state(note.get('status') == 'awaiting_content_review' and bool(note.get('publishable')))
+                self._update_review_actions()
 
         self._call(lambda: self.controller.read_note(note_id), loaded)
 
@@ -1362,12 +1387,44 @@ class MainWindow(QMainWindow):
         self.pause_button.setEnabled(running and not pausing)
         self.resume_button.setEnabled(not running and any(j.get('status') in ('queued', 'paused', 'failed', 'blocked') for j in status.get('jobs', [])))
 
+    def _update_review_actions(self):
+        payload = self._note_payload or {}
+        self._set_approve_state(payload.get('status') == 'awaiting_content_review' and bool(payload.get('publishable')))
+        self.reprocess_button.setVisible(bool(payload.get('can_reprocess')))
+        self.reprocess_button.setEnabled(not self._reprocessing)
+        self.reprocess_button.setText('处理中…' if self._reprocessing else '重新处理')
+
+    def reprocess_note(self, stage, label, detail):
+        note_id = self._selected_note
+        version = (self._note_payload or {}).get('review_version')
+        if not version or self._reprocessing:
+            return
+        if QMessageBox.question(self, label, detail + '\n使用设置中的 AI 服务，可能产生费用。成功后替换本机笔记，仍需人工审核。',
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self._reprocessing = True
+        self._update_review_actions()
+        self.statusBar().showMessage('正在' + label + '…')
+
+        def finished(success):
+            self._reprocessing = False
+            self._update_review_actions()
+            self.statusBar().showMessage('本机笔记已更新，请重新审核' if success else '处理未完成', 5000)
+            if self._selected_note == note_id:
+                self._load_selected_note(note_id)
+            self.refresh_notes()
+
+        self._call(lambda: self.controller.reprocess(note_id, stage, version),
+                   lambda _: finished(True), on_error=lambda: finished(False))
+
     def approve(self):
         note_id = self._selected_note
+        version = (self._note_payload or {}).get('review_version')
         if note_id and QMessageBox.question(self, '审核通过', '确认已阅读并审核这份笔记？') == QMessageBox.StandardButton.Yes:
             self._set_approve_state(False)
-            self._call(lambda: self.controller.approve(note_id), lambda _: self.refresh_notes(),
-                       on_error=lambda: self._set_approve_state(self._selected_note == note_id))
+            self._call(lambda: self.controller.approve(note_id, version), lambda _: self.refresh_notes(),
+                       on_error=self._update_review_actions)
 
     def export_note(self):
         note_id = self._selected_note

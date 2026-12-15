@@ -322,6 +322,8 @@ def local_note(b: Workspace, control):
     if candidate.exists():
         with contextlib.closing(sqlite3.connect(candidate.as_uri() + '?mode=ro', uri=True)) as c:
             row = c.execute('select summary,transcript,summary_model from lectures where sub_id=?', (sid,)).fetchone()
+            if not row:
+                raise b.Refused('候选库缺少当前课次')
             meta = dict(c.execute('select key,value from meta where key in (?,?,?)',
                                   ('summary_figures:' + sid, 'summary_review:' + sid, 'qwen_pipeline:' + sid)).fetchall())
         payload.update(title=b.lecture_title(meta.get('summary_review:' + sid), sel.get('title')),
@@ -412,6 +414,15 @@ def local_note(b: Workspace, control):
                                            else '已保留云端版本' if (control / 'app-superseded.json').exists()
                                            else '已由旧流程开始交付' if (control / 'finalization-started.json').exists()
                                            else '候选数据已清理' if not candidate.exists() else '当前状态不可发布')
+    if payload['publishable']:
+        version = [payload.get(k) for k in ('summary_sha256', 'figures', 'review')]
+        payload['review_version'] = hashlib.sha256(json.dumps(version, sort_keys=True).encode()).hexdigest()
+        payload['can_reprocess'] = ((control / 'app_publish.py').exists()
+                                    and not approval and not payload['publication']
+                                    and not any(payload.get(k) for k in ('figure_recovery', 'formatting_revision', 'editorial_revision'))
+                                    and isinstance(checkpoint.get('final_rows'), list)
+                                    and isinstance(checkpoint.get('spec', {}).get('plan'), dict)
+                                    and runtime_store.exists('manifest.enc'))
     return payload
 
 

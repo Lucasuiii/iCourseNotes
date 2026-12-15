@@ -418,6 +418,30 @@ def _local_file(store, settings, job, model, identity, paused):
     return {'status':'complete'}
 
 
+def reprocess_note(root, settings, job):
+    from scripts.local_history.storage import Store
+    from scripts.local_history.reprocess import reprocess_locked
+    if job['kind'] != 'campus' or job['status'] != 'awaiting_content_review' or job.get('approval_sha256'):
+        raise ClientError('仅可重新处理待审核的本机课程。')
+    configure_ai(settings)
+    store = Store(root / 'jobs' / job['id'], settings['local_key'])
+    with store.lock():
+        manifest = store.read('manifest.enc')
+        target = _target(job)
+        if (manifest['repository'].lower() != os.environ['GITHUB_REPOSITORY'].lower()
+                or not any(all(t[k] == target[k] for k in ('course_id', 'sub_id', 'date'))
+                           for t in manifest['targets'])):
+            raise ClientError('课次或同步仓库已变化，请核对。')
+        os.environ['COURSE_IDS'] = target['course_id']
+        os.environ['DATA_DIR'] = str(store.root / 'scratch')
+        from src.pipeline.summary_review import SummaryReviewBlocked
+        try:
+            reprocess_locked(store, manifest, target, job['reprocess_stage'])
+        except SummaryReviewBlocked:
+            raise ClientError('模型审核受阻或上次请求尚未确认，请先核对调用记录，避免重复计费。') from None
+    return {'status': 'awaiting_content_review'}
+
+
 def run_job(root, settings, job):
     from scripts.local_history.runtime import Paused, PreflightBlocked
     from scripts.local_history.storage import Store, atomic
@@ -470,6 +494,8 @@ def main():
                 from scripts.local_history import title_sync
                 result['message'] = sync_message(AnnotationStore(root/'annotations', settings['local_key']))
                 result['message'] += ' · ' + title_sync.sync_message(AnnotationStore(root/'notes-cache', settings['local_key']))
+            elif command == 'reprocess':
+                result = reprocess_note(root, settings, data['job'])
             elif command == 'run':
                 result = run_job(root, settings, data['job'])
             elif command == 'claim':

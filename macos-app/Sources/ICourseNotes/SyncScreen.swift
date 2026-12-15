@@ -5,6 +5,7 @@ struct SyncScreen: View {
     @Environment(AppModel.self) private var model
     @State private var pushTarget: LocalNoteIndex?
     @State private var selection: Set<String> = []
+    @State private var showReview = false
     @State private var showBatchPush = false
     @State private var checking: String?
     @State private var dryRuns: [String: DryRunResult] = [:]
@@ -28,6 +29,7 @@ struct SyncScreen: View {
         .navigationTitle("")
         .task { await model.refreshPublication(); await model.checkRemote(); await model.refreshMCPStatus() }
         .onChange(of: selectable.map(\.control)) { _, controls in selection.formIntersection(controls) }
+        .sheet(isPresented: $showReview) { BatchReviewSheet() }
         .sheet(item: $pushTarget) { item in pushSheet(item) }
         .sheet(isPresented: $showBatchPush) {
             BatchPushSheet(items: selectable.filter { selection.contains($0.control) }) { showBatchPush = false }
@@ -111,6 +113,9 @@ struct SyncScreen: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("推送").font(.system(size: 19, weight: .semibold, design: .serif))
                 Spacer()
+                if reviewing.contains(where: { $0.appManaged == true && $0.publicationStatus == nil }) {
+                    Button("批量审核…") { showReview = true }.disabled(model.reprocessing != nil)
+                }
                 if !selectable.isEmpty { Text("可多选课次，依次推送").font(.caption).foregroundStyle(.secondary) }
             }
             if !selectable.isEmpty {

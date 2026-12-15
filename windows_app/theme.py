@@ -434,6 +434,12 @@ QLabel#promptBannerTitle {{
     font-weight: 600;
     color: {t['accent']};
 }}
+QPushButton#presetButton:checked {{
+    background: {t['accent_soft']};
+    border: 1.5px solid {t['accent']};
+    color: {t['accent']};
+    font-weight: 600;
+}}
 QLabel#muted {{
     color: {t['muted']};
     font-size: 12.5px;

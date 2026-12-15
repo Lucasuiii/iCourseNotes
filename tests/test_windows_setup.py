@@ -280,7 +280,13 @@ worker.main()
             # Clicking 自定义 from a preset clears the editor to empty.
             panel._select_custom()
             self.assertEqual(panel.profile_edit.toPlainText(), '')
+            self.assertIn('自定义（空白', panel.profile_selection_label.text())
             panel.profile_edit.setPlainText('用大白话拆解难点。')
+            self.assertIn('自定义偏好', panel.profile_selection_label.text())
+            # Switching to a preset while custom text exists asks for confirmation.
+            with patch('windows_app.prompts_ui.QMessageBox.question', return_value=0):
+                panel._select_preset('exam_outline')
+            self.assertEqual(panel.profile_edit.toPlainText(), '用大白话拆解难点。')
             panel.course_edit.setPlainText('重点写清中心极限定理条件。')
             self.assertTrue(panel.dirty)
             dialog._save()

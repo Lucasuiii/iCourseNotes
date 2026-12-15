@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+                               QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 from src.ai.summary_prompts import MAX_USER_PROMPT_CHARS
 
@@ -82,8 +82,11 @@ class SummaryPromptsPanel(QWidget):
 
         self.preset_row = QHBoxLayout()
         self.preset_row.setSpacing(8)
-        self.preset_buttons: list[tuple[str | None, QPushButton]] = []
+        self.preset_buttons: list[tuple[str | None, str, QPushButton]] = []
         p_layout.addLayout(self.preset_row)
+
+        self.profile_selection_label = _label('', 'promptBannerTitle')
+        p_layout.addWidget(self.profile_selection_label)
 
         self.profile_edit = QPlainTextEdit()
         self.profile_edit.setPlaceholderText(
@@ -198,18 +201,21 @@ class SummaryPromptsPanel(QWidget):
         self.preset_buttons = []
         for preset in self._snapshot.get('presets') or []:
             pid = preset['id']
-            btn = QPushButton(preset['title'])
+            title = preset['title']
+            btn = QPushButton(title)
+            btn.setObjectName('presetButton')
             btn.setCheckable(True)
             btn.setToolTip(preset.get('description', ''))
             btn.clicked.connect(lambda checked=False, key=pid: self._select_preset(key))
             self.preset_row.addWidget(btn)
-            self.preset_buttons.append((pid, btn))
+            self.preset_buttons.append((pid, title, btn))
         custom_btn = QPushButton('自定义')
+        custom_btn.setObjectName('presetButton')
         custom_btn.setCheckable(True)
         custom_btn.setToolTip('清空预设，自由编写你自己的个人偏好')
         custom_btn.clicked.connect(self._select_custom)
         self.preset_row.addWidget(custom_btn)
-        self.preset_buttons.append((None, custom_btn))
+        self.preset_buttons.append((None, '自定义', custom_btn))
         self.preset_row.addStretch()
 
     def _matched_preset_id(self, text: str) -> str | None:
@@ -219,9 +225,27 @@ class SummaryPromptsPanel(QWidget):
                 return preset['id']
         return None
 
+    def _has_custom_content(self) -> bool:
+        text = _norm(self.profile_edit.toPlainText())
+        return bool(text) and self._matched_preset_id(text) is None
+
+    def _confirm_replace(self, title: str) -> bool:
+        if not self._has_custom_content():
+            return True
+        return QMessageBox.question(
+            self,
+            title,
+            '将替换当前填写的自定义偏好内容，点击底部「保存设置」后正式生效。',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) == QMessageBox.StandardButton.Yes
+
     def _select_preset(self, preset_id: str):
         preset = next((p for p in (self._snapshot.get('presets') or []) if p['id'] == preset_id), None)
         if not preset:
+            return
+        if not self._confirm_replace(f'切换为「{preset["title"]}」？'):
+            self._refresh_profile_chrome()
             return
         self._custom_mode = False
         self._updating = True
@@ -243,6 +267,8 @@ class SummaryPromptsPanel(QWidget):
         self.profile_edit.setFocus()
 
     def reset_default(self):
+        if not self._confirm_replace('恢复为内置默认风格？'):
+            return
         default_text = str(self._snapshot.get('default_profile') or '')
         self._custom_mode = False
         self._updating = True
@@ -272,8 +298,18 @@ class SummaryPromptsPanel(QWidget):
         self.profile_counter.setText(f'{len(trimmed)} / {MAX_USER_PROMPT_CHARS}')
 
         matched = None if self._custom_mode else self._matched_preset_id(text)
-        for pid, btn in self.preset_buttons:
-            btn.setChecked(pid == matched)
+        for pid, title, btn in self.preset_buttons:
+            active = pid == matched
+            btn.setChecked(active)
+            btn.setText(f'✓ {title}' if active else title)
+        if matched is not None:
+            preset = next((p for p in (self._snapshot.get('presets') or []) if p['id'] == matched), None)
+            name = preset['title'] if preset else ''
+            self.profile_selection_label.setText(f'当前选择：预设「{name}」（点击底部「保存设置」后生效）')
+        elif not trimmed:
+            self.profile_selection_label.setText('当前选择：自定义（空白，可在下方填写个人偏好后点击「保存设置」）')
+        else:
+            self.profile_selection_label.setText('当前选择：自定义偏好（点击底部「保存设置」后生效）')
 
     def _rebuild_courses(self, *, preserve_term: bool):
         course_map: dict[str, dict] = {}
@@ -417,6 +453,17 @@ class SummaryPromptsPanel(QWidget):
         cid = self.course_combo.currentData()
         if not cid:
             return
+        if _norm((self._draft_courses.get(cid) or {}).get('instructions', '')):
+            opt = next((o for o in self._filtered_courses if o['id'] == cid), None)
+            name = opt['title'] if opt else cid
+            if QMessageBox.question(
+                self,
+                f'清空《{name}》的专属要求？',
+                '清空后将沿用上方的全局笔记风格，点击底部「保存设置」后生效。',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            ) != QMessageBox.StandardButton.Yes:
+                return
         self._draft_courses.pop(cid, None)
         self._updating = True
         try:

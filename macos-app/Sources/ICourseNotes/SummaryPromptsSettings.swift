@@ -91,10 +91,38 @@ struct SummaryPromptsSettings: View {
     let accent: Color
     let retryLoad: () -> Void
 
+    private enum PendingProfileAction: Identifiable, Equatable {
+        case preset(SummaryPromptPreset)
+        case resetDefault
+
+        var id: String {
+            switch self {
+            case .preset(let preset): return "preset:" + preset.id
+            case .resetDefault: return "resetDefault"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .preset(let preset): return "切换为「\(preset.title)」？"
+            case .resetDefault: return "恢复为内置默认风格？"
+            }
+        }
+
+        var targetContent: String {
+            switch self {
+            case .preset(let preset): return preset.content
+            case .resetDefault: return ""
+            }
+        }
+    }
+
     @State private var selectedTerm = ""
     @State private var courseQuery = ""
     @State private var selectedCourseId = ""
     @State private var customModeSelected = false
+    @State private var pendingProfileAction: PendingProfileAction?
+    @State private var confirmClearCourseId: String?
     @FocusState private var profileFocused: Bool
 
     private func normalized(_ text: String) -> String {
@@ -102,9 +130,36 @@ struct SummaryPromptsSettings: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func matchedPresetId(in snapshot: SummaryPromptsSnapshot, text: String) -> String? {
+    private func matchedPreset(in snapshot: SummaryPromptsSnapshot, text: String) -> SummaryPromptPreset? {
         let target = normalized(text)
-        return snapshot.presets.first { normalized($0.content) == target }?.id
+        return snapshot.presets.first { normalized($0.content) == target }
+    }
+
+    private func matchedPresetId(in snapshot: SummaryPromptsSnapshot, text: String) -> String? {
+        matchedPreset(in: snapshot, text: text)?.id
+    }
+
+    private func hasCustomContent(in snapshot: SummaryPromptsSnapshot, text: String) -> Bool {
+        let trimmed = normalized(text)
+        return !trimmed.isEmpty && matchedPresetId(in: snapshot, text: text) == nil
+    }
+
+    private func applyPreset(_ preset: SummaryPromptPreset, snapshot: SummaryPromptsSnapshot) {
+        if hasCustomContent(in: snapshot, text: draft?.personalProfileText ?? "") {
+            pendingProfileAction = .preset(preset)
+            return
+        }
+        customModeSelected = false
+        draft?.personalProfileText = preset.content
+    }
+
+    private func requestResetDefault(snapshot: SummaryPromptsSnapshot) {
+        if hasCustomContent(in: snapshot, text: draft?.personalProfileText ?? "") {
+            pendingProfileAction = .resetDefault
+            return
+        }
+        customModeSelected = false
+        draft?.personalProfileText = snapshot.defaultProfile
     }
 
     private var availableCourses: [CourseOption] {
@@ -209,30 +264,30 @@ struct SummaryPromptsSettings: View {
                             .foregroundStyle(isDefault ? Color.secondary : accent)
                         Spacer()
                         Button("恢复默认") {
-                            customModeSelected = false
-                            draft?.personalProfileText = snapshot.defaultProfile
+                            requestResetDefault(snapshot: snapshot)
                         }
                         .disabled(isDefault)
                     }
                     Text("作用于所有课程的组织结构、叙述详略、语言习惯与重点标记方式。")
                         .font(.callout).foregroundStyle(.secondary)
 
+                    let matchedPreset = customModeSelected ? nil : matchedPreset(in: snapshot, text: currentDraft.personalProfileText)
+                    let matchedId = matchedPreset?.id
                     ScrollView(.horizontal, showsIndicators: false) {
-                        let matchedId = customModeSelected ? nil : matchedPresetId(in: snapshot, text: currentDraft.personalProfileText)
                         HStack(spacing: 8) {
                             ForEach(snapshot.presets) { preset in
                                 let active = matchedId == preset.id
                                 Button {
-                                    customModeSelected = false
-                                    draft?.personalProfileText = preset.content
+                                    applyPreset(preset, snapshot: snapshot)
                                 } label: {
-                                    Text(preset.title).font(.caption.weight(.medium))
+                                    Text(active ? "✓ \(preset.title)" : preset.title)
+                                        .font(.caption.weight(.medium))
                                 }
                                 .buttonStyle(.bordered)
                                 .tint(active ? accent : nil)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 6)
-                                        .stroke(active ? accent : .clear, lineWidth: 1.2)
+                                        .stroke(active ? accent : .clear, lineWidth: 1.4)
                                 )
                                 .help(preset.description)
                             }
@@ -244,17 +299,25 @@ struct SummaryPromptsSettings: View {
                                 customModeSelected = true
                                 profileFocused = true
                             } label: {
-                                Text("自定义").font(.caption.weight(.medium))
+                                Text(customActive ? "✓ 自定义" : "自定义")
+                                    .font(.caption.weight(.medium))
                             }
                             .buttonStyle(.bordered)
                             .tint(customActive ? accent : nil)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .stroke(customActive ? accent : .clear, lineWidth: 1.2)
+                                    .stroke(customActive ? accent : .clear, lineWidth: 1.4)
                             )
                             .help("清空预设，自由编写你自己的个人偏好")
                         }
                     }
+
+                    Text(matchedPreset.map { "当前选择：预设「\($0.title)」（点击底部「保存」后生效）" }
+                         ?? (profileTrimmed.isEmpty
+                             ? "当前选择：自定义（空白，可在下方填写个人偏好后点击「保存」）"
+                             : "当前选择：自定义偏好（点击底部「保存」后生效）"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(accent)
 
                     ZStack(alignment: .topLeading) {
                         TextEditor(text: Binding(
@@ -355,7 +418,7 @@ struct SummaryPromptsSettings: View {
                             Spacer()
                             if !courseTrimmed.isEmpty {
                                 Button("清空本课要求", role: .destructive) {
-                                    draft?.courseInstructions.removeValue(forKey: course.id)
+                                    confirmClearCourseId = course.id
                                 }
                                 .font(.callout)
                             }
@@ -407,6 +470,35 @@ struct SummaryPromptsSettings: View {
                 if selectedCourseId.isEmpty {
                     selectedCourseId = filteredCourses.first?.id ?? availableCourses.first?.id ?? ""
                 }
+            }
+            .alert(item: $pendingProfileAction) { action in
+                Alert(
+                    title: Text(action.title),
+                    message: Text("将替换当前填写的自定义偏好内容，点击底部「保存」后生效。"),
+                    primaryButton: .destructive(Text("替换")) {
+                        customModeSelected = false
+                        draft?.personalProfileText = action == .resetDefault ? snapshot.defaultProfile : action.targetContent
+                    },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            }
+            .confirmationDialog(
+                "清空该门课程的专属要求？",
+                isPresented: Binding(
+                    get: { confirmClearCourseId != nil },
+                    set: { if !$0 { confirmClearCourseId = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("清空本课要求", role: .destructive) {
+                    if let cid = confirmClearCourseId {
+                        draft?.courseInstructions.removeValue(forKey: cid)
+                    }
+                    confirmClearCourseId = nil
+                }
+                Button("取消", role: .cancel) { confirmClearCourseId = nil }
+            } message: {
+                Text("清空后将沿用上方的全局笔记风格，点击底部「保存」后生效。")
             }
         } else {
             card {

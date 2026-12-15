@@ -43,6 +43,9 @@ AGY_MODELS: tuple[tuple[str, str], ...] = (
 )
 AGY_TIMEOUT = 720
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+INLINE_PROMPT_MAX_BYTES = 48 * 1024
+_PART_BYTES = 16 * 1024
+_PART_LINES = 250
 
 _ENV_ALLOWLIST = frozenset({
     'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT', 'WINDIR',
@@ -148,6 +151,24 @@ def _stage_workspace_files(workspace: Path, staged_files: dict[str, bytes | Path
     return staged_map
 
 
+def _prompt_parts(data: bytes) -> dict[str, bytes]:
+    """Bound both bytes and lines so each read can fetch a whole UTF-8 part."""
+    parts = {}
+    start = 0
+    while start < len(data):
+        end = min(start + _PART_BYTES, len(data))
+        while end < len(data) and data[end] & 0xC0 == 0x80:
+            end -= 1
+        lines = data[start:end].splitlines(keepends=True)
+        if len(lines) > _PART_LINES:
+            end = start + sum(map(len, lines[:_PART_LINES]))
+        elif end < len(data) and len(lines) > 1 and not lines[-1].endswith(b'\n'):
+            end -= len(lines[-1])
+        parts[f'prompt/{len(parts)+1:06d}.txt'] = data[start:end]
+        start = end
+    return parts
+
+
 def _parse_stream_events(stdout: bytes, workspace_root: Path, staged_map: dict[Path, str]) -> tuple[list[dict], set[str]]:
     results: list[dict] = []
     read_paths: set[str] = set()
@@ -174,7 +195,8 @@ def _parse_stream_events(stdout: bytes, workspace_root: Path, staged_map: dict[P
                 params = info.get('parameters') if isinstance(info, dict) else None
                 if not isinstance(params, dict):
                     continue
-                raw_path = params.get('Path') or params.get('path') or params.get('file_path') or params.get('target_file')
+                path_keys = ('Path', 'path', 'file_path', 'target_file')
+                raw_path = next((params[k] for k in path_keys if params.get(k)), None)
                 if not isinstance(raw_path, str) or not raw_path.strip():
                     continue
                 candidate = Path(raw_path)
@@ -182,8 +204,13 @@ def _parse_stream_events(stdout: bytes, workspace_root: Path, staged_map: dict[P
                     candidate = workspace_root / candidate
                 with contextlib.suppress(OSError, RuntimeError):
                     resolved = candidate.resolve()
-                    if resolved in staged_map:
-                        read_paths.add(staged_map[resolved])
+                    rel = staged_map.get(resolved)
+                    if not rel:
+                        continue
+                    # A completed range request does not prove the whole part was read.
+                    if rel.startswith('prompt/') and set(params) - set(path_keys):
+                        continue
+                    read_paths.add(rel)
     return results, read_paths
 
 
@@ -219,13 +246,29 @@ def _run_agy_turn(
     raw_model = (model or '').removeprefix('antigravity/') or os.environ.get('AGY_MODEL')
     chosen_model = normalize_agy_model(raw_model)
     env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOWLIST}
-    deny = list(_BASE_DENY_TOOLS) if staged_files else ['read_file', *_BASE_DENY_TOOLS]
+    workspace_files: dict[str, bytes | Path] = dict(staged_files or {})
+    prompt_bytes = prompt.encode('utf-8')
+    effective_prompt = prompt
+    parts = {}
+    if len(prompt_bytes) > INLINE_PROMPT_MAX_BYTES:
+        parts = _prompt_parts(prompt_bytes)
+        if any(Path(name).parts and Path(name).parts[0].casefold() == 'prompt' for name in workspace_files):
+            raise AgyProviderError('请求材料与临时指令目录重名。')
+        workspace_files.update(parts)
+        effective_prompt = (
+            f'完整任务按原顺序拆成 {len(parts)} 个 UTF-8 文件，从 prompt/000001.txt 到 '
+            f'prompt/{len(parts):06d}.txt。请用 read_file 逐个读取所有文件，每次只传文件路径，'
+            '不要指定行号、偏移或长度。按编号原样拼接，读完全部材料和末尾要求后再作答。'
+        )
+        if staged_files:
+            effective_prompt += '请按任务中的要求另行读取配图。'
+    deny = list(_BASE_DENY_TOOLS) if workspace_files else ['read_file', *_BASE_DENY_TOOLS]
     settings = {
         'allowNonWorkspaceAccess': False,
         'useG1Credits': False,
         'permissions': {'deny': [f'{action}(*)' for action in deny]},
     }
-    request = json.dumps({'event': 'user', 'message': {'content': prompt}}, ensure_ascii=False) + '\n'
+    request = json.dumps({'event': 'user', 'message': {'content': effective_prompt}}, ensure_ascii=False) + '\n'
     effective_timeout = max(1, int(timeout or AGY_TIMEOUT))
     args = [
         exe,
@@ -240,7 +283,7 @@ def _run_agy_turn(
 
     with tempfile.TemporaryDirectory(prefix=prefix) as directory:
         root = Path(directory).resolve()
-        staged_map = _stage_workspace_files(root, staged_files or {})
+        staged_map = _stage_workspace_files(root, workspace_files)
         try:
             with subprocess.Popen(
                 args, cwd=directory, env=env,
@@ -260,9 +303,13 @@ def _run_agy_turn(
             raise AgyProviderError(f'无法启动 Antigravity CLI：{type(exc).__name__}') from None
 
     results, read_paths = _parse_stream_events(stdout, root, staged_map)
-    result = results[-1] if len(results) == 1 else (results[-1] if staged_files and results else {})
+    result = results[-1] if len(results) == 1 else (results[-1] if workspace_files and results else {})
     if proc.returncode != 0 or result.get('status') != 'SUCCESS':
         raise _diagnose_failure(chosen_model, result, stderr, timeout_message=timeout_message)
+    missing = parts.keys() - read_paths
+    if missing:
+        raise AgyProviderError(f'Antigravity 未完整读取 {len(missing)}/{len(parts)} 段请求材料，已拒绝回复。')
+    read_paths.difference_update(parts)
 
     response = result.get('response')
     if not isinstance(response, str) or not response.strip() or len(response.encode('utf-8')) > MAX_RESPONSE_BYTES:
@@ -356,6 +403,7 @@ def vision_chat_with_agy(
     prompt_parts: list[str] = []
     staged_files: dict[str, bytes] = {}
     id_to_relpath: dict[str, str] = {}
+    review_figure_refs = False
     pending_image_id: str | None = None
     image_index = 0
 
@@ -375,6 +423,8 @@ def vision_chat_with_agy(
                 prompt_parts.append(text_val)
                 if text_val.startswith('image_id='):
                     pending_image_id = text_val.split('=', 1)[1].strip()
+                elif text_val.startswith('figure_id='):
+                    review_figure_refs = True
             elif kind == 'image_url':
                 url = str((item.get('image_url') or {}).get('url') or '')
                 match = re.match(r'^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$', url, re.DOTALL)
@@ -391,10 +441,16 @@ def vision_chat_with_agy(
                 prompt_parts.append(f'[请用 read_file 查看当前工作区图片: {rel_name}]')
 
     if image_index:
-        prompt_parts.append(
-            f'\n重要执行说明：以上共有 {image_index} 张候选课堂原图已存放在当前临时工作区中。'
-            '请务必先批量并行调用 read_file 查看这些图片后再做判断。'
-        )
+        if review_figure_refs:
+            prompt_parts.append(
+                f'\n补充说明：以上共有 {image_index} 张随笔记附带的课堂配图已存放在当前临时工作区中。'
+                '如需核对图片中的公式、符号或图表细节，请用 read_file 查看对应图片。'
+            )
+        else:
+            prompt_parts.append(
+                f'\n重要执行说明：以上共有 {image_index} 张候选课堂原图已存放在当前临时工作区中。'
+                '请务必先批量并行调用 read_file 查看这些图片后再做判断。'
+            )
     if response_json:
         prompt_parts.append(
             '最终回复请严格只输出一个合法的纯 JSON 对象（不要使用 Markdown 代码块包裹，不要附带任何解释性前后缀）。'
@@ -413,10 +469,10 @@ def vision_chat_with_agy(
         prefix='icourse-agy-vision-',
     )
 
-    if staged_files and not read_paths:
+    if staged_files and not review_figure_refs and not read_paths:
         raise AgyProviderError('Antigravity 未实际读取任何候选图片，已拒绝未经看图的选图结果。')
 
-    if staged_files and not id_to_relpath and not set(staged_files).issubset(read_paths):
+    if staged_files and not review_figure_refs and not id_to_relpath and not set(staged_files).issubset(read_paths):
         raise AgyProviderError('Antigravity 未实际读取所有作业图片，已拒绝不完整的读图结果。')
 
     content_text = _extract_json_object(raw_text) if response_json else raw_text

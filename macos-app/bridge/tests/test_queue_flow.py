@@ -21,9 +21,10 @@ p.add_argument('--transcript-only', action='store_true')
 p.add_argument('command'); p.add_argument('rest', nargs='*'); a, _ = p.parse_known_args()
 key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') == '1' else Path(json.loads(Path('.local-history-refresh/settings.json').read_text())['key_file']).read_text().strip()
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
+assert a.campus_mode == ('webvpn' if tag == '2-22' else 'auto')
 assert a.mlx_batch_size == ('2' if tag == '2-22' else '8')
 if a.command == 'plan':
-    s.save('manifest.enc', {'mlx_batch_size': int(a.mlx_batch_size)})
+    s.save('manifest.enc', {'mlx_batch_size': int(a.mlx_batch_size), 'campus_access': a.campus_mode})
 Path(a.env_file).read_text()
 if a.command != 'run': sys.exit(0)
 progress = s.read('progress.enc') if s.exists('progress.enc') else {'lectures': {}}
@@ -93,7 +94,7 @@ def main():
         for cid, sid in [('1', '11'), ('2', '22')]:
             r = work/f'local-latest-{cid}-{sid}-test'; r.mkdir(); (r/'repo').symlink_to(src)
             Store(r/('lecture-'+sid), (root/'key').read_text()).save(
-                'manifest.enc', {'mlx_batch_size': 8 if sid == '11' else 2})
+                'manifest.enc', {'mlx_batch_size': 8 if sid == '11' else 2, 'campus_access': 'auto' if sid == '11' else 'webvpn'})
             text = (APP/'bridge/templates/app_run_once.py').read_text()
             for k, v in {'@@RUN_NAME@@': r.name, '@@COURSE_ID@@': cid, '@@SUB_ID@@': sid, '@@DAY@@': '2026-10-30', '@@COURSE_TITLE@@': 'T'+cid}.items():
                 text = text.replace(k, v)

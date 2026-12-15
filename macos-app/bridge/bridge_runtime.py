@@ -210,9 +210,9 @@ class Workspace:
         return control
 
 
-def render_template(text, row, run_name, mode):
+def render_template(text, row, run_name):
     substitutions = {'@@RUN_NAME@@': run_name, '@@COURSE_ID@@': row['course_id'], '@@SUB_ID@@': row['sub_id'],
                      '@@DAY@@': row['date'], '@@COURSE_TITLE@@': row['course_title'].replace('\\', '\\\\').replace("'", "\\'")}
     for k, v in substitutions.items():
         text = text.replace(k, v)
-    return text.replace("'--campus-mode','direct'", "'--campus-mode'," + repr(mode))
+    return text

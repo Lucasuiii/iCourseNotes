@@ -758,6 +758,7 @@ class LocalHistoryTests(unittest.TestCase):
                 ppt.return_value.drain.return_value=SimpleNamespace(failed=0)
                 runtime.process(self.store,self.manifest,self.targets[0],time.monotonic()+60)
         state=self.store.read('10-1.enc')
+        self.assertEqual(state['spec']['campus_access'], 'webvpn')
         audit=state['spec']['audio_diagnostics']['source_transport']
         self.assertEqual(audit['mode'],'aac_ranges')
         self.assertEqual(audit['aac_verified_samples'],audit['aac_expected_samples'])

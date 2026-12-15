@@ -573,11 +573,11 @@ def cmd_start(b: Workspace, args):
             runtime_scripts = []
             app_scripts = ['app_run_once.py']
         for name in runtime_scripts:
-            text = render_template((b.RUNTIME / 'templates' / name).read_text().replace(b.UPSTREAM, b.CLOUD_REPOSITORY), row, r.name, inv['mode'])
+            text = render_template((b.RUNTIME / 'templates' / name).read_text().replace(b.UPSTREAM, b.CLOUD_REPOSITORY), row, r.name)
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
         for name in app_scripts:
-            text = render_template((b.TEMPLATES / name).read_text(), row, r.name, inv['mode'])
+            text = render_template((b.TEMPLATES / name).read_text(), row, r.name)
             compile(text, str(r / name), 'exec')
             (r / name).write_text(text)
         queue_env = 'SUMMARY_FIGURES=true\nCOURSE_IDS=' + cid + '\n'
@@ -592,7 +592,7 @@ def cmd_start(b: Workspace, args):
         b.write_json(r / 'selection.json', row)
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
-               '--campus-mode', inv['mode'], '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
+               '--campus-mode', 'auto', '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
         for suffix, name in preparation:
             with (r / name).open('wb') as log:

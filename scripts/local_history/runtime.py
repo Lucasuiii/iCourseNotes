@@ -32,6 +32,19 @@ def budget(deadline):
     return remaining
 
 
+def _only_preflight_failures(error):
+    # The top-level flag describes the last attempt only. Never try another
+    # route if an earlier attempt reached login or its audit is missing.
+    audit = getattr(error, 'auth_failure_diagnostics', None)
+    if not isinstance(audit, dict) or audit.get('precredential_failure') is not True:
+        return False
+    attempts = audit.get('attempt_failures')
+    return (isinstance(attempts, list) and len(attempts) > 0
+            and len(attempts) == audit.get('auth_attempts')
+            and all(isinstance(row, dict) and row.get('precredential_failure') is True
+                    for row in attempts))
+
+
 def choose_access_mode(requested):
     """Use a credential-free campus probe; never fall back after login starts."""
     if requested in ('direct','webvpn'):return requested
@@ -252,10 +265,23 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if active and allow_active_actions:
             print('按本次授权继续本地登录；同时运行的 Actions：'+', '.join(active), flush=True)
         stage('authentication')
-        mode=state.get('access_mode') or choose_access_mode(manifest.get('campus_access','auto'))
-        state['access_mode']=mode;save()
+        requested_access = manifest.get('campus_access', 'auto')
+        mode = state.get('access_mode') if requested_access == 'auto' else requested_access
+        if mode not in ('direct', 'webvpn'):
+            mode = choose_access_mode(requested_access)
+        state['access_mode'] = mode; save()
         from src.api.webvpn import WebVPNSession
-        vpn = initial_authenticated_session(factory=partial(WebVPNSession,access_mode=mode))
+        try:
+            vpn = initial_authenticated_session(factory=partial(WebVPNSession, access_mode=mode))
+        except Exception as exc:
+            if requested_access != 'auto' or not _only_preflight_failures(exc):
+                raise
+            fallback_mode = choose_access_mode('auto')
+            if fallback_mode == mode:
+                raise
+            mode = fallback_mode
+            state['access_mode'] = mode; save()
+            vpn = initial_authenticated_session(factory=partial(WebVPNSession, access_mode=mode))
         client = create_media_client(vpn, access_mode=mode)
         stage('source_selection')
         detail = client.get_course_detail(course)
@@ -299,9 +325,8 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
                 raise RuntimeError('Audio acquisition did not start')
             reader = getattr(handle, 'media_transport', None)
             transport = reader.audit() if reader is not None else {}
-            mode = transport.get('mode')
             step = {'aac_ranges': 'aac_decode', 'aac_mp4_fallback': 'mp4_fallback',
-                    'signed_range_relay': 'mp4_decode'}.get(mode, 'audio_decode')
+                    'signed_range_relay': 'mp4_decode'}.get(transport.get('mode'), 'audio_decode')
             last_size, changed = -1, time.monotonic()
             reported = changed
             acquisition_progress(step, 0)

@@ -293,16 +293,9 @@ button.note-kicker:hover { text-decoration: underline; text-underline-offset: 3p
 .prose ol { list-style-type: decimal; }
 .prose li { margin: .35em 0; }
 .prose li::marker { color: var(--faint); }
-.prose strong { font-weight: 650; color: var(--text); }
-/* Key terms and conclusions: a highlighter stroke over the lower part of the text. */
-.prose strong:not(.lead) {
-  padding: 0 .12em; margin: 0 .02em; border-radius: .2em;
-  background: linear-gradient(to bottom, transparent 52%, var(--mark) 52%, var(--mark) 92%, transparent 92%);
-  -webkit-box-decoration-break: clone; box-decoration-break: clone;
-}
-/* A bold lead-in such as “补充说明：” is a label, not a key term. */
-.prose strong.lead { color: var(--accent); font-weight: 600; }
-.prose h1 strong, .prose h2 strong, .prose h3 strong, .prose h4 strong, .callout > h3 strong { background: none; padding: 0; }
+/* Markdown emphasis in notes uses the reader accent without changing line metrics. */
+.prose strong { font-weight: inherit; color: var(--accent); }
+.prose :is(h1, h2, h3, h4, h5, h6) strong { color: inherit; }
 .prose em { font-style: normal; color: var(--muted); }
 .prose blockquote { margin: 1.4em 0; padding: .2em 1.2em; border-left: 2px solid var(--accent); color: var(--muted); }
 .prose code { font: .86em/1.5 var(--mono); background: var(--card); padding: .12em .38em; border-radius: 5px; }
@@ -487,7 +480,6 @@ html.print .prose .handout-supplement {
   margin: 1.5em 0; padding: 12px 14px 11px 13px; border-radius: 0 6px 6px 0;
 }
 /* WebKit's vector PDF capture uses solid fills for inline highlights. */
-html.print .prose strong:not(.lead, :is(h1, h2, h3, h4, h5, h6) strong),
 html.print .prose mark:not(.ics-user-hl) {
   background: #f9e3b5; color: inherit; border-radius: 0;
   -webkit-box-decoration-break: slice; box-decoration-break: slice;

@@ -343,7 +343,7 @@
     };
   }
 
-  /* ---- DOM Highlight Painting (non-destructive to KaTeX & strong.lead) ---- */
+  /* ---- DOM Highlight Painting (non-destructive to KaTeX & inline emphasis) ---- */
 
   function clearPaintedAnnotations(prose) {
     if (!prose) return;

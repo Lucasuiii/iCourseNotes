@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QMessageBox, QButtonGroup, QCheckBox, QComboBox, 
 
 from src.ai.agy_provider import AGY_MODEL_PATTERN, AGY_MODELS, DEFAULT_AGY_MODEL, normalize_agy_model
 from windows_app.course_picker import CoursePicker
+from windows_app.prompts_ui import SummaryPromptsPanel
 from windows_app.settings import ClientError
 from windows_app.theme import apply_window_chrome
 
@@ -13,6 +14,7 @@ SECTIONS = (
     ('工作区', '连接已有项目、读取笔记和配置同步。'),
     ('校园账号', '登录复旦 UIS，查找订阅课程和回放。'),
     ('模型服务', '配置笔记摘要、配图、检索和语音补救服务。'),
+    ('摘要风格', '在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。'),
     ('本机环境', '检查运行依赖，下载或选择本机模型。'),
 )
 REQUIREMENTS = {'git': 'Git', 'gh': 'GitHub CLI（gh）', 'database_key': '原笔记库的数据库密钥',
@@ -49,11 +51,12 @@ def _set_pill_tone(widget, tone):
 
 
 class SetupDialog(QDialog):
-    def __init__(self, controller, call, status, *, first_launch=False, parent=None):
+    def __init__(self, controller, call, status, *, first_launch=False, notes=None, parent=None):
         super().__init__(parent)
         self.controller, self.call = controller, call
         self.status = status or {}
         self.first_launch = first_launch
+        self._notes = list(notes or [])
         self.busy = False
         self.edits = {}
         self.setObjectName('setup')
@@ -85,7 +88,7 @@ class SetupDialog(QDialog):
         self.pages = QStackedWidget()
         content.addWidget(sidebar)
         content.addWidget(self.pages, 1)
-        builders = (self._workspace, self._campus, self._services, self._environment)
+        builders = (self._workspace, self._campus, self._services, self._prompts, self._environment)
         for index, (title, description) in enumerate(SECTIONS):
             entry = QPushButton(title)
             entry.setObjectName('setupNav')
@@ -287,6 +290,10 @@ class SetupDialog(QDialog):
         self.doubao_field = self._field(optional, 'DOUBAO_ASR_API_KEY', '豆包 ASR API 密钥', secret=True)
         self.doubao.toggled.connect(self.doubao_field.setEnabled)
 
+    def _prompts(self, box):
+        self.prompts_panel = SummaryPromptsPanel(self, notes=self._notes)
+        box.addWidget(self.prompts_panel)
+
     def _environment(self, box):
         checks = self._form(box, '依赖检查')
         self.gpu = label('', 'statusPill')
@@ -365,6 +372,21 @@ class SetupDialog(QDialog):
         _set_pill_tone(self.gpu, 'success' if gpu_name else 'warning')
 
         self.download.setEnabled('model' not in names and 'qwen_weights' in status.get('missing', []))
+        if initial or not self.prompts_panel.dirty:
+            snapshot = status.get('summary_prompts') if isinstance(status, dict) else None
+            if not isinstance(snapshot, dict):
+                loader = getattr(self.controller, 'summary_prompts', None)
+                if callable(loader):
+                    try:
+                        candidate = loader()
+                        if isinstance(candidate, dict):
+                            snapshot = candidate
+                    except ClientError:
+                        snapshot = None
+            if not isinstance(snapshot, dict):
+                from src.ai.summary_prompts import prompt_snapshot
+                snapshot = prompt_snapshot()
+            self.prompts_panel.load(snapshot)
 
     def _browse_path(self, field, folder):
         if folder:
@@ -459,7 +481,25 @@ class SetupDialog(QDialog):
             data['AGY_MODEL'] = selected_agy_model
         if bool(self.status.get('doubao_enabled')) != self.doubao.isChecked():
             data['DOUBAO_ASR_ENABLED'] = self.doubao.isChecked()
-        self._perform(lambda: self.controller.save_settings(data), '正在保存设置…', '设置已保存。', close=True)
+        prompts_dirty = self.prompts_panel.dirty
+        prompts_payload = self.prompts_panel.payload() if prompts_dirty else None
+
+        def save_all():
+            if prompts_dirty and prompts_payload is not None:
+                saver = getattr(self.controller, 'save_summary_prompts', None)
+                if callable(saver):
+                    saver(prompts_payload)
+                else:
+                    from src.ai.summary_prompts import save_config
+                    try:
+                        save_config(prompts_payload)
+                    except ValueError as error:
+                        raise ClientError(str(error)) from None
+            if not data and prompts_dirty:
+                return self.status
+            return self.controller.save_settings(data)
+
+        self._perform(save_all, '正在保存设置…', '设置已保存。', close=True)
 
     def _perform(self, action, pending, success, *, close=False, initialize=True, handle=None):
         self.busy = True

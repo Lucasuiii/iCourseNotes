@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import time
 import os
+import inspect
 import json
 from pathlib import Path
 import subprocess
@@ -116,6 +117,7 @@ class LectureRunner:
         self._reprocess_stage = None
         self._retained_artifacts = {}
         self._last_artifact_identities = None
+        self._homework_course_id = ""
 
     # ── Public entry point ──────────────────────────────────────────────
 
@@ -739,12 +741,17 @@ class LectureRunner:
         cache_homework_frames(self._db, self._homework_course_id, self._homework_sub_id,
                               self._summary_homework_frames)
 
-    def _model_configuration(self, task):
+    def _model_configuration(self, task, *, course_id=None):
         method = getattr(self._summarizer, 'configuration', None)
         if not callable(method):
             return None
+        resolved_course = course_id if course_id is not None else (getattr(self, '_homework_course_id', '') or None)
         try:
-            value = method(task)
+            params = inspect.signature(method).parameters
+            if task == 'summary' and resolved_course and 'course_id' in params:
+                value = method(task, course_id=resolved_course)
+            else:
+                value = method(task)
         except Exception:
             return None
         if isinstance(value, str):
@@ -789,9 +796,9 @@ class LectureRunner:
             self._retained_artifacts['figures'] = (previous.get('figures') or state.get('figures_identity')
                                                    or artifacts.figures_identity(summary, {'legacy': saved}))
 
-    def _artifact_identities(self, transcript=None, *, figures_enabled=None):
+    def _artifact_identities(self, transcript=None, *, figures_enabled=None, course_id=None):
         from src.engine import artifacts
-        summary_config = self._model_configuration('summary')
+        summary_config = self._model_configuration('summary', course_id=course_id)
         figures_config = self._figures_configuration(figures_enabled=figures_enabled)
         review_config = self._model_configuration('review')
         publication_config = self._publication_configuration()
@@ -981,7 +988,10 @@ class LectureRunner:
                 f"{time.strftime('%H:%M:%S')}"
                 f" — mode={mode}, prompt={len(prompt_text)} chars"
             )
-            identities = self._artifact_identities(transcript, figures_enabled=figures_enabled)
+            course = str(getattr(self, '_homework_course_id', ''))
+            identities = self._artifact_identities(
+                transcript, figures_enabled=figures_enabled, course_id=course or None,
+            )
             public = self._public_identities(identities)
             def generate():
                 if self._reprocess_stage in ('review', 'figures'):
@@ -992,11 +1002,26 @@ class LectureRunner:
                         transcript, transcript_segments, kept_pages, timestamp_asr=True)
                     material = timed_material + prompt_text[len(base_prompt):]
                     options['figure_guidance'] = summary_figures.WINDOW_GUIDANCE
+                def _call_summary(fn, *args):
+                    try:
+                        params = inspect.signature(fn).parameters
+                        accepts_course = 'course_id' in params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                        )
+                    except (TypeError, ValueError):
+                        accepts_course = False
+                    if course and accepts_course:
+                        return fn(*args, course_id=course, **options)
+                    return fn(*args, **options)
                 if self._automatic_glossary:
-                    text, model, words = self._summarizer.summarize_with_keywords(
-                        course_title, material, sources, self._historical_terms, **options)
+                    text, model, words = _call_summary(
+                        self._summarizer.summarize_with_keywords,
+                        course_title, material, sources, self._historical_terms,
+                    )
                 else:
-                    text, model = self._summarizer.summarize(course_title, material, **options)
+                    text, model = _call_summary(
+                        self._summarizer.summarize, course_title, material,
+                    )
                     words = []
                 windows = []
                 if options:
@@ -1005,7 +1030,6 @@ class LectureRunner:
                 if gap_notice:
                     text += '\n\n> ' + gap_notice
                 return text, model, words, windows
-            course = str(getattr(self, '_homework_course_id', ''))
             summary, model_used, keywords, review_state = summary_review.draft(
                 self._db, course, sub_id, prompt_text, generate, identity=identities['summary'],
                 force=self._reprocess_stage == 'summary', identities=public)

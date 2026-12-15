@@ -217,3 +217,73 @@ worker.main()
         saved = self.settings.load()['values']
         self.assertEqual(saved['AGY_ENABLED'], 'true')
         self.assertEqual(saved['AGY_MODEL'], 'gemini-4-hydrogen-high')
+
+    def test_controller_summary_prompts_round_trip(self):
+        from windows_app.controller import Controller
+        cfg = self.root / 'summary-prompts.json'
+        with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            ctrl = Controller(self.root / 'win-ws')
+            try:
+                snap = ctrl.summary_prompts()
+                self.assertTrue(snap['using_default_profile'])
+                self.assertEqual(len(snap['presets']), 3)
+                updated = ctrl.save_summary_prompts({
+                    'personal_profile': '每节先列三条核心结论。',
+                    'course_instructions': {
+                        '38102': {
+                            'course_title': '高等代数（上）',
+                            'term_label': '2026–2027 秋季学期',
+                            'instructions': '保留反例与前提条件。',
+                        }
+                    },
+                })
+                self.assertFalse(updated['using_default_profile'])
+                self.assertEqual(updated['course_instructions']['38102']['term_label'], '2026–2027 秋季学期')
+                with self.assertRaises(ClientError):
+                    ctrl.save_summary_prompts({'personal_profile': 'x' * 2500})
+            finally:
+                ctrl.close()
+
+    @unittest.skipUnless(importlib.util.find_spec('PySide6') is not None, 'Qt is a desktop-only dependency')
+    def test_setup_dialog_summary_prompts_presets_custom_and_term_filter(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from windows_app.setup_ui import SetupDialog
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        cfg = self.root / 'summary-prompts.json'
+        notes = [
+            {'course_id': '38102', 'course_title': '高等代数（上）', 'term_label': '2026–2027 秋季学期'},
+            {'course_id': '35210', 'course_title': '概率论', 'term_label': '2025–2026 春季学期'},
+        ]
+        saved_payloads = []
+        controller = unittest.mock.Mock(workspace=self.settings.root)
+        controller.summary_prompts.side_effect = lambda: __import__('src.ai.summary_prompts', fromlist=['prompt_snapshot']).prompt_snapshot()
+        controller.save_summary_prompts.side_effect = lambda payload: saved_payloads.append(payload) or payload
+        controller.save_settings.side_effect = self._save_and_diagnose
+
+        def call(action, callback, **_):
+            callback(action())
+
+        with patch.dict(os.environ, {'ICOURSE_SUMMARY_PROMPTS_FILE': str(cfg)}):
+            dialog = SetupDialog(controller, call, {}, first_launch=False, notes=notes)
+            panel = dialog.prompts_panel
+            self.assertEqual(panel.term_combo.currentText(), '2026–2027 秋季学期')
+            self.assertEqual(panel.course_combo.count(), 1)
+            panel.term_combo.setCurrentText('全部学期')
+            self.assertEqual(panel.course_combo.count(), 2)
+            panel.course_search.setText('35210')
+            self.assertEqual(panel.course_combo.count(), 1)
+            self.assertEqual(panel.course_combo.currentData(), '35210')
+
+            # Clicking 自定义 from a preset clears the editor to empty.
+            panel._select_custom()
+            self.assertEqual(panel.profile_edit.toPlainText(), '')
+            panel.profile_edit.setPlainText('用大白话拆解难点。')
+            panel.course_edit.setPlainText('重点写清中心极限定理条件。')
+            self.assertTrue(panel.dirty)
+            dialog._save()
+            self.assertEqual(len(saved_payloads), 1)
+            self.assertEqual(saved_payloads[0]['personal_profile'], '用大白话拆解难点。')
+            self.assertEqual(saved_payloads[0]['course_instructions']['35210']['term_label'], '2025–2026 春季学期')

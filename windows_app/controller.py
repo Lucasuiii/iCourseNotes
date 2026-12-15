@@ -130,6 +130,22 @@ class Controller:
         status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
         return status
 
+    def summary_prompts(self):
+        from src.ai import summary_prompts
+        try:
+            return summary_prompts.prompt_snapshot()
+        except ValueError as error:
+            raise ClientError(str(error)) from None
+
+    def save_summary_prompts(self, payload):
+        from src.ai import summary_prompts
+        with self._idle_operation('settings'):
+            try:
+                summary_prompts.save_config(payload)
+                return summary_prompts.prompt_snapshot()
+            except ValueError as error:
+                raise ClientError(str(error)) from None
+
     def list_models(self, service):
         from windows_app.ai_services import available_models
         return available_models(service, self.work.load().get('ai', {}))

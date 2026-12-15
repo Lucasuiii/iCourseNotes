@@ -423,6 +423,17 @@ QLabel#cardTitle {{
     font-weight: 600;
     color: {t['text_strong']};
 }}
+QFrame#promptBanner {{
+    background: {t['accent_soft']};
+    border: 1px solid {t['accent_border']};
+    border-radius: 12px;
+}}
+QLabel#promptBannerTitle {{
+    font-family: {ui_display};
+    font-size: 13.5px;
+    font-weight: 600;
+    color: {t['accent']};
+}}
 QLabel#muted {{
     color: {t['muted']};
     font-size: 12.5px;

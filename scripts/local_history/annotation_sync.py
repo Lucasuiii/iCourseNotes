@@ -36,7 +36,9 @@ def decode(blob, key):
                 or not math.isfinite(item['updated_at']) or item['updated_at'] <= 0
                 or not math.isfinite(item.get('created_at', 0)) or not math.isfinite(item.get('deleted_at') or 0)
                 or (not item.get('deleted_at') and (item.get('kind') not in marks.VALID_KINDS
-                                                   or not isinstance(item.get('quote'), str)))):
+                                                   or not isinstance(item.get('quote'), str)
+                                                   or not isinstance(item.get('note', ''), str)
+                                                   or len(item.get('note', '')) > marks.MAX_NOTE_LENGTH))):
             raise ValueError('Invalid annotation record')
         marks.validate_metadata(item)
     return doc
@@ -112,9 +114,22 @@ def sync(store, key, remote):
     raise RuntimeError('Concurrent annotation updates')
 
 
-def sync_message(store):
+def sync_result(store):
     try:
         result = sync(store, os.environ['DB_ENCRYPTION_KEY'], GitHubSidecar(os.environ['GITHUB_REPOSITORY']))
-        return '批注已加密合并并上传' if result == 'uploaded' else '批注已同步'
-    except Exception:
-        return '批注同步未完成，本机修改已保留。请检查网络、仓库写入权限和密钥后重试。'
+        return {
+            'ok': True,
+            'status': result,
+            'message': '批注已加密合并并上传' if result == 'uploaded' else '批注已同步',
+        }
+    except Exception as exc:
+        return {
+            'ok': False,
+            'status': 'failed',
+            'error_type': type(exc).__name__,
+            'message': '批注同步未完成，本机修改已保留。请检查网络、仓库写入权限和密钥后重试。',
+        }
+
+
+def sync_message(store):
+    return sync_result(store)['message']

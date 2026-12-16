@@ -49,3 +49,16 @@ jobs:
       run: python -m pip install -c requirements/constraints.txt numpy requests
     - name: Verify PCM, checkpoints and lecture outcomes
       run: python -m unittest discover -s tests -p test_pcm_recognition.py
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Build macOS app and run Swift unit tests
+      run: |
+        unset ICOURSE_TEST_KEYCHAIN ICOURSE_TEST_SEMANTIC_PROJECT ICOURSE_TEST_SIGNED_RELEASE
+        swift --version
+        swift build --package-path macos-app -c release --arch arm64
+        swift test --package-path macos-app

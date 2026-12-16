@@ -86,13 +86,46 @@ struct SyncScreen: View {
                     Button("加密共享已发布课次的历史标题并同步") {
                         Task { await model.syncNotes(includeAnnotations: true, shareTitles: true); await model.checkRemote() }
                     }
+                    Button("更新已有共享标题并同步") {
+                        Task { await model.syncNotes(includeAnnotations: true, shareTitles: true, updateSharedTitles: true); await model.checkRemote() }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize().disabled(model.syncing)
-                .help("仅补充当前仓库中缺少的标题，不上传本地导入的课程。")
+                .help("默认仅补充缺失标题；更新已有标题仅在云端与本机上次同步一致时生效，避免覆盖其他设备的修改。")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AppTheme.cardBorder, lineWidth: 0.8))
+            if let report = model.lastSyncReport {
+                syncStatusStrip(report)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func syncStatusStrip(_ report: ActionResponse) -> some View {
+        let entries: [(String, SyncPartStatus)] = [
+            ("笔记", report.notes),
+            ("批注", report.annotations),
+            ("共享标题", report.titles),
+        ].compactMap { label, item in
+            guard let item, item.status != "skipped" else { return nil }
+            return (label, item)
+        }
+        if !entries.isEmpty {
+            HStack(spacing: 10) {
+                ForEach(entries, id: \.0) { label, item in
+                    let isConflict = item.status == "conflict"
+                    let tone: Color = !item.ok ? .red : (isConflict ? .orange : .secondary)
+                    let icon = !item.ok ? "xmark.circle.fill" : (isConflict ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    Label("\(label)：\(item.message ?? (item.ok ? "完成" : "失败"))", systemImage: icon)
+                        .font(.caption)
+                        .foregroundStyle(tone)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
         }
     }
 

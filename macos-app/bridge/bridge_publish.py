@@ -251,8 +251,14 @@ def cmd_remote(b: Workspace, args):
     if not head:
         raise b.Refused('该仓库缺少 data 分支，请先在自己的 fork 准备笔记库。')
     s = b.notes_store()
-    index = s.read('index.enc') if s.exists('index.enc') else {}
+    cache = b.note_cache_module()
+    try:
+        index = s.read('index.enc') if s.exists('index.enc') else {}
+    except Exception:
+        index = {}
+    complete = cache._cache_complete(s, index) if index else False
     b.out({'ok': True, 'repository': os.environ['GITHUB_REPOSITORY'], 'remote_head': b.safe_code(head),
-           'cached_revision': b.safe_code(index.get('revision')), 'synced_at': index.get('synced_at'),
-           'up_to_date': bool(head) and head == index.get('revision'), 'checked_at': time.time(),
+           'cached_revision': b.safe_code(index.get('revision')) if complete else None,
+           'synced_at': index.get('synced_at') if complete else None,
+           'up_to_date': bool(head) and complete and head == index.get('revision'), 'checked_at': time.time(),
            'local': bridge_notes.local_lectures(b)})

@@ -488,12 +488,21 @@ def main():
                 result = scan(root, settings, data.get('course_ids'))
             elif command == 'sync':
                 require_remote(settings)
-                result = sync(root, settings['local_key'])
-                from scripts.local_history.annotation_sync import sync_message
+                from scripts.local_history import annotation_sync, note_cache, title_sync
                 from scripts.local_history.storage import Store as AnnotationStore
-                from scripts.local_history import title_sync
-                result['message'] = sync_message(AnnotationStore(root/'annotations', settings['local_key']))
-                result['message'] += ' · ' + title_sync.sync_message(AnnotationStore(root/'notes-cache', settings['local_key']))
+                notes_store = AnnotationStore(root/'notes-cache', settings['local_key'])
+                notes_status = note_cache.sync_notes_status(
+                    notes_store, sync_fn=lambda _s: sync(root, settings['local_key']),
+                )
+                annotations_status = annotation_sync.sync_result(AnnotationStore(root/'annotations', settings['local_key']))
+                update_shared = bool(data.get('update_shared_titles', False))
+                share_titles = bool(data.get('share_titles', False)) or update_shared
+                titles_status = title_sync.sync_result(
+                    notes_store, publish=share_titles, update_existing=update_shared,
+                )
+                result = note_cache.summarize_sync(notes_status, annotations_status, titles_status)
+                if not result['ok']:
+                    raise ClientError(result['message'])
             elif command == 'reprocess':
                 result = reprocess_note(root, settings, data['job'])
             elif command == 'run':

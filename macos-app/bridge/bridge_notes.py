@@ -123,13 +123,21 @@ def remote_lecture(b: Workspace, cid, sid):
 
 def cmd_notes_sync(b: Workspace, args):
     b.provider_env()
-    result = b.note_cache_module().sync(b.notes_store())
-    if getattr(args, 'annotations', False):
+    cache = b.note_cache_module()
+    notes_status = cache.sync_notes_status(b.notes_store())
+    annotations_status = None
+    titles_status = None
+    update_existing = bool(getattr(args, 'update_shared_titles', False))
+    share_titles = bool(getattr(args, 'share_titles', False)) or update_existing
+    if getattr(args, 'annotations', False) or share_titles:
         b.annotations_module()
-        result['message'] = b.annotations_module('annotation_sync').sync_message(b.annotations_store())
-        titles = b.annotations_module('title_sync')
-        result['message'] += ' · ' + titles.sync_message(b.notes_store(), getattr(args, 'share_titles', False))
-    b.out({'ok': True, **result})
+        annotations_status = b.annotations_module('annotation_sync').sync_result(b.annotations_store())
+        titles_status = b.annotations_module('title_sync').sync_result(
+            b.notes_store(),
+            publish=share_titles,
+            update_existing=update_existing,
+        )
+    b.out(cache.summarize_sync(notes_status, annotations_status, titles_status))
 
 
 def publication_status(b: Workspace, control):

@@ -328,7 +328,8 @@ document.addEventListener("alpine:init", () => {
   // Decrypted data and navigation belong to one unlock session. Preserve
   // the mounted reader and appearance preferences across sign-outs.
   const freshSession = () => ({
-    marksDirty: false, marksEditable: false, marksBusy: false, marksMessage: "", includeMarks: false,
+    marksDirty: false, marksEditable: false, marksBusy: false, marksError: false, marksMessage: "", includeMarks: false,
+    syncStatus: { notes: null, annotations: null, titles: null },
     view: "loading", error: null, loadingMsg: "",
     toast: null, toastType: "success",
     courses: [], lectures: [],
@@ -443,6 +444,7 @@ document.addEventListener("alpine:init", () => {
           await _loadFromLegacyBlob(manifest, owner, repo, creds, creds.token);
         }
 
+        this.syncStatus = { ...this.syncStatus, notes: { ok: true, status: "synced", message: "笔记已同步" } };
         this.courses = this._sortCoursesByStar(ICS.db.getCourses());
         this.sidebarLecturesMap = {};
         if (fromSetup) {
@@ -455,6 +457,7 @@ document.addEventListener("alpine:init", () => {
         return true;
       } catch (e) {
         const message = e.name === "OperationError" ? "解密失败，请检查数据库密钥或重新加载。" : e.message;
+        this.syncStatus = { ...this.syncStatus, notes: { ok: false, status: "failed", message } };
         if (fromSetup) this.setupError = message;
         else this.error = message;
         this.view = fromSetup ? "setup" : "error";

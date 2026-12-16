@@ -39,7 +39,7 @@ final class UpdateTests: XCTestCase {
     }
 
     @MainActor func testLocalSignedPackage() async throws {
-        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SIGNED_RELEASE"] else {
+        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SIGNED_RELEASE"], !path.isEmpty else {
             throw XCTSkip("Set ICOURSE_TEST_SIGNED_RELEASE to a local signed macOS release directory")
         }
         let folder = URL(fileURLWithPath: path)

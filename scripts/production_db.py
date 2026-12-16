@@ -91,6 +91,9 @@ def load_remote(destination):
     return load_data_revision(destination, data_revision())
 
 
+_DEFAULT_LOAD_REMOTE = load_remote
+
+
 def _cache_lock(path: Path):
     """Cross-platform exclusive lock protecting shared bare Git cache mutations."""
     @contextmanager
@@ -253,6 +256,68 @@ def _read_blobs_batch(repo_dir: Path, ref: str, paths: list[str], *, cmd_fn) -> 
     return result
 
 
+def _prepare_revision_repo(tmp: str, url: str, revision: str, *, read, env) -> tuple[Path, str]:
+    cache_repo = _git_cache_path(url)
+    if cache_repo is not None:
+        try:
+            _ensure_cache_revision(cache_repo, url, revision, read_fn=read, cmd_fn=command, env=env)
+            return cache_repo, revision
+        except subprocess.TimeoutExpired:
+            raise
+        except (OSError, subprocess.CalledProcessError):
+            _rmtree_force(cache_repo)
+    command(['git', 'init', '-q', tmp])
+    read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
+    return Path(tmp), 'FETCH_HEAD'
+
+
+def _data_tree_sha(repo_dir: Path, ref: str) -> str | None:
+    out = command(['git', 'ls-tree', ref, '--', 'data'], cwd=str(repo_dir)).decode().strip()
+    if not out:
+        return None
+    parts = out.split()
+    return parts[2] if len(parts) >= 3 else None
+
+
+def _materialize_data_db(repo_dir: Path, ref: str, tmp: str, destination: Path) -> None:
+    paths = command(['git', 'ls-tree', '-r', '--name-only', ref, '--', 'data/'], cwd=str(repo_dir)).decode().splitlines()
+    if 'data/icourse-index.enc' in paths:
+        from src.data.sharder import load_index, reassemble_database
+        storage = Path(tmp)/'storage'; (storage/'shards').mkdir(parents=True)
+        wanted = ['data/icourse-index.enc'] + [item for item in paths if item.startswith('data/shards/')]
+        blobs = _read_blobs_batch(repo_dir, ref, wanted, cmd_fn=command)
+        index = storage/'icourse-index.enc'
+        index.write_bytes(blobs['data/icourse-index.enc'])
+        for item in wanted[1:]:
+            (storage/'shards'/Path(item).name).write_bytes(blobs[item])
+        password = os.environ['DB_ENCRYPTION_KEY']
+        reassemble_database(load_index(index, password), storage/'shards', destination, password)
+    else:
+        name = next((n for n in ('data/icourse.db.gz.enc', 'data/icourse.db.enc') if n in paths), None)
+        if not name:
+            raise ValueError('Existing data branch has no recognized database')
+        blob = Path(tmp)/'legacy.enc'
+        blob.write_bytes(_read_blobs_batch(repo_dir, ref, [name], cmd_fn=command)[name])
+        passwords = [(os.environ['DB_ENCRYPTION_KEY'], True)]
+        legacy = ((os.environ.get('STUID') or os.environ.get('StuId', ''))
+                  +(os.environ.get('UISPSW') or os.environ.get('UISPsw', ''))
+                  +os.environ.get('DASHSCOPE_API_KEY', '')+os.environ.get('SMTP_PASSWORD', ''))
+        if legacy:
+            passwords.append((legacy, False))
+        for password, modern in passwords:
+            try:
+                args = ['openssl', 'enc', '-aes-256-cbc', '-d', '-pbkdf2']
+                if modern: args += ['-iter', '100000']
+                raw = command(args+['-in', str(blob), '-pass', 'stdin'], input=(password+'\n').encode())
+                destination.write_bytes(gzip.decompress(raw) if '.gz.' in name else raw)
+                validate_database(str(destination))
+                break
+            except (subprocess.CalledProcessError, ValueError, sqlite3.DatabaseError, OSError):
+                destination.unlink(missing_ok=True)
+        else:
+            raise ValueError('Existing database could not be decoded')
+
+
 def load_data_revision(destination, revision, *, read=None):
     """Decode a previously resolved revision without consulting the moving branch again."""
     destination = Path(destination)
@@ -265,62 +330,36 @@ def load_data_revision(destination, revision, *, read=None):
     url = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '.git'
     env = auth_env()
     with tempfile.TemporaryDirectory() as tmp:
-        cache_repo = _git_cache_path(url)
-        repo_dir: Path
-        ref: str
-        if cache_repo is not None:
-            try:
-                _ensure_cache_revision(cache_repo, url, revision, read_fn=read, cmd_fn=command, env=env)
-                repo_dir, ref = cache_repo, revision
-            except subprocess.TimeoutExpired:
-                raise
-            except (OSError, subprocess.CalledProcessError):
-                _rmtree_force(cache_repo)
-                command(['git', 'init', '-q', tmp])
-                read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
-                repo_dir, ref = Path(tmp), 'FETCH_HEAD'
-        else:
-            command(['git', 'init', '-q', tmp])
-            read(['git', 'fetch', '-q', '--depth=1', url, revision], cwd=tmp, env=env)
-            repo_dir, ref = Path(tmp), 'FETCH_HEAD'
-        paths = command(['git', 'ls-tree', '-r', '--name-only', ref, '--', 'data/'], cwd=str(repo_dir)).decode().splitlines()
-        if 'data/icourse-index.enc' in paths:
-            from src.data.sharder import load_index, reassemble_database
-            storage = Path(tmp)/'storage'; (storage/'shards').mkdir(parents=True)
-            wanted = ['data/icourse-index.enc'] + [item for item in paths if item.startswith('data/shards/')]
-            blobs = _read_blobs_batch(repo_dir, ref, wanted, cmd_fn=command)
-            index = storage/'icourse-index.enc'
-            index.write_bytes(blobs['data/icourse-index.enc'])
-            for item in wanted[1:]:
-                (storage/'shards'/Path(item).name).write_bytes(blobs[item])
-            password = os.environ['DB_ENCRYPTION_KEY']
-            reassemble_database(load_index(index, password), storage/'shards', destination, password)
-        else:
-            name = next((n for n in ('data/icourse.db.gz.enc', 'data/icourse.db.enc') if n in paths), None)
-            if not name:
-                raise ValueError('Existing data branch has no recognized database')
-            blob = Path(tmp)/'legacy.enc'
-            blob.write_bytes(_read_blobs_batch(repo_dir, ref, [name], cmd_fn=command)[name])
-            passwords = [(os.environ['DB_ENCRYPTION_KEY'], True)]
-            legacy = ((os.environ.get('STUID') or os.environ.get('StuId', ''))
-                      +(os.environ.get('UISPSW') or os.environ.get('UISPsw', ''))
-                      +os.environ.get('DASHSCOPE_API_KEY', '')+os.environ.get('SMTP_PASSWORD', ''))
-            if legacy:
-                passwords.append((legacy, False))
-            for password, modern in passwords:
-                try:
-                    args = ['openssl', 'enc', '-aes-256-cbc', '-d', '-pbkdf2']
-                    if modern: args += ['-iter', '100000']
-                    raw = command(args+['-in', str(blob), '-pass', 'stdin'], input=(password+'\n').encode())
-                    destination.write_bytes(gzip.decompress(raw) if '.gz.' in name else raw)
-                    validate_database(str(destination))
-                    break
-                except (subprocess.CalledProcessError, ValueError, sqlite3.DatabaseError, OSError):
-                    destination.unlink(missing_ok=True)
-            else:
-                raise ValueError('Existing database could not be decoded')
+        repo_dir, ref = _prepare_revision_repo(tmp, url, revision, read=read, env=env)
+        _materialize_data_db(repo_dir, ref, tmp, destination)
     validate_database(str(destination))
     return revision
+
+
+def load_remote_if_changed(destination, *, current_revision=None, current_data_tree=None, read=None):
+    """Skip shard decryption when the commit or `data/` tree SHA matches the cached snapshot."""
+    revision = data_revision(read=read)
+    if revision is None:
+        if current_revision is None and current_data_tree == 'EMPTY':
+            return {'revision': None, 'data_tree': 'EMPTY', 'changed': False}
+        load_data_revision(destination, None, read=read)
+        return {'revision': None, 'data_tree': 'EMPTY', 'changed': True}
+    if current_revision is not None and revision == current_revision and current_data_tree is not None:
+        return {'revision': revision, 'data_tree': current_data_tree, 'changed': False}
+
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    read = read or read_command
+    url = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '.git'
+    env = auth_env()
+    with tempfile.TemporaryDirectory() as tmp:
+        repo_dir, ref = _prepare_revision_repo(tmp, url, revision, read=read, env=env)
+        data_tree = _data_tree_sha(repo_dir, ref)
+        if data_tree is not None and current_data_tree is not None and data_tree == current_data_tree:
+            return {'revision': revision, 'data_tree': data_tree, 'changed': False}
+        _materialize_data_db(repo_dir, ref, tmp, destination)
+    validate_database(str(destination))
+    return {'revision': revision, 'data_tree': data_tree, 'changed': True}
 
 
 def merge_lecture(delta, remote, course_id, sub_id):

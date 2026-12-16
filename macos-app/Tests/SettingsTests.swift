@@ -320,4 +320,32 @@ extension SettingsTests {
         XCTAssertEqual(draft.profiles.map { $0.id }, ["b"])
         XCTAssertEqual(draft.courseInstructions["12"]?.instructions, "保留条件")
     }
+
+    func testStructuredSyncActionResponseDecoding() throws {
+        let json = """
+        {
+          "ok": true,
+          "partial_failure": true,
+          "failed_items": ["titles"],
+          "revision": "abc1234",
+          "lectures": 12,
+          "message": "部分同步失败（失败项：共享标题） · 笔记已是最新（12 堂）",
+          "notes": {"ok": true, "status": "unchanged", "lectures": 12, "written": 0, "reused": 12, "message": "笔记已是最新（12 堂）"},
+          "annotations": {"ok": true, "status": "current", "message": "批注已同步"},
+          "titles": {"ok": false, "status": "failed", "error_type": "RuntimeError", "message": "标题同步未完成，本机标题已保留"}
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let resp = try decoder.decode(ActionResponse.self, from: Data(json.utf8))
+        XCTAssertTrue(resp.ok)
+        XCTAssertEqual(resp.partialFailure, true)
+        XCTAssertEqual(resp.failedItems, ["titles"])
+        XCTAssertEqual(resp.notes?.status, "unchanged")
+        XCTAssertEqual(resp.notes?.written, 0)
+        XCTAssertEqual(resp.notes?.reused, 12)
+        XCTAssertEqual(resp.annotations?.ok, true)
+        XCTAssertEqual(resp.titles?.ok, false)
+        XCTAssertEqual(resp.titles?.status, "failed")
+    }
 }

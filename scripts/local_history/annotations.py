@@ -20,6 +20,7 @@ SCHEMA_VERSION = 1
 STORE_FILENAME = 'annotations.enc'
 LOCK_FILENAME = 'annotations.lock'
 TOMBSTONE_TTL_SECONDS = 90 * 86400
+MAX_NOTE_LENGTH = 8000
 
 VALID_KINDS = frozenset({'highlight', 'formula'})
 VALID_TAGS = frozenset({'', '考试重点', '没看懂', '需要重做', '已掌握', '待复习'})
@@ -215,7 +216,10 @@ def sanitize_record(payload: dict, *, existing: dict | None = None, now: float |
     )
     quote = _clip(payload.get('quote', (existing or {}).get('quote', '')), 4000)
     formula_tex = _clip(payload.get('formula_tex', (existing or {}).get('formula_tex', '')), 4000)
-    note_text = _clip(payload.get('note', (existing or {}).get('note', '')), 8000)
+    raw_note = payload.get('note', (existing or {}).get('note', ''))
+    note_text = '' if raw_note is None else str(raw_note).replace('\x00', '').strip()
+    if len(note_text) > MAX_NOTE_LENGTH:
+        raise ValueError(f'批注正文不能超过 {MAX_NOTE_LENGTH} 字（当前 {len(note_text)} 字）')
 
     if not quote and not formula_tex:
         raise ValueError('Annotation requires quote or formula_tex')

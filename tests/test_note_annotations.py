@@ -200,6 +200,24 @@ class NoteAnnotationsTests(unittest.TestCase):
         self.assertIn('## 概率论基础（1 条）', checklist)
         self.assertIn('**[★ 重点]** 公式（定理 1）：$E[X] = 0$', checklist)
 
+    def test_note_length_limit_rejects_instead_of_truncating(self):
+        exact = annotations.upsert_item(self.store, {
+            'id': 'ann_len_ok',
+            'lecture_key': '77',
+            'quote': '摘录',
+            'note': '字' * annotations.MAX_NOTE_LENGTH,
+        })
+        self.assertEqual(len(exact['note']), annotations.MAX_NOTE_LENGTH)
+
+        with self.assertRaisesRegex(ValueError, str(annotations.MAX_NOTE_LENGTH)):
+            annotations.upsert_item(self.store, {
+                'id': 'ann_len_ok',
+                'note': '字' * (annotations.MAX_NOTE_LENGTH + 1),
+            })
+        # Existing stored annotation must remain untouched on validation failure.
+        stored = annotations.list_active(self.store, lecture_key='77')
+        self.assertEqual(stored[0]['note'], '字' * annotations.MAX_NOTE_LENGTH)
+
 
 if __name__ == '__main__':
     unittest.main()

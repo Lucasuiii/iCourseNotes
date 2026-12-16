@@ -77,6 +77,14 @@ jobs:
             base=$(basename "$path")
             git show "origin/data:$path" > "data/current/shards/$base"
           done
+          mkdir -p data/current-sidecars
+          for sidecar in annotations/annotations.enc metadata/titles.enc; do
+            if git cat-file -e "origin/data:$sidecar" 2>/dev/null; then
+              mkdir -p "data/current-sidecars/$(dirname "$sidecar")"
+              git show "origin/data:$sidecar" > "data/current-sidecars/$sidecar"
+              echo "Loaded $sidecar."
+            fi
+          done
           echo "Loaded the encrypted database."
 
       - name: Decrypt and validate with current key
@@ -86,12 +94,15 @@ jobs:
           python scripts/db_shard.py reassemble \
             data/current data/icourse-current.db
           python scripts/validate_db.py data/icourse-current.db
+          python scripts/rotate_sidecars.py verify-current data/current-sidecars
 
       - name: Re-encrypt and verify with new key
         env:
+          CURRENT_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           DB_ENCRYPTION_KEY: ${{ secrets.NEW_DB_ENCRYPTION_KEY }}
+          NEW_DB_ENCRYPTION_KEY: ${{ secrets.NEW_DB_ENCRYPTION_KEY }}
         run: |
-          mkdir -p data/rotated
+          mkdir -p data/rotated data/rotated-sidecars
           python scripts/db_shard.py shard \
             data/icourse-current.db data/rotated
           python scripts/db_shard.py reassemble \
@@ -99,42 +110,15 @@ jobs:
           python scripts/validate_db.py data/icourse-verified.db
           python scripts/verify_db_equivalence.py \
             data/icourse-current.db data/icourse-verified.db
+          python scripts/rotate_sidecars.py rotate \
+            data/current-sidecars data/rotated-sidecars
 
       - name: Publish rotated encrypted database
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
-          git fetch --depth=1 origin \
-            "+refs/heads/data:refs/remotes/origin/data"
-          latest_commit=$(git rev-parse origin/data)
-          if [ "$latest_commit" != "$SOURCE_COMMIT" ]; then
-            echo "::error::The data branch changed during rotation; refusing to overwrite it."
-            exit 1
-          fi
-
-          deploy_dir=$(mktemp -d)
-          trap 'rm -rf "$deploy_dir"' EXIT
-          git -C "$deploy_dir" init -q
-          git -C "$deploy_dir" remote add origin \
-            "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
-          git -C "$deploy_dir" fetch -q --depth=1 origin data
-          git -C "$deploy_dir" checkout -q -b data FETCH_HEAD
-
-          rm -rf "$deploy_dir/data"
-          mkdir -p "$deploy_dir/data/shards"
-          cp data/rotated/icourse-index.enc "$deploy_dir/data/"
-          cp data/rotated/shards/*.db.gz.enc "$deploy_dir/data/shards/"
-
-          git -C "$deploy_dir" config user.name "github-actions[bot]"
-          git -C "$deploy_dir" config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$deploy_dir" add -A data/
-          if git -C "$deploy_dir" diff --cached --quiet; then
-            echo "::error::Rotation produced no encrypted changes."
-            exit 1
-          fi
-          git -C "$deploy_dir" commit -q \
-            -m "chore: rotate database encryption key"
-          git -C "$deploy_dir" push origin data
+          python scripts/rotate_sidecars.py publish \
+            "$SOURCE_COMMIT" data/rotated data/rotated-sidecars
           echo "Encrypted database rotation published successfully."

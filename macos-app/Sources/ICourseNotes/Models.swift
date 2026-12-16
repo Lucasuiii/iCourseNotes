@@ -418,6 +418,20 @@ struct NoteRow: Hashable, Identifiable, Sendable {
     var control: String? { if case .local(let c) = source { return c } else { return nil } }
 }
 
+struct SyncPartStatus: Decodable, Equatable {
+    let ok: Bool
+    let status: String
+    let message: String?
+    let errorType: String?
+    let lectures: Int?
+    let written: Int?
+    let reused: Int?
+    let count: Int?
+    let added: Int?
+    let updated: Int?
+    let conflicts: [String]?
+}
+
 struct ActionResponse: Decodable {
     let ok: Bool
     let message: String?
@@ -431,6 +445,11 @@ struct ActionResponse: Decodable {
     let lectures: AnyCount?
     let dryRun: Bool?
     let result: DryRunResult?
+    let partialFailure: Bool?
+    let failedItems: [String]?
+    let notes: SyncPartStatus?
+    let annotations: SyncPartStatus?
+    let titles: SyncPartStatus?
 }
 
 /// `lectures` is a count for notes-sync and a list for start.
@@ -670,4 +689,6 @@ struct AnnotationsListResponse: Decodable {
 struct AnnotationUpsertResponse: Decodable {
     let ok: Bool
     let annotation: NoteAnnotation?
+    let message: String?
+    let errorType: String?
 }

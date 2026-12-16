@@ -34,10 +34,24 @@ def read_titles(store, filename):
     return doc['items']
 
 
-def sync(store, key, remote, rows, publish=False):
+def _format_message(count, *, added=0, updated=0, conflicts=()):
+    parts = []
+    if updated:
+        parts.append(f'更新 {updated} 条')
+    if added:
+        parts.append(f'新增 {added} 条')
+    if conflicts:
+        parts.append(f'{len(conflicts)} 条与云端其他设备修改冲突，已保留云端版本')
+    suffix = f'（{"，".join(parts)}）' if parts else ''
+    return f'共享标题 {count} 条{suffix}'
+
+
+def sync_titles(store, key, remote, rows, *, publish=False, update_existing=False, sub_ids=None):
     if not key:
         raise ValueError('Missing database key')
     local = read_titles(store, 'titles.enc') if publish else {}
+    known_shared = read_titles(store, 'shared-titles.enc') if (publish and update_existing) else {}
+    target_ids = {str(s) for s in sub_ids} if sub_ids is not None else None
     for _ in range(3):
         sha, blob = remote.read()
         doc = (json.loads(decrypt(blob, key, aad=PATH.encode(), require_authenticated=True))
@@ -46,12 +60,29 @@ def sync(store, key, remote, rows, publish=False):
             raise ValueError('Invalid titles')
         items = doc['items']
         changed = False
+        added = 0
+        updated = 0
+        conflicts = []
         for row in rows:
             sid = str(row['sub_id'])
+            if target_ids is not None and sid not in target_ids:
+                continue
             item = local.get(sid)
-            if sid.isdecimal() and matches(row, item) and not matches(row, items.get(sid)):
+            if not (sid.isdecimal() and matches(row, item)):
+                continue
+            remote_item = items.get(sid)
+            if not matches(row, remote_item):
                 items[sid] = {k: item[k] for k in FIELDS}
                 changed = True
+                added += 1
+            elif remote_item['topic'] != item['topic'] and update_existing:
+                prev = known_shared.get(sid)
+                if matches(row, prev) and prev['topic'] == remote_item['topic']:
+                    items[sid] = {k: item[k] for k in FIELDS}
+                    changed = True
+                    updated += 1
+                else:
+                    conflicts.append(sid)
         if changed:
             encoded = encrypt(json.dumps(doc, ensure_ascii=False).encode(), key, aad=PATH.encode())
             if len(encoded) > LIMIT:
@@ -61,17 +92,48 @@ def sync(store, key, remote, rows, publish=False):
         visible = {str(r['sub_id']): items[str(r['sub_id'])] for r in rows
                    if matches(r, items.get(str(r['sub_id'])))}
         store.save('shared-titles.enc', {'schema': 1, 'items': visible})
-        return len(visible)
+        status = 'updated' if updated else ('uploaded' if added else ('conflict' if conflicts else 'synced'))
+        return {
+            'ok': True,
+            'status': status,
+            'count': len(visible),
+            'added': added,
+            'updated': updated,
+            'conflicts': conflicts,
+            'message': _format_message(len(visible), added=added, updated=updated, conflicts=conflicts),
+        }
     raise RuntimeError('Concurrent title updates')
 
 
-def sync_message(store, publish=False):
+def sync(store, key, remote, rows, publish=False, *, update_existing=False, sub_ids=None):
+    return sync_titles(
+        store, key, remote, rows,
+        publish=publish, update_existing=update_existing, sub_ids=sub_ids,
+    )['count']
+
+
+def sync_result(store, publish=False, *, update_existing=False, sub_ids=None):
     from scripts.local_history.note_cache import snapshot
     try:
         with snapshot(store) as index:
             rows = index['lectures']
-        count = sync(store, os.environ['DB_ENCRYPTION_KEY'],
-                     GitHubSidecar(os.environ['GITHUB_REPOSITORY'], path=PATH), rows, publish)
-        return f'共享标题 {count} 条'
-    except Exception:
-        return '标题同步未完成，本机标题已保留'
+        return sync_titles(
+            store, os.environ['DB_ENCRYPTION_KEY'],
+            GitHubSidecar(os.environ['GITHUB_REPOSITORY'], path=PATH),
+            rows, publish=publish, update_existing=update_existing, sub_ids=sub_ids,
+        )
+    except Exception as exc:
+        return {
+            'ok': False,
+            'status': 'failed',
+            'count': 0,
+            'added': 0,
+            'updated': 0,
+            'conflicts': [],
+            'error_type': type(exc).__name__,
+            'message': '标题同步未完成，本机标题已保留',
+        }
+
+
+def sync_message(store, publish=False, *, update_existing=False):
+    return sync_result(store, publish, update_existing=update_existing)['message']

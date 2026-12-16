@@ -31,58 +31,123 @@
     window.ICSAnnotations.clear();
     document.querySelector('#ics-annotation-summary')?.replaceChildren();
   }
+  function applyTitles(s, items) {
+    const app = s.app;
+    ICS.db.setTitles(items);
+    const sidebar = {};
+    for (const cid of Object.keys(app.sidebarLecturesMap || {})) sidebar[cid] = ICS.db.getLectures(cid);
+    app.sidebarLecturesMap = sidebar;
+    if (app.currentCourse) app.lectures = ICS.db.getLectures(app.currentCourse.course_id);
+    if (app.currentLecture) {
+      const updated = ICS.db.getLecture(app.currentLecture.sub_id);
+      if (updated) app.currentLecture.sub_title = updated.sub_title;
+    }
+    s.indexed = false;
+  }
+  function setSyncState(app, notes, annotations, titles) {
+    const requested = [['notes', '笔记', notes], ['annotations', '批注', annotations], ['titles', '共享标题', titles]]
+      .filter(([, , st]) => st && st.status !== 'skipped');
+    const failedItems = requested.filter(([, , st]) => !st.ok).map(([k]) => k);
+    const failedLabels = requested.filter(([, , st]) => !st.ok).map(([, label]) => label);
+    const allFailed = requested.length > 0 && failedItems.length === requested.length;
+    const partialFailure = failedItems.length > 0 && failedItems.length < requested.length;
+    const statusParts = [annotations, titles].filter(st => st && st.status !== 'skipped' && st.message).map(st => st.message);
+    let summary;
+    if (partialFailure) {
+      summary = '部分同步失败（失败项：' + failedLabels.join('、') + '） · ' + statusParts.join(' · ');
+    } else if (allFailed) {
+      summary = '同步失败（' + failedLabels.join('、') + '）：请检查网络、密钥或仓库权限后重试';
+    } else {
+      summary = statusParts.join(' · ');
+    }
+    app.syncStatus = { notes, annotations, titles };
+    app.marksError = failedItems.length > 0;
+    app.marksMessage = summary;
+    return {
+      ok: !allFailed,
+      partial_failure: partialFailure,
+      failed_items: failedItems,
+      notes,
+      annotations,
+      titles,
+      message: summary,
+    };
+  }
   async function connect(app, creds) {
     reset();
     const token = (creds.token || '').trim();
     const s = session = {app, doc:protocol.empty(), writable:!!token, generation:0};
     app.marksDirty = false;
     app.marksEditable = false;
+    app.marksError = false;
     app.marksMessage = '';
     if (app.dataBranch !== 'data') {
       app.marksMessage = '仅 data 分支支持批注同步';
+      app.syncStatus = {
+        notes: app.syncStatus?.notes || null,
+        annotations: { ok: true, status: 'skipped', message: '仅 data 分支支持批注同步' },
+        titles: { ok: true, status: 'skipped', message: '仅 data 分支支持共享标题' },
+      };
       return;
     }
     try {
       s.remote = protocol.repository(app.repoOwner,app.repoName,token,ICS.crypto.buildStoragePassword(creds));
-      s.remote.titles().then(items => {
-        if (session !== s) return;
-        ICS.db.setTitles(items);
-        const sidebar = {};
-        for (const cid of Object.keys(app.sidebarLecturesMap || {})) sidebar[cid] = ICS.db.getLectures(cid);
-        app.sidebarLecturesMap = sidebar;
-        if (app.currentCourse) app.lectures = ICS.db.getLectures(app.currentCourse.course_id);
-        if (app.currentLecture) {
-          const updated = ICS.db.getLecture(app.currentLecture.sub_id);
-          if (updated) app.currentLecture.sub_title = updated.sub_title;
-        }
-        s.indexed = false;
-      }).catch(() => { /* Optional titles never block note access. */ });
-      await sync();
-    } catch { app.marksMessage = '批注不可用，请检查仓库和密钥'; }
+      return await sync();
+    } catch {
+      app.marksError = true;
+      app.marksMessage = '批注不可用，请检查仓库和密钥';
+      app.syncStatus = {
+        notes: app.syncStatus?.notes || null,
+        annotations: { ok: false, status: 'failed', message: app.marksMessage },
+        titles: { ok: false, status: 'failed', message: '共享标题同步未完成' },
+      };
+    }
   }
   async function sync() {
     const s = session;
-    if (!s?.remote || s.app.marksBusy) return;
+    if (!s?.remote || s.app.marksBusy) return null;
     const app = s.app, version = s.generation;
     app.marksBusy = true;
     try {
-      const doc = app.marksDirty ? await s.remote.sync(s.doc) : (await s.remote.read()).doc;
-      if (s !== session) return;
-      app.marksDirty = version !== s.generation;
-      s.doc = app.marksDirty ? protocol.merge(doc,s.doc) : doc;
-      const becameEditable = !app.marksEditable && s.writable;
-      app.marksEditable = s.writable;
-      app.marksMessage = s.writable ? '批注已同步' : '只读 · 添加有写入权限的 PAT 可编辑';
-      if (app.view === 'detail') {
-        if (!s.rendered || becameEditable) {
-          if (typeof app._loadIntoReader === 'function') app._loadIntoReader();
-          else render(app.currentLecture);
-        } else {
-          window.ICSAnnotations.setAnnotations(active());
+      const [annRes, titleRes] = await Promise.allSettled([
+        app.marksDirty ? s.remote.sync(s.doc) : s.remote.read().then(r => r.doc),
+        s.remote.titles(),
+      ]);
+      if (s !== session) return null;
+      let annStatus;
+      if (annRes.status === 'fulfilled') {
+        const doc = annRes.value;
+        app.marksDirty = version !== s.generation;
+        s.doc = app.marksDirty ? protocol.merge(doc, s.doc) : doc;
+        const becameEditable = !app.marksEditable && s.writable;
+        app.marksEditable = s.writable;
+        annStatus = {
+          ok: true,
+          status: s.writable ? 'synced' : 'readonly',
+          message: s.writable ? '批注已同步' : '只读 · 添加有写入权限的 PAT 可编辑',
+        };
+        if (app.view === 'detail') {
+          if (!s.rendered || becameEditable) {
+            if (typeof app._loadIntoReader === 'function') app._loadIntoReader();
+            else render(app.currentLecture);
+          } else {
+            window.ICSAnnotations.setAnnotations(active());
+          }
         }
+      } else {
+        annStatus = { ok: false, status: 'failed', message: '批注同步失败' };
       }
-    } catch {
-      if (s === session) app.marksMessage = '批注同步失败，请检查网络、密钥或仓库权限后重试';
+      let titlesStatus;
+      if (titleRes.status === 'fulfilled') {
+        const items = titleRes.value || {};
+        applyTitles(s, items);
+        const count = Object.keys(items).length;
+        titlesStatus = { ok: true, status: 'synced', count, message: '共享标题 ' + count + ' 条' };
+      } else {
+        titlesStatus = { ok: false, status: 'failed', count: 0, message: '共享标题同步失败' };
+      }
+      const notesStatus = app.syncStatus?.notes || { ok: true, status: 'skipped', message: '' };
+      return setSyncState(app, notesStatus, annStatus, titlesStatus);
     } finally { if (s === session) app.marksBusy = false; }
   }
   function readerOptions(row) {
@@ -152,6 +217,13 @@
       return;
     }
     if (!app.marksEditable || !['annotationUpsert','annotationDelete'].includes(msg.type)) return;
+    if (msg.type === 'annotationUpsert') {
+      const noteLen = Array.from(String(msg.item?.note || '')).length;
+      if (noteLen > 8000) {
+        app._toast('批注正文不能超过 8000 字（当前 ' + noteLen + ' 字）', 'error');
+        return;
+      }
+    }
     const id = msg.item?.id || msg.id;
     if (!/^[A-Za-z0-9_-]{4,64}$/.test(id)) return;
     const old = s.doc.items[id];

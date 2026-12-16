@@ -120,6 +120,7 @@ def main():
     sync = sub.add_parser('notes-sync')
     sync.add_argument('--annotations', action='store_true')
     sync.add_argument('--share-titles', action='store_true')
+    sync.add_argument('--update-shared-titles', action='store_true')
     sub.add_parser('notes-list'); sub.add_parser('notes-search-corpus')
     s = sub.add_parser('notes-import'); s.add_argument('--manifest', required=True)
     s = sub.add_parser('import-external-summary'); s.add_argument('--control', required=True)

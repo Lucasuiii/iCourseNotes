@@ -98,6 +98,93 @@ class WindowsUiQtRegressionTests(unittest.TestCase):
         finally:
             _cleanup_window(app, window)
 
+    def test_batch_export_dialog_selection_course_filter_and_cancel(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
+        from PySide6.QtCore import QTimer, Qt
+        from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QListWidget, QPushButton
+        from windows_app.ui import MainWindow
+        from tests.test_windows_ui import _cleanup_window, _wait_until
+
+        root = Path(__file__).resolve().parents[1]
+        tmp = TemporaryDirectory(prefix='qt batch ')
+        self.addCleanup(tmp.cleanup)
+        export_calls = []
+
+        class Fixture:
+            web_root = root / 'frontend/reader'
+            workspace = tmp.name
+
+            def settings(self):
+                return {'configured': ['DB_ENCRYPTION_KEY']}
+
+            def status(self):
+                return {'running': False, 'jobs': [], 'busy': False}
+
+            def list_notes(self):
+                return [
+                    {'id': 'data:1', 'date': '2026-12-01', 'title': '第一讲', 'course_title': '概率论', 'term_label': '2026秋'},
+                    {'id': 'data:2', 'date': '2026-12-03', 'title': '第二讲', 'course_title': '概率论', 'term_label': '2026秋'},
+                    {'id': 'data:3', 'date': '2026-05-01', 'title': '第十讲', 'course_title': '代数', 'term_label': '2026春'},
+                ]
+
+            def read_note(self, nid):
+                return {'title': nid, 'summary': '正文', 'date': '2026-12-01', 'course_title': '概率论', 'source': 'data'}
+
+            def export_markdown(self, *args, **kwargs):
+                export_calls.append((args, kwargs))
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(Fixture())
+        try:
+            self.assertTrue(_wait_until(app, lambda: len(window._notes) == 3, timeout=10))
+
+            outcome = {'ran': False, 'error': None}
+
+            def drive_dialog():
+                dialog = next((d for d in window.findChildren(QDialog) if d.windowTitle() == '批量导出'), None)
+                if dialog is None:
+                    QTimer.singleShot(20, drive_dialog)
+                    return
+                try:
+                    listing = dialog.findChild(QListWidget, 'cardList')
+                    combos = dialog.findChildren(QComboBox)
+                    buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+                    assert listing is not None and listing.count() == 3
+                    assert all(listing.item(i).checkState() == Qt.CheckState.Checked for i in range(listing.count()))
+
+                    buttons['取消全选'].click()
+                    assert all(listing.item(i).checkState() == Qt.CheckState.Unchecked for i in range(listing.count()))
+
+                    buttons['全选'].click()
+                    assert all(listing.item(i).checkState() == Qt.CheckState.Checked for i in range(listing.count()))
+
+                    course_combo = next(c for c in combos if c.itemText(0) == '全部课程')
+                    course_combo.setCurrentText('概率论')
+                    assert listing.count() == 2
+                    assert all(listing.item(i).data(Qt.ItemDataRole.UserRole)['course_title'] == '概率论'
+                               for i in range(listing.count()))
+                    assert all(listing.item(i).checkState() == Qt.CheckState.Checked for i in range(listing.count()))
+
+                    course_combo.setCurrentText('全部课程')
+                    assert listing.count() == 3
+
+                    outcome['ran'] = True
+                    buttons['取消'].click()
+                except BaseException as exc:
+                    outcome['error'] = exc
+                    dialog.reject()
+
+            QTimer.singleShot(0, drive_dialog)
+            window.batch_export()
+            self.assertIsNone(outcome['error'])
+            self.assertTrue(outcome['ran'])
+            self.assertIsNone(window._batch)
+            self.assertEqual(export_calls, [])
+        finally:
+            _cleanup_window(app, window)
+
 
 if __name__ == '__main__':
     unittest.main()

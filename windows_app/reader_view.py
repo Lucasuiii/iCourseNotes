@@ -53,6 +53,7 @@ class ReaderPane:
         on_toggle_sidebar,
         on_open_note_id,
         on_refresh_notes,
+        on_clear_pending_open_note=None,
     ):
         self.controller = controller
         self.web_root = Path(web_root)
@@ -73,6 +74,7 @@ class ReaderPane:
         self._on_toggle_sidebar = on_toggle_sidebar
         self._on_open_note_id = on_open_note_id
         self._on_refresh_notes = on_refresh_notes
+        self._on_clear_pending_open_note = on_clear_pending_open_note
 
         self.selected_note = None
         self.note_payload = None
@@ -473,6 +475,8 @@ class ReaderPane:
         self.approve_button.style().polish(self.approve_button)
 
     def load_selected_note(self, note_id):
+        if callable(self._on_clear_pending_open_note):
+            self._on_clear_pending_open_note()
         self.selected_note = note_id
         self._get_reader_positions().setValue(self._get_position_prefix() + '/last_note', note_id)
         self.note_payload = None

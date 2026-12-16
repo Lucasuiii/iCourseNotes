@@ -129,6 +129,7 @@ class MainWindow(QMainWindow):
             on_toggle_sidebar=self._toggle_sidebar,
             on_open_note_id=lambda nid: self.notes_sidebar_pane.open_note_id(nid),
             on_refresh_notes=self.refresh_notes,
+            on_clear_pending_open_note=lambda: setattr(self.notes_sidebar_pane, 'pending_open_note', None),
         )
 
         self.setWindowTitle('iCourseNotes')

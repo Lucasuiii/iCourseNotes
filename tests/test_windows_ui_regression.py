@@ -16,7 +16,7 @@ class WindowsUiHelperRegressionTests(unittest.TestCase):
         self.assertEqual(normalize_surface('unknown'), 'clean')
         self.assertEqual(normalize_accent('unknown'), 'things')
         script = reader_theme_script(dark=True, accent='linear', surface='sage', scale=1.15)
-        self.assertIn('ICSApp.setTheme("dark")', script)
+        self.assertIn('r.style.colorScheme="dark"', script)
         self.assertIn('ICSApp.setAccent("linear")', script)
         self.assertIn('ICSApp.setScale(1.15)', script)
 

@@ -21,7 +21,7 @@ const dom = new JSDOM(`<!doctype html><html><body>
 </body></html>`, { url: 'https://example.github.io/notes/', runScripts: 'outside-only' });
 
 const w = dom.window;
-for (const file of ['frontend/reader/render.js', 'frontend/js/app.js']) {
+for (const file of ['frontend/reader/render.js', 'frontend/js/app-state.js', 'frontend/js/app-loader.js', 'frontend/js/app-navigation.js', 'frontend/js/app-features.js', 'frontend/js/app.js']) {
   w.eval(fs.readFileSync(path.join(root, file), 'utf8'));
 }
 

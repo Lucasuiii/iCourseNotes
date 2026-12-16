@@ -309,6 +309,9 @@ class LectureRunner:
     def _needs_audio(self, course_id: str, sub_id: str) -> bool:
         return recognition_stage.needs_audio(self._db, sub_id)
 
+    def _warn_official_tail(self, actual_seconds: float, official: list[dict] | None) -> None:
+        recognition_stage.warn_official_tail(self._reporter, actual_seconds, official)
+
     def _get_transcript(self, existing: dict | None, course_id: str, sub_id: str) -> tuple[Optional[str], Optional[list]]:
         return recognition_stage.acquire_transcript(
             self,
@@ -342,6 +345,9 @@ class LectureRunner:
         return material_preparation.artifact_identities(
             self, self._summarizer, transcript, figures_enabled=figures_enabled, course_id=course_id
         )
+
+    def _model_configuration(self, task, *, course_id=None):
+        return material_preparation.model_configuration(self, self._summarizer, task, course_id=course_id)
 
     @staticmethod
     def _public_identities(identities):

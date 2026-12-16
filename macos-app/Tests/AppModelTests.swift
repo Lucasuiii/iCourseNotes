@@ -1,0 +1,115 @@
+import XCTest
+@testable import ICourseNotes
+
+@MainActor
+final class AppModelTests: XCTestCase {
+    private func decodeJSON<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(T.self, from: Data(json.utf8))
+    }
+
+    func testNoteCachesAndAnnotationLookup() throws {
+        let model = AppModel()
+        let notes = try decodeJSON(NotesList.self, #"""
+        {
+          "ok": true,
+          "revision": "abc123",
+          "synced_at": 1700000000,
+          "lectures": [
+            {"sub_id": "101", "course_id": "10", "course_title": "概率论", "date": "2026-12-01", "title": "第一讲", "term": "20261", "term_label": "2026秋", "source": "data"},
+            {"sub_id": "201", "course_id": "20", "course_title": "代数", "date": "2026-05-10", "title": "第十讲", "term": "20252", "term_label": "2026春", "source": "data"}
+          ],
+          "local": [
+            {"sub_id": "102", "course_id": "10", "course_title": "概率论", "date": "2026-12-05", "title": "第二讲", "control": "/tmp/c1", "status": "awaiting_content_review", "approved": false, "term": "20261", "term_label": "2026秋"}
+          ]
+        }
+        """#)
+        model.notes = notes
+        XCTAssertEqual(model.noteRows.count, 3)
+        XCTAssertEqual(model.termLabels, ["2026秋", "2026春"])
+        XCTAssertEqual(model.courses, ["概率论", "代数"])
+        XCTAssertEqual(model.noteSearchRevision, 1)
+
+        XCTAssertEqual(model.findRowForAnnotation(lectureKey: "101", noteId: "")?.id, "d101")
+        XCTAssertEqual(model.findRowForAnnotation(lectureKey: "102", noteId: "l102")?.id, "l102")
+        XCTAssertEqual(model.findRowForAnnotation(lectureKey: "102", noteId: "unknown")?.id, "l102")
+    }
+
+    func testQueueSelectionAndPublicationBusyState() throws {
+        let model = AppModel()
+        let status = try decodeJSON(StatusResponse.self, #"""
+        {
+          "ok": true,
+          "latest_control": "/tmp/q2",
+          "queues": [
+            {
+              "control": "/tmp/q1", "name": "q1", "status": "paused",
+              "coordinator_alive": false, "pause_requested": false, "app_managed": true,
+              "lectures": []
+            },
+            {
+              "control": "/tmp/q2", "name": "q2", "status": "running",
+              "current_sub_id": "88", "coordinator_alive": true, "pause_requested": false, "app_managed": true,
+              "lectures": [
+                {"course_id": "10", "sub_id": "88", "control": "/tmp/l88", "status": "running"}
+              ]
+            }
+          ]
+        }
+        """#)
+        model.status = status
+        XCTAssertEqual(model.currentQueue?.control, "/tmp/q2")
+        XCTAssertEqual(model.activeLecture?.subId, "88")
+        model.selectedQueue = "/tmp/q1"
+        XCTAssertEqual(model.currentQueue?.control, "/tmp/q1")
+        XCTAssertNil(model.activeLecture)
+
+        let inv = try decodeJSON(InventoryResponse.self, #"""
+        {
+          "ok": true,
+          "ready": [
+            {"course_id": "10", "course_title": "概率论", "sub_id": "2", "date": "2026-12-02", "selectable": true},
+            {"course_id": "10", "course_title": "概率论", "sub_id": "1", "date": "2026-12-01", "selectable": false}
+          ]
+        }
+        """#)
+        model.inventory = inv
+        model.selection = ["2", "1"]
+        XCTAssertEqual(model.recognitionSelection, ["2"])
+
+        let pub = try decodeJSON(PublicationState.self, #"""
+        {
+          "ok": true,
+          "local": [
+            {"sub_id": "1", "course_id": "10", "course_title": "概率论", "control": "/tmp/l1", "publication_status": "publishing"}
+          ]
+        }
+        """#)
+        model.publication = pub
+        XCTAssertTrue(model.publicationBusy)
+    }
+
+    func testDecoupledStoresOperateIndependently() throws {
+        let model = AppModel()
+        let notesStore = model.notesStore
+        let syncStore = model.syncStore
+        let recognitionStore = model.recognitionStore
+
+        let note = try decodeJSON(NotesList.self, #"""
+        {
+          "ok": true,
+          "revision": "r1",
+          "synced_at": 1700000000,
+          "lectures": [
+            {"sub_id": "301", "course_id": "30", "course_title": "泛函分析", "date": "2026-12-10", "title": "第三讲", "term": "20261", "term_label": "2026秋", "source": "data"}
+          ],
+          "local": []
+        }
+        """#)
+        notesStore.notes = note
+        XCTAssertEqual(model.noteRows.map(\.subId), ["301"])
+        XCTAssertFalse(syncStore.publicationBusy)
+        XCTAssertNil(recognitionStore.currentQueue)
+    }
+}

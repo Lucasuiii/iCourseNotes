@@ -1,21 +1,10 @@
 """Version-bound local review. No publication actions are started here."""
 import contextlib
-import fcntl
 import os
 import sqlite3
 
 import bridge_notes
 from bridge_runtime import Refused
-
-
-@contextlib.contextmanager
-def editing(control):
-    with (control / 'app-push.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refused('这堂课正在处理，请稍后重试') from None
-        yield
 
 
 def cmd_review_list(b, args):
@@ -36,7 +25,7 @@ def cmd_review_list(b, args):
 
 def cmd_reprocess(b, args):
     control = b.lecture_control(args.control)
-    with editing(control):
+    with b.lecture_lock(control):
         note = bridge_notes.local_note(b, control)
         if not note.get('can_reprocess') or note['review_version'] != args.version:
             raise Refused('笔记或审核状态已变化，请重新打开笔记。')

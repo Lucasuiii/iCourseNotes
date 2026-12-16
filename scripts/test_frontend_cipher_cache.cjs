@@ -14,7 +14,7 @@ function page(storage = indexedDB) {
   const w = new JSDOM('', {url:'https://fixture.github.io/notes/',runScripts:'outside-only'}).window;
   Object.assign(w,{indexedDB:storage, Uint8Array, TextEncoder, TextDecoder, DecompressionStream});
   Object.defineProperty(w,'crypto',{value:webcrypto});
-  for (const file of ['crypto','cipher-cache','app']) {
+  for (const file of ['crypto','cipher-cache','app-state','app-loader','app-navigation','app-features','app']) {
     w.eval(readFileSync(__dirname + '/../frontend/js/' + file + '.js','utf8'));
   }
   let factory;

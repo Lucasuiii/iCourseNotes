@@ -11,7 +11,7 @@ const dom = new JSDOM('<main id="result"></main>', {
 const { window } = dom;
 window.DOMPurify = createDOMPurify(window);
 window.marked = marked;
-for (const file of ['frontend/reader/render.js', 'frontend/js/app.js']) {
+for (const file of ['frontend/reader/render.js', 'frontend/js/app-state.js', 'frontend/js/app-loader.js', 'frontend/js/app-navigation.js', 'frontend/js/app-features.js', 'frontend/js/app.js']) {
   window.eval(fs.readFileSync(path.join(root, file), 'utf8'));
 }
 const target = window.document.getElementById('result');

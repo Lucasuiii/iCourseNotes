@@ -8,11 +8,11 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import sys
 import tempfile
 
 import bridge_external
 from bridge_runtime import Workspace
+import local_library
 
 
 FIGURE_REF = re.compile(r'!\[([^\]\n]*)\]\(#icourse-figure-([0-9a-f]{64})\)')
@@ -59,9 +59,7 @@ def apply_editorial_revision(b: Workspace, summary, figures, artifact, course_id
     if heading(base) != heading(final):
         raise b.Refused('本机修订改变了课程章节范围')
     state = artifact.get('figure_state')
-    source = str(b.active_source())
-    if source not in sys.path:
-        sys.path.insert(0, source)
+    b.ensure_active_source()
     from src.pipeline.summary_figures import validate_assets
     try:
         validate_assets(state, sub_id)
@@ -87,7 +85,6 @@ def apply_editorial_revision(b: Workspace, summary, figures, artifact, course_id
 
 
 def cmd_notes_import(b: Workspace, args):
-    import local_library
     result = local_library.import_manifest(b.library_store(), args.manifest, b.term_label)
     b.out({'ok': True, **result})
 
@@ -196,7 +193,7 @@ def local_lectures(b: Workspace):
                      'publication_error': b.safe_code(publication.get('error_type')),
                      'publication_message': publication.get('message'),
                      'publication_phase': b.safe_code(publication.get('publication_phase')),
-                     'publication_retryable': publication.get('status') == 'failed' and not (p / 'notes-publication.json').exists() and not publication.get('mail_reserved'),
+                     'publication_retryable': b.publication_retryable(p, publication),
                      'publication_conflict': 'already processed' in str(publication.get('detail') or '') or 'changed since comparison' in str(publication.get('detail') or ''),
                      'notes_commit': b.safe_code(publication.get('notes_commit')),
                      'email_status': b.safe_code(publication.get('email_status') or st.get('email_status')),
@@ -253,7 +250,6 @@ def with_local_title(row, titles):
 
 
 def cmd_notes_list(b: Workspace, args):
-    import local_library
     s = b.notes_store()
     with b.note_cache_module().snapshot(s) as index:
         rows = list_with_local_editions(b, s, index)
@@ -269,7 +265,6 @@ def cmd_notes_list(b: Workspace, args):
 
 def cmd_notes_search_corpus(b: Workspace, args):
     """Read the effective summaries once, with no images or transcripts in the search payload."""
-    import local_library
     storage = b.notes_store()
     cache = b.note_cache_module()
     editions = local_note_editions(b)
@@ -439,7 +434,6 @@ def cmd_note(b: Workspace, args):
         b.out({'ok': True, 'note': local_note(b, args.control)})
         return
     if (args.sub_id or '').startswith('archive-'):
-        import local_library
         b.out({'ok': True, 'note': with_local_title(local_library.note(b.library_store(), args.sub_id), local_titles(b))})
         return
     if not b.ID.match(args.sub_id or ''):

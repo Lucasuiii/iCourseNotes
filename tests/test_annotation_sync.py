@@ -158,3 +158,78 @@ class AnnotationSyncTests(unittest.TestCase):
         git('commit', '-qm', 'Daily update')
         self.assertEqual(git('show', 'HEAD:'+cloud.PATH), blob)
         self.assertEqual(sidecar.read_bytes(), blob)
+
+    def test_explicit_title_update_respects_other_device_edits(self):
+        from scripts.local_history import title_sync as titles
+        row = dict(course_id='1', date='2026-12-11', title='第2节', sub_id='702')
+        rows = [row]
+
+        # Mac publishes initial shared title.
+        self.mac.save('titles.enc', dict(schema=1, items={'702': dict(row, topic='初始标题')}))
+        init = titles.sync_titles(self.mac, self.key, self.remote, rows, publish=True)
+        self.assertEqual(init['added'], 1)
+        self.assertEqual(init['status'], 'uploaded')
+
+        # Windows syncs and sees '初始标题'.
+        self.assertEqual(titles.sync_titles(self.win, self.key, self.remote, rows)['count'], 1)
+
+        # Default publish=True keeps existing remote title unchanged.
+        self.mac.save('titles.enc', dict(schema=1, items={'702': dict(row, topic='Mac新版')}))
+        default_res = titles.sync_titles(self.mac, self.key, self.remote, rows, publish=True)
+        self.assertEqual(default_res['updated'], 0)
+        self.assertEqual(titles.read_titles(self.mac, 'shared-titles.enc')['702']['topic'], '初始标题')
+
+        # Explicit update_existing=True succeeds when remote still matches Mac's baseline.
+        upd_res = titles.sync_titles(self.mac, self.key, self.remote, rows, publish=True, update_existing=True)
+        self.assertEqual(upd_res['updated'], 1)
+        self.assertEqual(upd_res['status'], 'updated')
+        self.assertEqual(titles.read_titles(self.mac, 'shared-titles.enc')['702']['topic'], 'Mac新版')
+
+        # Now Windows (whose baseline is still '初始标题') tries explicit update -> conflict! Must NOT overwrite Mac's edit.
+        self.win.save('titles.enc', dict(schema=1, items={'702': dict(row, topic='Win覆盖版')}))
+        conflict_res = titles.sync_titles(self.win, self.key, self.remote, rows, publish=True, update_existing=True)
+        self.assertEqual(conflict_res['status'], 'conflict')
+        self.assertEqual(conflict_res['updated'], 0)
+        self.assertEqual(conflict_res['conflicts'], ['702'])
+        self.assertEqual(titles.read_titles(self.win, 'shared-titles.enc')['702']['topic'], 'Mac新版')
+
+    def test_decode_rejects_oversized_note_and_structured_sync_summary(self):
+        from scripts.local_history import note_cache
+        oversized_doc = {
+            'schema': 1,
+            'updated_at': 10.0,
+            'items': {
+                'ann_big': {
+                    'id': 'ann_big',
+                    'lecture_key': '702',
+                    'kind': 'highlight',
+                    'quote': '独立同分布',
+                    'note': '长' * (marks.MAX_NOTE_LENGTH + 1),
+                    'created_at': 1.0,
+                    'updated_at': 10.0,
+                    'deleted_at': None,
+                }
+            },
+        }
+        blob = cloud.encode(oversized_doc, self.key)
+        with self.assertRaises(ValueError):
+            cloud.decode(blob, self.key)
+
+        partial = note_cache.summarize_sync(
+            {'ok': True, 'status': 'unchanged', 'lectures': 2, 'revision': 'rev1', 'message': '笔记已是最新（2 堂）'},
+            {'ok': False, 'status': 'failed', 'message': '批注同步未完成'},
+            {'ok': True, 'status': 'synced', 'count': 1, 'message': '共享标题 1 条'},
+        )
+        self.assertTrue(partial['ok'])
+        self.assertTrue(partial['partial_failure'])
+        self.assertEqual(partial['failed_items'], ['annotations'])
+        self.assertIn('部分同步失败（失败项：批注）', partial['message'])
+
+        failed_all = note_cache.summarize_sync(
+            {'ok': False, 'status': 'failed', 'lectures': 0, 'message': '笔记失败'},
+            {'ok': False, 'status': 'failed', 'message': '批注失败'},
+            {'ok': False, 'status': 'failed', 'message': '标题失败'},
+        )
+        self.assertFalse(failed_all['ok'])
+        self.assertFalse(failed_all['partial_failure'])
+        self.assertEqual(failed_all['failed_items'], ['notes', 'annotations', 'titles'])

@@ -1,6 +1,8 @@
 /* Personal highlights, formula understandings, anchor migration, and course summary
  * for the shared reader (macOS, Windows and GitHub Pages). */
 (function () {
+  var MAX_NOTE_LENGTH = 8000;
+  function charLength(s) { return Array.from(String(s || '')).length; }
   var esc = function (s) { return window.ICS.render.escapeHtmlText(s == null ? '' : s); };
   // Read the original single-tag format without rewriting old records on load.
   function statusOf(a) {
@@ -158,6 +160,7 @@
         '<div id="ics-modal-quote" class="ics-ann-quote"></div>' +
         '<textarea id="ics-modal-input" rows="5" autofocus aria-label="我的批注" placeholder="写下你的理解，公式可用 $…$ 或 $$…$$"></textarea>' +
         '<div id="ics-note-preview" class="ics-note-text" aria-label="公式预览" hidden></div>' +
+        '<div id="ics-modal-error" class="ics-ann-error" role="alert" hidden></div>' +
         '<div class="ics-label-field"><input id="ics-labels" aria-label="自定义标签" placeholder="＋ 标签，用空格分隔" autocomplete="off" maxlength="180">' +
           '<div id="ics-label-suggestions"></div></div>' +
         '<div class="ics-link-picker"></div>' +
@@ -172,6 +175,18 @@
     document.body.appendChild(dom.dialog);
 
     bindEvents();
+  }
+
+  function setModalError(msg) {
+    var err = document.getElementById('ics-modal-error');
+    var input = document.getElementById('ics-modal-input');
+    if (err) {
+      err.textContent = msg || '';
+      err.hidden = !msg;
+    }
+    if (input && typeof input.setCustomValidity === 'function') {
+      input.setCustomValidity(msg || '');
+    }
   }
 
   function showToast(text) {
@@ -1248,6 +1263,7 @@
     ICS.render.annotationText(quote, isFormula ? '$$' + (item.formula_tex || item.quote) + '$$' : item.quote);
     var input = document.getElementById('ics-modal-input');
     input.value = modalState.note || '';
+    setModalError('');
     document.getElementById('ics-modal-del').hidden = modalState.mode !== 'edit';
     modalState.tag = statusOf(item);
     modalState.priority = priorityOf(item);
@@ -1313,6 +1329,7 @@
     const note = document.getElementById('ics-modal-input');
     note.oninput = null;
     note.value = '';
+    setModalError('');
     document.getElementById('ics-labels').value = '';
     document.getElementById('ics-modal-tags').value = '';
     for (const id of ['ics-modal-quote', 'ics-label-suggestions', 'ics-note-preview'])
@@ -1671,8 +1688,14 @@
         renderRank();
       };
     });
-    document.getElementById('ics-modal-input').addEventListener('input', () => {
+    document.getElementById('ics-modal-input').addEventListener('input', function () {
       fitNoteInput();
+      var noteLen = charLength(this.value.trim());
+      if (noteLen > MAX_NOTE_LENGTH) {
+        setModalError('批注正文不能超过 ' + MAX_NOTE_LENGTH + ' 字（当前 ' + noteLen + ' 字），请精简后再保存。');
+      } else {
+        setModalError('');
+      }
       clearTimeout(previewTimer);
       previewTimer = setTimeout(previewNote, 120);
     });
@@ -1698,7 +1721,17 @@
     dom.dialog.querySelector('form').addEventListener('submit', function (e) {
       e.preventDefault();
       if (!modalState) return;
-      var noteVal = document.getElementById('ics-modal-input').value.trim();
+      var input = document.getElementById('ics-modal-input');
+      var noteVal = input.value.trim();
+      var noteLen = charLength(noteVal);
+      if (noteLen > MAX_NOTE_LENGTH) {
+        var msg = '批注正文不能超过 ' + MAX_NOTE_LENGTH + ' 字（当前 ' + noteLen + ' 字），请精简后再保存。';
+        setModalError(msg);
+        if (typeof input.reportValidity === 'function') input.reportValidity();
+        showToast(msg);
+        input.focus();
+        return;
+      }
       const labels = labelValues(field);
       if (labels.length > 5 || labels.some(t => !/^[\p{L}\p{N}_·-]{1,16}$/u.test(t))) {
         field.setCustomValidity('最多 5 个标签，每个限 16 个字，可用中英文、数字、下划线、间隔号或短横线。');

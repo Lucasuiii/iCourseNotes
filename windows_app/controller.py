@@ -75,8 +75,10 @@ class Controller:
     def _save(self):
         self._store.save('queue.enc', self._state)
 
-    def _request(self, command, *, job=None, course_ids=None, campus=None):
+    def _request(self, command, *, job=None, course_ids=None, campus=None, extra=None):
         request = {'command': command, 'root': str(self.workspace), 'settings': self.work.load()}
+        if extra:
+            request.update(extra)
         if command not in ('doctor', 'run', 'reprocess'):
             request['settings'].pop('ai', None)
         if command == 'courses':
@@ -579,9 +581,14 @@ class Controller:
             self._state['acknowledged_attention'] = sorted(current.intersection(acknowledged.union(ids)))
             self._save()
 
-    def sync_notes(self):
+    def sync_notes(self, *, share_titles=False, update_shared_titles=False):
         with self._idle_operation('sync'), self._cache_lock:
-            return self._request('sync')
+            extra = {}
+            if share_titles:
+                extra['share_titles'] = True
+            if update_shared_titles:
+                extra['update_shared_titles'] = True
+            return self._request('sync', extra=extra or None)
 
     def list_annotations(self, *, lecture_key=None, course=None, tag=None, unresolved_only=False):
         return annotations_mod.list_active(

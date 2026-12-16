@@ -1091,7 +1091,13 @@ class MainWindow(QMainWindow):
             def synced(saved):
                 if isinstance(saved, dict) and saved.get('id'):
                     self._annotations = [a for a in self._annotations if a.get('id') != saved['id']] + [saved]
-            self._call(lambda payload=dict(item): fn(payload), synced, error=False)
+            def rollback():
+                list_anns = getattr(self.controller, 'list_annotations', None)
+                if callable(list_anns):
+                    self._annotations = list(list_anns() or [])
+                    if self._reader_ready:
+                        self.reader.page().runJavaScript(f'ICSApp.setAnnotations({json.dumps(self._annotations, ensure_ascii=True)})')
+            self._call(lambda payload=dict(item): fn(payload), synced, error=True, on_error=rollback)
 
     def _on_annotation_delete(self, ann_id: str):
         self._annotations = [a for a in self._annotations if a.get('id') != ann_id]

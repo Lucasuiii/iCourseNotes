@@ -1,6 +1,6 @@
 /* Same authenticated envelope, per-ID ordering and compare-and-swap as annotation_sync.py. */
 (function () {
-  const path = 'annotations/annotations.enc', maxBytes = 16 * 1024 * 1024;
+  const path = 'annotations/annotations.enc', maxBytes = 16 * 1024 * 1024, maxNoteLength = 8000;
   const encoder = new TextEncoder();
   const empty = () => ({schema: 1, updated_at: 0, items: Object.create(null)});
   const fields = ['lecture_key','kind','note','tag','quote','formula_tex','heading','prefix','suffix',
@@ -19,6 +19,7 @@
             new Set(item.labels).size !== item.labels.length ||
             item.labels.some(t => typeof t !== 'string' || !/^[\p{L}\p{N}_·-]{1,16}$/u.test(t)))) ||
           fields.some(key => key in item && typeof item[key] !== 'string') ||
+          ('note' in item && Array.from(item.note).length > maxNoteLength) ||
           !Number.isFinite(item.created_at ?? 0) || !Number.isFinite(item.deleted_at ?? 0) ||
           (!item.deleted_at && (!['highlight','formula'].includes(item.kind) || typeof item.quote !== 'string'))) throw Error('Invalid annotation record');
     }

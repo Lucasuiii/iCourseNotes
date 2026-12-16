@@ -77,6 +77,14 @@ jobs:
             base=$(basename "$path")
             git show "origin/data:$path" > "data/current/shards/$base"
           done
+          mkdir -p data/current-sidecars
+          for sidecar in annotations/annotations.enc metadata/titles.enc; do
+            if git cat-file -e "origin/data:$sidecar" 2>/dev/null; then
+              mkdir -p "data/current-sidecars/$(dirname "$sidecar")"
+              git show "origin/data:$sidecar" > "data/current-sidecars/$sidecar"
+              echo "Loaded $sidecar."
+            fi
+          done
           echo "Loaded the encrypted database."
 
       - name: Decrypt and validate with current key
@@ -86,12 +94,15 @@ jobs:
           python scripts/db_shard.py reassemble \
             data/current data/icourse-current.db
           python scripts/validate_db.py data/icourse-current.db
+          python scripts/rotate_sidecars.py verify-current data/current-sidecars
 
       - name: Re-encrypt and verify with new key
         env:
+          CURRENT_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           DB_ENCRYPTION_KEY: ${{ secrets.NEW_DB_ENCRYPTION_KEY }}
+          NEW_DB_ENCRYPTION_KEY: ${{ secrets.NEW_DB_ENCRYPTION_KEY }}
         run: |
-          mkdir -p data/rotated
+          mkdir -p data/rotated data/rotated-sidecars
           python scripts/db_shard.py shard \
             data/icourse-current.db data/rotated
           python scripts/db_shard.py reassemble \
@@ -99,6 +110,8 @@ jobs:
           python scripts/validate_db.py data/icourse-verified.db
           python scripts/verify_db_equivalence.py \
             data/icourse-current.db data/icourse-verified.db
+          python scripts/rotate_sidecars.py rotate \
+            data/current-sidecars data/rotated-sidecars
 
       - name: Publish rotated encrypted database
         env:
@@ -130,6 +143,13 @@ jobs:
           git -C "$deploy_dir" config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "$deploy_dir" add -A data/
+          for sidecar in annotations/annotations.enc metadata/titles.enc; do
+            if [ -f "data/rotated-sidecars/$sidecar" ]; then
+              mkdir -p "$deploy_dir/$(dirname "$sidecar")"
+              cp "data/rotated-sidecars/$sidecar" "$deploy_dir/$sidecar"
+              git -C "$deploy_dir" add "$sidecar"
+            fi
+          done
           if git -C "$deploy_dir" diff --cached --quiet; then
             echo "::error::Rotation produced no encrypted changes."
             exit 1

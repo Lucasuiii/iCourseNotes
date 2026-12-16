@@ -56,3 +56,17 @@ class PublicationDialogTests(unittest.TestCase):
         d.controller.publish_many = lambda requests, **kw: calls.append((requests, kw)) or {'results': []}
         d._submit(True)
         self.assertEqual(calls[0][1], {'email': False, 'dry_run': True})
+
+    def test_sync_summary_formats_partial_failure_clearly(self):
+        from windows_app.sync_ui import _format_windows_sync_summary
+        text = _format_windows_sync_summary({
+            'ok': True,
+            'partial_failure': True,
+            'failed_items': ['titles'],
+            'notes': {'ok': True, 'status': 'synced', 'message': '已同步 2 堂笔记（更新 1 堂）'},
+            'annotations': {'ok': True, 'status': 'current', 'message': '批注已同步'},
+            'titles': {'ok': False, 'status': 'failed', 'message': '标题同步未完成，本机标题已保留'},
+            'message': '部分同步失败（失败项：共享标题） · 已同步 2 堂笔记（更新 1 堂） · 批注已同步 · 标题同步未完成，本机标题已保留',
+        })
+        self.assertIn('部分同步失败', text)
+        self.assertIn('共享标题', text)

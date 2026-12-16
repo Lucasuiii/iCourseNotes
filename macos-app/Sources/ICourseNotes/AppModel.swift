@@ -80,6 +80,7 @@ final class AppModel {
     @ObservationIgnored private var observedGeminiSummaries: [String: String] = [:]
     private var importingExternalSummary = false
     var syncing = false
+    var lastSyncReport: ActionResponse?
     var selectedNote: NoteRow?
     var remote: RemoteInfo?
     var remoteError: String?
@@ -590,7 +591,12 @@ final class AppModel {
         guard let bridge, let payload = try? JSONSerialization.data(withJSONObject: raw) else { return }
         do {
             let res = try await bridge.run(["annotations-upsert"], input: payload, as: AnnotationUpsertResponse.self, timeout: 25)
-            guard res.ok, let saved = res.annotation else { return }
+            guard res.ok, let saved = res.annotation else {
+                show("保存批注失败：\(res.message ?? res.errorType ?? "批注校验未通过")", error: true)
+                await loadAnnotations()
+                annotationsVersion &+= 1
+                return
+            }
             if let idx = annotations.firstIndex(where: { $0.id == saved.id }) {
                 annotations[idx] = saved
             } else {
@@ -598,6 +604,8 @@ final class AppModel {
             }
         } catch {
             show("保存批注失败：\(error.localizedDescription)", error: true)
+            await loadAnnotations()
+            annotationsVersion &+= 1
         }
     }
 
@@ -624,7 +632,7 @@ final class AppModel {
             ?? noteRows.first(where: { $0.subId == lectureKey })
     }
 
-    func syncNotes(includeAnnotations: Bool = false, shareTitles: Bool = false) async {
+    func syncNotes(includeAnnotations: Bool = false, shareTitles: Bool = false, updateSharedTitles: Bool = false) async {
         guard !personal else { return }
         guard let bridge, !syncing else { return }
         syncing = true
@@ -632,13 +640,18 @@ final class AppModel {
         do {
             var args = ["notes-sync"]
             if includeAnnotations { args.append("--annotations") }
-            if shareTitles { args.append("--share-titles") }
+            if shareTitles || updateSharedTitles { args.append("--share-titles") }
+            if updateSharedTitles { args.append("--update-shared-titles") }
             let r = try await bridge.run(args, as: ActionResponse.self, timeout: 400)
+            lastSyncReport = r
             if r.ok {
-                clearNoteCache()
-                notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
-                if includeAnnotations { await loadAnnotations() }
-                show("笔记已同步" + (r.message.map { " · " + $0 } ?? ""))
+                if r.notes?.ok != false {
+                    clearNoteCache()
+                    notes = try await bridge.run(["notes-list"], as: NotesList.self, timeout: 60)
+                }
+                if includeAnnotations && r.annotations?.ok != false { await loadAnnotations() }
+                let hasFailure = (r.partialFailure == true) || !(r.failedItems ?? []).isEmpty
+                show(r.message ?? "笔记已同步", error: hasFailure)
             } else {
                 show(r.message ?? "同步失败：\(r.errorType ?? "未知")", error: true)
             }

@@ -380,6 +380,19 @@ class BatchReviewDialog(QDialog):
             self.accept()
 
 
+def _format_windows_sync_summary(result):
+    if not isinstance(result, dict):
+        return '同步完成'
+    if result.get('message'):
+        return str(result['message'])
+    parts = []
+    for key, label in (('notes', '笔记'), ('annotations', '批注'), ('titles', '共享标题')):
+        part = result.get(key)
+        if isinstance(part, dict) and part.get('status') != 'skipped':
+            parts.append(part.get('message') or (f'{label}成功' if part.get('ok') else f'{label}失败'))
+    return ' · '.join(parts) if parts else f"已拉取 {result.get('lectures', 0)} 堂"
+
+
 class SyncPanel(QWidget):
     def __init__(self, controller, call, refresh_notes, parent=None):
         super().__init__(parent)
@@ -546,16 +559,20 @@ class SyncPanel(QWidget):
 
     def _sync(self):
         self.sync_button.setEnabled(False)
+        self.sync_info.setStyleSheet('')
         self.sync_info.setText('正在拉取笔记并合并加密批注…')
 
         def done(result):
             self.sync_button.setEnabled(True)
-            self.sync_info.setText(f"已拉取 {result.get('lectures', 0)} 堂 · {result.get('message', '')}")
+            partial = isinstance(result, dict) and bool(result.get('partial_failure'))
+            self.sync_info.setStyleSheet('color: #c07a1c;' if partial else '')
+            self.sync_info.setText(_format_windows_sync_summary(result))
             self.refresh_notes()
 
         def failed():
             self.sync_button.setEnabled(True)
-            self.sync_info.setText('拉取失败，请检查网络连接或仓库配置后重试。')
+            self.sync_info.setStyleSheet('color: #b54446;')
+            self.sync_info.setText('同步失败（笔记、批注、共享标题），请检查网络连接、仓库写入权限或密钥后重试。')
 
         self.call(self.controller.sync_notes, done, error=False, on_error=failed)
 

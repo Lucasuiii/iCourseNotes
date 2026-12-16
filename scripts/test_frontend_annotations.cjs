@@ -175,7 +175,65 @@ const DOMPurify = require('dompurify');
   assert(exported.summary.includes('核心') && exported.summary.includes('证明'));
   assert(exported.summary.includes('网页改写'));
   assert(!row.summary.includes('网页改写'));
-  assert(w.ICS.exports.buildPrintHtml({title:'课程'},[exported]).includes('公式理解'));
+  assert.equal(w.ICS.exports.buildPrintHtml({title:'课程'},[exported]).includes('公式理解'),true);
+
+  // Over-8000-char validation: keep dialog open & preserve user input without truncation.
+  $('[data-sedit="ann_b"]').click();
+  const overText = '长'.repeat(8005);
+  textarea.value = overText;
+  const putsBeforeOver = puts;
+  $('dialog form').requestSubmit();
+  assert.equal(w.document.querySelector('dialog').open, true);
+  assert.equal(textarea.value, overText);
+  assert.equal($('#ics-modal-error').hidden, false);
+  assert($('#ics-modal-error').textContent.includes('8000'));
+  assert.equal(puts, putsBeforeOver);
+
+  // Saving after trimming to <= 8000 chars succeeds.
+  const exactText = '长'.repeat(8000);
+  textarea.value = exactText;
+  textarea.dispatchEvent(new w.Event('input'));
+  assert.equal($('#ics-modal-error').hidden, true);
+  $('dialog form').requestSubmit();
+  assert.equal(w.document.querySelector('dialog').open, false);
+
+  // Protocol & webMarks.receive reject > 8000 chars as well.
+  await assert.rejects(api.encode({schema:1,items:{ann_a:{...record,note:overText}}},key));
+  const oversizedPyBlob = py("from src.data.crypto_box import encrypt\nprint(base64.b64encode(encrypt(sys.stdin.buffer.read(),key,aad=b'annotations/annotations.enc')).decode())", JSON.stringify({schema:1,updated_at:1,items:{ann_a:{...record,note:overText}}}));
+  await assert.rejects(api.decode(Buffer.from(oversizedPyBlob,'base64'),key));
+
+  app.marksDirty = false;
+  marks.receive({type:'annotationUpsert',item:{...record,note:overText}});
+  assert.equal(app.marksDirty, false);
+
+  // Structured partial-failure sync status on Web (titles fail while annotations succeed, and vice versa).
+  const origFetch = w.fetch;
+  w.fetch = async (url, options) => {
+    if (url.endsWith('/contents/metadata/titles.enc?ref=data')) return {ok:false,status:500};
+    return origFetch(url, options);
+  };
+  const titleFailStatus = await marks.sync();
+  assert.equal(titleFailStatus.ok, true);
+  assert.equal(titleFailStatus.partial_failure, true);
+  assert.deepEqual(Array.from(titleFailStatus.failed_items), ['titles']);
+  assert.equal(titleFailStatus.annotations.ok, true);
+  assert.equal(titleFailStatus.titles.ok, false);
+  assert.equal(app.marksError, true);
+  assert(app.marksMessage.includes('共享标题'));
+
+  w.fetch = async (url, options) => {
+    if (url.includes('/contents/annotations/annotations.enc')) return {ok:false,status:500};
+    return origFetch(url, options);
+  };
+  const annFailStatus = await marks.sync();
+  assert.equal(annFailStatus.ok, true);
+  assert.equal(annFailStatus.partial_failure, true);
+  assert.deepEqual(Array.from(annFailStatus.failed_items), ['annotations']);
+  assert.equal(annFailStatus.annotations.ok, false);
+  assert.equal(annFailStatus.titles.ok, true);
+  assert.equal(app.marksError, true);
+  assert(app.marksMessage.includes('批注'));
+
   marks.reset();
   assert.equal(marks.withNotes(row),row);
   dom.window.close();

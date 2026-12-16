@@ -579,7 +579,7 @@
           <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.summary()" :disabled="marksBusy">批注汇总</button>
           <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.sync()" :disabled="marksBusy || dataBranch !== 'data'"
                   x-text="marksBusy ? '同步中…' : marksDirty ? '加密并同步批注' : '刷新批注'"></button>
-          <span role="status" class="text-xs ed-muted" x-text="marksMessage"></span>
+          <span role="status" class="text-xs" :class="marksError ? 'ed-danger-text' : 'ed-muted'" x-text="marksMessage"></span>
         </div>
         <article id="content" hidden>
           <header class="note-head">

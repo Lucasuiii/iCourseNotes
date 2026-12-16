@@ -177,16 +177,75 @@ def _payload_content_sha256(payload):
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 
 
-def _cache_complete(store, index):
-    if not isinstance(index, dict) or 'generation' not in index:
-        return False
-    for item in index.get('lectures') or []:
+def _file_cipher_digest(path):
+    if not isinstance(path, Path) or not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    # AES-256-GCM files in Store are always 12-byte nonce + ciphertext + 16-byte tag (>= 28 bytes).
+    if len(raw) < 28:
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _inspect_cached_files(store, index):
+    """Return `(all_valid, valid_sids)` by verifying cached ciphertext integrity."""
+    if (not isinstance(index, dict)
+            or not _GENERATION.fullmatch(str(index.get('generation') or ''))
+            or not isinstance(index.get('lectures'), list)):
+        return False, set()
+
+    digests = index.get('file_digests') if isinstance(index.get('file_digests'), dict) else {}
+    valid_sids = set()
+    all_valid = True
+    for item in index['lectures']:
+        if not isinstance(item, dict):
+            all_valid = False
+            continue
+        sid = str(item.get('sub_id') or '')
         try:
-            if not (store.root / filename(index, item['sub_id'])).is_file():
-                return False
+            fname = filename(index, sid)
         except ValueError:
-            return False
-    return True
+            all_valid = False
+            continue
+        actual_digest = _file_cipher_digest(store.root / fname)
+        if actual_digest is None:
+            all_valid = False
+            continue
+        expected_digest = digests.get(sid)
+        if isinstance(expected_digest, str):
+            if actual_digest == expected_digest:
+                valid_sids.add(sid)
+            else:
+                all_valid = False
+        else:
+            try:
+                doc = store.read(fname)
+            except Exception:
+                all_valid = False
+                continue
+            if isinstance(doc, dict) and str(doc.get('sub_id') or '') == sid:
+                valid_sids.add(sid)
+            else:
+                all_valid = False
+    return all_valid, valid_sids
+
+
+def _cache_complete(store, index):
+    all_valid, _ = _inspect_cached_files(store, index)
+    return all_valid
+
+
+def _safe_snapshot_index(store):
+    from cryptography.exceptions import InvalidTag
+    try:
+        with snapshot(store) as current:
+            _prune(store, current)
+            return current
+    except (InvalidTag, ValueError, OSError):
+        return {'lectures': []}
 
 
 def _index_entry(payload, *, content_sha256=None):
@@ -216,13 +275,14 @@ def save_personal(store, db, course_id, sub_id):
         store.save('index.enc', index)
 
 
-def _stage_incremental(store, db, revision, generation, *, previous=None, data_tree_sha=None):
+def _stage_incremental(store, db, revision, generation, *, previous=None, valid_sids=None, data_tree_sha=None):
     index = {
         'generation': generation,
         'revision': revision,
         'lectures': [],
         'course_terms': {},
         'lecture_generations': {},
+        'file_digests': {},
     }
     if data_tree_sha is not None:
         index['data_tree_sha'] = data_tree_sha
@@ -230,6 +290,9 @@ def _stage_incremental(store, db, revision, generation, *, previous=None, data_t
     prev_valid = isinstance(previous, dict) and 'generation' in previous and _GENERATION.fullmatch(str(previous.get('generation') or ''))
     prev_by_sid = {str(item['sub_id']): item for item in (previous.get('lectures') or [])} if prev_valid else {}
     prev_gens = previous.get('lecture_generations') if prev_valid and isinstance(previous.get('lecture_generations'), dict) else {}
+    if prev_valid and valid_sids is None:
+        _, valid_sids = _inspect_cached_files(store, previous)
+    reusable_sids = valid_sids or set()
 
     written = 0
     reused = 0
@@ -250,14 +313,20 @@ def _stage_incremental(store, db, revision, generation, *, previous=None, data_t
             digest = _payload_content_sha256(payload)
             old_item = prev_by_sid.get(sid)
             old_gen = prev_gens.get(sid) or (previous.get('generation') if prev_valid else None)
-            if (old_item and old_item.get('content_sha256') == digest and isinstance(old_gen, str)
-                    and _GENERATION.fullmatch(old_gen)
-                    and (store.root / f'{old_gen}-lecture-{sid}.enc').is_file()):
+            old_name = f'{old_gen}-lecture-{sid}.enc' if isinstance(old_gen, str) and _GENERATION.fullmatch(old_gen) else None
+            old_cipher_digest = _file_cipher_digest(store.root / old_name) if old_name else None
+            if (old_item and old_item.get('content_sha256') == digest
+                    and sid in reusable_sids and old_cipher_digest is not None):
                 index['lecture_generations'][sid] = old_gen
+                index['file_digests'][sid] = old_cipher_digest
                 reused += 1
             else:
-                store.save(f'{generation}-lecture-{sid}.enc', payload)
+                new_name = f'{generation}-lecture-{sid}.enc'
+                store.save(new_name, payload)
                 index['lecture_generations'][sid] = generation
+                new_cipher_digest = _file_cipher_digest(store.root / new_name)
+                if new_cipher_digest is not None:
+                    index['file_digests'][sid] = new_cipher_digest
                 written += 1
             index['lectures'].append(_index_entry(payload, content_sha256=digest))
 
@@ -277,9 +346,8 @@ def sync(store):
     from scripts import production_db
 
     with store.lock(name='notes-sync.lock'):
-        with snapshot(store) as current:
-            _prune(store, current)
-        complete = _cache_complete(store, current)
+        current = _safe_snapshot_index(store)
+        complete, valid_sids = _inspect_cached_files(store, current)
         generation = uuid.uuid4().hex
         scratch = store.root / 'sync-tmp'
         try:
@@ -305,23 +373,31 @@ def sync(store):
                         changed = True
                 if not changed and complete:
                     skipped_decrypt = True
-                    index = dict(current, revision=revision, data_tree_sha=data_tree_sha)
+                    file_digests = dict(current.get('file_digests') or {})
+                    if len(file_digests) != len(current.get('lectures') or []):
+                        for item in current.get('lectures') or []:
+                            sid = str(item['sub_id'])
+                            if sid not in file_digests:
+                                d = _file_cipher_digest(store.root / filename(current, sid))
+                                if d is not None:
+                                    file_digests[sid] = d
+                    index = dict(current, revision=revision, data_tree_sha=data_tree_sha, file_digests=file_digests)
                     stats = {'written': 0, 'reused': len(index.get('lectures') or []), 'removed': 0}
                 else:
                     index, stats = _stage_incremental(
                         store, db, revision, generation,
-                        previous=current if complete else None,
+                        previous=current if (valid_sids or 'generation' in current) else None,
+                        valid_sids=valid_sids,
                         data_tree_sha=data_tree_sha,
                     )
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
             index['synced_at'] = time.time()
-            with snapshot(store):
+            with store.lock(wait=True):
                 store.save('index.enc', index)
                 _prune(store, index)
         except Exception:
-            with snapshot(store) as current:
-                _prune(store, current)
+            _safe_snapshot_index(store)
             raise
     unchanged = skipped_decrypt or (stats['written'] == 0 and stats['removed'] == 0 and complete)
     return {

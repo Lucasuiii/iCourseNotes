@@ -590,6 +590,19 @@ class Controller:
                 extra['update_shared_titles'] = True
             return self._request('sync', extra=extra or None)
 
+    def local_title_candidates(self):
+        from windows_app.library import local_title_rows
+        with self._cache_lock:
+            return local_title_rows(self.workspace, self._key)
+
+    def save_local_title(self, sub_id, topic):
+        from windows_app.library import save_local_title
+        with self._cache_lock:
+            try:
+                return save_local_title(self.workspace, self._key, sub_id, topic)
+            except ValueError as error:
+                raise ClientError(str(error)) from None
+
     def list_annotations(self, *, lecture_key=None, course=None, tag=None, unresolved_only=False):
         return annotations_mod.list_active(
             self._annotations_store,

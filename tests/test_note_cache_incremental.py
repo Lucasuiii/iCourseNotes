@@ -151,6 +151,51 @@ class NoteCacheIncrementalTests(unittest.TestCase):
         self.assertEqual(note_cache.read_remote(self.store, '102')['summary'], 'Summary 102 v2')
         self.assertEqual(note_cache.read_remote(self.store, '101')['summary'], 'Summary 101 v1')
 
+    def test_empty_or_corrupt_cache_files_are_detected_and_recovered(self):
+        self._commit_db('Initial 3 lectures')
+        res1 = self._run_sync()
+        self.assertEqual(res1['lectures'], 3)
+        index1 = self.store.read('index.enc')
+        file_101 = self.store.root / note_cache.filename(index1, '101')
+        file_102 = self.store.root / note_cache.filename(index1, '102')
+        file_103 = self.store.root / note_cache.filename(index1, '103')
+
+        # Case 1: Empty 0-byte lecture file must NOT be treated as up-to-date.
+        file_102.write_bytes(b'')
+        self.assertFalse(note_cache._cache_complete(self.store, index1))
+        recovered_empty = self._run_sync()
+        self.assertFalse(recovered_empty['unchanged'])
+        self.assertFalse(recovered_empty['skipped_decrypt'])
+        self.assertEqual(recovered_empty['written'], 1)
+        self.assertEqual(recovered_empty['reused'], 2)
+        self.assertEqual(note_cache.read_remote(self.store, '102')['summary'], 'Summary 102 v1')
+
+        # Subsequent sync returns to fast no-op skip.
+        fast_again = self._run_sync()
+        self.assertTrue(fast_again['unchanged'])
+        self.assertTrue(fast_again['skipped_decrypt'])
+
+        # Case 2: Corrupted >=28-byte lecture ciphertext recovers only the corrupted lecture.
+        index2 = self.store.read('index.enc')
+        file_103 = self.store.root / note_cache.filename(index2, '103')
+        file_103.write_bytes(b'corrupted-cipher-payload-' + b'z' * 32)
+        self.assertFalse(note_cache._cache_complete(self.store, index2))
+        recovered_corrupt = self._run_sync()
+        self.assertFalse(recovered_corrupt['unchanged'])
+        self.assertEqual(recovered_corrupt['written'], 1)
+        self.assertEqual(recovered_corrupt['reused'], 2)
+        self.assertEqual(note_cache.read_remote(self.store, '103')['summary'], 'Summary 103 v1')
+
+        # Case 3: Empty / corrupted index.enc automatically recovers the full cache.
+        (self.store.root / 'index.enc').write_bytes(b'')
+        recovered_index = self._run_sync()
+        self.assertFalse(recovered_index['unchanged'])
+        self.assertEqual(recovered_index['lectures'], 3)
+        self.assertEqual(note_cache.read_remote(self.store, '101')['summary'], 'Summary 101 v1')
+        index3 = self.store.read('index.enc')
+        self.assertTrue((self.store.root / note_cache.filename(index3, '101')).exists())
+        self.assertFalse(file_101.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

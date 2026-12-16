@@ -81,6 +81,47 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse(cache.exists(generation + '-lecture-2.enc'))
             self.assertEqual(len(list(cache.root.glob('*-lecture-*.enc'))), 1)
 
+            # Local titles source (`titles.enc`) overlays `shared-titles.enc` and supports explicit shared title updates with conflict protection.
+            from scripts.local_history import title_sync
+            from tests.test_annotation_sync import Remote
+
+            remote = Remote()
+            cache.save('shared-titles.enc', {
+                'schema': 1,
+                'items': {'2': {'course_id': '1', 'date': '2026-09-01', 'title': 'Lesson', 'topic': '云端旧标题'}},
+            })
+            self.assertEqual(library.list_remote(root, key)[0]['title'], '云端旧标题')
+            with self.assertRaises(ValueError):
+                library.save_local_title(root, key, '2', '短')
+            library.save_local_title(root, key, '2', 'Win本地新标题')
+            self.assertEqual(library.list_remote(root, key)[0]['title'], 'Win本地新标题')
+            self.assertEqual(library.read_remote(root, key, 'data:2')['title'], 'Win本地新标题')
+            self.assertEqual(library.remote_summaries(root, key)[0]['title'], 'Win本地新标题')
+
+            # Remote also has '云端旧标题': default publish=True keeps remote; update_existing=True updates it.
+            with patch.object(remote, 'read', return_value=(1, __import__('src.data.crypto_box', fromlist=['encrypt']).encrypt(
+                __import__('json').dumps({'schema': 1, 'items': {'2': {'course_id': '1', 'date': '2026-09-01', 'title': 'Lesson', 'topic': '云端旧标题'}}}).encode(),
+                key, aad=title_sync.PATH.encode(),
+            ))):
+                with cache.lock():
+                    rows = cache.read('index.enc')['lectures']
+                no_upd = title_sync.sync_titles(cache, key, remote, rows, publish=True, update_existing=False)
+                self.assertEqual(no_upd['updated'], 0)
+
+            remote.blob = __import__('src.data.crypto_box', fromlist=['encrypt']).encrypt(
+                __import__('json').dumps({'schema': 1, 'items': {'2': {'course_id': '1', 'date': '2026-09-01', 'title': 'Lesson', 'topic': '云端旧标题'}}}).encode(),
+                key, aad=title_sync.PATH.encode(),
+            )
+            remote.writes = 1
+            upd = title_sync.sync_titles(cache, key, remote, rows, publish=True, update_existing=True)
+            self.assertEqual(upd['updated'], 1)
+            self.assertEqual(title_sync.read_titles(cache, 'shared-titles.enc')['2']['topic'], 'Win本地新标题')
+            candidates = library.local_title_rows(root, key)
+            self.assertEqual(candidates[0]['local_topic'], 'Win本地新标题')
+            self.assertEqual(candidates[0]['shared_topic'], 'Win本地新标题')
+            library.save_local_title(root, key, '2', '')
+            self.assertEqual(library.local_title_rows(root, key)[0]['local_topic'], '')
+
 
 if __name__ == '__main__':
     unittest.main()

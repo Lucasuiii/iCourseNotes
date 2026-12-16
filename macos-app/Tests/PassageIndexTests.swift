@@ -54,7 +54,7 @@ final class PassageIndexTests: XCTestCase {
     }
 
     func testOptionalSemanticWorker() async throws {
-        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"] else {
+        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"], !path.isEmpty else {
             throw XCTSkip("Requires an offline CPU encoder and project Python")
         }
         let bridge = Bridge(projectRoot: URL(fileURLWithPath: path))
@@ -85,7 +85,7 @@ final class PassageIndexTests: XCTestCase {
     }
 
     func testDescriptionWithoutLiteralMatch() async throws {
-        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"] else {
+        guard let path = ProcessInfo.processInfo.environment["ICOURSE_TEST_SEMANTIC_PROJECT"], !path.isEmpty else {
             throw XCTSkip("Requires the offline encoder")
         }
         let bridge = Bridge(projectRoot: URL(fileURLWithPath: path))

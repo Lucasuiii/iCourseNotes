@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from windows_app.theme import apply_window_chrome
 
@@ -393,6 +393,78 @@ def _format_windows_sync_summary(result):
     return ' · '.join(parts) if parts else f"已拉取 {result.get('lectures', 0)} 堂"
 
 
+class LocalTitlesDialog(QDialog):
+    """Edit local display titles stored in `notes-cache/titles.enc` for published lectures."""
+    def __init__(self, controller, rows, refresh_notes, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.rows = rows or []
+        self.refresh_notes = refresh_notes
+        self.setWindowTitle('编辑本机课次标题')
+        self.resize(520, 260)
+        _sync_chrome(self, parent)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(_label('为已发布课次设置本机标题（2–20 字，留空则移除本机覆盖）。保存后可通过「…」菜单共享或更新到云端。', 'muted'))
+
+        self.picker = QComboBox()
+        for row in self.rows:
+            label = ' · '.join(x for x in (row.get('course_title'), row.get('date'), row.get('title')) if x)
+            self.picker.addItem(label, row)
+        layout.addWidget(self.picker)
+
+        self.status_label = _label('', 'muted')
+        layout.addWidget(self.status_label)
+
+        self.topic_input = QLineEdit()
+        self.topic_input.setMaxLength(20)
+        self.topic_input.setPlaceholderText('输入 2 至 20 字课次主题，例如：中心极限定理')
+        layout.addWidget(self.topic_input)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton('取消')
+        cancel.clicked.connect(self.reject)
+        self.save_button = QPushButton('保存本机标题')
+        self.save_button.setObjectName('primary')
+        self.save_button.clicked.connect(self._save)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.save_button)
+        layout.addLayout(buttons)
+
+        self.picker.currentIndexChanged.connect(self._load_current)
+        self._load_current()
+
+    def _load_current(self, *_):
+        row = self.picker.currentData()
+        if not isinstance(row, dict):
+            self.topic_input.setEnabled(False)
+            self.save_button.setEnabled(False)
+            self.status_label.setText('暂无已发布课次，请先同步笔记。')
+            return
+        self.topic_input.setEnabled(True)
+        self.save_button.setEnabled(True)
+        shared = row.get('shared_topic') or '无'
+        local = row.get('local_topic') or '未设置'
+        self.status_label.setText(f'当前云端共享标题：{shared} · 本机标题：{local}')
+        self.topic_input.setText(row.get('local_topic') or row.get('shared_topic') or '')
+
+    def _save(self):
+        row = self.picker.currentData()
+        if not isinstance(row, dict):
+            return
+        try:
+            saved = self.controller.save_local_title(row['sub_id'], self.topic_input.text())
+        except Exception as exc:
+            QMessageBox.warning(self, '保存未完成', str(exc))
+            return
+        row['local_topic'] = saved['topic'] if isinstance(saved, dict) else ''
+        self.refresh_notes()
+        self.accept()
+
+
 class SyncPanel(QWidget):
     def __init__(self, controller, call, refresh_notes, parent=None):
         super().__init__(parent)
@@ -443,8 +515,20 @@ class SyncPanel(QWidget):
         pull_row.addLayout(pull_text, 1)
         self.sync_button = QPushButton('同步笔记与批注')
         self.sync_button.setObjectName('primary')
-        self.sync_button.clicked.connect(self._sync)
+        self.sync_button.clicked.connect(lambda _=False: self._sync())
         pull_row.addWidget(self.sync_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.sync_more_button = QPushButton('…')
+        self.sync_more_button.setToolTip('默认仅补充缺失标题；更新已有标题仅在云端与本机上次同步一致时生效，避免覆盖其他设备的修改。')
+        sync_menu = QMenu(self.sync_more_button)
+        self.edit_titles_action = sync_menu.addAction('编辑本机课次标题…')
+        self.edit_titles_action.triggered.connect(self._edit_local_titles)
+        sync_menu.addSeparator()
+        self.share_titles_action = sync_menu.addAction('加密共享已发布课次的历史标题并同步')
+        self.share_titles_action.triggered.connect(lambda _=False: self._sync(share_titles=True))
+        self.update_titles_action = sync_menu.addAction('更新已有共享标题并同步')
+        self.update_titles_action.triggered.connect(lambda _=False: self._sync(share_titles=True, update_shared_titles=True))
+        self.sync_more_button.setMenu(sync_menu)
+        pull_row.addWidget(self.sync_more_button, 0, Qt.AlignmentFlag.AlignVCenter)
         pull_layout.addLayout(pull_row)
         layout.addWidget(pull_card)
 
@@ -557,24 +641,40 @@ class SyncPanel(QWidget):
         if notes:
             PublishDialog(self.controller, self.call, notes, self.refresh_notes, self.window()).exec()
 
-    def _sync(self):
+    def _edit_local_titles(self):
+        rows = self.controller.local_title_candidates()
+        if not rows:
+            QMessageBox.information(self, '编辑本机课次标题', '暂无已发布课次，请先同步笔记。')
+            return
+        LocalTitlesDialog(self.controller, rows, self.refresh_notes, self.window()).exec()
+
+    def _sync(self, *, share_titles=False, update_shared_titles=False):
         self.sync_button.setEnabled(False)
+        self.sync_more_button.setEnabled(False)
         self.sync_info.setStyleSheet('')
-        self.sync_info.setText('正在拉取笔记并合并加密批注…')
+        self.sync_info.setText('正在同步共享标题与笔记…' if (share_titles or update_shared_titles) else '正在拉取笔记并合并加密批注…')
 
         def done(result):
             self.sync_button.setEnabled(True)
-            partial = isinstance(result, dict) and bool(result.get('partial_failure'))
+            self.sync_more_button.setEnabled(True)
+            titles_conflict = isinstance(result, dict) and ((result.get('titles') or {}).get('status') == 'conflict')
+            partial = isinstance(result, dict) and (bool(result.get('partial_failure')) or titles_conflict)
             self.sync_info.setStyleSheet('color: #c07a1c;' if partial else '')
             self.sync_info.setText(_format_windows_sync_summary(result))
             self.refresh_notes()
 
         def failed():
             self.sync_button.setEnabled(True)
+            self.sync_more_button.setEnabled(True)
             self.sync_info.setStyleSheet('color: #b54446;')
             self.sync_info.setText('同步失败（笔记、批注、共享标题），请检查网络连接、仓库写入权限或密钥后重试。')
 
-        self.call(self.controller.sync_notes, done, error=False, on_error=failed)
+        self.call(
+            lambda: self.controller.sync_notes(share_titles=share_titles, update_shared_titles=update_shared_titles),
+            done,
+            error=False,
+            on_error=failed,
+        )
 
 
 class AttentionButton(QPushButton):

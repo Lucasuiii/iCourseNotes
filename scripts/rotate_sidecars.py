@@ -11,12 +11,17 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts import production_db
 from scripts.local_history import annotation_sync, title_sync
 from src.data.crypto_box import decrypt, encrypt
 
@@ -121,6 +126,88 @@ def rotate_sidecars(
     return rotated_paths
 
 
+def _remote_data_head(remote_url: str, *, env: dict[str, str] | None = None) -> str | None:
+    out = production_db.command(
+        ['git', 'ls-remote', '--heads', remote_url, 'refs/heads/data'],
+        env=env,
+    ).decode('utf-8').strip()
+    return out.split()[0] if out else None
+
+
+def publish_rotation(
+    remote_url: str,
+    source_commit: str,
+    rotated_db_dir: str | Path,
+    rotated_sidecars_dir: str | Path,
+    *,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Commit rotated DB/sidecars strictly on top of `source_commit` and refuse concurrent overwrites."""
+    if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', str(source_commit or '')):
+        raise ValueError('Invalid source commit')
+    db_src = Path(rotated_db_dir)
+    sidecar_src = Path(rotated_sidecars_dir)
+    if not (db_src / 'icourse-index.enc').is_file():
+        raise ValueError('Rotated index file is missing')
+    shards = sorted((db_src / 'shards').glob('*.db.gz.enc'))
+    if not shards:
+        raise ValueError('Rotated database contains no shards')
+
+    if _remote_data_head(remote_url, env=env) != source_commit:
+        raise RuntimeError('The data branch changed during rotation; refusing to overwrite it.')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        deploy_dir = Path(tmp)
+        production_db.command(['git', 'init', '-q', str(deploy_dir)], env=env)
+        production_db.command(['git', 'fetch', '-q', '--depth=1', remote_url, source_commit], cwd=str(deploy_dir), env=env)
+        production_db.command(['git', 'checkout', '-q', '-b', 'data', 'FETCH_HEAD'], cwd=str(deploy_dir), env=env)
+        checked_out = production_db.command(['git', 'rev-parse', 'HEAD'], cwd=str(deploy_dir), env=env).decode().strip()
+        if checked_out != source_commit:
+            raise RuntimeError('Checked out commit does not match SOURCE_COMMIT')
+
+        target_data = deploy_dir / 'data'
+        if target_data.exists():
+            shutil.rmtree(target_data)
+        (target_data / 'shards').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(db_src / 'icourse-index.enc', target_data / 'icourse-index.enc')
+        for shard in shards:
+            shutil.copy2(shard, target_data / 'shards' / shard.name)
+
+        production_db.command(['git', 'add', '-A', 'data/'], cwd=str(deploy_dir), env=env)
+        for rel in SIDECAR_PATHS:
+            src = sidecar_src / rel
+            if src.is_file():
+                dst = deploy_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                production_db.command(['git', 'add', rel], cwd=str(deploy_dir), env=env)
+
+        diff = subprocess.run(
+            ['git', 'diff', '--cached', '--quiet'],
+            cwd=str(deploy_dir),
+            env=env,
+        )
+        if diff.returncode == 0:
+            raise RuntimeError('Rotation produced no encrypted changes.')
+
+        production_db.command(
+            [
+                'git',
+                '-c', 'user.name=github-actions[bot]',
+                '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+                'commit', '-q', '-m', 'chore: rotate database encryption key',
+            ],
+            cwd=str(deploy_dir),
+            env=env,
+        )
+        committed = production_db.command(['git', 'rev-parse', 'HEAD'], cwd=str(deploy_dir), env=env).decode().strip()
+
+        if _remote_data_head(remote_url, env=env) != source_commit:
+            raise RuntimeError('The data branch changed during rotation; refusing to overwrite it.')
+        production_db.command(['git', 'push', remote_url, 'HEAD:refs/heads/data'], cwd=str(deploy_dir), env=env)
+        return committed
+
+
 def main() -> int:
     args = sys.argv[1:]
     if len(args) == 2 and args[0] == 'verify-current':
@@ -134,7 +221,16 @@ def main() -> int:
         rotated = rotate_sidecars(args[1], args[2], current_key=current_key, new_key=new_key)
         print(f'Rotated and verified {len(rotated)} sidecar(s): {", ".join(rotated) or "none"}')
         return 0
-    print('usage: rotate_sidecars.py verify-current <dir> | rotate <src_dir> <dst_dir>', file=sys.stderr)
+    if len(args) == 4 and args[0] == 'publish':
+        repo = os.environ['GITHUB_REPOSITORY']
+        url = f'https://github.com/{repo}.git'
+        publish_rotation(url, args[1], args[2], args[3], env=production_db.auth_env())
+        return 0
+    print(
+        'usage: rotate_sidecars.py verify-current <dir> | rotate <src_dir> <dst_dir> | '
+        'publish <source_commit> <rotated_db_dir> <rotated_sidecars_dir>',
+        file=sys.stderr,
+    )
     return 2
 
 

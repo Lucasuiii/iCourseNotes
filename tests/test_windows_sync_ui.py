@@ -5,7 +5,7 @@ import unittest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 try:
     from PySide6.QtWidgets import QApplication
-    from windows_app.sync_ui import BatchReviewDialog, PublishDialog
+    from windows_app.sync_ui import BatchReviewDialog, LocalTitlesDialog, PublishDialog, SyncPanel
 except ImportError:
     QApplication = None
 
@@ -70,3 +70,45 @@ class PublicationDialogTests(unittest.TestCase):
         })
         self.assertIn('部分同步失败', text)
         self.assertIn('共享标题', text)
+
+    def test_sync_panel_exposes_title_edit_share_and_explicit_update_entries(self):
+        calls = []
+
+        class Controller:
+            def sync_notes(self, **kw):
+                calls.append(kw)
+                return {
+                    'ok': True,
+                    'partial_failure': False,
+                    'failed_items': [],
+                    'notes': {'ok': True, 'status': 'synced', 'message': '已同步 1 堂笔记（更新 0 堂）'},
+                    'annotations': {'ok': True, 'status': 'current', 'message': '批注已同步'},
+                    'titles': {'ok': True, 'status': 'updated', 'count': 1, 'updated': 1, 'message': '共享标题 1 条（更新 1 条）'},
+                    'message': '共享标题 1 条（更新 1 条）',
+                }
+
+            def local_title_candidates(self):
+                return [{'sub_id': '2', 'course_id': '1', 'course_title': '概率论', 'date': '2026-12-11',
+                         'title': '第2节', 'shared_topic': '旧标题', 'local_topic': ''}]
+
+            def save_local_title(self, sub_id, topic):
+                calls.append(('save_local_title', sub_id, topic))
+                return {'course_id': '1', 'date': '2026-12-11', 'title': '第2节', 'topic': topic}
+
+        def call(work, done=None, **kwargs):
+            res = work()
+            if done:
+                done(res)
+
+        panel = SyncPanel(Controller(), call, lambda: None)
+        self.addCleanup(panel.close)
+        panel.share_titles_action.trigger()
+        panel.update_titles_action.trigger()
+        self.assertEqual(calls[0], {'share_titles': True, 'update_shared_titles': False})
+        self.assertEqual(calls[1], {'share_titles': True, 'update_shared_titles': True})
+
+        dlg = LocalTitlesDialog(Controller(), Controller().local_title_candidates(), lambda: None)
+        self.addCleanup(dlg.close)
+        dlg.topic_input.setText('中心极限定理')
+        dlg._save()
+        self.assertIn(('save_local_title', '2', '中心极限定理'), calls)

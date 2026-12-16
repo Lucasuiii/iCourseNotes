@@ -115,46 +115,10 @@ jobs:
 
       - name: Publish rotated encrypted database
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
-          git fetch --depth=1 origin \
-            "+refs/heads/data:refs/remotes/origin/data"
-          latest_commit=$(git rev-parse origin/data)
-          if [ "$latest_commit" != "$SOURCE_COMMIT" ]; then
-            echo "::error::The data branch changed during rotation; refusing to overwrite it."
-            exit 1
-          fi
-
-          deploy_dir=$(mktemp -d)
-          trap 'rm -rf "$deploy_dir"' EXIT
-          git -C "$deploy_dir" init -q
-          git -C "$deploy_dir" remote add origin \
-            "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
-          git -C "$deploy_dir" fetch -q --depth=1 origin data
-          git -C "$deploy_dir" checkout -q -b data FETCH_HEAD
-
-          rm -rf "$deploy_dir/data"
-          mkdir -p "$deploy_dir/data/shards"
-          cp data/rotated/icourse-index.enc "$deploy_dir/data/"
-          cp data/rotated/shards/*.db.gz.enc "$deploy_dir/data/shards/"
-
-          git -C "$deploy_dir" config user.name "github-actions[bot]"
-          git -C "$deploy_dir" config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$deploy_dir" add -A data/
-          for sidecar in annotations/annotations.enc metadata/titles.enc; do
-            if [ -f "data/rotated-sidecars/$sidecar" ]; then
-              mkdir -p "$deploy_dir/$(dirname "$sidecar")"
-              cp "data/rotated-sidecars/$sidecar" "$deploy_dir/$sidecar"
-              git -C "$deploy_dir" add "$sidecar"
-            fi
-          done
-          if git -C "$deploy_dir" diff --cached --quiet; then
-            echo "::error::Rotation produced no encrypted changes."
-            exit 1
-          fi
-          git -C "$deploy_dir" commit -q \
-            -m "chore: rotate database encryption key"
-          git -C "$deploy_dir" push origin data
+          python scripts/rotate_sidecars.py publish \
+            "$SOURCE_COMMIT" data/rotated data/rotated-sidecars
           echo "Encrypted database rotation published successfully."

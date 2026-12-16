@@ -48,6 +48,11 @@ const DOMPurify = require('dompurify');
   evalFile('frontend/reader/render.js');
   evalFile('frontend/reader/retrieval.js');
   evalFile('frontend/reader/annotation-links.js');
+  evalFile('frontend/reader/annotation-state.js');
+  evalFile('frontend/reader/annotation-anchors.js');
+  evalFile('frontend/reader/annotation-related.js');
+  evalFile('frontend/reader/annotation-summary.js');
+  evalFile('frontend/reader/annotation-editor.js');
   evalFile('frontend/reader/annotations.js');
   evalFile('frontend/reader/reader.js');
 

@@ -33,6 +33,8 @@ window.ICS.appLoader = (() => {
     if ((cache || expected !== undefined) && !/^[0-9a-f]{64}$/.test(expected || "")) {
       throw new Error("Invalid shard digest for " + entry.name);
     }
+    // A blob SHA locates the candidate. Only the fresh, authenticated index can
+    // authorize its contents. Corruption falls back to one network fetch.
     const hit = await cache?.read(entry.sha);
     if (hit instanceof Uint8Array && await checkDigest(hit, expected)) {
       return { bytes: hit, cached: true };

@@ -133,23 +133,3 @@ struct ReprocessMenu: View {
         }
     }
 }
-
-extension AppModel {
-    func reprocess(_ control: String, version: String, variant: String?, stage: String) async {
-        guard let bridge, reprocessing == nil else { return }
-        reprocessing = control
-        defer { reprocessing = nil }
-        let args = ["reprocess", "--control", control, "--version", version, "--stage", stage]
-            + (variant.map { ["--agy-model", $0] } ?? ["--deepseek"])
-        do {
-            let result = try await bridge.run(args, as: ActionResponse.self, timeout: 5400)
-            guard self.bridge?.projectRoot == bridge.projectRoot else { return }
-            if !result.ok { show(result.message ?? "处理未完成，请核对模型调用记录。", error: true); return }
-            clearNoteCache()
-            reviewRevision += 1
-            await loadNotes(syncIfEmpty: false)
-            await refreshPublication()
-            show("本机笔记已更新，请重新审核")
-        } catch { show(error.localizedDescription, error: true) }
-    }
-}

@@ -89,4 +89,27 @@ final class AppModelTests: XCTestCase {
         model.publication = pub
         XCTAssertTrue(model.publicationBusy)
     }
+
+    func testDecoupledStoresOperateIndependently() throws {
+        let model = AppModel()
+        let notesStore = model.notesStore
+        let syncStore = model.syncStore
+        let recognitionStore = model.recognitionStore
+
+        let note = try decodeJSON(NotesList.self, #"""
+        {
+          "ok": true,
+          "revision": "r1",
+          "synced_at": 1700000000,
+          "lectures": [
+            {"sub_id": "301", "course_id": "30", "course_title": "泛函分析", "date": "2026-12-10", "title": "第三讲", "term": "20261", "term_label": "2026秋", "source": "data"}
+          ],
+          "local": []
+        }
+        """#)
+        notesStore.notes = note
+        XCTAssertEqual(model.noteRows.map(\.subId), ["301"])
+        XCTAssertFalse(syncStore.publicationBusy)
+        XCTAssertNil(recognitionStore.currentQueue)
+    }
 }

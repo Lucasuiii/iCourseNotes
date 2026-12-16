@@ -246,6 +246,24 @@ class RetryRuleTests(unittest.TestCase):
         self.assertFalse(bridge_queue.blocks_new_run(self.b, {'status': 'completed', 'phase': 'agy_summary'}))
         self.assertTrue(bridge_queue.blocks_new_run(self.b, {'status': 'completed', 'phase': 'independent_review'}))
 
+    def test_summary_review_blocked_requires_confirmation_then_forwards_flag(self):
+        t = self.lecture('31', texts=['讲课内容'])
+        control = Path(t['control'])
+        self.b.write_json(control / 'execution-status.json', {'status': 'failed', 'phase': 'summary', 'error_type': 'SummaryReviewBlocked'})
+        self.b.write_json(self.queue / 'targets.json', [t])
+        shutil.copyfile(self.b.TEMPLATES / 'app_queue.py', self.queue / 'app_queue.py')
+        with mock.patch.object(self.b, 'worker_active', return_value=False), \
+             mock.patch.object(bridge_queue, 'launch_queue', return_value=1) as launch, \
+             mock.patch.object(self.b, 'out') as out:
+            bridge_queue.cmd_resume(self.b, SimpleNamespace(control=str(self.queue), retry_failed=True, only=None, confirm_review_retry=False))
+            launch.assert_not_called()
+            payload = out.call_args[0][0]
+            self.assertFalse(payload['ok'])
+            self.assertTrue(payload['needs_confirmation'])
+            out.reset_mock()
+            bridge_queue.cmd_resume(self.b, SimpleNamespace(control=str(self.queue), retry_failed=True, only=None, confirm_review_retry=True))
+            launch.assert_called_once_with(self.b, self.queue.resolve(), ['--resume', '--retry-failed', '--confirm-review-retry'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -10,7 +10,7 @@ lectures are never run again.
 import os,sys,json,time,subprocess
 from pathlib import Path
 os.umask(0o077);R=Path(__file__).resolve().parent;PY=Path(sys.executable) if os.environ.get('ICOURSE_PERSONAL')=='1' else R.parent/'qwen-local-asr-test-env/bin/python'
-RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv
+RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv;CONFIRM_REVIEW='--confirm-review-retry' in sys.argv
 ONLY=sys.argv[sys.argv.index('--only')+1] if '--only' in sys.argv else None
 targets=json.loads((R/'targets.json').read_text())
 if not RESUME:
@@ -55,7 +55,9 @@ def plan(item):
   if current.get('phase')=='agy_summary':
    if RETRY and current.get('status') in ('failed','running'):return ['--summary-only']
    return None
- return resume_arguments(current.get('status'),current.get('phase'),retry_failed=RETRY)
+ args=resume_arguments(current.get('status'),current.get('phase'),retry_failed=RETRY)
+ if args and RETRY and CONFIRM_REVIEW and current.get('status')=='failed' and current.get('error_type')=='SummaryReviewBlocked':return args+['--confirm-review-retry']
+ return args
 running={};pause_hit=False
 def reap():
  global pause_hit

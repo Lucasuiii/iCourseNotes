@@ -191,6 +191,26 @@ def reset_review_state(state, identity):
     return reset
 
 
+def clear_blocked(db, sub):
+    """Reset one explicitly confirmed blocked review or revision without dropping the draft."""
+    state = read_state(db, sub)
+    if not state:
+        return False
+    if state.get('status') in ('reserved', 'failed'):
+        save_state(db, reset_review_state(state, state.get('review_identity')))
+        return True
+    revision = state.get('revision')
+    if state.get('status') == 'needs_revision' and isinstance(revision, dict):
+        if recover_stored_revision(state):
+            save_state(db, state)
+            return True
+        if revision.get('status') in ('preparing', 'reserved', 'failed'):
+            state.pop('revision', None)
+            save_state(db, state)
+            return True
+    return False
+
+
 def split_lecture_title(text):
     """Detach the model's optional topic before review and hashing."""
     # A verified homework notice may already have been prepended.

@@ -7,6 +7,7 @@ struct RecognizeScreen: View {
     @State private var range: TrendRange = .fifteen
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
+    @State private var reviewRetryConfirm: (queue: QueueInfo, only: String?, message: String)?
     @State private var choosingCourses = false
     @State private var showOverview = false
     @AppStorage("qwenLowMemory") private var qwenLowMemory = false
@@ -63,6 +64,13 @@ struct RecognizeScreen: View {
                             presenting: pauseConfirm) { c in
             Button("本堂完成后暂停") { Task { _ = await model.pause(c.queue, afterCurrent: true) } }
             Button("仍然立即暂停", role: .destructive) { Task { _ = await model.pause(c.queue, force: true) } }
+            Button("取消", role: .cancel) {}
+        } message: { c in Text(c.message) }
+        .confirmationDialog("确认重新执行摘要审查", isPresented: Binding(get: { reviewRetryConfirm != nil }, set: { if !$0 { reviewRetryConfirm = nil } }),
+                            presenting: reviewRetryConfirm) { c in
+            Button("确认重试审查", role: .destructive) {
+                Task { await model.resume(c.queue, retryFailed: true, only: c.only, confirmReviewRetry: true) }
+            }
             Button("取消", role: .cancel) {}
         } message: { c in Text(c.message) }
     }
@@ -262,7 +270,13 @@ struct RecognizeScreen: View {
                             Button("优先处理") { Task { await model.editQueue(q, id: lecture.subId, action: "first") } }
                             Button("取消此课次") { Task { await model.editQueue(q, id: lecture.subId, action: "cancel") } }
                         } else if lecture.status == "failed" {
-                            Button("仅重试本课次") { Task { await model.resume(q, retryFailed: true, only: lecture.subId) } }
+                            Button("仅重试本课次") {
+                                Task {
+                                    if let r = await model.resume(q, retryFailed: true, only: lecture.subId), r.needsConfirmation == true {
+                                        reviewRetryConfirm = (q, lecture.subId, r.message ?? "")
+                                    }
+                                }
+                            }
                         }
                     }
                 }.font(.caption).controlSize(.small).disabled(model.busyAction != nil || model.status?.workerActive == true)
@@ -301,9 +315,15 @@ struct RecognizeScreen: View {
                 .disabled(model.status?.workerActive ?? false)
             }
             if q.canRetryFailed {
-                Button { Task { await model.resume(q, retryFailed: true) } } label: { Label("重试失败课次", systemImage: "arrow.counterclockwise") }
+                Button {
+                    Task {
+                        if let r = await model.resume(q, retryFailed: true), r.needsConfirmation == true {
+                            reviewRetryConfirm = (q, nil, r.message ?? "")
+                        }
+                    }
+                } label: { Label("重试失败课次", systemImage: "arrow.counterclockwise") }
                     .disabled(model.status?.workerActive ?? false)
-                    .help("复用已保存的识别块继续；不明确的模型请求仍由后端阻止重放")
+                    .help("复用已保存的识别块继续；不明确的模型请求会先请您确认")
             }
         }
         .controlSize(.large)

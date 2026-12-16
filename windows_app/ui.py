@@ -1298,7 +1298,25 @@ class MainWindow(QMainWindow):
         self._call_status_change(self.controller.pause)
 
     def resume(self):
-        self._call_status_change(self.controller.resume)
+        blocked = [
+            job for job in getattr(self, '_last_jobs', ())
+            if job.get('status') == 'failed' and 'SummaryReviewBlocked' in str(job.get('error') or '')
+        ]
+        confirm_review_retry = False
+        if blocked:
+            names = '、'.join(str(j.get('title') or j.get('course_title') or j.get('id')) for j in blocked)
+            answer = QMessageBox.question(
+                self,
+                '确认重新执行摘要审查',
+                f'{names} 上次因摘要审查或修订状态未明确（SummaryReviewBlocked）而停止。\n'
+                '重试将保留已有转录和初稿，重新调用 AI 审查/配图。请确认上一次请求无需保留且网络与额度正常后继续。',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            confirm_review_retry = True
+        self._call_status_change(lambda: self.controller.resume(confirm_review_retry=confirm_review_retry))
 
     def refresh_status(self):
         if self._status_pending:
@@ -1339,6 +1357,7 @@ class MainWindow(QMainWindow):
             return
         self._status_epoch += 1
         jobs = status.get('jobs', [])
+        self._last_jobs = list(jobs)
         running = bool(status.get('running'))
         pausing = running and bool(status.get('paused'))
         active_job = status.get('active_job') if running else None

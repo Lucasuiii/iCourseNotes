@@ -395,19 +395,26 @@ final class AppModel {
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func resume(_ queue: QueueInfo, retryFailed: Bool, only: String? = nil) async {
-        guard let bridge else { return }
+    @discardableResult
+    func resume(_ queue: QueueInfo, retryFailed: Bool, only: String? = nil, confirmReviewRetry: Bool = false) async -> ActionResponse? {
+        guard let bridge else { return nil }
         busyAction = "resume"
         defer { busyAction = nil }
         var args = ["resume", "--control", queue.control]
         if let only { args += ["--only", only] }
         if retryFailed { args.append("--retry-failed") }
+        if confirmReviewRetry { args.append("--confirm-review-retry") }
         do {
             let r = try await bridge.run(args, as: ActionResponse.self)
+            if !r.ok && r.needsConfirmation == true { return r }
             r.ok ? show(retryFailed ? "已重新启动失败课次（复用已保存的块）" : "已从断点续跑") : show(r.message ?? r.errorType ?? "续跑失败", error: true)
             try? await Task.sleep(for: .seconds(1.5))
             await refreshStatus()
-        } catch { show(error.localizedDescription, error: true) }
+            return r
+        } catch {
+            show(error.localizedDescription, error: true)
+            return nil
+        }
     }
 
     // MARK: scan

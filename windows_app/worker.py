@@ -309,7 +309,8 @@ def _campus(store, settings, job, model, identity, paused):
     if not paused():
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
-                      transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity), pause_requested=paused)
+                      transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity),
+                      pause_requested=paused, confirm_review_retry=bool(job.get('confirm_review_retry')))
     candidate = store.root / tag / 'candidate.db'
     if outcome == NO_CONTENT:
         for name in ('audio.raw', 'candidate.db', 'candidate.db-wal', 'candidate.db-shm'):

@@ -281,6 +281,39 @@ class WindowsClientTests(unittest.TestCase):
                     queue.join(timeout=4)
         self.assertEqual([job['status'] for job in device.status()['jobs']], ['paused', 'paused', 'queued'])
 
+    def test_summary_review_blocked_resume_requires_confirmation_and_is_one_shot(self):
+        device = Controller(self.root)
+        self.addCleanup(device.close)
+        audio = self.root / 'recording.wav'
+        audio.touch()
+        seen = []
+
+        def run(command, *, job):
+            seen.append(job.get('confirm_review_retry'))
+            if len(seen) == 1:
+                return {'status': 'failed', 'error': '任务未完成（SummaryReviewBlocked）。'}
+            return {'status': 'complete'}
+
+        def wait():
+            then = time.monotonic() + 5
+            while device.status()['running'] and time.monotonic() < then:
+                time.sleep(.01)
+            self.assertFalse(device.status()['running'])
+
+        with patch.object(device, '_request', side_effect=run):
+            device.enqueue_file(audio)
+            wait()
+            self.assertEqual(device.status()['jobs'][0]['status'], 'failed')
+            with self.assertRaises(ClientError):
+                device.resume()
+            self.assertEqual(len(seen), 1)
+            device.resume(confirm_review_retry=True)
+            wait()
+        self.assertEqual(seen, [None, True])
+        self.assertNotIn('confirm_review_retry', device.status()['jobs'][0])
+        self.assertNotIn('confirm_review_retry', device._store.read('queue.enc')['jobs'][0])
+        self.assertEqual(device.status()['jobs'][0]['status'], 'complete')
+
     def test_worker_emits_only_json_and_reports_environment(self):
         payload = {'root': str(self.root), 'command': 'doctor', 'settings': Settings(self.root).load()}
         result = subprocess.run([sys.executable, '-m', 'windows_app.worker'], input=json.dumps(payload).encode(),

@@ -181,7 +181,7 @@ def candidate_files(store, target):
 
 
 def process(store, manifest, target, deadline, *, allow_active_actions=False,
-            transcriber_factory=None, pause_requested=None):
+            transcriber_factory=None, pause_requested=None, confirm_review_retry=False):
     from functools import partial
     from cryptography.exceptions import InvalidTag
     from src.api.auth_recovery import initial_authenticated_session
@@ -435,6 +435,10 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
             stage(stage_names.TRANSCRIPT_READY)
             return stage_names.TRANSCRIPT_READY
         stage(stage_names.SUMMARY)
+        if confirm_review_retry and db is not None:
+            from src.pipeline import summary_figures, summary_review
+            summary_figures.clear_blocked(db, sub)
+            summary_review.clear_blocked(db, sub)
         from src.ai.summarizer import Summarizer
         from src.pipeline.lecture_runner import LectureRunner, LectureStatus
         summarizer = Summarizer()

@@ -511,3 +511,53 @@ class SummaryReviewTests(unittest.TestCase):
         llm.summarize.assert_called_once()
         self.assertEqual(self.api.with_options.return_value.chat.completions.create.call_count, 2)
         validate_database(str(self.path))
+
+    def test_clear_blocked_retries_failed_or_reserved_review_without_dropping_draft(self):
+        self.api.with_options.return_value.chat.completions.create.side_effect = TimeoutError()
+        state = self.run_review()
+        self.assertEqual(state['status'], 'failed')
+        self.assertFalse(audit.clear_blocked(self.db, '999'))
+        self.assertTrue(audit.clear_blocked(self.db, '2'))
+        cleared = audit.read_state(self.db, '2')
+        self.assertEqual(cleared['status'], 'draft')
+        self.assertEqual(cleared['draft_summary'], self.text)
+        self.api.with_options.return_value.chat.completions.create.side_effect = None
+        self.response(json.dumps(result()))
+        passed = self.run_review()
+        self.assertEqual(passed['status'], 'passed')
+        self.generate.assert_called_once()
+        # Settled review states stay protected from accidental clearing.
+        self.assertFalse(audit.clear_blocked(self.db, '2'))
+
+    def test_clear_blocked_retries_failed_revision_or_recovers_stored_response(self):
+        state = self.needs_revision()
+        self.api.with_options.return_value.chat.completions.create.side_effect = TimeoutError()
+        blocked = audit.revise(self.db, self.summarizer, '1', '2', '概率论', self.material, state=state)
+        self.assertEqual(blocked['status'], 'needs_revision')
+        self.assertEqual(blocked['revision']['status'], 'failed')
+        self.assertTrue(audit.clear_blocked(self.db, '2'))
+        after = audit.read_state(self.db, '2')
+        self.assertEqual(after['status'], 'needs_revision')
+        self.assertNotIn('revision', after)
+        self.api.with_options.return_value.chat.completions.create.side_effect = None
+        fixed = '在0<=x<1时，{I_A<=x}=A的补集。'
+        self.response(json.dumps({'summary': fixed}))
+        revised = audit.revise(self.db, self.summarizer, '1', '2', '概率论', self.material, state=after)
+        self.assertEqual(revised['status'], 'revised')
+        self.assertEqual(self.api.with_options.return_value.chat.completions.create.call_count, 3)
+
+    def test_clear_blocked_recovers_valid_stored_revision_without_api_call(self):
+        state = self.needs_revision()
+        fixed = '在0<=x<1时，{I_A<=x}=A的补集。'
+        state['schema'] = 3
+        state['revision'] = {'status': 'failed', 'source_summary': self.text,
+                             'source_summary_sha256': audit.digest(self.text),
+                             'findings_sha256': audit.digest(json.dumps(state['result'], ensure_ascii=False, sort_keys=True)),
+                             'revision_model': 'deepseek/x', 'response_finish_reason': 'stop',
+                             'response_content': json.dumps({'summary': fixed}, ensure_ascii=False),
+                             'error_type': 'ValueError', 'error_code': 'invalid_response'}
+        audit.save_state(self.db, state)
+        self.assertTrue(audit.clear_blocked(self.db, '2'))
+        recovered = audit.read_state(self.db, '2')
+        self.assertEqual((recovered['status'], recovered['reviewed_summary']), ('revised', fixed))
+        self.api.with_options.return_value.chat.completions.create.assert_called_once()

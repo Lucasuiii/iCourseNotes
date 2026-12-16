@@ -213,7 +213,8 @@ def run(store, manifest, args):
         store.save('progress.enc', progress)
         try:
             outcome = process(store, manifest, target, deadline,
-                              allow_active_actions=getattr(args, 'allow_active_actions', False))
+                              allow_active_actions=getattr(args, 'allow_active_actions', False),
+                              confirm_review_retry=bool(getattr(args, 'confirm_review_retry', False)))
             lesson_status = outcome if outcome in ('no_content', 'transcript_ready') else 'complete'
             progress['lectures'][tag] = {'status': lesson_status}
         except PreflightBlocked as error:
@@ -448,6 +449,8 @@ def main(argv=None):
     execute.add_argument('--retry-failed', action='store_true', help='重试失败课次，保留完成块和已消耗复核额度')
     execute.add_argument('--allow-active-actions', action='store_true',
                          help='明确允许本次本地登录与正在运行的相关 Actions 并行；不取消它们')
+    execute.add_argument('--confirm-review-retry', action='store_true',
+                         help='明确确认重跑曾失败或中断的配图与摘要审查请求（保留已保存的转录与初稿）')
     commands.add_parser('status', help='查看本地进度')
     rebuild = commands.add_parser('reprocess', help='只重建摘要、配图或审核；保留 ASR 与转录')
     rebuild.add_argument('--lecture-id', required=True, help='要重建的课次ID')
@@ -511,6 +514,8 @@ def main(argv=None):
         raise ValueError('--limit must be positive')
     if args.command == 'run' and (not math.isfinite(args.hours) or not 0 < args.hours <= 48):
         raise ValueError('--hours must be greater than 0 and at most 48')
+    if args.command == 'run' and args.confirm_review_retry and not args.retry_failed:
+        raise ValueError('--confirm-review-retry requires --retry-failed')
     store = Store(args.run_dir, os.environ.get('DB_ENCRYPTION_KEY', ''))
     if args.command == 'status':
         # Checkpoints are atomically replaced; readers need no writer lock.

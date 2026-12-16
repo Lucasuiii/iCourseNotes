@@ -465,5 +465,16 @@ class SummaryFiguresTests(unittest.TestCase):
         self.assertEqual(state['error_code'], 'invalid_json')
         self.assertEqual(state['response_content'], '{broken')
 
+    def test_clear_blocked_drops_only_incomplete_or_failed_figures(self):
+        for status in ('collecting', 'reserved', 'failed'):
+            self.db.write_meta('summary_figures:2', json.dumps({'schema': 1, 'course_id': '1', 'sub_id': '2', 'status': status, 'figures': []}))
+            self.assertTrue(figures.clear_blocked(self.db, '2'))
+            self.assertIsNone(self.db.read_meta('summary_figures:2'))
+        for status in ('complete', 'unavailable', 'frames_only'):
+            raw = json.dumps({'schema': 1, 'course_id': '1', 'sub_id': '2', 'status': status, 'figures': []})
+            self.db.write_meta('summary_figures:2', raw)
+            self.assertFalse(figures.clear_blocked(self.db, '2'))
+            self.assertEqual(self.db.read_meta('summary_figures:2'), raw)
+
 
 if __name__ == '__main__': unittest.main()

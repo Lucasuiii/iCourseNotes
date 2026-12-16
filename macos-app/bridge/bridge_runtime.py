@@ -1,5 +1,6 @@
 """Per-workspace paths, storage and process boundaries shared by bridge commands."""
 import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -68,10 +69,36 @@ class Workspace:
         cfg = json.loads((self.active_source()/'.local-history-refresh/settings.json').read_text())
         return Path(cfg['key_file']).read_text().strip()
 
+    def ensure_active_source(self) -> Path:
+        source = self.active_source()
+        if str(source) not in sys.path:
+            sys.path.insert(0, str(source))
+        return source
+
+    @contextlib.contextmanager
+    def lecture_lock(self, control: Path, busy_message: str = '这堂课正在处理，请稍后重试'):
+        with (Path(control) / 'app-push.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise self.Refused(busy_message) from None
+            yield
+
+    def publication_retryable(self, control: Path, publication: dict, *, check_pid: bool = False) -> bool:
+        if not isinstance(publication, dict):
+            return False
+        if (
+            publication.get('status') != 'failed'
+            or (Path(control) / 'notes-publication.json').exists()
+            or publication.get('mail_reserved')
+        ):
+            return False
+        if check_pid and self.pid_alive(publication.get('pid'), 'app_publish.py'):
+            return False
+        return True
+
     def store(self, root):
-        source = str(self.active_source())
-        if source not in sys.path:
-            sys.path.insert(0, source)
+        self.ensure_active_source()
         from scripts.local_history.storage import Store
         return Store(Path(root), self.key())
 
@@ -190,12 +217,10 @@ class Workspace:
 
     def provider_env(self):
         """Load the configured private env files for GitHub/data access; nothing is printed."""
-        source = str(self.active_source())
-        if source not in sys.path:
-            sys.path.insert(0, source)
+        source = self.ensure_active_source()
         os.chdir(source)
         from scripts.local_history_refresh import load_env
-        cfg = json.loads((self.active_source() / '.local-history-refresh/settings.json').read_text())
+        cfg = json.loads((source / '.local-history-refresh/settings.json').read_text())
         with open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
             for path in cfg['env_files']:
                 load_env(path)

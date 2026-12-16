@@ -12,9 +12,7 @@ def _prompts_module(b: Workspace):
         from src.ai import summary_prompts
         return summary_prompts
     except ImportError:
-        source = str(b.active_source())
-        if source not in sys.path:
-            sys.path.insert(0, source)
+        b.ensure_active_source()
         from src.ai import summary_prompts
         return summary_prompts
 

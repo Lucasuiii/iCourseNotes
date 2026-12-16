@@ -55,6 +55,10 @@ class BridgeBoundaryTests(unittest.TestCase):
             bridge_publish.reset_failed_attempt(b, control)
             self.assertTrue((control / 'app-attempt-1').is_dir())
 
+    def test_bridge_publish_has_no_dependency_on_bridge_review(self):
+        src = (BRIDGE_DIR / 'bridge_publish.py').read_text(encoding='utf-8')
+        self.assertNotIn('bridge_review', src)
+
 
 if __name__ == '__main__':
     unittest.main()

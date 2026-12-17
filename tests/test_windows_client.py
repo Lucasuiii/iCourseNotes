@@ -307,7 +307,9 @@ class WindowsClientTests(unittest.TestCase):
             with self.assertRaises(ClientError):
                 device.resume()
             self.assertEqual(len(seen), 1)
-            device.resume(confirm_review_retry=True)
+            with self.assertRaises(ClientError):
+                device.resume(confirmed_review_ids=['stale-id'])
+            device.resume(confirmed_review_ids=[device.status()['jobs'][0]['id']])
             wait()
         self.assertEqual(seen, [None, True])
         self.assertNotIn('confirm_review_retry', device.status()['jobs'][0])

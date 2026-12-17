@@ -191,6 +191,17 @@ class LocalHistoryTests(unittest.TestCase):
             entry.run(self.store,self.manifest,args)
             self.assertEqual(process.call_args.args[2]['sub_id'],'1')
 
+    def test_confirmed_retry_only_applies_to_failed_blocked_lectures(self):
+        args = SimpleNamespace(hours=1, retry_failed=True, confirm_review_retry=True)
+        self.store.save('progress.enc', {'status': 'finished', 'lectures': {
+            '10-1': {'status': 'failed', 'error_type': 'SummaryReviewBlocked'},
+            '10-2': {'status': 'paused'},
+        }})
+        with patch.object(entry, 'verify_resume'), patch.object(entry, 'doctor', return_value=0), \
+             patch.object(runtime, 'process', return_value='no_content') as process:
+            entry.run(self.store, self.manifest, args)
+        self.assertEqual([call.kwargs['confirm_review_retry'] for call in process.call_args_list], [True, False])
+
     def test_partial_review_requires_explicit_switch(self):
         self.candidate(self.targets[0])
         with self.assertRaises(ValueError): entry.review(self.store, self.manifest)

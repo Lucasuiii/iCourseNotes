@@ -22,6 +22,11 @@ from windows_app.telemetry import HardwareSampler
 from src.engine.queue import MAX_PARALLEL, can_launch
 
 
+def blocked_reviews(jobs):
+    return [job for job in jobs if job['status'] == 'failed'
+            and 'SummaryReviewBlocked' in str(job.get('error') or '')]
+
+
 class Controller:
     def __init__(self, workspace):
         self.work = Settings(workspace)
@@ -354,19 +359,16 @@ class Controller:
             self._idle.notify_all()
         return self.status()
 
-    def resume(self, confirm_review_retry=False):
+    def resume(self, confirmed_review_ids=()):
         with self._lock:
             if self._exclusive or (self._thread and self._thread.is_alive()):
                 raise ClientError('正在保存检查点，请稍候。')
-            blocked = [
-                job for job in self._state['jobs']
-                if job['status'] == 'failed' and 'SummaryReviewBlocked' in str(job.get('error') or '')
-            ]
-            if blocked and not confirm_review_retry:
+            blocked = {job['id'] for job in blocked_reviews(self._state['jobs'])}
+            if blocked != set(confirmed_review_ids):
                 raise ClientError('课次上次因摘要审查或修订状态未明确（SummaryReviewBlocked）而停止，请确认后再重试。')
             for job in self._state['jobs']:
                 if job['status'] in ('paused', 'blocked', 'failed'):
-                    if job in blocked:
+                    if job['id'] in blocked:
                         self._confirmed_review_jobs.add(job['id'])
                     else:
                         self._confirmed_review_jobs.discard(job['id'])

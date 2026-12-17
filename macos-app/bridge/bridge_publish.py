@@ -16,8 +16,7 @@ from bridge_runtime import Workspace, render_template
 def cmd_approve(b: Workspace, args):
     """Local review decision only; nothing leaves this Mac until `push`."""
     control = b.lecture_control(args.control)
-    from bridge_review import editing
-    with editing(control):
+    with b.lecture_lock(control):
         _approve_locked(b, args, control)
 
 
@@ -59,8 +58,7 @@ def reset_failed_attempt(b: Workspace, control):
     """A failed push that never reached GitHub (no notes journal) may be retried once the user
     has chosen again; earlier attempt files are archived, never deleted."""
     status = bridge_notes.publication_status(b, control)
-    if (status.get('status') != 'failed' or (control / 'notes-publication.json').exists()
-            or status.get('mail_reserved') or b.pid_alive(status.get('pid'), 'app_publish.py')):
+    if not b.publication_retryable(control, status, check_pid=True):
         raise b.Refused('已经开始或完成推送，不会重复推送')
     n = 1
     while (control / f'app-attempt-{n}').exists():
@@ -78,11 +76,7 @@ def reset_failed_attempt(b: Workspace, control):
 
 def cmd_push(b: Workspace, args):
     control = b.lecture_control(args.control)
-    with (control / 'app-push.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise b.Refused('这堂课正在准备推送，请稍候') from None
+    with b.lecture_lock(control, '这堂课正在准备推送，请稍候'):
         return push_lecture(b, args, control)
 
 
@@ -182,8 +176,7 @@ def cmd_push_many(b: Workspace, args):
             note = bridge_notes.local_note(b, control)
             approval = b.read_json(control / 'app-approval.json') or {}
             publication = bridge_notes.publication_status(b, control)
-            retryable = (publication.get('status') == 'failed' and not (control / 'notes-publication.json').exists()
-                         and not publication.get('mail_reserved') and not b.pid_alive(publication.get('pid'), 'app_publish.py'))
+            retryable = b.publication_retryable(control, publication, check_pid=True)
             if not note.get('publishable') and not retryable:
                 raise b.Refused('所选课次已开始推送或需要核查，请刷新列表')
             if not note.get('approved') or approval.get('summary_sha256') != item.get('summary_sha256'):

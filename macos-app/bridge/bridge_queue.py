@@ -382,9 +382,7 @@ def cleanup_inventory(b: Workspace, control):
     cleanup = {'status': 'complete', 'plaintext_inventory_and_private_log_removed': True, 'by': 'local-app'}
     plain = control / 'baseline-inventory.db'
     if plain.exists():
-        source = str(b.active_source())
-        if source not in sys.path:
-            sys.path.insert(0, source)
+        b.ensure_active_source()
         from templates.inventory_snapshots import LEGACY, save_inventory
         with contextlib.closing(sqlite3.connect(plain.as_uri() + '?mode=ro', uri=True)) as c:
             if c.execute('pragma integrity_check').fetchone()[0] != 'ok':

@@ -20,7 +20,7 @@ assert.ok(markup.window.document.body.textContent.includes('输入关键词，�
 markup.window.close();
 const dom = new JSDOM('<body></body>', {url:'https://example.github.io/notes/',runScripts:'outside-only'});
 const w = dom.window;
-for (const name of ['github.js','app.js']) w.eval(fs.readFileSync(path.join(root,'frontend/js',name),'utf8'));
+for (const name of ['github.js','app-state.js','app-loader.js','app-navigation.js','app-features.js','app.js']) w.eval(fs.readFileSync(path.join(root,'frontend/js',name),'utf8'));
 
 (async () => {
   const requests=[];

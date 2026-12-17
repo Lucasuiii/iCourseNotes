@@ -162,14 +162,10 @@ def cmd_import_external_summary(b: Workspace, args):
 
 def _agy_provider(b: Workspace):
     repo_root = b.HERE.parents[1]
-    if (b.RUNTIME / 'active-source.json').exists() or (b.RUNTIME / 'repo/.git').exists():
-        source = str(b.active_source())
-    elif (repo_root / 'src/ai/agy_provider.py').is_file():
-        source = str(repo_root)
-    else:
-        source = str(b.active_source())
-    if source not in sys.path:
-        sys.path.insert(0, source)
+    if (b.RUNTIME / 'active-source.json').exists() or (b.RUNTIME / 'repo/.git').exists() or not (repo_root / 'src/ai/agy_provider.py').is_file():
+        b.ensure_active_source()
+    elif str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
     from src.ai import agy_provider
     return agy_provider
 

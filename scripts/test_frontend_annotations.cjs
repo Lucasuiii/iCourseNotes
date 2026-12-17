@@ -14,7 +14,7 @@ const DOMPurify = require('dompurify');
   Object.assign(w,{TextDecoder,TextEncoder,marked,DOMPurify:DOMPurify(w),scrollTo(){}});
   const js = file => w.eval(fs.readFileSync(file,'utf8'));
   for (const file of ['katex.min','auto-render.min']) js('frontend/reader/vendor/katex/'+file+'.js');
-  for (const file of ['retrieval','render','annotation-links','annotations']) js('frontend/reader/'+file+'.js');
+  for (const file of ['retrieval','render','annotation-links','annotation-state','annotation-anchors','annotation-related','annotation-summary','annotation-editor','annotations']) js('frontend/reader/'+file+'.js');
   for (const file of ['crypto','github','db','export','annotation-sync','web-marks']) js('frontend/js/'+file+'.js');
   const {annotationSync:api,webMarks:marks} = w.ICS;
   const key = 'annotation-interop-only-fake-key-0123456789';

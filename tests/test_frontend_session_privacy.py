@@ -3,7 +3,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / "frontend/js/app.js").read_text(encoding="utf-8")
+APP = "\n".join(
+    p.read_text(encoding="utf-8")
+    for p in sorted((ROOT / "frontend/js").glob("app*.js"))
+)
 CRYPTO = (ROOT / "frontend/js/crypto.js").read_text(encoding="utf-8")
 HTML = (ROOT / "frontend/index.html").read_text(encoding="utf-8")
 DB_JS = (ROOT / "frontend/js/db.js").read_text(encoding="utf-8")

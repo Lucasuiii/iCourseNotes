@@ -48,7 +48,7 @@ class LocalReviewTests(unittest.TestCase):
             self.assertFalse((control / 'app-approval.json').exists())
             bridge_review.cmd_review_list(b, None)
             args.version = b.out.call_args.args[0]['items'][0]['review_version']
-            with bridge_review.editing(control), self.assertRaises(Refused):
+            with b.lecture_lock(control), self.assertRaises(Refused):
                 bridge_publish.cmd_approve(b, args)
             bridge_publish.cmd_approve(b, args)
             self.assertTrue((control / 'app-approval.json').exists())

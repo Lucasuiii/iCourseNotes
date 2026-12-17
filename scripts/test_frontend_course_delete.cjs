@@ -23,7 +23,9 @@ function fixture(saved = ['1', '2', '3']) {
   w.ICS = {db: {getMeta: () => saved.join(','), getCoursesByIds: ids => ids.map(course_id => ({course_id}))}, github: {}};
   let factory;
   w.Alpine = {data: (_, f) => {factory = f;}};
-  w.eval(fs.readFileSync(path.join(root, 'frontend/js/app.js'), 'utf8'));
+  for (const name of ['app-state.js', 'app-loader.js', 'app-navigation.js', 'app-features.js', 'app.js']) {
+    w.eval(fs.readFileSync(path.join(root, 'frontend/js', name), 'utf8'));
+  }
   w.document.dispatchEvent(new w.Event('alpine:init'));
   const app = factory();
   app.repoOwner = 'example'; app.repoName = 'notes';

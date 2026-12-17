@@ -214,7 +214,11 @@ def run(store, manifest, args):
         try:
             outcome = process(store, manifest, target, deadline,
                               allow_active_actions=getattr(args, 'allow_active_actions', False),
-                              confirm_review_retry=bool(getattr(args, 'confirm_review_retry', False)))
+                              confirm_review_retry=(
+                                  getattr(args, 'confirm_review_retry', False)
+                                  and args.retry_failed and previous.get('status') == 'failed'
+                                  and previous.get('error_type') == 'SummaryReviewBlocked'
+                              ))
             lesson_status = outcome if outcome in ('no_content', 'transcript_ready') else 'complete'
             progress['lectures'][tag] = {'status': lesson_status}
         except PreflightBlocked as error:

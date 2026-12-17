@@ -60,6 +60,7 @@ class LocalHistoryTests(unittest.TestCase):
         with sqlite3.connect(path) as conn:
             raw = json.loads(conn.execute('SELECT value FROM meta WHERE key=?', ('qwen_pipeline:'+target['sub_id'],)).fetchone()[0])
             raw['plan_hash'] = fingerprint(spec['plan'])
+            raw['audio_sha256'] = spec['plan']['audio_sha256']
             conn.execute('UPDATE meta SET value=? WHERE key=?', (json.dumps(raw), 'qwen_pipeline:'+target['sub_id']))
         self.store.save(tag+'.enc', {'spec': spec, 'review': json.loads(files['review.json']), 'rows': rows})
         progress = self.store.read('progress.enc'); progress['lectures'][tag] = {'status': 'complete'}

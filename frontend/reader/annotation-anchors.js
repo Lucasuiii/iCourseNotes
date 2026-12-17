@@ -332,8 +332,7 @@ window.ICS.annotationAnchors = (() => {
     const opts = store.currentOpts;
     const graph = store.graph;
     const box = document.createElement('div');
-    const isLong = !opts.print && !(graph.related(ann).length || links.visiblePassages(ann).length) && (ann.note || '').length > 110;
-    box.className = 'ics-margin-note' + (isLong ? ' ics-collapsed' : '');
+    box.className = 'ics-margin-note';
     box.dataset.annId = ann.id;
     box.dataset.tag = S.statusOf(ann);
 
@@ -382,13 +381,7 @@ window.ICS.annotationAnchors = (() => {
       actions.appendChild(delBtn);
       box.appendChild(actions);
 
-      box.addEventListener('click', () => {
-        if (box.classList.contains('ics-collapsed')) {
-          box.classList.remove('ics-collapsed');
-        } else {
-          callbacks.onEdit(ann.id);
-        }
-      });
+      box.addEventListener('click', () => callbacks.onEdit(ann.id));
     }
     return box;
   }

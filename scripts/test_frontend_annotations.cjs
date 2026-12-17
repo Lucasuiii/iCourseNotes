@@ -21,9 +21,9 @@ const DOMPurify = require('dompurify');
   const py = (source,input='') => execFileSync(process.env.PYTHON || 'python3',['-c',
     'import base64,sys,json\nfrom scripts.local_history.annotation_sync import encode,decode\nkey='+JSON.stringify(key)+'\n'+source],{input,encoding:'utf8'}).trim();
   const record = {id:'ann_a',kind:'highlight',quote:'概率论',lecture_key:'77',course_title:'课程',note:'要复习',tag:'没看懂',created_at:1,updated_at:1};
-  record.passages = [{note_id:'d22',heading:'定理',anchor:'证明',caption:'第2讲',excerpt:'证明概要'}];
+  record.passages = [{note_id:'d22',heading:'定理',anchor:'证明',caption:'课程 · 第2讲',excerpt:'证明概要'}];
   const mathNote = '公式理解 ' + '较长的批注'.repeat(35) + String.raw` $a_n$ 和 \(b^2\) \[\frac{1}{n}\] $$\sum_{i=1}^n i$$ <img src=x>`;
-  const formula = {...record,id:'ann_b',kind:'formula',quote:'x^2',formula_tex:'x^2',note:mathNote};
+  const formula = {...record,id:'ann_b',kind:'formula',quote:'x^2',formula_tex:'x^2',note:mathNote,passages:[]};
   const doc = {schema:1,items:{ann_a:record,ann_b:formula},updated_at:1};
   let blob=py('print(base64.b64encode(encode(json.load(sys.stdin),key)).decode())',JSON.stringify(doc));
   const bytes = Buffer.from(blob,'base64');
@@ -70,6 +70,9 @@ const DOMPurify = require('dompurify');
   assert.equal(prose.querySelectorAll('.ics-note-text .katex').length,4);
   assert(!prose.querySelector('.ics-note-text img'));
   assert(!prose.querySelector('.ics-margin-actions'));
+  assert(prose.querySelector('.ics-links').open, 'read-only passage links start expanded');
+  assert(!prose.querySelector('.ics-formula-note').classList.contains('ics-collapsed'),
+    'long unlinked notes must be fully readable without editing');
   app.currentLecture = row;
   const replies = [];
   const receive = w.ICSAnnotations.receiveRelatedResults;
@@ -140,6 +143,8 @@ const DOMPurify = require('dompurify');
   $('.ics-link-results button').click();
   assert(!textarea.value.endsWith('[['));
   $('dialog form').requestSubmit();
+  assert($('[data-sid="ann_a"] .ics-links').open && $('[data-sid="ann_b"] .ics-links').open,
+    'summary expands both incoming and outgoing links after save');
   assert($('[data-sid="ann_a"] .ics-links button').textContent.includes('↙'));
   assert($('[data-sid="ann_b"] .ics-links button').textContent.includes('↗'));
   for (const [sel, value] of [['#ics-sum-rank','2'],['#ics-sum-label','证明']]) {

@@ -72,12 +72,6 @@ mark.ics-user-hl.ics-active-mark, .katex.ics-user-hl-math.ics-active-mark {
 }
 .ics-margin-note:hover { color: var(--text); }
 .ics-margin-body { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ics-margin-note.ics-collapsed .ics-margin-body {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 .ics-margin-tag { color: var(--accent); font-weight: 600; }
 .ics-margin-note[data-tag="待复习"] .ics-margin-tag { color: #c07a1c; }
 .ics-margin-note[data-tag="已掌握"] .ics-margin-tag { color: #3f8f4f; }

@@ -250,6 +250,7 @@ ICS.annotationLinks = (() => {
     if (!related.length && !refs.length) return;
     const details = document.createElement('details');
     details.className = 'ics-links';
+    details.open = true;
     details.addEventListener('click', event => event.stopPropagation());
     const summary = document.createElement('summary');
     summary.textContent = '关联 ' + (related.length + refs.length);

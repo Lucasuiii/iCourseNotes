@@ -74,6 +74,16 @@ class AssignmentEvidenceTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in found], [1])
         self.assertIn('二百三十页', found[0]['quote'])
 
+    def test_late_page_with_problem_numbers_alone_selects_evidence(self):
+        text = '二百三十页，第一题、第二题。'
+        found = assignment_candidates([{'start': 6200, 'end': 6300, 'text': text}])
+        self.assertEqual([c['quote'] for c in found], [text])
+
+    def test_board_writing_does_not_override_explanation_context(self):
+        for text in ('我把230页的定理写在黑板上。', '我把230页第一题的证明写在黑板上，刚才讲过。'):
+            with self.subTest(text=text):
+                self.assertEqual(assignment_candidates([{'start': 6200, 'end': 6300, 'text': text}]), [])
+
     def test_late_page_and_worked_example_or_definition_is_not_assignment(self):
         chunks = [{'start': 0, 'end': 120, 'text': '我们先回顾一下上节的定理。'},
                   {'start': 6200, 'end': 6300, 'text': '翻到230页看第一题的例题。'},

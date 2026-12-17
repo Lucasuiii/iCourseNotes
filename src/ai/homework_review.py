@@ -10,7 +10,8 @@ NUMERAL = r'[一二三四五六七八九十百零〇两\d]'
 # "一、三、四，第二道题我做完了，然后六、八、九、十，第十一题就做一，全做".
 PROBLEM_CUES = re.compile(rf'第\s*{NUMERAL}{{1,4}}\s*(?:道|个)?\s*(?:小)?题')
 PROBLEM_TASK = re.compile(r'做|回去|课后|完成|练习|交')
-PAGE_TASK = re.compile(r'复习|回去|课后|开始做|做做题|完成|练习|写写这|写这[儿里啊吧]|写(?:在|到)黑板')
+PAGE_TASK = re.compile(r'复习|回去|课后|开始做|做做题|完成|练习')
+BOARD_CUES = re.compile(r'写写这|写这[儿里啊吧]|写(?:在|到)黑板')
 NON_ASSIGNMENT_CONTEXT = re.compile(r'例题|定义|定理|证明|刚才|讲过|看过')
 LATE_SECONDS = 900
 
@@ -23,10 +24,9 @@ def _late_page_cues(text, matches):
             continue
         nearby = text[max(0, page.start()-80):page.end()+50]
         problem_window = text[max(0, page.start()-50):page.end()+80]
-        has_task = bool(PAGE_TASK.search(nearby))
-        has_problem_list = (bool(PROBLEM_CUES.search(problem_window))
-                            and not NON_ASSIGNMENT_CONTEXT.search(problem_window))
-        if has_task or has_problem_list:
+        # Board writing can be a worked example. Keep explicit task cues independent.
+        implicit = BOARD_CUES.search(nearby) or PROBLEM_CUES.search(problem_window)
+        if PAGE_TASK.search(nearby) or (implicit and not NON_ASSIGNMENT_CONTEXT.search(problem_window)):
             found.append(page)
     return found
 

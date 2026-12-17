@@ -10,7 +10,25 @@ NUMERAL = r'[一二三四五六七八九十百零〇两\d]'
 # "一、三、四，第二道题我做完了，然后六、八、九、十，第十一题就做一，全做".
 PROBLEM_CUES = re.compile(rf'第\s*{NUMERAL}{{1,4}}\s*(?:道|个)?\s*(?:小)?题')
 PROBLEM_TASK = re.compile(r'做|回去|课后|完成|练习|交')
+PAGE_TASK = re.compile(r'复习|回去|课后|开始做|做做题|完成|练习')
+BOARD_CUES = re.compile(r'写写这|写这[儿里啊吧]|写(?:在|到)黑板')
+NON_ASSIGNMENT_CONTEXT = re.compile(r'例题|定义|定理|证明|刚才|讲过|看过')
 LATE_SECONDS = 900
+
+
+def _late_page_cues(text, matches):
+    """End-of-class page cues with a task or problem list select visual evidence only."""
+    found = []
+    for page in PAGE_CUES.finditer(text):
+        if any(abs(page.start()-old.start()) < 65 for old in matches + found):
+            continue
+        nearby = text[max(0, page.start()-80):page.end()+50]
+        problem_window = text[max(0, page.start()-50):page.end()+80]
+        # Board writing can be a worked example. Keep explicit task cues independent.
+        implicit = BOARD_CUES.search(nearby) or PROBLEM_CUES.search(problem_window)
+        if PAGE_TASK.search(nearby) or (implicit and not NON_ASSIGNMENT_CONTEXT.search(problem_window)):
+            found.append(page)
+    return found
 
 
 def _late_problem_cues(text, matches):
@@ -32,13 +50,9 @@ def assignment_candidates(chunks):
         matches = list(CUES.finditer(text))
         late = chunk.get('end', 0) >= lecture_end-LATE_SECONDS
         if late:
-            # Late announcements may say only "复习一下，开始做做题，一百三十页".
-            # This is a capture cue, never proof that the visible tasks were assigned.
-            for page in PAGE_CUES.finditer(text):
-                nearby = text[max(0, page.start()-80):page.end()+50]
-                if re.search(r'复习|回去|课后|开始做|做做题|完成|练习', nearby):
-                    if not any(abs(page.start()-old.start()) < 65 for old in matches):
-                        matches.append(page)
+            # Late announcements may say only "复习一下，开始做做题，一百三十页" or cite a page
+            # plus problem numbers while writing on the board; still visual capture cues only.
+            matches += _late_page_cues(text, matches)
             matches += _late_problem_cues(text, matches)
             matches.sort(key=lambda match: match.start())
         # Nearby cues describe the same announcement, not separate cloud calls.
@@ -48,7 +62,7 @@ def assignment_candidates(chunks):
                 continue
             last = match.start()
             a, b = max(0, match.start()-20), min(len(text), match.end()+55)
-            if late and PROBLEM_CUES.fullmatch(match.group()):
+            if late and (PROBLEM_CUES.fullmatch(match.group()) or PAGE_CUES.fullmatch(match.group())):
                 a, b = max(0, match.start()-60), min(len(text), match.end()+90)  # whole number list
             quote = text[a:b]
             candidate = {'id': index, 'quote': quote, 'reason': '作业或课务关键词，核对具体要求',

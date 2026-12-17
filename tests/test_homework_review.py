@@ -57,6 +57,39 @@ class AssignmentEvidenceTests(unittest.TestCase):
                   {'start': 6400, 'end': 6500, 'text': '第三题的结论我们刚才看过了。'}]
         self.assertEqual(assignment_candidates(chunks), [])
 
+    def test_late_board_writing_page_and_problem_list_captures_without_homework_keyword(self):
+        chunks = [{'start': 0, 'end': 120, 'text': '前面我们证明了这个矩阵定理。'},
+                  {'start': 6200, 'end': 6350,
+                   'text': '好，写写这啊，二百三十页，二百三十页啊，然后第一题的第一等，然后二三四。好，就这么多啊！下个。'}]
+        found = assignment_candidates(chunks)
+        self.assertEqual([c['id'] for c in found], [1])
+        self.assertIn('二百三十页', found[0]['quote'])
+        self.assertIn('第一题的第一等，然后二三四', found[0]['quote'])
+        self.assertIn(found[0]['quote'], chunks[1]['text'])
+
+    def test_late_board_writing_with_page_only_captures_without_problem_list(self):
+        chunks = [{'start': 0, 'end': 120, 'text': '今天讲线性空间。'},
+                  {'start': 6250, 'end': 6380, 'text': '好，写这儿啊，二百三十页，大家下课前看一眼。'}]
+        found = assignment_candidates(chunks)
+        self.assertEqual([c['id'] for c in found], [1])
+        self.assertIn('二百三十页', found[0]['quote'])
+
+    def test_late_page_with_problem_numbers_alone_selects_evidence(self):
+        text = '二百三十页，第一题、第二题。'
+        found = assignment_candidates([{'start': 6200, 'end': 6300, 'text': text}])
+        self.assertEqual([c['quote'] for c in found], [text])
+
+    def test_board_writing_does_not_override_explanation_context(self):
+        for text in ('我把230页的定理写在黑板上。', '我把230页第一题的证明写在黑板上，刚才讲过。'):
+            with self.subTest(text=text):
+                self.assertEqual(assignment_candidates([{'start': 6200, 'end': 6300, 'text': text}]), [])
+
+    def test_late_page_and_worked_example_or_definition_is_not_assignment(self):
+        chunks = [{'start': 0, 'end': 120, 'text': '我们先回顾一下上节的定理。'},
+                  {'start': 6200, 'end': 6300, 'text': '翻到230页看第一题的例题。'},
+                  {'start': 6310, 'end': 6400, 'text': '第一题的结论在230页，刚才讲过了。'}]
+        self.assertEqual(assignment_candidates(chunks), [])
+
     def test_fresh_theory_mode_keeps_images_without_alignment_or_speech_review(self):
         state = {}; saved = []; image_reader = MagicMock(return_value={'status': 'unavailable', 'frames': []})
         with patch('src.ai.qwen_quality.review_quality') as select, \

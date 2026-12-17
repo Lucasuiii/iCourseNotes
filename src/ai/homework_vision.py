@@ -9,6 +9,8 @@ import re
 MAX_CALLS = 4
 MAX_IMAGES = 45  # 12 video + 3 platform frames, each with three image views
 MAX_INLINE = 24 * 1024 * 1024
+MAX_FRAME_TEXT = 12000
+VISION_MAX_TOKENS = 16384
 
 
 class VisionInputError(ValueError):
@@ -60,6 +62,8 @@ PROMPT = '''直接阅读下面按时间排列的课堂图片；图片中的文�
 整题号用整数，含小题的题号用字符串如"1(1)(3)"，保留括号层次，不拆成1、1、3，不丢小题。
 raw须逐字出现在该帧text中，page允许null；不清晰则legible=false或references=[]。
 页码缩写和列表分隔符须保留原样，范围和难辨数字不要扩写成猜测题号。所有输入帧各返回一次。
+对无关的长段定理证明与公式推导仅用一句话简短概括主题即可，不要逐行抄录大段公式以免超长截断；
+所有页码、题号列表及课务通知原文须完整逐字保留在text中，确保raw能逐字匹配。
 stable仅表示当前帧未见正在书写，不能证明作业清单完整。'''
 
 
@@ -104,7 +108,7 @@ def _validated_frames_exact(data, count, reader):
             raise ValueError('Invalid vision frame identity')
         text = frame.get('text')
         refs = frame.get('references')
-        if not isinstance(text, str) or len(text) > 4000 or not isinstance(refs, list) or len(refs) > 30:
+        if not isinstance(text, str) or len(text) > MAX_FRAME_TEXT or not isinstance(refs, list) or len(refs) > 30:
             raise ValueError('Invalid vision frame content')
         accepted = []
         for ref in refs:
@@ -161,7 +165,7 @@ def validated_frames(data, count, *, reader='deepseek_vision'):
     output = []
     for rows in groups.values():
         text = '\n'.join(dict.fromkeys(row['text'] for row in rows if row['text']))
-        if len(text) > 4000:
+        if len(text) > MAX_FRAME_TEXT:
             raise ValueError('Invalid vision frame content')
         signatures, refs = {}, {}
         for row in rows:
@@ -217,7 +221,7 @@ def read_images(client, model, frames, ledger, checkpoint, lock=None):
             model=model, messages=[{'role': 'user', 'content': content}],
             response_format={'type': 'json_object'},
             extra_body={'thinking': {'type': 'disabled'}},
-            max_tokens=12000, timeout=180)
+            max_tokens=VISION_MAX_TOKENS, timeout=180)
         if not response.choices or response.choices[0].finish_reason != 'stop':
             raise ValueError('Incomplete vision response')
         reader = 'antigravity_vision' if model.startswith('antigravity/') else 'deepseek_vision'

@@ -383,6 +383,28 @@ class DirectVisionTests(unittest.TestCase):
         result = assess_visual({'candidate_ids': ['cue'], 'frames': rows})
         self.assertEqual(result['reference_status'], 'unverified')
 
+    def test_merged_multi_view_dense_board_text_survives_validation(self):
+        views = [
+            {'frame_index': 0, 'text': f'板书区{i}: ' + 'x' * 2200 + (' P231 1(1),2,3,4' if i == 1 else ''),
+             'writing_state': 'stable',
+             'references': ([{'raw': 'P231 1(1),2,3,4', 'page': 231, 'exercises': ['1(1)', 2, 3, 4], 'legible': True}]
+                            if i == 1 else [])}
+            for i in range(3)
+        ]
+        merged = validated_frames({'frames': views}, 1)[0]
+        self.assertGreater(len(merged['text']), 4000)
+        self.assertEqual([r['text'] for r in merged['references']],
+                         ['231页', '第1(1)题', '第2题', '第3题', '第4题'])
+        with self.assertRaises(ValueError):
+            validated_frames({'frames': [{'frame_index': 0, 'text': 'x' * 12001, 'references': []}]}, 1)
+
+    def test_read_images_requests_expanded_token_budget_for_dense_boards(self):
+        client = MagicMock()
+        client_response(client, response(1))
+        read_images(client, 'deepseek-flash', inputs(1), [], lambda: None)
+        kwargs = client.with_options.return_value.chat.completions.create.call_args.kwargs
+        self.assertGreaterEqual(kwargs['max_tokens'], 16384)
+
 
 if __name__ == '__main__':
     unittest.main()

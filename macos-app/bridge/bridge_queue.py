@@ -775,7 +775,9 @@ def cmd_resume(b: Workspace, args):
             raise b.Refused('只能单独重试失败的课次。')
         if '--only' not in (control / 'app_queue.py').read_text():
             raise b.Refused('此旧队列只支持整批重试。')
+    confirm_review = getattr(args, 'confirm_review_retry', False) is True
     if args.retry_failed:
+        blocked = []
         for t in targets:
             lecture = Path(t['control'])
             state = b.read_json(lecture / 'execution-status.json') or {}
@@ -788,8 +790,21 @@ def cmd_resume(b: Workspace, args):
                     raise b.Refused(name + ' 的识别结果全部为空，而续跑只能沿用当初的旧代码，会原样失败。'
                                     '请点“检查新回放”重新选择这堂课，用当前代码从头识别（旧检查点保留）。')
                 raise b.Refused(name + ' 的录音里没有识别到语音，重试会得到同样结果，已不再重复运行。')
+            if state.get('error_type') == 'SummaryReviewBlocked':
+                blocked.append((t.get('date') or '') + ' ' + (t.get('course_title') or t['sub_id']))
+        if blocked and not confirm_review:
+            b.out({
+                'ok': False,
+                'needs_confirmation': True,
+                'message': '、'.join(blocked) + ' 上次因摘要审查或修订状态未明确（SummaryReviewBlocked）而停止。重试将保留已有转录和初稿，重新调用 AI 审查/配图。请先确认上一次请求无需保留且网络与额度正常后再继续。',
+            })
+            return
+        if confirm_review and '--confirm-review-retry' not in (control / 'app_queue.py').read_text():
+            raise b.Refused('此旧队列创建于本次更新前，请用终端附加 --confirm-review-retry 运行，或重新扫描课次。')
     (control / 'app-pause-request.json').unlink(missing_ok=True)
     extra = ['--resume'] + (['--retry-failed'] if args.retry_failed else [])
+    if args.retry_failed and confirm_review:
+        extra.append('--confirm-review-retry')
     if only:
         extra += ['--only', only]
     pid = launch_queue(b, control, extra)

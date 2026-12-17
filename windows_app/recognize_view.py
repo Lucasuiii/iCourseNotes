@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget
 
+from windows_app.controller import blocked_reviews
 from windows_app.course_picker import CoursePicker
 from windows_app.hardware_ui import HardwarePanel
 from windows_app.progress_ui import ProgressCard
@@ -262,7 +263,21 @@ class RecognizePane:
         self.call_status_change(self.controller.pause)
 
     def resume(self):
-        self.call_status_change(self.controller.resume)
+        blocked = blocked_reviews(getattr(self, '_last_jobs', ()))
+        if blocked:
+            names = '、'.join(str(j.get('title') or j.get('course_title') or j.get('id')) for j in blocked)
+            answer = QMessageBox.question(
+                self._parent,
+                '确认重新执行摘要审查',
+                f'{names} 上次因摘要审查或修订状态未明确（SummaryReviewBlocked）而停止。\n'
+                '重试将保留已有转录和初稿，重新调用 AI 审查/配图。请确认上一次请求无需保留且网络与额度正常后继续。',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        ids = tuple(job['id'] for job in blocked)
+        self.call_status_change(lambda: self.controller.resume(confirmed_review_ids=ids))
 
     def refresh_status(self):
         if self.status_pending:
@@ -308,6 +323,7 @@ class RecognizePane:
             return
         self.status_epoch += 1
         jobs = status.get('jobs', [])
+        self._last_jobs = list(jobs)
         running = bool(status.get('running'))
         pausing = running and bool(status.get('paused'))
         active_job = status.get('active_job') if running else None

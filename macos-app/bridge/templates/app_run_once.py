@@ -16,7 +16,7 @@ else:
  cfg=json.loads((REPO/'.local-history-refresh/settings.json').read_text());key=Path(cfg['key_file']).read_text().strip()
 STORE=Store(ROOT/'lecture-@@SUB_ID@@',key);OUT=BASE/'outputs/@@RUN_NAME@@';OUT.mkdir(parents=True,exist_ok=True,mode=0o700)
 TAG='@@COURSE_ID@@-@@SUB_ID@@'
-RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv
+RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv;CONFIRM_REVIEW='--confirm-review-retry' in sys.argv
 SUMMARY_ONLY='--summary-only' in sys.argv
 selection=json.loads((ROOT/'selection.json').read_text())
 TRANSCRIPT_ONLY=selection.get('transcript_only',False)
@@ -114,7 +114,7 @@ save();t=threading.Thread(target=monitor,daemon=True);t.start()
 inhibitor=subprocess.Popen(['/usr/bin/caffeinate','-i','-w',str(os.getpid())],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 try:
  save(status='running')
- code=invoke(cmd+['run','--hours','8','--allow-active-actions']+(['--retry-failed'] if RETRY else []),'run-private.log');checkpoint=export_transcripts()
+ code=invoke(cmd+['run','--hours','8','--allow-active-actions']+(['--retry-failed'] if RETRY else [])+(['--confirm-review-retry'] if RETRY and CONFIRM_REVIEW else []),'run-private.log');checkpoint=export_transcripts()
  progress=STORE.read('progress.enc');lesson=progress.get('lectures',{}).get(TAG,{})
  if lesson.get('status')=='paused':
   save(status='paused',phase=checkpoint.get('stage','acquisition'),error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint.get('spec',{}).get('plan',{}).get('blocks',[])))

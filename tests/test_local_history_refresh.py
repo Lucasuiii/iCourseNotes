@@ -48,15 +48,19 @@ class LocalHistoryTests(unittest.TestCase):
         path = self.store.root/tag/'candidate.db'; path.parent.mkdir(mode=0o700)
         files = final_candidate(path, target)
         spec = json.loads(files['specification.json'])
+        audio = self.store.root / tag / 'audio.raw'
+        audio.write_bytes(b'\x00' * 32)
         spec['requested_audio_acquisition'] = self.manifest['audio_acquisition']
         spec['audio_seconds'] = 600
         spec['audio_diagnostics'] = {'decode_return_code': 0, 'stderr_complete': True,
                                      'pcm_sample_aligned': True, 'decode_error_counts': {}}
         spec['plan']['local_backend'] = self.manifest['backend']
+        spec['plan']['audio_sha256'] = file_hash(audio)
         plan, results = fixture(); rows = [r for v in results for r in v['chunks']]
         with sqlite3.connect(path) as conn:
             raw = json.loads(conn.execute('SELECT value FROM meta WHERE key=?', ('qwen_pipeline:'+target['sub_id'],)).fetchone()[0])
             raw['plan_hash'] = fingerprint(spec['plan'])
+            raw['audio_sha256'] = spec['plan']['audio_sha256']
             conn.execute('UPDATE meta SET value=? WHERE key=?', (json.dumps(raw), 'qwen_pipeline:'+target['sub_id']))
         self.store.save(tag+'.enc', {'spec': spec, 'review': json.loads(files['review.json']), 'rows': rows})
         progress = self.store.read('progress.enc'); progress['lectures'][tag] = {'status': 'complete'}
@@ -186,6 +190,17 @@ class LocalHistoryTests(unittest.TestCase):
             args.retry_failed=True; process.reset_mock()
             entry.run(self.store,self.manifest,args)
             self.assertEqual(process.call_args.args[2]['sub_id'],'1')
+
+    def test_confirmed_retry_only_applies_to_failed_blocked_lectures(self):
+        args = SimpleNamespace(hours=1, retry_failed=True, confirm_review_retry=True)
+        self.store.save('progress.enc', {'status': 'finished', 'lectures': {
+            '10-1': {'status': 'failed', 'error_type': 'SummaryReviewBlocked'},
+            '10-2': {'status': 'paused'},
+        }})
+        with patch.object(entry, 'verify_resume'), patch.object(entry, 'doctor', return_value=0), \
+             patch.object(runtime, 'process', return_value='no_content') as process:
+            entry.run(self.store, self.manifest, args)
+        self.assertEqual([call.kwargs['confirm_review_retry'] for call in process.call_args_list], [True, False])
 
     def test_partial_review_requires_explicit_switch(self):
         self.candidate(self.targets[0])
@@ -768,6 +783,76 @@ class LocalHistoryTests(unittest.TestCase):
         _,candidate=runtime.candidate_files(self.store,self.targets[0])
         self.assertEqual(candidate['lecture']['summary'],'真实AAC接口的模拟笔记')
         self.assertIsNone(candidate['lecture']['emailed_at'])
+
+    def test_confirm_review_retry_requires_retry_failed_and_clears_blocked_review_once(self):
+        with self.assertRaises(ValueError):
+            with patch.object(entry, 'REPO', self.root), \
+                 patch.dict(os.environ, DB_ENCRYPTION_KEY='k'*64, GITHUB_REPOSITORY=self.manifest['repository']):
+                entry.main(['--run-dir', str(self.store.root), 'run', '--confirm-review-retry'])
+
+        target = self.targets[0]
+        self.manifest['targets'] = [target]
+        self.store.save('manifest.enc', self.manifest)
+        tag = target['course_id'] + '-' + target['sub_id']
+        path = self.store.root / tag / 'candidate.db'
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        files = final_candidate(path, target)
+        spec = json.loads(files['specification.json'])
+        audio = self.store.root / tag / 'audio.raw'
+        audio.write_bytes(b'\x00' * 32)
+        spec['requested_audio_acquisition'] = self.manifest['audio_acquisition']
+        spec['audio_seconds'] = 600
+        spec['audio_diagnostics'] = {'decode_return_code': 0, 'stderr_complete': True,
+                                     'pcm_sample_aligned': True, 'decode_error_counts': {}}
+        plan, results = fixture()
+        rows = [r for v in results for r in v['chunks']]
+        spec['plan'] = dict(plan, local_backend=self.manifest['backend'], audio_sha256=file_hash(audio))
+        with sqlite3.connect(path) as conn:
+            conn.execute('UPDATE lectures SET summary=NULL, summary_model=NULL, processed_at=NULL WHERE sub_id=?', ('1',))
+            conn.execute('DELETE FROM meta WHERE key IN (?, ?)', ('summary_review:1', 'summary_figures:1'))
+            conn.commit()
+        from src.runtime import config
+        api = MagicMock()
+        api.with_options.return_value.chat.completions.create.side_effect = TimeoutError()
+        summarizer = MagicMock()
+        summarizer.summarize.return_value = ('完整的新笔记', 'deepseek/test')
+        summarizer.summary_review_client.return_value = (api, 'deepseek-flash')
+        summarizer.summary_figure_client.return_value = None
+        self.store.save(tag + '.enc', {
+            'spec': spec, 'review': json.loads(files['review.json']),
+            'rows': rows, 'final_rows': rows, 'ppt_complete': True,
+            'stage': 'summary',
+        })
+        self.store.save('progress.enc', {'status': 'finished', 'lectures': {tag: {'status': 'paused'}}})
+
+        fake_client = MagicMock()
+        fake_client.get_course_detail.return_value = {'title': '概率论', 'teacher': '教师', 'lectures': [
+            {'sub_id': '1', 'sub_title': '2026-10-04 第3节', 'date': '2026-10-04'}]}
+        with patch('src.api.auth_recovery.initial_authenticated_session'), \
+             patch('scripts.local_history.runtime.choose_access_mode', return_value='direct'), \
+             patch('src.api.media_client.create_media_client', return_value=fake_client), \
+             patch('scripts.local_history.runtime.check_actions', return_value=[]), \
+             patch('src.ai.summarizer.Summarizer', return_value=summarizer), \
+             patch('scripts.local_history.backends.MLXTranscriber', return_value=MagicMock()), \
+             patch.object(config, 'COURSE_SESSION_RULES', {}), patch.object(config, 'COURSE_SESSION_EXCLUSIONS', {}), \
+             patch.object(entry, 'verify_resume'), patch.object(entry, 'doctor', return_value=0), \
+             patch.dict(os.environ, DB_ENCRYPTION_KEY='k'*64, GITHUB_REPOSITORY=self.manifest['repository'], SUMMARY_FIGURES='false'):
+            args = SimpleNamespace(hours=1, retry_failed=True, allow_active_actions=True,
+                                   confirm_review_retry=False, model=Path('/unused'))
+            self.assertEqual(entry.run(self.store, self.manifest, args), 2)
+            self.assertEqual(self.store.read('progress.enc')['lectures'][tag]['error_type'], 'SummaryReviewBlocked')
+            self.assertEqual(entry.run(self.store, self.manifest, args), 2)
+            self.assertEqual(api.with_options.return_value.chat.completions.create.call_count, 1)
+
+            api.with_options.return_value.chat.completions.create.side_effect = None
+            api.with_options.return_value.chat.completions.create.return_value = SimpleNamespace(
+                choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='{"verdict":"pass","issues":[]}'))]
+            )
+            args.confirm_review_retry = True
+            self.assertEqual(entry.run(self.store, self.manifest, args), 0)
+        summarizer.summarize.assert_called_once()
+        self.assertEqual(api.with_options.return_value.chat.completions.create.call_count, 2)
+        self.assertEqual(self.store.read('progress.enc')['lectures'][tag]['status'], 'complete')
 
 
 if __name__ == '__main__': unittest.main()

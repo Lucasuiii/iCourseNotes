@@ -22,6 +22,11 @@ from windows_app.telemetry import HardwareSampler
 from src.engine.queue import MAX_PARALLEL, can_launch
 
 
+def blocked_reviews(jobs):
+    return [job for job in jobs if job['status'] == 'failed'
+            and 'SummaryReviewBlocked' in str(job.get('error') or '')]
+
+
 class Controller:
     def __init__(self, workspace):
         self.work = Settings(workspace)
@@ -43,6 +48,7 @@ class Controller:
         self._cloud_checked = float('-inf')
         self._thread = None
         self._active = {}
+        self._confirmed_review_jobs = set()
         self._exclusive = None
         self._found = {}
         self._hardware = HardwareSampler()
@@ -310,17 +316,20 @@ class Controller:
         job_root = self._job_store(job_id).root
         for name in ('pause', 'hardware-device.json', 'stage.json', 'acquisition-progress.json', 'resume-state.json'):
             (job_root/name).unlink(missing_ok=True)
+        confirm_review = job_id in self._confirmed_review_jobs
+        self._confirmed_review_jobs.discard(job_id)
         job.update(status='running', attempt_started_at=time.time())
         job.pop('attempt_finished_at', None)
         job.pop('error', None)
         self._save()
-        thread = threading.Thread(target=self._run_job, args=(job,), name=f'icourse-windows-{job_id}', daemon=True)
+        thread = threading.Thread(target=self._run_job, args=(job, confirm_review), name=f'icourse-windows-{job_id}', daemon=True)
         self._active[job_id] = thread
         thread.start()
 
-    def _run_job(self, job):
+    def _run_job(self, job, confirm_review=False):
         try:
-            result = self._request('run', job=dict(job))
+            payload = dict(job, confirm_review_retry=True) if confirm_review else dict(job)
+            result = self._request('run', job=payload)
         except Exception as error:
             detail = str(error) if isinstance(error, ClientError) else type(error).__name__
             result = {'status': 'failed', 'error': detail}
@@ -337,6 +346,7 @@ class Controller:
 
     def _pause_locked(self):
         self._state['paused'] = True
+        self._confirmed_review_jobs.clear()
         for job_id in self._active:
             self._job_store(job_id).root.joinpath('pause').touch(exist_ok=True)
 
@@ -349,12 +359,19 @@ class Controller:
             self._idle.notify_all()
         return self.status()
 
-    def resume(self):
+    def resume(self, confirmed_review_ids=()):
         with self._lock:
             if self._exclusive or (self._thread and self._thread.is_alive()):
                 raise ClientError('正在保存检查点，请稍候。')
+            blocked = {job['id'] for job in blocked_reviews(self._state['jobs'])}
+            if blocked != set(confirmed_review_ids):
+                raise ClientError('课次上次因摘要审查或修订状态未明确（SummaryReviewBlocked）而停止，请确认后再重试。')
             for job in self._state['jobs']:
                 if job['status'] in ('paused', 'blocked', 'failed'):
+                    if job['id'] in blocked:
+                        self._confirmed_review_jobs.add(job['id'])
+                    else:
+                        self._confirmed_review_jobs.discard(job['id'])
                     job['status'] = 'queued'
                     job.pop('error', None)
             self._state['paused'] = False

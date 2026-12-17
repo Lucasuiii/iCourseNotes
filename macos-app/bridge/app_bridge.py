@@ -115,7 +115,7 @@ def main():
     s.add_argument('--control', required=True)
     s.add_argument('--sub-id', required=True)
     s.add_argument('--action', choices=['first','cancel'], required=True)
-    s = sub.add_parser('resume'); s.add_argument('--only'); s.add_argument('--control', required=True); s.add_argument('--retry-failed', action='store_true')
+    s = sub.add_parser('resume'); s.add_argument('--only'); s.add_argument('--control', required=True); s.add_argument('--retry-failed', action='store_true'); s.add_argument('--confirm-review-retry', action='store_true')
     s = sub.add_parser('publish-claims'); s.add_argument('--control', required=True)
     sync = sub.add_parser('notes-sync')
     sync.add_argument('--annotations', action='store_true')

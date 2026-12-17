@@ -214,23 +214,30 @@ final class RecognitionStore {
         _ queue: QueueInfo,
         retryFailed: Bool,
         only: String? = nil,
+        confirmReviewRetry: Bool = false,
         bridge: Bridge?,
         showToast: (String, Bool) -> Void,
         refresh: () async -> Void
-    ) async {
-        guard let bridge else { return }
+    ) async -> ActionResponse? {
+        guard let bridge else { return nil }
         busyAction = "resume"
         defer { busyAction = nil }
         var args = ["resume", "--control", queue.control]
         if let only { args += ["--only", only] }
         if retryFailed { args.append("--retry-failed") }
+        if confirmReviewRetry { args.append("--confirm-review-retry") }
         do {
             let r = try await bridge.run(args, as: ActionResponse.self)
+            if !r.ok && r.needsConfirmation == true { return r }
             r.ok ? showToast(retryFailed ? "已重新启动失败课次（复用已保存的块）" : "已从断点续跑", false)
                  : showToast(r.message ?? r.errorType ?? "续跑失败", true)
             try? await Task.sleep(for: .seconds(1.5))
             await refresh()
-        } catch { showToast(error.localizedDescription, true) }
+            return r
+        } catch {
+            showToast(error.localizedDescription, true)
+            return nil
+        }
     }
 
     func loadInventory(bridge: Bridge?, personal: Bool) async {

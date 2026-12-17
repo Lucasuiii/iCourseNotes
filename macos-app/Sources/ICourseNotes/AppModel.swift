@@ -366,11 +366,13 @@ final class AppModel {
         )
     }
 
-    func resume(_ queue: QueueInfo, retryFailed: Bool, only: String? = nil) async {
+    @discardableResult
+    func resume(_ queue: QueueInfo, retryFailed: Bool, only: String? = nil, confirmReviewRetry: Bool = false) async -> ActionResponse? {
         await recognitionStore.resume(
             queue,
             retryFailed: retryFailed,
             only: only,
+            confirmReviewRetry: confirmReviewRetry,
             bridge: bridge,
             showToast: { msg, err in show(msg, error: err) },
             refresh: { await refreshStatus() }

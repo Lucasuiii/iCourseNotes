@@ -490,6 +490,23 @@ def figures_stale(state, identity):
                 and state.get('status') in ('complete', 'unavailable'))
 
 
+def clear_blocked(db, sub):
+    """Drop an incomplete or failed figure-selection record on explicit user retry."""
+    key = PREFIX + str(sub)
+    raw = db.read_meta(key)
+    if not isinstance(raw, str) or not raw:
+        return False
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        db.delete_meta(key)
+        return True
+    if isinstance(state, dict) and state.get('status') in ('collecting', 'reserved', 'failed'):
+        db.delete_meta(key)
+        return True
+    return False
+
+
 def _retained_from_state(state, course, sub):
     restored = []
     try:

@@ -1277,11 +1277,15 @@
 </div>
 
 <aside x-show="updateReady && !updateLater && !toast && view !== 'loading' && view !== 'settings'"
-       class="toast toast-success shell-update" aria-label="应用更新">
+       class="shell-update" :class="{'above-tabs': ['courses','lectures','search','subscriptions'].includes(view)}" aria-label="应用更新">
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+       stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>
+  </svg>
   <span role="status">发现新版本</span>
-  <button type="button" @click="applyUpdate()" :disabled="applyingUpdate"
+  <button type="button" class="ed-btn" @click="updateLater = true" :disabled="applyingUpdate">稍后</button>
+  <button type="button" class="ed-btn ed-btn-primary" @click="applyUpdate()" :disabled="applyingUpdate"
           x-text="applyingUpdate ? '更新中…' : '立即更新'"></button>
-  <button type="button" @click="updateLater = true" :disabled="applyingUpdate">稍后</button>
 </aside>
 
 <!-- ── TOAST ── -->

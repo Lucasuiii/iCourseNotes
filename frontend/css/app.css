@@ -909,11 +909,22 @@ mark {
   text-align: center;
 }
 .shell-update {
-  display: flex; align-items: center; width: max-content; gap: 6px;
-  padding: 4px 10px 4px 16px; bottom: calc(76px + env(safe-area-inset-bottom));
+  position: fixed; z-index: 32; inset-inline: 0; margin: auto;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  display: flex; align-items: center; gap: 8px;
+  width: min(316px, calc(100vw - 24px)); padding: 6px 8px 6px 16px;
+  background: var(--surface); color: var(--text); font-size: 14px;
+  border: 1px solid var(--rule-strong); border-radius: 16px;
+  box-shadow: 0 3px 12px rgba(40, 30, 10, .08);
 }
-.shell-update button { min-height: 44px; padding-inline: 8px; }
-.shell-update button:first-of-type { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.shell-update svg { color: var(--accent); }
+.shell-update span { flex: 1; font-weight: 500; }
+.shell-update .ed-btn { min-height: 44px; min-width: 44px; }
+.shell-update .ed-btn:first-of-type { color: var(--muted); }
+.shell-update .ed-btn-primary { padding-inline: 13px; border-radius: 10px; }
+@media (max-width: 767px) {
+  .shell-update.above-tabs { bottom: calc(76px + env(safe-area-inset-bottom)); }
+}
 .toast-success {
   background: #2c2a26;
   color: #fbf9f4;
@@ -1031,6 +1042,7 @@ mark {
   .app-bottom-nav,
   #reader-sidebar,
   .sidebar-backdrop,
+  .shell-update,
   .toast {
     display: none !important;
   }

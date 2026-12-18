@@ -30,12 +30,12 @@ enum AppAccent: String, CaseIterable, Identifiable {
 
     var darkRGB: (CGFloat, CGFloat, CGFloat) {
         switch self {
-        case .clay:       return (0xd2 / 255, 0x9c / 255, 0x79 / 255)
-        case .things:     return (0x89 / 255, 0xa9 / 255, 0xcc / 255)
-        case .linear:     return (0xa0 / 255, 0xa6 / 255, 0xd9 / 255)
-        case .perplexity: return (0x81 / 255, 0xb7 / 255, 0xb1 / 255)
-        case .bear:       return (0xd3 / 255, 0x8e / 255, 0x90 / 255)
-        case .graphite:   return (0xb8 / 255, 0xb3 / 255, 0xa9 / 255)
+        case .clay:       return (0xe8 / 255, 0x93 / 255, 0x5f / 255)
+        case .things:     return (0x73 / 255, 0xaa / 255, 0xe8 / 255)
+        case .linear:     return (0x90 / 255, 0x9b / 255, 0xf5 / 255)
+        case .perplexity: return (0x5e / 255, 0xc4 / 255, 0xc0 / 255)
+        case .bear:       return (0xe4 / 255, 0x80 / 255, 0x82 / 255)
+        case .graphite:   return (0xc8 / 255, 0xc2 / 255, 0xb6 / 255)
         }
     }
 }

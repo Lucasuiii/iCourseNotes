@@ -60,12 +60,12 @@ window.ICS.appState = (() => {
   const VALID_SCALES = [0.92, 1, 1.1, 1.22];
   const VALID_ACCENTS = ["clay", "things", "linear", "perplexity", "bear", "graphite"];
   const ACCENT_OPTIONS = [
-    { id: "clay",       label: "赤陶",   light: "#b5532a", dark: "#d29c79" },
-    { id: "things",     label: "晴蓝",   light: "#2f6cb0", dark: "#89a9cc" },
-    { id: "linear",     label: "极光靛", light: "#5e6ad2", dark: "#a0a6d9" },
-    { id: "perplexity", label: "青岚",   light: "#1e7a78", dark: "#81b7b1" },
-    { id: "bear",       label: "绯红",   light: "#b54446", dark: "#d38e90" },
-    { id: "graphite",   label: "石墨",   light: "#44413c", dark: "#b8b3a9" },
+    { id: "clay",       label: "赤陶",   light: "#b5532a", dark: "#e8935f" },
+    { id: "things",     label: "晴蓝",   light: "#2f6cb0", dark: "#73aae8" },
+    { id: "linear",     label: "极光靛", light: "#5e6ad2", dark: "#909bf5" },
+    { id: "perplexity", label: "青岚",   light: "#1e7a78", dark: "#5ec4c0" },
+    { id: "bear",       label: "绯红",   light: "#b54446", dark: "#e48082" },
+    { id: "graphite",   label: "石墨",   light: "#44413c", dark: "#c8c2b6" },
   ];
 
   const loadUiPrefs = () => {

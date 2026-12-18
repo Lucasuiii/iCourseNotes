@@ -30,12 +30,12 @@ SURFACE_KEYS = tuple(item[0] for item in SURFACES)
 
 ACCENTS: tuple[tuple[str, str, str, str], ...] = (
     # (key, label, light_hex, dark_hex)
-    ('things', '晴蓝', '#2f6cb0', '#73aae8'),
-    ('clay', '赤陶', '#b5532a', '#e8935f'),
-    ('perplexity', '青岚', '#1e7a78', '#5ec4c0'),
-    ('linear', '极光靛', '#5e6ad2', '#909bf5'),
-    ('bear', '绯红', '#b54446', '#e48082'),
-    ('graphite', '石墨', '#44413c', '#c8c2b6'),
+    ('things', '晴蓝', '#2f6cb0', '#89a9cc'),
+    ('clay', '赤陶', '#b5532a', '#d29c79'),
+    ('perplexity', '青岚', '#1e7a78', '#81b7b1'),
+    ('linear', '极光靛', '#5e6ad2', '#a0a6d9'),
+    ('bear', '绯红', '#b54446', '#d38e90'),
+    ('graphite', '石墨', '#44413c', '#b8b3a9'),
 )
 ACCENT_KEYS = tuple(item[0] for item in ACCENTS)
 ACCENT_MAP = {key: {'label': label, 'light': light, 'dark': dark}

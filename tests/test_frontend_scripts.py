@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class FrontendScriptTests(unittest.TestCase):
     def test_frontend_scripts(self):
-        for name in ('annotations', 'annotations_regression', 'app_regression', 'related_lookup', 'reader_mount', 'retrieval', 'auth', 'cipher_cache', 'course_delete', 'delete_transport', 'sql_wasm', 'security'):
+        for name in ('annotations', 'annotations_regression', 'app_regression', 'related_lookup', 'reader_mount', 'retrieval', 'auth', 'cipher_cache', 'course_delete', 'delete_transport', 'sql_wasm', 'pwa', 'security'):
             script = f'scripts/test_frontend_{name}.cjs'
             with self.subTest(script=script):
                 result = subprocess.run(

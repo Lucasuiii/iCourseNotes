@@ -17,6 +17,16 @@ document.addEventListener("alpine:init", () => {
     merge(instance, {
       async init() {
         S.purgeLegacyPersistentSecrets();
+        this.useOffline = this.cacheEnabled && !navigator.onLine;
+        window.addEventListener("offline", () => {
+          if (this.view === "setup" && this.cacheEnabled) this.useOffline = true;
+        });
+        if ('serviceWorker' in navigator && window.isSecureContext) {
+          navigator.serviceWorker.register('./sw.js', {updateViaCache:'none'})
+            .then(() => navigator.serviceWorker.ready)
+            .then(() => { this.shellReady = true; })
+            .catch(() => { this.shellError = true; });
+        }
         this._mountReader();
         this._bindAppListeners();
         S.applyThemeToDocument(this.themeMode);
@@ -28,25 +38,42 @@ document.addEventListener("alpine:init", () => {
         this.dataBranch = settings.branch || "data";
         const creds = S.loadCreds();
         if (!creds) { this.view = "setup"; return; }
-        await this._loadDB(creds);
+        await this._loadDB(creds, false, this.useOffline);
       },
 
-      async _loadDB(creds, fromSetup = false) {
+      async _loadDB(creds, fromSetup = false, offline = false) {
         if (this.marksDirty) { this._toast("请先同步批注再重新加载", "error"); return; }
+        this.rememberPosition();
         ICS.webMarks?.reset();
         this.view = "loading";
         this.error = null;
         const { repoOwner: owner, repoName: repo, dataBranch: branch } = this;
         try {
-          await ICS.appLoader.loadDatabase({
+          const savedAt = await ICS.appLoader.loadDatabase({
+            offline,
             owner,
             repo,
             branch,
             creds,
             onProgress: message => { this.loadingMsg = message; },
           });
-          this.syncStatus = { ...this.syncStatus, notes: { ok: true, status: "synced", message: "笔记已同步" } };
-          this.courses = this._sortCoursesByStar(ICS.db.getCourses());
+          this.offline = offline;
+          this.useOffline = offline;
+          this.snapshotTime = savedAt ? new Date(savedAt).toLocaleString() : "";
+          this.syncStatus = { notes: { ok: true, status: offline ? "offline" : "synced",
+            message: offline ? "离线只读" : "笔记已同步" } };
+          this.startNavigation();
+          this._readerPositions.clear();
+          this.readingScope = JSON.stringify([owner.toLowerCase(), repo.toLowerCase(), branch]);
+          this.restoreReading();
+          this.currentCourse = this.currentLecture = null;
+          this.lectures = [];
+          this.currentPptPages = [];
+          this.searchResults = [];
+          this.searchQuery = "";
+          this.searchSelectedCourseIds = [];
+          this.sidebarExpandedCourses = {};
+          this.loadCourses(true);
           this.sidebarLecturesMap = {};
           if (fromSetup) {
             S.saveCreds(creds);

@@ -24,7 +24,7 @@
     return items.length ? {...row, summary:row.summary+'\n\n### 个人批注\n\n'+appendix(items,false)} : row;
   }
   function reset() {
-    if (session) session.app.marksBusy = false;
+    if (session) session.app.marksBusy = session.app.summaryOpen = false;
     session = null;
     ICS.retrieval.reset();
     ICS.db.setTitles({});
@@ -37,6 +37,7 @@
     const sidebar = {};
     for (const cid of Object.keys(app.sidebarLecturesMap || {})) sidebar[cid] = ICS.db.getLectures(cid);
     app.sidebarLecturesMap = sidebar;
+    if (app.lastLecture) app.setLastLecture(ICS.db.getLecture(app.lastLecture.sub_id));
     if (app.currentCourse) app.lectures = ICS.db.getLectures(app.currentCourse.course_id);
     if (app.currentLecture) {
       const updated = ICS.db.getLecture(app.currentLecture.sub_id);
@@ -81,6 +82,19 @@
     app.marksEditable = false;
     app.marksError = false;
     app.marksMessage = '';
+    if (app.offline) {
+      app.marksMessage = '离线只读 · 无批注缓存';
+      try {
+        const cache = ICS.cipherCache.scope(app.repoOwner, app.repoName, app.dataBranch);
+        const saved = await cache.unseal('annotations', ICS.crypto.buildStoragePassword(creds));
+        if (s !== session || !saved) return;
+        s.doc = saved.doc;
+        applyTitles(s, saved.titles);
+        app.marksMessage = '批注只读 · ' + new Date(saved.savedAt).toLocaleString();
+        if (app.view === 'detail') window.ICSAnnotations.setAnnotations(active());
+      } catch { if (s === session) app.marksMessage = '批注缓存不可用'; }
+      return;
+    }
     if (app.dataBranch !== 'data') {
       app.marksMessage = '仅 data 分支支持批注同步';
       app.syncStatus = {
@@ -91,6 +105,11 @@
       return;
     }
     try {
+      if (app.snapshotTime && app.cacheEnabled && ICS.cipherCache) {
+        const cache = ICS.cipherCache.scope(app.repoOwner,app.repoName,app.dataBranch);
+        s.saveOffline = (doc, titles) => cache.seal('annotations', ICS.crypto.buildStoragePassword(creds),
+          {savedAt:Date.now(), doc, titles});
+      }
       s.remote = protocol.repository(app.repoOwner,app.repoName,token,ICS.crypto.buildStoragePassword(creds));
       return await sync();
     } catch {
@@ -146,6 +165,11 @@
       } else {
         titlesStatus = { ok: false, status: 'failed', count: 0, message: '共享标题同步失败' };
       }
+      if (annStatus.ok && titlesStatus.ok && s.saveOffline) {
+        const stored = await s.saveOffline(annRes.value, titleRes.value || {});
+        if (s !== session) return null;
+        if (!stored && app.cacheEnabled) annStatus.message += ' · 批注副本未更新';
+      }
       const notesStatus = app.syncStatus?.notes || { ok: true, status: 'skipped', message: '' };
       return setSyncState(app, notesStatus, annStatus, titlesStatus);
     } finally { if (s === session) app.marksBusy = false; }
@@ -187,32 +211,28 @@
       if (load) s.indexed = true;
       return;
     }
-    if (msg.type === 'openRelatedTarget') {
-      const sid = ICS.retrieval.published(msg.noteId);
-      if (!sid || !ICS.db.getLecture(sid)?.summary) return app._toast('该课次尚未发布到当前仓库','error');
+    if (msg.type === 'openRelatedTarget' || msg.type === 'openAnnotationTarget') {
+      const passage = msg.type === 'openRelatedTarget';
+      const id = passage ? ICS.retrieval.published(msg.noteId) : msg.lectureKey;
+      const target = id && ICS.db.getLecture(id);
+      if (!target || (passage && !target.summary)) return app._toast('该课次尚未发布到当前仓库','error');
+      const req = passage ? { query:msg.anchor, heading:msg.heading } : { annotationId:msg.annotationId };
+      app.markReturnPoint?.();
       window.ICSAnnotations.closeSummary();
-      const req = { query: msg.anchor, heading: msg.heading };
-      if (sid === String(app.currentLecture?.sub_id) && window.ICSApp?.openLocation) {
-        if (app.detailView !== 'summary' && typeof app.setDetailView === 'function') app.setDetailView('summary');
+      if (String(id) === String(app.currentLecture?.sub_id) && window.ICSApp?.openLocation) {
+        if (app.detailView !== 'summary' && typeof app.setDetailView === 'function') {
+          app.setDetailView('summary');
+          return app.$nextTick(() => window.ICSApp.openLocation(req));
+        }
         return window.ICSApp.openLocation(req);
       }
       s.focus = req;
-      app.navigate('detail',{subId:sid});
+      app.navigate('detail',{subId:id});
       return;
     }
-    if (msg.type === 'openAnnotationTarget') {
-      if (!ICS.db.getLecture(msg.lectureKey)) return app._toast('该笔记尚未同步到网页','error');
-      const req = { annotationId: msg.annotationId };
-      window.ICSAnnotations.closeSummary();
-      if (String(msg.lectureKey) === String(app.currentLecture?.sub_id) && window.ICSApp?.openLocation) {
-        if (app.detailView !== 'summary' && typeof app.setDetailView === 'function') app.setDetailView('summary');
-        return window.ICSApp.openLocation(req);
-      }
-      s.focus = req;
-      app.navigate('detail',{subId:msg.lectureKey});
-      return;
-    }
+    if (msg.type === 'annotationsVisibility') { app.annotationsHidden = msg.hidden; return; }
     if (msg.type === 'summaryViewChanged') {
+      app.summaryOpen = msg.open;
       if (!msg.open && app.view === 'detail') app.$nextTick(() => window.ICSApp?.layout?.());
       return;
     }

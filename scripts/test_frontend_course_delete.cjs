@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'frontend/index.html'), 'utf8');
 const layout = new JSDOM(html);
 const courseTemplate = [...layout.window.document.querySelectorAll('template')]
-  .find(element => element.getAttribute('x-for') === 'c in courses');
+  .find(element => element.getAttribute('x-for') === 'c in visibleCourses');
 const card = courseTemplate.content.querySelector('.course-card');
 assert.equal(card.querySelectorAll('button').length, 3, 'Open, pin and delete are independent controls');
 assert.equal(card.querySelectorAll('button button').length, 0);

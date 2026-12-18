@@ -725,7 +725,7 @@
         });
         return;
       }
-      openLocation(opts.request || { position: opts.position });
+      if (!opts.supplement) openLocation(opts.request || { position: opts.position });
       var mathCount = content.querySelectorAll('.katex').length;
       var unformattedMath = mathCount === 0 && /(?:\bO\((?:n|log|lg|h|1)|\bT\([nk]\)\s*[=≤>=]|2\^\{|Σ_)/.test(note.summary || '');
       post({
@@ -753,7 +753,14 @@
     }
     if (toc) {
       toc.addEventListener('click', function (e) {
-        if (e.target.closest('a')) { interruptRestoration(); closeToc(); }
+        var link = e.target.closest('a');
+        if (link) {
+          interruptRestoration();
+          closeToc();
+          // An outline jump is part of the current lecture, not a new history entry.
+          e.preventDefault();
+          document.getElementById(link.hash.slice(1))?.scrollIntoView({block:'start'});
+        }
         var depthBtn = e.target.closest('.toc-depth');
         if (depthBtn) {
           var wantExpanded = depthBtn.dataset.depth === 'all';
@@ -851,6 +858,7 @@
       handleArrow: handleArrow,
       layout: layout,
       setOutlineEnabled: function (enabled) {
+        if (!enabled) interruptRestoration();
         outlineOverride = !!enabled;
         layout();
         if (outlineOverride) onScroll();

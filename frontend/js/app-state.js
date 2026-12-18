@@ -147,12 +147,12 @@ window.ICS.appState = (() => {
     if (!iso) return "";
     const d = Date.now() - new Date(iso).getTime();
     const m = Math.floor(d / 60000);
-    if (m < 1) return "just now";
-    if (m < 60) return m + "m ago";
+    if (m < 1) return "刚刚";
+    if (m < 60) return m + " 分钟前";
     const h = Math.floor(m / 60);
-    if (h < 24) return h + "h ago";
+    if (h < 24) return h + " 小时前";
     const days = Math.floor(h / 24);
-    if (days < 30) return days + "d ago";
+    if (days < 30) return days + " 天前";
     return new Date(iso).toLocaleDateString();
   }
   function highlightSnippet(text, query, radius) {
@@ -191,6 +191,9 @@ window.ICS.appState = (() => {
   const freshSession = () => ({
     marksDirty: false, marksEditable: false, marksBusy: false, marksError: false, marksMessage: "", includeMarks: false,
     syncStatus: { notes: null, annotations: null, titles: null },
+    readingFocus: false, managingCourses: false, useOffline: false, offline: false, snapshotTime: "",
+    readingScope: "", lastLecture: null, term: "", summaryOpen: false, annotationsHidden: false,
+    returnPoint: null, _searchTarget: null,
     view: "loading", error: null, loadingMsg: "",
     toast: null, toastType: "success",
     courses: [], lectures: [],
@@ -210,7 +213,7 @@ window.ICS.appState = (() => {
     deleteDialogOpen: false, deleteSelection: {}, deletingCourses: false,
     courseDeleteTarget: null, courseDeleteBusy: false, courseDeleteError: "",
     courseDeleteRequested: [], courseDeleteTrigger: null,
-    _history: [],
+    _history: [], _historyIndex: 0, _historySession: "",
     allCoursesTerms: [],
     subsTerms: [], subsDepts: [], deptSearchQuery: "",
     subsSearchTitle: "", subsSearchTeacher: "",
@@ -229,13 +232,16 @@ window.ICS.appState = (() => {
     draggingCourse: null, courseDropTarget: null, hasManualOrder: false,
   });
 
+  function wideReader() { return window.innerWidth >= 960; }
+
   function initialUiState() {
     const prefs = loadUiPrefs();
-    const wide = typeof window !== "undefined" ? window.innerWidth >= 1280 : true;
+    const wide = wideReader();
     const t = prefs.theme;
     const a = prefs.accent;
     const s = Number(prefs.scale);
     return {
+      shellReady: false, shellError: false,
       repoOwner: "",
       repoName: "",
       dataBranch: "data",
@@ -259,6 +265,7 @@ window.ICS.appState = (() => {
   }
 
   return {
+    wideReader,
     LS_PREFIX: _LS,
     VALID_SCALES,
     VALID_ACCENTS,

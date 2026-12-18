@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "iCourseNotes 课程笔记",
+  "short_name": "iCourseNotes",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf9f4",
+  "theme_color": "#fbf9f4",
+  "icons": [
+    {"src": "icons/icon-192.png", "type": "image/png", "sizes": "192x192"},
+    {"src": "icons/icon-512.png", "type": "image/png", "sizes": "512x512"}
+  ]
+}

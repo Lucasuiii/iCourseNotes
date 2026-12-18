@@ -69,12 +69,29 @@ function page(storage = indexedDB) {
   const store = w.ICS.cipherCache.scope('owner','notes','data');
   for(const {sha} of entries) assert.deepEqual(await store.read(sha),blobs.get(sha));
   assert.equal(await w.ICS.cipherCache.scope('owner','fork','data').read(entries[0].sha),undefined);
+  const offline = (dbkey=password, repo='notes') => w.ICS.appLoader.loadDatabase({
+    owner:'owner', repo, branch:'data', creds:{dbkey}, offline:true
+  });
+  requests = [];
+  assert.ok(await offline());
+  assert.deepEqual(attached,[0,1,2,3,4,5]);
+  const snapshot = await store.read('snapshot');
+  assert.ok(w.ICS.crypto.isAuthenticated(snapshot));
+  assert(!Buffer.from(snapshot).includes(entries[0].sha));
+  await assert.rejects(offline('z'.repeat(48)));
+  const fork = w.ICS.cipherCache.scope('owner','fork','data');
+  await fork.write('snapshot', snapshot);
+  await assert.rejects(offline(password,'fork'), 'a snapshot cannot be replayed across repositories');
+  assert.deepEqual(requests,[], 'offline reads must not contact GitHub');
   const old = entries[2].sha;
   await replace(2);
   await publish();
   assert.deepEqual(await load(),[entries[2].sha]);
   assert.equal(await store.read(old),undefined);
   await store.write(entries[0].sha,blobs.get(entries[1].sha));
+  requests = [];
+  await assert.rejects(offline(), /分片缺失或损坏/);
+  assert.deepEqual(requests,[], 'offline corruption cannot trigger a network fallback');
   assert.deepEqual(await load(),[entries[0].sha]);
   app.setup.dbkey = 'w'.repeat(48);
   requests = [];
@@ -83,9 +100,11 @@ function page(storage = indexedDB) {
   assert.deepEqual(requests,['tree','index']);
   app.setup.dbkey = password;
   await app.clearCipherCache();
+  await assert.rejects(offline(), /没有完整离线副本/);
   assert.equal((await load()).length,6);
   await app.setCacheEnabled(false);
   assert.equal((await load()).length,6);
+  await assert.rejects(offline(), /没有完整离线副本/);
   await app.setCacheEnabled(true);
   assert.equal(await store.read(entries[0].sha),undefined);
   assert.equal((await page(null).load()).length,6);

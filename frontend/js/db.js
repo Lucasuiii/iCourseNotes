@@ -15,7 +15,7 @@ window.ICS = window.ICS || {};
 const _INVALID_TERMS_GLOB = ["*_19_*"];
 const _INVALID_TERMS_EXACT = ["25"];
 
-const _SQL_CDN = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0";
+
 let _db = null;
 let _sharedTitles = new Map();
 
@@ -59,7 +59,7 @@ function _schemaSql() {
 }
 
 async function _loadSqlJs() {
-  const response = await fetch(`${_SQL_CDN}/sql-wasm.wasm`, {
+  const response = await fetch("js/vendor/sql-wasm.wasm", {
     integrity: _SQL_WASM_INTEGRITY,
     credentials: "omit",
   });
@@ -211,7 +211,8 @@ function _getCourses() {
     SELECT c.course_id AS course_id, c.title AS title, c.teacher AS teacher,
            COUNT(CASE WHEN l.summary IS NOT NULL THEN 1 END) AS summary_count,
            COUNT(l.sub_id) AS total_count,
-           MAX(l.processed_at) AS last_updated
+           MAX(l.processed_at) AS last_updated,
+           MAX(l.date) AS last_date
     FROM courses c
     LEFT JOIN lectures l ON c.course_id = l.course_id AND l.deleted_at IS NULL
     GROUP BY c.course_id

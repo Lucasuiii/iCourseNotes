@@ -2,21 +2,26 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="theme-color" content="#fbf9f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1c1b19" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-title" content="iCourseNotes">
   <title>iCourseNotes</title>
 
   <!-- Tailwind CSS -->
-  <link rel="stylesheet" href="css/tailwind.css?v=reader-2">
+  <link rel="stylesheet" href="css/tailwind.css?v=touch-1">
 
   <!-- KaTeX CSS -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" integrity="sha384-zh0CIslj+VczCZtlzBcjt5ppRcsAmDnRem7ESsYwWwg3m/OaJ2l4x7YBZl9Kxxib" crossorigin="anonymous">
+  <link rel="stylesheet" href="reader/vendor/katex/katex.min.css" integrity="sha384-zh0CIslj+VczCZtlzBcjt5ppRcsAmDnRem7ESsYwWwg3m/OaJ2l4x7YBZl9Kxxib" crossorigin="anonymous">
 
   <!-- Reader & App CSS -->
   <link rel="stylesheet" href="reader/reader.css?v=1">
   <link rel="stylesheet" href="reader/annotations.css?v=links-5">
-  <link rel="stylesheet" href="css/app.css?v=reader-unified-1">
+  <link rel="stylesheet" href="css/app.css?v=touch-reader-1">
 </head>
-<body class="min-h-[100dvh]" x-data="app()" x-cloak>
+<body :class="{ 'is-reading': view === 'detail' }" class="min-h-[100dvh]" x-data="app()" x-cloak>
 
 <!-- ╔══════════════════════════════════════════════════════╗
      ║  UNIFIED BAR                                         ║
@@ -24,12 +29,13 @@
      ║  Desktop: single bar = header + tabs merged         ║
      ╚══════════════════════════════════════════════════════╝ -->
 <header x-show="view !== 'setup'"
+        :class="{ 'reading-focus': readingFocus && view === 'detail' && !summaryOpen && !tocDrawerOpen }"
         class="app-header px-3.5 md:px-5 flex items-center justify-between gap-2">
 
   <!-- Left: sidebar toggle (detail) + back arrow + title -->
   <div class="flex items-center gap-1.5 min-w-0">
     <button x-show="view === 'detail'" type="button" @click="toggleSidebar()"
-            class="app-icon-btn flex-shrink-0"
+            class="app-icon-btn flex-shrink-0 sidebar-toggle"
             :class="{ 'is-active': sidebarOpen }"
             :aria-expanded="sidebarOpen"
             aria-label="切换课程侧边栏"
@@ -48,11 +54,13 @@
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
       </svg>
     </button>
-    <h1 class="text-[15px] truncate"
+    <button type="button" class="reader-course truncate" x-show="view === 'detail'"
+            @click="currentCourse && openCourse(currentCourse.course_id)"
+            x-text="currentCourse?.title || currentLecture?.course_title || '课程笔记'"></button>
+    <h1 x-show="view !== 'detail'" class="text-[15px] truncate"
         :class="view === 'courses' ? 'app-brand text-base' : 'font-semibold'"
         x-text="
       view === 'lectures' ? currentCourse?.title :
-      view === 'detail'   ? (currentLecture?.sub_title || currentCourse?.title) :
       view === 'settings' ? '设置' :
       view === 'subscriptions' ? '编辑订阅' :
       view === 'search' ? '搜索笔记' :
@@ -61,8 +69,8 @@
   </div>
 
   <!-- Desktop center: tab nav (hidden on mobile — bottom nav handles it) -->
-  <div class="hidden md:flex items-center gap-1 ml-4 flex-shrink-0">
-    <button type="button" @click="_go('courses')"
+  <div class="app-primary-nav hidden md:flex items-center gap-1 ml-4 flex-shrink-0">
+    <button type="button" @click="view !== 'courses' && navigate('courses')"
             class="app-nav-tab"
             :class="{ 'is-active': ['courses','lectures','detail'].includes(view) }">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
@@ -71,7 +79,7 @@
       </svg>
       <span>课程</span>
     </button>
-    <button type="button" @click="_go('search')"
+    <button type="button" @click="openSearch()"
             class="app-nav-tab"
             :class="{ 'is-active': view === 'search' }">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
@@ -79,18 +87,9 @@
       </svg>
       <span>搜索</span>
     </button>
-    <button type="button" @click="openSubscriptions()"
-            class="app-nav-tab"
-            :class="{ 'is-active': view === 'subscriptions' }">
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round"
-              d="M19 11H5m14-4H5m14 8H5m14 4H5"/>
-      </svg>
-      <span>订阅</span>
-    </button>
     <button type="button" @click="openSettings()"
             class="app-nav-tab"
-            :class="{ 'is-active': view === 'settings' }">
+            :class="{ 'is-active': ['settings','subscriptions'].includes(view) }">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/>
@@ -102,6 +101,12 @@
 
   <!-- Right actions -->
   <div class="flex items-center gap-1.5 ml-auto flex-shrink-0">
+    <button type="button" class="app-icon-btn ed-accent" aria-label="返回阅读位置" title="返回阅读位置"
+            x-show="returnPoint && ['detail','search'].includes(view)" @click="returnToReading()">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v4"/>
+      </svg>
+    </button>
     <!-- Refresh (courses view) -->
     <button x-show="view === 'courses'" type="button" @click="refresh()"
             class="app-icon-btn" aria-label="刷新课程" title="刷新数据">
@@ -112,7 +117,7 @@
     </button>
 
     <!-- Narrow-screen TOC toggle (Scheme 3A: header button instead of floating pill over text) -->
-    <button x-show="view === 'detail' && detailView === 'summary' && tocDrawerActive"
+    <button x-show="view === 'detail' && !summaryOpen && detailView === 'summary' && tocDrawerActive"
             type="button"
             @click.stop="toggleTocDrawer()"
             class="app-icon-btn"
@@ -128,7 +133,7 @@
     <!-- Font size selector (detail view) -->
     <div x-show="view === 'detail'" class="relative" @click.away="fontMenuOpen = false">
       <button type="button" @click="fontMenuOpen = !fontMenuOpen"
-              class="app-icon-btn text-[13px] font-medium"
+              class="app-icon-btn text-base font-medium"
               :class="{ 'is-active': fontMenuOpen }"
               :aria-expanded="fontMenuOpen"
               aria-label="调整阅读字号"
@@ -155,7 +160,7 @@
     </div>
 
     <!-- Appearance & Accent menu (跟随系统 / 浅色 / 深色 + 6 重点色) -->
-    <div class="relative" @click.away="appearanceMenuOpen = false">
+    <div x-show="view !== 'detail'" class="relative" @click.away="appearanceMenuOpen = false">
       <button type="button" @click="appearanceMenuOpen = !appearanceMenuOpen"
               class="app-icon-btn"
               :class="{ 'is-active': appearanceMenuOpen }"
@@ -204,28 +209,52 @@
       </div>
     </div>
 
-    <!-- Export (lectures & detail view) -->
-    <button x-show="view === 'lectures' || view === 'detail'" type="button"
-            @click="openExportDialog(view === 'detail' ? currentLecture?.sub_id : null)"
+    <!-- Export (lectures view) -->
+    <button x-show="view === 'lectures'" type="button"
+            @click="openExportDialog(null)"
             class="ed-btn ed-btn-primary px-3 py-1.5 text-xs md:text-[13px]">
       导出
     </button>
 
     <!-- Delete (lectures view) -->
-    <button x-show="view === 'lectures'" type="button" @click="openDeleteDialog()"
+    <button x-show="view === 'lectures' && !offline" type="button" @click="openDeleteDialog()"
             class="ed-btn ed-btn-danger-outline px-3 py-1.5 text-xs md:text-[13px]">
       删除
     </button>
 
-    <!-- View toggle (detail view, desktop): cycle summary → transcript → PPT -->
-    <button x-show="view === 'detail' && currentLecture"
-            type="button"
-            @click="cycleDetailView()"
-            class="hidden lg:inline-flex ed-btn ed-btn-secondary px-3 py-1.5 text-[13px]"
-            x-text="nextDetailViewLabel()">
-    </button>
+    <div x-show="view === 'detail' && currentLecture" class="relative" x-data="{ expanded: false }"
+         @click.outside="expanded = false" @keydown.escape.window="expanded = false">
+      <button type="button" class="app-icon-btn" aria-label="更多操作" :aria-expanded="expanded"
+              @click="expanded = !expanded" :class="{ 'is-active': expanded || marksDirty || marksError }">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+        </svg>
+      </button>
+      <div x-show="expanded" class="appearance-menu-popover reader-actions" @click="expanded = false">
+        <button type="button" class="font-menu-option compact-courses" @click="toggleSidebar()">切换课程</button>
+        <button type="button" class="font-menu-option compact-search" @click="openSearch()">搜索笔记</button>
+        <button type="button" class="font-menu-option" @click="summaryOpen ? ICSAnnotations.closeSummary() : ICS.webMarks.summary()"
+                :disabled="marksBusy" x-text="summaryOpen ? '返回正文' : '批注汇总'"></button>
+        <button type="button" class="font-menu-option" x-show="!summaryOpen" @click="_reader.toggleAnnotationsVisible()"
+                x-text="annotationsHidden ? '显示批注' : '暂时隐藏批注'"></button>
+        <button type="button" class="font-menu-option" x-show="!offline" @click="ICS.webMarks.sync()" :disabled="marksBusy || dataBranch !== 'data'"
+                x-text="marksBusy ? '同步中…' : marksDirty ? '加密并同步批注' : '刷新批注'"></button>
+        <button type="button" class="font-menu-option" @click="openExportDialog(currentLecture?.sub_id)">导出笔记</button>
+        <button type="button" class="font-menu-option" @click="toggleTheme()" x-text="isDarkTheme() ? '浅色阅读' : '深色阅读'"></button>
+        <div class="appearance-menu-divider" x-show="currentLecture?.transcript || currentPptPages.length"></div>
+        <button x-show="detailView !== 'summary'" type="button" class="font-menu-option" @click="setDetailView('summary')">返回摘要</button>
+        <button x-show="!summaryOpen && currentLecture?.transcript && detailView !== 'transcript'" type="button" class="font-menu-option" @click="setDetailView('transcript')">查看转录</button>
+        <button x-show="!summaryOpen && currentPptPages.length && detailView !== 'ppt'" type="button" class="font-menu-option" @click="setDetailView('ppt')">查看 PPT 识别</button>
+        <span class="reader-sync-status ed-muted" x-text="marksMessage"></span>
+      </div>
+    </div>
   </div>
 </header>
+
+<div x-show="offline && !['loading','setup','error'].includes(view)" class="offline-notice" role="status">
+  <span x-text="'离线只读 · ' + snapshotTime"></span>
+  <button type="button" @click="refresh()">联网刷新</button>
+</div>
 
 <!-- Reading progress bar (detail view) -->
 <div id="progress" x-show="view === 'detail'"></div>
@@ -238,10 +267,10 @@
 </button>
 
 <!-- Mobile bottom nav (hidden on desktop) -->
-<nav x-show="['courses','lectures','detail','search','settings','subscriptions'].includes(view)"
+<nav x-show="['courses','lectures','search','settings','subscriptions'].includes(view)"
      class="app-bottom-nav md:hidden fixed bottom-0 left-0 right-0 safe-bottom z-30">
   <div class="flex justify-around py-1.5">
-    <button type="button" @click="_go('courses')" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
+    <button type="button" @click="view !== 'courses' && navigate('courses')" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
             :class="{ 'is-active': ['courses','lectures','detail'].includes(view) }">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
@@ -249,23 +278,15 @@
       </svg>
       <span class="text-[10px]">课程</span>
     </button>
-    <button type="button" @click="_go('search')" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
+    <button type="button" @click="openSearch()" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
             :class="{ 'is-active': view === 'search' }">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
       </svg>
       <span class="text-[10px]">搜索</span>
     </button>
-    <button type="button" @click="openSubscriptions()" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
-            :class="{ 'is-active': view === 'subscriptions' }">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round"
-              d="M19 11H5m14-4H5m14 8H5m14 4H5"/>
-      </svg>
-      <span class="text-[10px]">订阅</span>
-    </button>
     <button type="button" @click="openSettings()" class="app-bottom-tab flex flex-col items-center gap-0.5 px-4 py-1"
-            :class="{ 'is-active': view === 'settings' }">
+            :class="{ 'is-active': ['settings','subscriptions'].includes(view) }">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/>
@@ -297,6 +318,7 @@
         <button type="button" @click="refresh()" class="ed-btn ed-btn-primary px-6 py-2 text-sm">
           重试
         </button>
+        <button x-show="cacheEnabled" type="button" @click="_loadDB(ICS.appState.loadCreds(), false, true)" class="ed-btn ed-btn-outline px-4 py-2">读取离线副本</button>
         <button type="button" @click="view = 'setup'" class="text-sm ed-muted underline underline-offset-4 hover:opacity-80">
           重新输入密钥
         </button>
@@ -348,12 +370,15 @@
 
           <label class="flex items-center gap-2 text-xs ed-muted">
             <input type="checkbox" :checked="cacheEnabled" @change="setCacheEnabled($event.target.checked)">
-            在此设备缓存加密分片，加快下次打开
+            在此设备保存加密离线副本和阅读进度
+          </label>
+          <label x-show="cacheEnabled" class="flex items-center gap-2 text-sm">
+            <input type="checkbox" x-model="useOffline">使用本机副本（离线只读）
           </label>
           <button type="submit" :disabled="setupTesting"
                   class="ed-btn ed-btn-primary w-full py-2.5 text-sm">
             <div x-show="setupTesting" class="spinner !w-4 !h-4 !border-2 !border-white/30 !border-t-white"></div>
-            <span x-text="setupTesting ? '正在解锁…' : '解锁笔记'"></span>
+            <span x-text="setupTesting ? '正在解锁…' : useOffline ? '离线解锁' : '解锁笔记'"></span>
           </button>
 
           <div class="text-center pt-1">
@@ -405,12 +430,25 @@
 
   <!-- ─── COURSES ─── -->
   <div x-show="view === 'courses'" class="view-enter max-w-2xl mx-auto px-4 py-6 md:py-8">
-    <div class="flex items-baseline justify-between mb-5 px-1">
+    <div class="course-heading">
       <h2 class="ed-heading text-2xl">课程笔记</h2>
-      <button x-show="hasManualOrder" type="button" class="text-xs ed-muted" @click="resetCourseOrder()">恢复默认顺序</button>
-      <span x-show="courses.length > 0" class="text-xs ed-faint" x-text="courses.length + ' 门课程'"></span>
+      <button x-show="!offline && courses.length" type="button" class="ed-accent text-sm" @click="managingCourses = !managingCourses"
+              :aria-pressed="managingCourses" x-text="managingCourses ? '完成' : '管理'"></button>
+      <button x-show="hasManualOrder && managingCourses" type="button" class="text-xs ed-muted" @click="resetCourseOrder()">恢复默认顺序</button>
+      <span x-show="courses.length > 0 && !managingCourses" class="text-xs ed-faint" x-text="visibleCourses.length + ' 门课程'"></span>
     </div>
 
+    <button x-show="lastLecture" type="button" class="continue-reading" @click="openLecture(lastLecture.sub_id)">
+      <span>继续阅读</span>
+      <strong x-text="lastLecture?.title"></strong>
+      <small x-text="lastLecture?.course"></small>
+    </button>
+    <select x-show="courseTerms.length > 1" x-model="term" class="semester" aria-label="选择学期">
+      <option value="">全部学期</option>
+      <template x-for="t in courseTerms" :key="t">
+        <option :value="t" x-text="termLabel(t)"></option>
+      </template>
+    </select>
     <!-- Empty state -->
     <div x-show="courses.length === 0" class="text-center py-20 ed-faint">
       <div class="setup-mark mb-3 opacity-40">∑</div>
@@ -420,7 +458,7 @@
 
     <!-- Course cards -->
     <div class="space-y-3">
-      <template x-for="c in courses" :key="c.course_id">
+      <template x-for="c in visibleCourses" :key="c.course_id">
         <div class="course-card ed-card ed-card-interactive flex items-start gap-2 p-3"
               draggable="true" title="拖动可在同一置顶分组内排序"
               @dragstart="startCourseDrag($event, c.course_id)"
@@ -451,7 +489,7 @@
               </div>
             </div>
           </button>
-          <button type="button" @click="openCourseDeleteDialog(c, $event.currentTarget)"
+          <button type="button" x-show="!offline && managingCourses" @click="openCourseDeleteDialog(c, $event.currentTarget)"
                   :disabled="courseDeleteBusy || subsSaving || courseDeleteRequested.includes(String(c.course_id))"
                   :aria-label="'删除课程：' + c.title"
                   class="ed-btn ed-btn-ghost-danger flex-shrink-0 min-h-11 px-2.5 text-xs"
@@ -523,9 +561,15 @@
     <aside id="reader-sidebar" class="reader-sidebar" :class="{ 'is-open': sidebarOpen }"
            aria-label="课程与课次列表">
       <div class="reader-sidebar-head">
-        <span class="text-xs font-semibold tracking-wider ed-muted">全部课程</span>
+        <span class="text-xs font-semibold tracking-wider ed-muted" x-show="courseTerms.length <= 1">全部课程</span>
+        <select x-show="courseTerms.length > 1" x-model="term" class="semester" aria-label="选择学期">
+          <option value="">全部学期</option>
+          <template x-for="t in courseTerms" :key="t">
+            <option :value="t" x-text="termLabel(t)"></option>
+          </template>
+        </select>
         <button type="button" @click="toggleSidebar()"
-                class="app-icon-btn !min-w-7 !h-7 !px-1"
+                class="app-icon-btn"
                 aria-label="收起侧边栏" title="收起侧边栏">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
@@ -533,7 +577,7 @@
         </button>
       </div>
       <div class="reader-sidebar-body">
-        <template x-for="course in courses" :key="course.course_id">
+        <template x-for="course in visibleCourses" :key="course.course_id">
           <div class="mb-0.5">
             <button type="button" @click="toggleSidebarCourse(course.course_id)"
               draggable="true" title="拖动可在同一置顶分组内排序"
@@ -575,37 +619,14 @@
     <!-- Reader main pane (mounted shared ICSReader) -->
     <div id="reader-pane" class="reader-pane">
       <div id="page" class="reader-page">
-        <div class="ics-web-controls" x-show="currentLecture">
-          <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.summary()" :disabled="marksBusy">批注汇总</button>
-          <button type="button" class="ed-btn ed-btn-outline" @click="ICS.webMarks.sync()" :disabled="marksBusy || dataBranch !== 'data'"
-                  x-text="marksBusy ? '同步中…' : marksDirty ? '加密并同步批注' : '刷新批注'"></button>
-          <span role="status" class="text-xs" :class="marksError ? 'ed-danger-text' : 'ed-muted'" x-text="marksMessage"></span>
-        </div>
+        <div x-show="marksError || marksDirty" role="status" class="text-xs mb-3" :class="marksError ? 'ed-danger-text' : 'ed-muted'" x-text="marksMessage"></div>
         <article id="content" hidden>
           <header class="note-head">
-            <button type="button" class="note-kicker" @click="currentCourse && openCourse(currentCourse.course_id)"></button>
+            <div class="note-kicker" hidden></div>
             <h1 class="note-title"></h1>
             <div class="note-meta"></div>
-            <div data-reader-slot="head-extra" x-show="currentLecture">
-              <!-- View mode switcher (摘要 / 转录 / PPT 识别) -->
-              <div class="detail-view-tabs" role="tablist" aria-label="视图切换">
-                <button type="button" role="tab" :aria-selected="detailView === 'summary'"
-                        @click="setDetailView('summary')"
-                        class="detail-view-tab" :class="{ 'is-active': detailView === 'summary' }">
-                  摘要
-                </button>
-                <button type="button" role="tab" :aria-selected="detailView === 'transcript'"
-                        @click="setDetailView('transcript')"
-                        class="detail-view-tab" :class="{ 'is-active': detailView === 'transcript' }">
-                  转录
-                </button>
-                <button type="button" role="tab" :aria-selected="detailView === 'ppt'"
-                        @click="setDetailView('ppt')"
-                        class="detail-view-tab" :class="{ 'is-active': detailView === 'ppt' }">
-                  PPT 识别<span x-show="currentPptPages.length > 0" class="ml-1 text-[11px] ed-faint" x-text="'(' + currentPptPages.length + ')'"></span>
-                </button>
-              </div>
-            </div>
+            <button type="button" class="ed-accent text-sm mt-3" x-show="detailView !== 'summary'"
+                    @click="setDetailView('summary')" x-text="(detailView === 'ppt' ? 'PPT 识别' : '课堂转录') + ' · 返回摘要'"></button>
           </header>
 
           <!-- Summary (rendered by shared ICSReader) -->
@@ -646,16 +667,7 @@
             </button>
           </nav>
 
-          <!-- Folded transcript & PPT appendix when reading Summary (rendered by shared ICSReader) -->
-          <div class="appendix" x-show="detailView === 'summary'"></div>
-
-          <!-- Mobile cycle button (FAB-style) -->
-          <button x-show="currentLecture"
-                  type="button"
-                  @click="cycleDetailView()"
-                  class="mobile-detail-fab md:hidden fixed left-4 bottom-20 text-xs px-3.5 py-2 rounded-full z-20"
-                  x-text="nextDetailViewLabel()">
-          </button>
+          <div class="appendix"></div>
         </article>
       </div>
     </div>
@@ -669,8 +681,8 @@
         <svg class="absolute left-3 top-2.5 w-4 h-4 ed-faint" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
         </svg>
-        <input x-model="searchQuery" @input="doSearch()" type="text"
-               placeholder="搜索课程笔记…" aria-label="搜索课程笔记" autofocus
+        <input id="note-search" x-model="searchQuery" @input="doSearch()" type="text"
+               placeholder="搜索课程笔记…" aria-label="搜索课程笔记"
                class="ed-input w-full pl-10 pr-4 py-2 text-sm">
       </div>
       <div class="relative flex-1 min-w-[150px]" @click.away="searchCourseOpen = false">
@@ -725,7 +737,7 @@
 
     <div class="space-y-2.5">
       <template x-for="r in searchResults" :key="r.sub_id">
-        <button type="button" @click="openLecture(r.sub_id)"
+        <button type="button" @click="navigate('detail', {subId:r.sub_id, search:{query:searchQuery.trim(), field:r.hit_field}})"
                 class="ed-card ed-card-interactive w-full text-left p-3.5">
           <div class="flex items-center justify-between gap-2">
             <p class="text-xs ed-accent font-semibold truncate" x-text="r.course_title"></p>
@@ -975,7 +987,17 @@
   <!-- ─── SETTINGS ─── -->
   <div x-show="view === 'settings'" class="view-enter max-w-md mx-auto px-4 py-6 md:py-8">
     <h2 class="ed-heading text-2xl mb-5 px-1">设置</h2>
+    <section class="ed-card p-4 mb-5 text-sm space-y-2">
+      <h3 class="font-semibold">安装与离线阅读</h3>
+      <p x-show="!window.matchMedia('(display-mode: standalone)').matches" class="ed-muted">
+        iPhone 和 iPad 在 Safari 的分享菜单中选择「添加到主屏幕」。电脑可使用浏览器的安装选项。
+      </p>
+      <p role="status" x-text="shellError || !('serviceWorker' in navigator) ? '浏览器未能保存离线应用' : !shellReady ? '正在准备离线应用…' : snapshotTime ? '笔记副本 · ' + snapshotTime : '应用已就绪，启用缓存并联网刷新以保存笔记副本'"></p>
+    </section>
 
+    <button type="button" class="ed-card ed-card-interactive flex items-center justify-between w-full p-4 mb-5 text-sm" x-show="!offline" @click="openSubscriptions()">
+      管理课程订阅 <span aria-hidden="true" class="ed-muted">›</span>
+    </button>
     <div class="ed-card p-5 space-y-5">
       <div>
         <h3 class="text-sm font-semibold mb-3">阅读外观</h3>
@@ -1060,9 +1082,9 @@
       <div class="ed-card p-4">
           <label class="flex items-center gap-2 text-xs ed-muted">
             <input type="checkbox" :checked="cacheEnabled" @change="setCacheEnabled($event.target.checked)">
-            在此设备缓存加密分片，加快下次打开
+            在此设备保存加密离线副本和阅读进度
           </label>
-          <p class="text-xs ed-faint mt-1">仅缓存密文。关闭时自动清除，共享设备建议关闭。</p>
+          <p class="text-xs ed-faint mt-1">笔记与已同步批注加密保存，阅读进度只记录课次编号和位置。关闭后清除，共享设备建议关闭。</p>
           <button type="button" @click="clearCipherCache()" class="ed-btn ed-btn-outline text-xs mt-2">清除本机缓存</button>
       </div>
 
@@ -1227,7 +1249,7 @@
               class="ed-btn ed-btn-good-outline px-4 py-2 text-sm">
         复制 Markdown
       </button>
-      <button type="button" @click="exportSelectedToPdf()"
+      <button type="button" x-show="!offline" @click="exportSelectedToPdf()"
               :disabled="exportingPdf || includeMarks"
               class="ed-btn ed-btn-secondary px-4 py-2 text-sm"
               x-text="includeMarks ? '含批注请使用本机导出' : exportingPdf ? '触发中…' : '后台导出并寄送 PDF'">
@@ -1243,49 +1265,49 @@
      x-text="toast"></div>
 
 <!-- ╔══════════════════════════════════════╗
-     ║  CDN SCRIPTS                         ║
+     ║  LOCAL SCRIPTS                         ║
      ╚══════════════════════════════════════╝ -->
 <!-- sql.js (provides window.initSqlJs) -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/sql-wasm.js" integrity="sha384-1fHJox8K973mCCD3PTAOc0ljrAGXD2VeK8zf+vNIdx55pWPULNlpxKMkU8bF4nUd" crossorigin="anonymous"></script>
+<script src="js/vendor/sql-wasm.js" integrity="sha384-1fHJox8K973mCCD3PTAOc0ljrAGXD2VeK8zf+vNIdx55pWPULNlpxKMkU8bF4nUd" crossorigin="anonymous"></script>
 <!-- marked.js (provides window.marked) -->
-<script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js" integrity="sha384-948ahk4ZmxYVYOc+rxN1H2gM1EJ2Duhp7uHtZ4WSLkV4Vtx5MUqnV+l7u9B+jFv+" crossorigin="anonymous"></script>
+<script src="reader/vendor/marked.min.js" integrity="sha384-948ahk4ZmxYVYOc+rxN1H2gM1EJ2Duhp7uHtZ4WSLkV4Vtx5MUqnV+l7u9B+jFv+" crossorigin="anonymous"></script>
 <!-- DOMPurify (provides window.DOMPurify) -->
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.16/dist/purify.min.js" integrity="sha384-a7SzOxErzJ3ZpQz0zJ32d67dSitNzPcbfybc/ykU9KJhMgZkwqfSxlhhdJRS+XGL" crossorigin="anonymous"></script>
+<script src="reader/vendor/purify.min.js" integrity="sha384-a7SzOxErzJ3ZpQz0zJ32d67dSitNzPcbfybc/ykU9KJhMgZkwqfSxlhhdJRS+XGL" crossorigin="anonymous"></script>
 <!-- KaTeX + auto-render -->
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js" integrity="sha384-Rma6DA2IPUwhNxmrB/7S3Tno0YY7sFu9WSYMCuulLhIqYSGZ2gKCJWIqhBWqMQfh" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js" integrity="sha384-hCXGrW6PitJEwbkoStFjeJxv+fSOOQKOPbJxSfM6G5sWZjAyWhXiTIIAmQqnlLlh" crossorigin="anonymous"></script>
+<script src="reader/vendor/katex/katex.min.js" integrity="sha384-Rma6DA2IPUwhNxmrB/7S3Tno0YY7sFu9WSYMCuulLhIqYSGZ2gKCJWIqhBWqMQfh" crossorigin="anonymous"></script>
+<script src="reader/vendor/katex/auto-render.min.js" integrity="sha384-hCXGrW6PitJEwbkoStFjeJxv+fSOOQKOPbJxSfM6G5sWZjAyWhXiTIIAmQqnlLlh" crossorigin="anonymous"></script>
 <!-- libsodium + libsodium-wrappers (sealed-box encryption for GitHub Secrets PUT).
      The wrapper depends on window.libsodium being defined first, and exposes
      itself as window.sodium. Loading order matters; do not mark these defer. -->
-<script src="https://cdn.jsdelivr.net/npm/libsodium@0.7.15/dist/modules/libsodium.min.js" integrity="sha384-o+odRTi5eIrptGjxWXpdY1JOOwGWA8xY2Q3niqpe+LuArdGa514qaRWuaEwoxl0K" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/libsodium-wrappers@0.7.15/dist/modules/libsodium-wrappers.min.js" integrity="sha384-ybNIPiJO6EYWqgjFY6vMafI6c5AdcUKPozTk0hSkZU22suZVE7PN8E/doGFiPiM0" crossorigin="anonymous"></script>
+<script src="js/vendor/libsodium.min.js" integrity="sha384-o+odRTi5eIrptGjxWXpdY1JOOwGWA8xY2Q3niqpe+LuArdGa514qaRWuaEwoxl0K" crossorigin="anonymous"></script>
+<script src="js/vendor/libsodium-wrappers.min.js" integrity="sha384-ybNIPiJO6EYWqgjFY6vMafI6c5AdcUKPozTk0hSkZU22suZVE7PN8E/doGFiPiM0" crossorigin="anonymous"></script>
 <!-- App scripts (defer, in order, before Alpine) -->
 <script defer src="js/crypto.js?v=20261213-annotations"></script>
 <script defer src="js/github.js?v=cipher-cache-1"></script>
 <script defer src="js/schema.js"></script>
-<script defer src="js/db.js?v=reader-4"></script>
+<script defer src="js/db.js?v=pwa-1"></script>
 <script defer src="reader/render.js?v=math-3"></script>
 <script defer src="js/export.js?v=20261013-separate"></script>
 <script defer src="js/pdf-download.js?v=20261013-separate"></script>
-<script defer src="reader/retrieval.js?v=4"></script>
+<script defer src="reader/retrieval.js?v=5"></script>
 <script defer src="reader/annotation-links.js?v=5"></script>
 <script defer src="reader/annotation-state.js?v=1"></script>
 <script defer src="reader/annotation-anchors.js?v=2"></script>
 <script defer src="reader/annotation-related.js?v=1"></script>
 <script defer src="reader/annotation-summary.js?v=1"></script>
-<script defer src="reader/annotation-editor.js?v=1"></script>
+<script defer src="reader/annotation-editor.js?v=2"></script>
 <script defer src="reader/annotations.js?v=selection-4"></script>
-<script defer src="reader/reader.js?v=2"></script>
+<script defer src="reader/reader.js?v=3"></script>
 <script defer src="js/annotation-sync.js?v=links-4"></script>
-<script defer src="js/web-marks.js?v=links-5"></script>
-<script defer src="js/cipher-cache.js?v=1"></script>
-<script defer src="js/app-state.js?v=1"></script>
-<script defer src="js/app-loader.js?v=1"></script>
-<script defer src="js/app-navigation.js?v=1"></script>
-<script defer src="js/app-features.js?v=1"></script>
-<script defer src="js/app.js?v=reader-6"></script>
+<script defer src="js/web-marks.js?v=pwa-1"></script>
+<script defer src="js/cipher-cache.js?v=pwa-1"></script>
+<script defer src="js/app-state.js?v=pwa-1"></script>
+<script defer src="js/app-loader.js?v=pwa-1"></script>
+<script defer src="js/app-navigation.js?v=pwa-1"></script>
+<script defer src="js/app-features.js?v=pwa-1"></script>
+<script defer src="js/app.js?v=pwa-1"></script>
 <!-- Alpine.js LAST — auto-starts after all defer scripts -->
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.17.4/dist/cdn.min.js" integrity="sha384-5/joNqFnRyVWzXp99bHot6RHG+EksGp+USSgZwPar7T9SD9PKKER37n/8bXBAZGd" crossorigin="anonymous"></script>
+<script defer src="js/vendor/alpine.min.js" integrity="sha384-5/joNqFnRyVWzXp99bHot6RHG+EksGp+USSgZwPar7T9SD9PKKER37n/8bXBAZGd" crossorigin="anonymous"></script>
 
 </body>
 </html>

@@ -1,10 +1,11 @@
-// IndexedDB is optional and untrusted. Only authenticated, encrypted v5 shards
-// enter this store. The current index and all credentials stay out of it.
+// IndexedDB is optional and untrusted. Store authenticated v5 shards and
+// separately sealed offline records. Never persist keys or plaintext here.
 window.ICS = window.ICS || {};
 ICS.cipherCache = (() => {
   const name = "ics-shards-v1:" + location.pathname.replace(/\/index\.html$/, "/");
   const pref = name + ":enabled";
   let disabled = false;
+  let generation = 0;
 
   function enabled() {
     try { return !disabled && localStorage.getItem(pref) !== "off"; }
@@ -37,6 +38,7 @@ ICS.cipherCache = (() => {
   }
 
   function scope(owner, repo, branch) {
+    const opened = generation;
     const prefix = JSON.stringify([owner.toLowerCase(), repo.toLowerCase(), branch]) + ":";
     return {
       async read(sha) {
@@ -47,10 +49,28 @@ ICS.cipherCache = (() => {
       async write(sha, bytes) {
         if (!enabled() || !ICS.crypto.isAuthenticated(bytes)) return;
         try {
-          await transaction("readwrite", store => {
-            if (enabled()) return store.put(bytes, prefix + sha);
-          });
+          return await transaction("readwrite", store => {
+            if (opened === generation && enabled()) return store.put(bytes, prefix + sha);
+          }) === prefix + sha;
         } catch { /* A full or unavailable cache must not block reading. */ }
+      },
+      async seal(kind, password, value) {
+        if (!enabled()) return false;
+        try {
+          const context = "offline/v1/" + prefix + kind;
+          const bytes = new TextEncoder().encode(JSON.stringify(value));
+          const sealed = await ICS.crypto.encrypt(bytes, password, undefined, context);
+          return await transaction("readwrite", store => {
+            if (opened === generation && enabled()) return store.put(sealed, prefix + kind);
+          }) === prefix + kind;
+        } catch { return false; }
+      },
+      async unseal(kind, password) {
+        const bytes = await this.read(kind);
+        if (!bytes) return null;
+        const context = "offline/v1/" + prefix + kind;
+        const decoded = await ICS.crypto.decrypt(bytes, password, undefined, true, context);
+        return JSON.parse(new TextDecoder().decode(decoded));
       },
       async prune(shas) {
         if (!enabled()) return;
@@ -60,7 +80,8 @@ ICS.cipherCache = (() => {
             const keys = store.getAllKeys();
             keys.onsuccess = () => {
               for (const key of keys.result) {
-                if (typeof key === "string" && key.startsWith(prefix) && !keep.has(key)) store.delete(key);
+                if (typeof key === "string" && key.startsWith(prefix) && !keep.has(key) &&
+                    !(shas.length && key === prefix + "annotations")) store.delete(key);
               }
             };
           });
@@ -69,5 +90,10 @@ ICS.cipherCache = (() => {
     };
   }
 
-  return { enabled, setEnabled, scope, clear: () => transaction("readwrite", store => store.clear()) };
+  function clear() {
+    generation++;
+    return transaction("readwrite", store => store.clear());
+  }
+
+  return { enabled, setEnabled, scope, clear };
 })();

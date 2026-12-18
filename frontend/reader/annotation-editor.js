@@ -496,7 +496,7 @@ window.ICS.annotationEditor = (() => {
         callbacks.onUpsert(saved);
       });
 
-      function finishSelection(e) {
+      function finishSelection(e, delay = 10) {
         if (isSelectionUI(e.target) || e.button > 0) return;
         clearTimeout(selectionTimer);
         selectionTimer = setTimeout(() => {
@@ -510,12 +510,16 @@ window.ICS.annotationEditor = (() => {
           pendingAnchor = anchor;
           configureSelectionBarForAnchor(anchor);
           S.positionFloating(dom.selectionBar, anchor.rect);
-        }, 10);
+        }, delay);
       }
 
-      document.addEventListener('selectionchange', () => {
+      document.addEventListener('selectionchange', e => {
         if (window.getSelection()?.isCollapsed) hideSelectionBar();
-        else hideFormulaActions();
+        else {
+          hideFormulaActions();
+          // Touch selection handles can move without a mouseup event.
+          if (store.currentOpts.touchSelection) finishSelection(e, 200);
+        }
       });
       document.addEventListener('mouseup', finishSelection);
       document.addEventListener('keyup', e => {

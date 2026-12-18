@@ -76,6 +76,7 @@ window.ICS.appFeatures = (() => {
         return this.getExportableLectures().filter(lec => this.exportSelection[lec.sub_id]).length;
       },
       async exportSelectedToPdf() {
+        if (this.offline) return this._toast("离线副本只支持阅读，请先联网刷新", "error");
         if (this.exportingPdf) return;
         const selected = this.getExportableLectures().filter(lec => this.exportSelection[lec.sub_id]);
         if (!selected.length) {
@@ -152,6 +153,7 @@ window.ICS.appFeatures = (() => {
         return this.getDeletableLectures().filter(lec => this.deleteSelection[lec.sub_id]).length;
       },
       async confirmDelete() {
+        if (this.offline) return this._toast("离线副本只支持阅读，请先联网刷新", "error");
         if (this.deletingCourses) return;
         const selected = this.getDeletableLectures().filter(lec => this.deleteSelection[lec.sub_id]);
         if (!selected.length) {
@@ -209,6 +211,7 @@ window.ICS.appFeatures = (() => {
         else if (!event.shiftKey && event.target === last) { event.preventDefault(); first.focus(); }
       },
       async confirmCourseDelete() {
+        if (this.offline) return this._toast("离线副本只支持阅读，请先联网刷新", "error");
         if (this.courseDeleteBusy || this.subsSaving || !this.courseDeleteTarget) return;
         const target = this.courseDeleteTarget;
         const cid = target.course_id;
@@ -307,12 +310,14 @@ window.ICS.appFeatures = (() => {
       /* ── Setup, Cache & Credentials ── */
       async setCacheEnabled(value) {
         this.cacheEnabled = ICS.cipherCache.setEnabled(value);
-        if (!value) await this.clearCipherCache();
+        if (!value) { this.useOffline = false; await this.clearCipherCache(); }
         else if (!this.cacheEnabled) this._toast("浏览器不允许保存缓存偏好", "error");
       },
       async clearCipherCache() {
         try {
           await ICS.cipherCache.clear();
+          this.clearReading();
+          if (!this.offline) this.snapshotTime = "";
           this._toast("已清除本机密文缓存", "success");
         } catch { this._toast("无法清除缓存，请检查浏览器存储权限", "error"); }
       },
@@ -322,11 +327,11 @@ window.ICS.appFeatures = (() => {
         if (input) this.setup.dbkey = input.value;
         await this.testAndSave();
       },
-      async testAndSave() {
+      async testAndSave(preferLocal = true) {
         if (this.setupTesting) return;
         this.setupTesting = true;
         this.setupError = "";
-        try { await this._loadDB({ ...this.setup }, true); }
+        try { await this._loadDB({ ...this.setup }, {fromSetup: true, offline: this.useOffline, preferLocal}); }
         finally { this.setupTesting = false; }
       },
       async unlockWithKeyFile(event) {
@@ -354,11 +359,13 @@ window.ICS.appFeatures = (() => {
       },
       async saveSettingsAndReload() {
         if (this.marksDirty) { this._toast("请先同步批注再切换设置", "error"); return; }
+        this.useOffline = false;
         this.setup = { ...this.settingsForm };
-        await this.testAndSave();
+        await this.testAndSave(false);
       },
       clearAllData() {
         if (!confirm(this.marksDirty ? "尚有未同步批注。确认放弃并清除凭据？" : "Clear all saved credentials?")) return;
+        this.stopNoteChecks();
         ICS.webMarks?.reset();
         clearTimeout(this._searchTimeout);
         clearTimeout(this._subsFilterTimer);
@@ -373,8 +380,8 @@ window.ICS.appFeatures = (() => {
 
       /* ── Subscriptions Editor ── */
       openSubscriptions() {
-        try { this._go("subscriptions"); }
-        catch (e) { console.error("_go failed:", e); return; }
+        try { this.navigate("subscriptions"); }
+        catch (e) { console.error("Subscription navigation failed:", e); return; }
         this.allCoursesTerms = ICS.db.getAllCoursesTerms();
         this.subsTerms = [];
         this.subsDepts = [];
@@ -483,6 +490,7 @@ window.ICS.appFeatures = (() => {
         this._refreshSingleRunCache();
       },
       async saveSubscriptions() {
+        if (this.offline) return this._toast("离线副本只支持阅读，请先联网刷新", "error");
         if (this.subsSaving || this.courseDeleteBusy) return;
         const creds = S.loadCreds();
         if (!creds?.token) {
@@ -508,6 +516,7 @@ window.ICS.appFeatures = (() => {
         }
       },
       async runSingleRunWorkflow() {
+        if (this.offline) return this._toast("离线副本只支持阅读，请先联网刷新", "error");
         if (this.singleRunTriggering) return;
         if (!this.singleRunIds.length) {
           this._toast("单次运行列表为空", "error");

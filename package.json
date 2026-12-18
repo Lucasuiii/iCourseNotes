@@ -17,6 +17,6 @@
     "tailwindcss": "3.4.17"
   },
   "scripts": {
-    "build:frontend": "tailwindcss --input frontend/css/tailwind.input.css --output frontend/css/tailwind.css --content frontend/index.html,frontend/js/*.js --minify"
+    "build:frontend": "tailwindcss --input frontend/css/tailwind.input.css --output frontend/css/tailwind.css --content frontend/index.html,frontend/js/*.js --minify && node scripts/build_pwa.cjs"
   }
 }

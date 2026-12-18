@@ -136,9 +136,19 @@ uv pip compile --universal --python-version 3.12 --no-annotate \
 
 ## 更新前端和读取加密数据
 
-修改前端样式类后运行 `npm ci --ignore-scripts` 和 `npm run build:frontend`，提交
-`frontend/css/tailwind.css`。Pages 直接部署包含该样式表的静态目录。升级 SQL.js 时，须同时
-更新 HTML 中加载器的 SRI 和 `frontend/js/db.js` 中 WASM 的 SRI。
+使用 Node 24，在仓库根目录运行 `npm ci --ignore-scripts`。修改前端资源后运行
+`npm run build:frontend`，将生成的 `frontend/css/tailwind.css` 和
+`frontend/sw-assets.js` 一同提交。清单只收录静态应用文件。升级 SQL.js 时同时替换
+`frontend/js/vendor/` 下的 JS 与 WASM，并核对 HTML 和 `frontend/js/db.js` 中的 SRI。
+
+使用 HTTPS 部署整个 `frontend/` 目录，保留相对路径。开发时可在仓库根目录执行
+`python3 -m http.server 8080 --bind 127.0.0.1 --directory frontend`，访问
+`http://localhost:8080/` 并在解锁页选择仓库。不要用文件管理器直接打开 HTML。
+GitHub Pages 仍由 Deploy Frontend 工作流手动发布。新版本下载完成后，关闭同一站点的所有窗口再打开即可切换，避免编辑批注时自动刷新。
+
+在线解锁始终读取并验证云端索引。离线模式仅使用上次完整的 v5 副本，不对 GitHub 发起写入。
+本机清单与批注副本按仓库、分支和数据类型认证，使用前重新验证每个分片的密文摘要和认证标签。
+站点数据可能被浏览器清除，离线副本不代替备份。撤销令牌或轮换密钥不会从设备上远程删除旧副本。
 
 新写入的分片使用随机盐和 nonce 的 AES-256-GCM。发布端以所读取的数据提交为基线，
 在验证旧密文后复用相同的分片；分片索引认证每个分片的密文摘要。浏览器在同一页面会话内

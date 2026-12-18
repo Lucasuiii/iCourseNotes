@@ -28,12 +28,6 @@
   --sidebar-w: 256px;
 }
 
-@media (max-width: 767px) {
-  :root {
-    --reader-bottom: 58px;
-  }
-}
-
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --sidebar: #22201c;
@@ -103,9 +97,7 @@ html, body {
   top: 0;
   z-index: 30;
   height: var(--header-h);
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  background: var(--bg);
   border-bottom: 1px solid var(--rule);
   color: var(--text);
 }
@@ -568,8 +560,8 @@ html, body {
 .reader-sidebar.is-open {
   transform: translateX(0);
 }
-@media (max-width: 1279px) {
-  .reader-sidebar.is-open {
+@media screen {
+  .detail-shell:not(.sidebar-docked) .reader-sidebar.is-open {
     box-shadow: var(--shadow-lg);
     z-index: 36;
   }
@@ -665,43 +657,9 @@ html, body {
   min-width: 0;
   transition: margin-left .2s ease;
 }
-@media (min-width: 1280px) {
-  .detail-shell.sidebar-docked .reader-pane {
-    margin-left: var(--sidebar-w);
-  }
-}
+.detail-shell.sidebar-docked .reader-pane { margin-left: var(--sidebar-w); }
 
-/* Inline view mode segmented switcher (摘要 / 转录 / PPT 识别) */
-.detail-view-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  margin-top: 14px;
-  border-radius: 9px;
-  background: var(--card);
-  border: 1px solid var(--rule);
-  -webkit-user-select: none;
-  user-select: none;
-}
-.detail-view-tab {
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--muted);
-  transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
-  cursor: pointer;
-}
-.detail-view-tab:hover {
-  color: var(--text);
-}
-.detail-view-tab.is-active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
-
+/* Appearance and reader menus */
 .appearance-menu-popover {
   position: absolute;
   right: 0;
@@ -743,14 +701,128 @@ html, body {
   word-break: break-word;
 }
 
-/* Mobile view cycle FAB */
-.mobile-detail-fab {
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  color: var(--text);
-  border: 1px solid var(--rule-strong);
-  box-shadow: var(--shadow);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+.course-heading { display: flex; gap: 12px; margin: 0 4px 16px; align-items: center; flex-wrap: wrap; }
+.course-heading h2 { margin-right: auto; }
+.course-heading button { order: 1; min-height: 44px; }
+.offline-notice {
+  display: flex; gap: 10px; align-items: center; justify-content: center;
+  background: var(--card); color: var(--muted); font-size: 12px;
+}
+.offline-notice button { color: var(--accent); padding-block: 10px; }
+.continue-reading {
+  display: grid; width: 100%; padding: 16px 18px; gap: 6px; text-align: left;
+  margin-bottom: 20px; border-radius: 14px; background: var(--accent-soft);
+}
+.continue-reading span { color: var(--accent); font-size: 13px; font-weight: 600; }
+.continue-reading strong { font: 600 20px/1.4 var(--serif); overflow-wrap: anywhere; }
+.continue-reading small { color: var(--muted); }
+.semester {
+  height: 40px;
+  max-width: 100%; font-size: 14px; color: var(--text); background: var(--card);
+  border-radius: 9px; min-height: 38px; padding: 0 12px; margin-bottom: 12px;
+}
+.semester-group + .semester-group { margin-top: 26px; }
+.semester-label {
+  display: flex; align-items: baseline; gap: 10px; margin: 4px 4px 10px;
+  color: var(--text); font-size: 16px; font-weight: 600;
+}
+.semester-label small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.reader-sidebar-body .semester-label { margin: 8px 10px 4px; font-size: 13px; color: var(--muted); }
+.reader-sidebar-body .semester-group + .semester-group { margin-top: 16px; }
+.reader-sidebar-head .semester { margin: 0; max-width: 82%; }
+@media (min-width: 768px) { .reader-actions .compact-courses { display: none; } }
+@media (min-width: 1100px) { .reader-actions .compact-search { display: none; } }
+@media (display-mode: standalone) {
+  body { overscroll-behavior-y: contain; }
+  .app-header, .app-bottom-nav { -webkit-user-select: none; user-select: none; }
+}
+
+/* Compact reader. Keep the title and outline available as the page scrolls. */
+.reader-actions { max-height: calc(100dvh - var(--header-h) - 16px); overflow-y: auto; }
+.reader-actions button { min-height: 42px; font-size: 15px; }
+.reader-actions button:disabled { opacity: .5; }
+.reader-sync-status { display: block; padding: 6px 10px; font-size: 12px; overflow-wrap: anywhere; }
+.reader-sync-status:empty { display: none; }
+.reader-page .appendix { display: none; }
+.reader-course { height: 44px; color: var(--accent); font-size: 15px; font-weight: 500; }
+.note-title { margin-top: 0; text-wrap: balance; overflow-wrap: anywhere; }
+@media screen and (max-width: 1099px) {
+  .is-reading .app-primary-nav { display: none; }
+  .is-reading .app-header > div { gap: 0; }
+  .is-reading .app-header { padding-inline: 8px; }
+  .is-reading .app-icon-btn { min-width: 42px; height: 44px; }
+  .appearance-menu-popover, .font-menu-popover {
+    max-height: calc(100dvh - var(--header-h) - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  html.toc-drawer.toc-open #toc {
+    max-height: calc(100dvh - var(--reader-top) - 24px);
+    overscroll-behavior: contain;
+  }
+}
+
+@media screen and (max-width: 767px) {
+  .sidebar-toggle { display: none; }
+  .app-header.reading-focus:not(:focus-within) { transform: translateY(-100%); }
+  .app-header.reading-focus:not(:focus-within) ~ #progress { top: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    .app-header, #progress { transition: transform .18s ease; }
+  }
+  .reader-sidebar { width: min(88vw, 340px); }
+  .sidebar-lec-btn, .sidebar-course-btn { min-height: 46px; font-size: 15px; }
+  .reader-actions button { min-height: 44px; }
+  .app-bottom-tab span { font-size: 11px; }
+  .reader-course { min-width: 0; }
+  html.toc-drawer.toc-open #toc {
+    inset: auto 0 0;
+    width: 100%; max-height: min(65dvh, 560px); padding: 16px 20px 24px;
+    border-radius: 20px 20px 0 0;
+  }
+  #toc .toc-title { font-size: 14px; }
+  .ics-ann-dialog { width: 100%; max-width: none; margin: auto 0 0; border-radius: 18px 18px 0 0; }
+  #page.reader-page { padding: 24px clamp(16px, 5vw, 32px) 72px; }
+  .note-head { margin-bottom: 24px; }
+  .note-head::after { width: 100%; margin-top: 16px; }
+  .prose :is(h1,h2,h3) { margin-top: 1.8em; }
+  .prose :is(ul,ol) { padding-left: 1.25em; }
+  .prose .katex-display { margin-block: 1em; }
+  .callout { padding-inline: 12px; }
+  .ics-margin-note { flex-direction: column; gap: 4px; }
+  .ics-margin-body { width: 100%; }
+  .ics-margin-actions { align-self: flex-end; }
+  .ics-ann-head, .ics-ann-foot { flex-wrap: wrap; }
+  .ics-float-pill { border-radius: 16px; }
+  .ics-float-pill:has([data-act]) {
+    top: auto !important; bottom: max(12px, env(safe-area-inset-bottom));
+    left: 50% !important; transform: translateX(-50%); width: max-content; justify-content: center;
+  }
+}
+
+@media screen and (pointer: coarse), screen and (max-width: 767px) {
+  html { -webkit-text-size-adjust: 100%; }
+  .font-menu-option, .app-nav-tab, .sidebar-course-btn, .sidebar-lec-btn,
+  .ics-sum-btn, .ics-sum-pill, .ics-ann-foot button { min-height: 40px; }
+  .sidebar-lec-sub { font-size: 13px; }
+  #toc a { font-size: 14px; padding-block: 10px; }
+  #toc a:not(.active), #toc .toc-title { color: var(--muted); }
+  #toc .toc-depth { padding: 10px; font-size: 13px; }
+  .ics-margin-actions { opacity: 1; }
+  .ics-margin-btn, .ics-float-pill button { font-size: 13px; min-height: 36px; }
+  .ics-links summary, .ics-links button { padding-block: 8px; font-size: 14px; }
+  .ics-ann-dialog { max-height: calc(100dvh - 24px); }
+  input.ed-input, textarea.ed-input, select.ed-input, #ics-labels, .ics-ann-head select,
+  .ics-link-panel input, .ics-sum-select, .ics-sum-search { font-size: 16px; max-width: 100%; }
+}
+
+/* KaTeX display equations already scroll. Constrain long inline math independently. */
+@media screen {
+  #page :not(.katex-display) > .katex {
+    display: inline-block;
+    max-width: calc(100% - 1em);
+    overflow-x: auto;
+    vertical-align: middle;
+  }
 }
 
 /* ── Lecture State Badges (Warm Light & Dark) ── */
@@ -948,13 +1020,11 @@ mark {
 
 /* ── Print Media: Hide Web App Shell Chrome ── */
 @media print {
+  .offline-notice,
   .app-header,
   .app-bottom-nav,
   #reader-sidebar,
   .sidebar-backdrop,
-  .ics-web-controls,
-  .detail-view-tabs,
-  .mobile-detail-fab,
   .toast {
     display: none !important;
   }

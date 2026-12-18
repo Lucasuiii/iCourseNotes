@@ -316,7 +316,7 @@ ICS.retrieval = (() => {
       }
       if ((!expected || section===expected) && value.includes(needle)) matches.push(block);
     }
-    if (matches.length===1) return {node:matches[0],exact:true};
+    if (matches.length===1 || (request.firstMatch && matches.length)) return {node:matches[0],exact:true};
     return headings.length===1 ? {node:headings[0],exact:false} : null;
   }
   // A reader session owns its index. Closing the library discards plaintext and pending replies.

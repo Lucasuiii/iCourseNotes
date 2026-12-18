@@ -28,17 +28,18 @@ window.ICS.appLoader = (() => {
     return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") === expected;
   }
 
-  async function fetchShard(owner, repo, entry, meta, cache, token) {
+  async function fetchShard(owner, repo, entry, meta, cache, token, offline) {
     const expected = meta.sha256;
     if ((cache || expected !== undefined) && !/^[0-9a-f]{64}$/.test(expected || "")) {
       throw new Error("Invalid shard digest for " + entry.name);
     }
-    // A blob SHA locates the candidate. Only the fresh, authenticated index can
-    // authorize its contents. Corruption falls back to one network fetch.
+    // A blob SHA only locates a candidate. Verify against the authenticated
+    // online index or its sealed offline copy before decrypting.
     const hit = await cache?.read(entry.sha);
     if (hit instanceof Uint8Array && await checkDigest(hit, expected)) {
       return { bytes: hit, cached: true };
     }
+    if (offline) throw new Error("离线分片缺失或损坏，请联网重新同步。");
     const bytes = await ICS.github.fetchBlobBytes(owner, repo, entry.sha, token);
     if (expected && !await checkDigest(bytes, expected)) {
       throw new Error("Shard digest mismatch: " + entry.name);
@@ -61,7 +62,7 @@ window.ICS.appLoader = (() => {
     return index;
   }
 
-  async function loadFromShardManifest(manifest, index, owner, repo, branch, password, token, progress) {
+  async function loadFromShardManifest(manifest, index, owner, repo, branch, password, token, progress, offline = false) {
     const cache = ICS.cipherCache.scope(owner, repo, branch);
     const authenticated = index.version === 5;
     const entries = index.shards.map(meta => {
@@ -69,12 +70,13 @@ window.ICS.appLoader = (() => {
       if (!entry) throw new Error("Shard listed in index but missing from tree: " + meta.name);
       return entry;
     });
+    let complete = authenticated && ICS.cipherCache.enabled() && entries.length > 0;
     const pending = [];
     let next = 0, hits = 0;
     function fill() {
       while (next < entries.length && pending.length < 4) {
         const i = next++;
-        pending.push(fetchShard(owner, repo, entries[i], index.shards[i], authenticated ? cache : null, token)
+        pending.push(fetchShard(owner, repo, entries[i], index.shards[i], authenticated ? cache : null, token, offline)
           .catch(error => ({ error })));
       }
     }
@@ -95,9 +97,14 @@ window.ICS.appLoader = (() => {
       const bytes = await gunzip(compressed);
       progress("正在合并笔记 " + count);
       await ICS.db.attachShard(bytes);
-      await write;
+      if (!result.cached && !(await write)) complete = false;
     }
-    await cache.prune(authenticated ? entries.map(entry => entry.sha) : []);
+    if (offline) return;
+    const savedAt = Date.now();
+    // A missing or corrupt local copy can never replace the online trust decision.
+    const shards = entries.map(({name, sha}, i) => ({name, sha, sha256: index.shards[i].sha256}));
+    await cache.prune(authenticated ? shards.map(s => s.sha) : []);
+    if (complete && await cache.seal("snapshot", password, { savedAt, shards, index: manifest.index })) return savedAt;
   }
 
   async function loadFromLegacyBlob(manifest, owner, repo, creds, token) {
@@ -114,20 +121,43 @@ window.ICS.appLoader = (() => {
     await ICS.db.initDB(bytes);
   }
 
-  async function loadDatabase({ owner, repo, branch, creds, onProgress }) {
+  // Compare immutable blob identities only. No downloads or writes to the active SQLite reader.
+  function versionOf(manifest) {
+    return manifest.legacy?.sha || manifest.index?.sha || null;
+  }
+
+  async function loadDatabase({ owner, repo, branch, creds, onProgress, offline = false, preferLocal = false }) {
     const progress = typeof onProgress === "function" ? onProgress : () => {};
     const password = ICS.crypto.buildStoragePassword(creds);
+    async function restore() {
+      progress("正在验证离线副本…");
+      const snapshot = await ICS.cipherCache.scope(owner, repo, branch).unseal("snapshot", password);
+      if (!snapshot?.shards?.length || !Number.isFinite(snapshot.savedAt)) {
+        throw new Error("没有完整离线副本，请先联网解锁并启用缓存。");
+      }
+      await loadFromShardManifest(snapshot, {version:5, shards:snapshot.shards},
+        owner, repo, branch, password, null, progress, true);
+      return { savedAt: snapshot.savedAt, version: versionOf(snapshot), local: true };
+    }
+    if (offline) return restore();
+    if (preferLocal && ICS.cipherCache.enabled()) {
+      try { return await restore(); }
+      catch { /* Missing, rotated or damaged copy: rebuild from the online index. */ }
+    }
     progress("正在检查云端版本…");
     const manifest = await ICS.github.fetchShardManifest(owner, repo, branch, creds.token);
     if (manifest.format === "sharded") {
       progress("正在验证密钥和笔记索引…");
       const index = await fetchAndDecryptIndex(owner, repo, manifest.index.sha, password, creds.token);
-      await loadFromShardManifest(manifest, index, owner, repo, branch, password, creds.token, progress);
+      const savedAt = await loadFromShardManifest(manifest, index, owner, repo, branch, password, creds.token, progress);
+      return { savedAt, version: versionOf(manifest) };
     } else {
       progress("正在下载并解密旧版数据库…");
       await loadFromLegacyBlob(manifest, owner, repo, creds, creds.token);
+      await ICS.cipherCache.scope(owner, repo, branch).prune([]);
+      return { version: versionOf(manifest) };
     }
   }
 
-  return { loadDatabase };
+  return { loadDatabase, versionOf };
 })();

@@ -20,7 +20,7 @@ const context = vm.createContext({
     },
   },
   async fetch(url, options) {
-    assert.equal(url, 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/sql-wasm.wasm');
+    assert.equal(url, 'js/vendor/sql-wasm.wasm');
     assert.equal(options.credentials, 'omit');
     assert.equal(options.integrity, integrity);
     downloads++;

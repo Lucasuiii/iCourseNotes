@@ -1004,6 +1004,9 @@
     <h2 class="ed-heading text-2xl mb-5 px-1">设置</h2>
     <section class="ed-card p-4 mb-5 text-sm space-y-2">
       <h3 class="font-semibold">安装与离线阅读</h3>
+      <button type="button" class="ed-btn ed-btn-primary px-4 py-2" x-show="updateReady"
+              @click="applyUpdate()" :disabled="applyingUpdate"
+              x-text="applyingUpdate ? '更新中…' : '发现新版本，立即更新'"></button>
       <p x-show="!window.matchMedia('(display-mode: standalone)').matches" class="ed-muted">
         iPhone 和 iPad 在 Safari 的分享菜单中选择「添加到主屏幕」。电脑可使用浏览器的安装选项。
       </p>
@@ -1273,6 +1276,14 @@
   </div>
 </div>
 
+<aside x-show="updateReady && !updateLater && !toast && view !== 'loading' && view !== 'settings'"
+       class="toast toast-success shell-update" aria-label="应用更新">
+  <span role="status">发现新版本</span>
+  <button type="button" @click="applyUpdate()" :disabled="applyingUpdate"
+          x-text="applyingUpdate ? '更新中…' : '立即更新'"></button>
+  <button type="button" @click="updateLater = true" :disabled="applyingUpdate">稍后</button>
+</aside>
+
 <!-- ── TOAST ── -->
 <div x-show="toast" x-transition.opacity
      class="toast"
@@ -1316,6 +1327,7 @@
 <script defer src="js/annotation-sync.js?v=links-4"></script>
 <script defer src="js/web-marks.js?v=pwa-1"></script>
 <script defer src="js/cipher-cache.js?v=pwa-1"></script>
+<script defer src="js/app-update.js"></script>
 <script defer src="js/app-state.js?v=pwa-1"></script>
 <script defer src="js/app-loader.js?v=pwa-1"></script>
 <script defer src="js/app-navigation.js?v=pwa-1"></script>

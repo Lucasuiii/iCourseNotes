@@ -37,6 +37,46 @@ function handle(url, options={}) {
   let installed;
   events.install({waitUntil(promise){installed=promise;}});
   await installed;
+  let activated = 0;
+  self.skipWaiting = async () => { activated++; };
+  events.message({data:'other'});
+  assert.equal(activated, 0);
+  events.message({data:'activate-update', waitUntil(promise){installed=promise;}});
+  await installed;
+  assert.equal(activated, 1);
+
+  // A waiting release can predate the page. Recheck edits after activation too.
+  let reloads = 0, requests = 0;
+  const sw = new EventTarget();
+  const registration = new EventTarget();
+  registration.waiting = {postMessage(data) {
+    assert.equal(data, 'activate-update');
+    requests++;
+  }};
+  sw.controller = {};
+  sw.register = async () => registration;
+  sw.ready = Promise.resolve(registration);
+  const window = Object.assign(new EventTarget(), {isSecureContext:true, location:{reload(){ reloads++; }}});
+  const document = Object.assign(new EventTarget(), {querySelector(){ return null; }});
+  vm.runInNewContext(read('js/app-update.js').toString(), {
+    window, ICS:window.ICS={}, navigator:{serviceWorker:sw}, document, setTimeout, clearTimeout, setInterval(){},
+  });
+  const app = {...window.ICS.appUpdate.methods(), view:'detail', _toast(){}, rememberPosition(){}};
+  await app.bindUpdates();
+  assert(app.updateReady);
+  app.marksDirty = true;
+  app.applyUpdate();
+  assert.equal(requests, 0);
+  app.marksDirty = false;
+  app.applyUpdate();
+  assert.equal(requests, 1);
+  app.marksDirty = true;
+  sw.dispatchEvent(new Event('controllerchange'));
+  assert.equal(reloads, 0);
+  app.marksDirty = false;
+  app.applyUpdate();
+  assert.equal(reloads, 1);
+
   assert.equal(manifest.display,'standalone');
   assert.equal(await handle(manifest.start_url,{mode:'navigate'}),scope+'index.html');
   assert.equal(await handle('index.html?from=home',{mode:'navigate'}),scope+'index.html');

@@ -908,6 +908,12 @@ mark {
   max-width: min(460px, calc(100vw - 32px));
   text-align: center;
 }
+.shell-update {
+  display: flex; align-items: center; width: max-content; gap: 6px;
+  padding: 4px 10px 4px 16px; bottom: calc(76px + env(safe-area-inset-bottom));
+}
+.shell-update button { min-height: 44px; padding-inline: 8px; }
+.shell-update button:first-of-type { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .toast-success {
   background: #2c2a26;
   color: #fbf9f4;

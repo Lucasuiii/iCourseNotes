@@ -18,6 +18,7 @@ document.addEventListener("alpine:init", () => {
     }
     merge(instance, S.freshSession());
     merge(instance, S.initialUiState());
+    merge(instance, ICS.appUpdate?.methods());
     merge(instance, ICS.appNavigation?.methods());
     merge(instance, ICS.appFeatures?.methods());
     merge(instance, {
@@ -28,12 +29,7 @@ document.addEventListener("alpine:init", () => {
         window.addEventListener("offline", () => {
           if (this.view === "setup" && this.cacheEnabled) this.useOffline = true;
         });
-        if ('serviceWorker' in navigator && window.isSecureContext) {
-          navigator.serviceWorker.register('./sw.js', {updateViaCache:'none'})
-            .then(() => navigator.serviceWorker.ready)
-            .then(() => { this.shellReady = true; })
-            .catch(() => { this.shellError = true; });
-        }
+        void this.bindUpdates();
         this._mountReader();
         this._bindAppListeners();
         S.applyThemeToDocument(this.themeMode);

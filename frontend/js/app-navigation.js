@@ -56,10 +56,20 @@ window.ICS.appNavigation = (() => {
         }
       },
       get courseTerms() {
-        return [...new Set(this.courses.map(c => c.term).filter(Boolean))].sort().reverse();
+        return this.courseGroups.map(group => group.term);
       },
-      get visibleCourses() {
-        return this.term ? this.courses.filter(c => c.term === this.term) : this.courses;
+      get visibleGroups() {
+        return this.courseGroups.filter(group => !this.term || group.term === this.term);
+      },
+      get courseGroups() {
+        const groups = new Map();
+        for (const course of this.courses) {
+          if (!groups.has(course.term)) groups.set(course.term, []);
+          groups.get(course.term).push(course);
+        }
+        return Array.from(groups.keys()).sort().reverse().map(term => ({
+          term, label: this.termLabel(term), courses: groups.get(term),
+        }));
       },
       termLabel(term) {
         const m = /^(\d{4})-(\d{4})(1|2|暑期)$/.exec(term);
@@ -79,7 +89,7 @@ window.ICS.appNavigation = (() => {
           } else c.term = "0";
         }
         if (resetTerm || (this.term && !this.courseTerms.includes(this.term))) {
-          this.term = this.courseTerms.length > 1 ? this.courseTerms[0] : "";
+          this.term = "";
         }
       },
       markReturnPoint() {
@@ -254,9 +264,14 @@ window.ICS.appNavigation = (() => {
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("application/x-ics-course", "move");
       },
+      canMoveCourse(id, target) {
+        if (id == null || String(id) === String(target) || this.isStarred(id) !== this.isStarred(target)) return false;
+        const find = key => this.courses.find(c => String(c.course_id) === String(key));
+        const from = find(id), to = find(target);
+        return !!from && !!to && from.term === to.term;
+      },
       allowCourseDrop(event, id) {
-        const from = this.draggingCourse;
-        if (from === null || from === String(id) || this.isStarred(from) !== this.isStarred(id)) return;
+        if (!this.canMoveCourse(this.draggingCourse, id)) return;
         event.preventDefault();
         this.courseDropTarget = String(id);
       },
@@ -264,10 +279,10 @@ window.ICS.appNavigation = (() => {
         this.draggingCourse = this.courseDropTarget = null;
       },
       moveCourse(id, target) {
+        this.endCourseDrag();
+        if (!this.canMoveCourse(id, target)) return;
         const from = this.courses.findIndex(c => String(c.course_id) === String(id));
         const to = this.courses.findIndex(c => String(c.course_id) === String(target));
-        this.endCourseDrag();
-        if (from < 0 || to < 0 || from === to || this.isStarred(id) !== this.isStarred(target)) return;
         const next = this.courses.slice();
         next.splice(to, 0, next.splice(from, 1)[0]);
         this.courses = next;

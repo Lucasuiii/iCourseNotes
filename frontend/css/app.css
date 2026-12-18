@@ -723,6 +723,14 @@ html, body {
   max-width: 100%; font-size: 14px; color: var(--text); background: var(--card);
   border-radius: 9px; min-height: 38px; padding: 0 12px; margin-bottom: 12px;
 }
+.semester-group + .semester-group { margin-top: 26px; }
+.semester-label {
+  display: flex; align-items: baseline; gap: 10px; margin: 4px 4px 10px;
+  color: var(--text); font-size: 16px; font-weight: 600;
+}
+.semester-label small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.reader-sidebar-body .semester-label { margin: 8px 10px 4px; font-size: 13px; color: var(--muted); }
+.reader-sidebar-body .semester-group + .semester-group { margin-top: 16px; }
 .reader-sidebar-head .semester { margin: 0; max-width: 82%; }
 @media (min-width: 768px) { .reader-actions .compact-courses { display: none; } }
 @media (min-width: 1100px) { .reader-actions .compact-search { display: none; } }

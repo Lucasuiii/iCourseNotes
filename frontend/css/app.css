@@ -759,7 +759,7 @@ html, body {
 @media screen and (max-width: 767px) {
   .sidebar-toggle { display: none; }
   .app-header.reading-focus:not(:focus-within) { transform: translateY(-100%); }
-  .app-header.reading-focus:not(:focus-within) + .offline-notice + #progress { top: 0; }
+  .app-header.reading-focus:not(:focus-within) ~ #progress { top: 0; }
   @media (prefers-reduced-motion: no-preference) {
     .app-header, #progress { transition: transform .18s ease; }
   }

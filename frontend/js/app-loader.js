@@ -104,7 +104,7 @@ window.ICS.appLoader = (() => {
     // A missing or corrupt local copy can never replace the online trust decision.
     const shards = entries.map(({name, sha}, i) => ({name, sha, sha256: index.shards[i].sha256}));
     await cache.prune(authenticated ? shards.map(s => s.sha) : []);
-    if (complete && await cache.seal("snapshot", password, { savedAt, shards })) return savedAt;
+    if (complete && await cache.seal("snapshot", password, { savedAt, shards, index: manifest.index })) return savedAt;
   }
 
   async function loadFromLegacyBlob(manifest, owner, repo, creds, token) {
@@ -121,10 +121,15 @@ window.ICS.appLoader = (() => {
     await ICS.db.initDB(bytes);
   }
 
-  async function loadDatabase({ owner, repo, branch, creds, onProgress, offline = false }) {
+  // Compare immutable blob identities only. No downloads or writes to the active SQLite reader.
+  function versionOf(manifest) {
+    return manifest.legacy?.sha || manifest.index?.sha || null;
+  }
+
+  async function loadDatabase({ owner, repo, branch, creds, onProgress, offline = false, preferLocal = false }) {
     const progress = typeof onProgress === "function" ? onProgress : () => {};
     const password = ICS.crypto.buildStoragePassword(creds);
-    if (offline) {
+    async function restore() {
       progress("正在验证离线副本…");
       const snapshot = await ICS.cipherCache.scope(owner, repo, branch).unseal("snapshot", password);
       if (!snapshot?.shards?.length || !Number.isFinite(snapshot.savedAt)) {
@@ -132,20 +137,27 @@ window.ICS.appLoader = (() => {
       }
       await loadFromShardManifest(snapshot, {version:5, shards:snapshot.shards},
         owner, repo, branch, password, null, progress, true);
-      return snapshot.savedAt;
+      return { savedAt: snapshot.savedAt, version: versionOf(snapshot), local: true };
+    }
+    if (offline) return restore();
+    if (preferLocal && ICS.cipherCache.enabled()) {
+      try { return await restore(); }
+      catch { /* Missing, rotated or damaged copy: rebuild from the online index. */ }
     }
     progress("正在检查云端版本…");
     const manifest = await ICS.github.fetchShardManifest(owner, repo, branch, creds.token);
     if (manifest.format === "sharded") {
       progress("正在验证密钥和笔记索引…");
       const index = await fetchAndDecryptIndex(owner, repo, manifest.index.sha, password, creds.token);
-      return loadFromShardManifest(manifest, index, owner, repo, branch, password, creds.token, progress);
+      const savedAt = await loadFromShardManifest(manifest, index, owner, repo, branch, password, creds.token, progress);
+      return { savedAt, version: versionOf(manifest) };
     } else {
       progress("正在下载并解密旧版数据库…");
       await loadFromLegacyBlob(manifest, owner, repo, creds, creds.token);
       await ICS.cipherCache.scope(owner, repo, branch).prune([]);
+      return { version: versionOf(manifest) };
     }
   }
 
-  return { loadDatabase };
+  return { loadDatabase, versionOf };
 })();

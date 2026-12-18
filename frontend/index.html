@@ -256,6 +256,11 @@
   <button type="button" @click="refresh()">联网刷新</button>
 </div>
 
+<div x-show="view === 'courses' && (notesUpdated || checkFailed)" class="offline-notice" role="status">
+  <span x-text="notesUpdated ? '笔记有更新' : '暂时无法检查更新，仍可阅读'"></span>
+  <button type="button" @click="notesUpdated ? refresh() : checkNotes()" x-text="notesUpdated ? '刷新笔记' : '重试'"></button>
+</div>
+
 <!-- Reading progress bar (detail view) -->
 <div id="progress" x-show="view === 'detail'"></div>
 
@@ -318,7 +323,7 @@
         <button type="button" @click="refresh()" class="ed-btn ed-btn-primary px-6 py-2 text-sm">
           重试
         </button>
-        <button x-show="cacheEnabled" type="button" @click="_loadDB(ICS.appState.loadCreds(), false, true)" class="ed-btn ed-btn-outline px-4 py-2">读取离线副本</button>
+        <button x-show="cacheEnabled" type="button" @click="_loadDB(ICS.appState.loadCreds(), {offline: true})" class="ed-btn ed-btn-outline px-4 py-2">读取离线副本</button>
         <button type="button" @click="view = 'setup'" class="text-sm ed-muted underline underline-offset-4 hover:opacity-80">
           重新输入密钥
         </button>

@@ -74,7 +74,7 @@
       message: summary,
     };
   }
-  async function connect(app, creds) {
+  async function connect(app, creds, local = false) {
     reset();
     const token = (creds.token || '').trim();
     const s = session = {app, doc:protocol.empty(), writable:!!token, generation:0};
@@ -82,18 +82,20 @@
     app.marksEditable = false;
     app.marksError = false;
     app.marksMessage = '';
-    if (app.offline) {
-      app.marksMessage = '离线只读 · 无批注缓存';
+    if (app.offline || local) {
+      if (app.offline) app.marksMessage = '离线只读 · 无批注缓存';
       try {
         const cache = ICS.cipherCache.scope(app.repoOwner, app.repoName, app.dataBranch);
         const saved = await cache.unseal('annotations', ICS.crypto.buildStoragePassword(creds));
-        if (s !== session || !saved) return;
-        s.doc = saved.doc;
-        applyTitles(s, saved.titles);
-        app.marksMessage = '批注只读 · ' + new Date(saved.savedAt).toLocaleString();
-        if (app.view === 'detail') window.ICSAnnotations.setAnnotations(active());
+        if (s !== session) return;
+        if (saved) {
+          s.doc = saved.doc;
+          applyTitles(s, saved.titles);
+          app.marksMessage = '批注只读 · ' + new Date(saved.savedAt).toLocaleString();
+          if (app.view === 'detail') window.ICSAnnotations.setAnnotations(active());
+        }
       } catch { if (s === session) app.marksMessage = '批注缓存不可用'; }
-      return;
+      if (app.offline || s !== session) return;
     }
     if (app.dataBranch !== 'data') {
       app.marksMessage = '仅 data 分支支持批注同步';

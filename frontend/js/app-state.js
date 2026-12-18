@@ -191,6 +191,7 @@ window.ICS.appState = (() => {
   const freshSession = () => ({
     marksDirty: false, marksEditable: false, marksBusy: false, marksError: false, marksMessage: "", includeMarks: false,
     syncStatus: { notes: null, annotations: null, titles: null },
+    notesUpdated: false, checkFailed: false,
     readingFocus: false, managingCourses: false, useOffline: false, offline: false, snapshotTime: "",
     readingScope: "", lastLecture: null, term: "", summaryOpen: false, annotationsHidden: false,
     returnPoint: null, _searchTarget: null,

@@ -327,11 +327,11 @@ window.ICS.appFeatures = (() => {
         if (input) this.setup.dbkey = input.value;
         await this.testAndSave();
       },
-      async testAndSave() {
+      async testAndSave(preferLocal = true) {
         if (this.setupTesting) return;
         this.setupTesting = true;
         this.setupError = "";
-        try { await this._loadDB({ ...this.setup }, true, this.useOffline); }
+        try { await this._loadDB({ ...this.setup }, {fromSetup: true, offline: this.useOffline, preferLocal}); }
         finally { this.setupTesting = false; }
       },
       async unlockWithKeyFile(event) {
@@ -361,10 +361,11 @@ window.ICS.appFeatures = (() => {
         if (this.marksDirty) { this._toast("请先同步批注再切换设置", "error"); return; }
         this.useOffline = false;
         this.setup = { ...this.settingsForm };
-        await this.testAndSave();
+        await this.testAndSave(false);
       },
       clearAllData() {
         if (!confirm(this.marksDirty ? "尚有未同步批注。确认放弃并清除凭据？" : "Clear all saved credentials?")) return;
+        this.stopNoteChecks();
         ICS.webMarks?.reset();
         clearTimeout(this._searchTimeout);
         clearTimeout(this._subsFilterTimer);

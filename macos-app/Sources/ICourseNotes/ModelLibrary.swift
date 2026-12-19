@@ -2,11 +2,16 @@ import SwiftUI
 
 struct NamedModel: Identifiable, Codable, Equatable, Sendable {
     static let agent = "antigravity"
+    static let cliNames = ["claude": "Claude Code", "codex": "Codex"]
+    static func validCLIModel(_ model: String) -> Bool {
+        model.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}(?:\[1m\])?$"#, options: .regularExpression) != nil
+            && AIService.validModel(model)
+    }
     var id = UUID().uuidString
     var name: String
     var service: String
     var model: String
-    var isAgent: Bool { service == Self.agent }
+    var isAgy: Bool { service == Self.agent }
 
     static func draft(service: String, settings: AISettings) -> Self {
         let used = Set(settings.library?.entries.map(\.name) ?? [])
@@ -57,12 +62,15 @@ struct ModelLibrary: Codable, Equatable, Sendable {
 extension AISettings {
     func defaultModel(_ id: String, _ task: AITask) -> String {
         if id == Self.official {
-            return [.summary, .transcript, .handout].contains(task) ? "deepseek-v4-flash" : "deepseek-flash"
+            return "deepseek-flash"
         }
         return services.first { $0.id == id }?.model ?? ""
     }
 
     func connection(_ id: String, key: String?) throws -> AIService {
+        if let name = NamedModel.cliNames[id] {
+            return AIService(id: id, kind: id, name: name, base: "")
+        }
         if id == Self.official {
             return AIService(id: id, kind: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1",
                              key: key ?? "", model: defaultModel(id, .summary), maxTokens: 32768)
@@ -158,6 +166,11 @@ private struct NamedModelEditor: View {
     let save: (NamedModel) -> Void
     @Environment(\.dismiss) private var dismiss
     private var name: String { entry.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var validModel: Bool {
+        if entry.isAgy { return catalog.catalog[entry.model] != nil }
+        if NamedModel.cliNames[entry.service] != nil { return NamedModel.validCLIModel(entry.model) }
+        return AIService.validModel(entry.model)
+    }
     private var duplicate: Bool {
         settings.library?.entries.contains { $0.id != entry.id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame } == true
     }
@@ -167,18 +180,24 @@ private struct NamedModelEditor: View {
             TextField("名称，例如「日常摘要」", text: $entry.name)
             Picker("服务", selection: $entry.service) {
                 Text("Antigravity · agy").tag(NamedModel.agent)
+                Text("Claude Code").tag("claude")
+                Text("Codex").tag("codex")
                 Text("DeepSeek").tag(AISettings.official)
                 ForEach(settings.services) { Text($0.name).tag($0.id) }
             }.onChange(of: entry.service) { _, id in
-                entry.model = entry.isAgent ? AgyModel.selection() : settings.defaultModel(id, .summary)
+                entry.model = entry.isAgy ? AgyModel.selection() : settings.defaultModel(id, .summary)
             }
-            if entry.isAgent {
+            if entry.isAgy {
                 AgyModelPicker(store: catalog, bridge: bridge, variant: $entry.model, refreshOnOpen: true)
                 Text(entry.model).font(.caption.monospaced()).foregroundStyle(.secondary)
             } else {
-                APIModelField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true) {
+                ModelChoiceField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true) {
                     try settings.connection(entry.service, key: officialKey)
                 }.id(entry.service)
+            }
+            if NamedModel.cliNames[entry.service] != nil {
+                Text("使用本机 CLI 的登录状态。模型目录可能含账号尚未开通的选项。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if duplicate { Text("这个名称已使用。").foregroundStyle(.orange) }
             HStack {
@@ -186,7 +205,7 @@ private struct NamedModelEditor: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("完成") { entry.name = name; save(entry); dismiss() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(duplicate || name.isEmpty || (entry.isAgent ? catalog.catalog[entry.model] == nil : !AIService.validModel(entry.model)))
+                    .disabled(duplicate || name.isEmpty || !validModel)
             }
         }.padding(24).frame(width: 490).background(AppTheme.paperBackground)
     }

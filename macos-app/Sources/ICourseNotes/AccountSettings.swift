@@ -395,7 +395,7 @@ struct AccountSettings: View {
 
     private var readiness: some View {
         let count = (try? PersonalWorkspace.normalize(courses).split(separator: ",").count) ?? 0
-        let agy = ai.library?.choice(.summary)?.isAgent ?? (provider == .gemini)
+        let agy = ai.library?.choice(.summary)?.isAgy ?? (provider == .gemini)
         return VStack(alignment: .leading, spacing: 16) {
             card {
                 readinessRow(.campus, checks[.campus].map { feedback($0, .campus) } ?? (loginFilled ? "已填写 · 未验证" : "待填写"), ok: isVerified(.campus))

@@ -46,14 +46,19 @@ struct AIService: Codable, Identifiable, Equatable, Sendable {
             && (256...131072).contains(maxTokens) && ["openai", "anthropic", "deepseek"].contains(kind)
     }
 
-    func fetchModels(_ bridge: Bridge) throws -> [String] {
-        guard validEndpoint && validKey else { throw BridgeError(message: "请检查地址和密钥。") }
-        let result: [String: String] = try bridge.exchange("mac_credentials.py", in: bridge.projectRoot,
-            request: ["listModels": ["kind": kind, "key": key, "base": base]], timeout: 35)
-        guard let raw = result["models"] else {
-            throw BridgeError(message: result["status"] == "rejected" ? "密钥被拒绝，请检查权限。" : "未能读取列表，可手动输入模型 ID。")
+    var usesCLI: Bool { NamedModel.cliNames[kind] != nil }
+
+    func fetchModels(_ bridge: Bridge) throws -> [String: String] {
+        if !usesCLI && (!validEndpoint || !validKey) {
+            throw BridgeError(message: "请先填写服务地址和密钥。")
         }
-        return try JSONDecoder().decode([String].self, from: Data(raw.utf8))
+        struct Response: Decodable { let models: [String: String]?; let message: String? }
+        let request = usesCLI ? ["kind": kind] : ["kind": kind, "key": key, "base": base]
+        let result: Response = try bridge.exchange("model_catalog.py", in: bridge.projectRoot, request: request, timeout: 35)
+        guard let models = result.models, !models.isEmpty else {
+            throw BridgeError(message: result.message ?? "未能读取模型列表。")
+        }
+        return models
     }
 }
 
@@ -78,7 +83,8 @@ struct AISettings: Codable, Equatable, Sendable {
     }
 
     func title(_ id: String) -> String {
-        id == NamedModel.agent ? "Antigravity" : id == Self.official ? "DeepSeek" : services.first { $0.id == id }?.name ?? "请选择服务"
+        if let name = NamedModel.cliNames[id] { return name }
+        return id == NamedModel.agent ? "Antigravity" : id == Self.official ? "DeepSeek" : services.first { $0.id == id }?.name ?? "请选择服务"
     }
 
     mutating func remove(_ service: AIService) {
@@ -94,7 +100,7 @@ struct AISettings: Codable, Equatable, Sendable {
         let preset = library?.choice(task)
         if library != nil && preset == nil { throw BridgeError(message: "请为「\(task.title)」重新选择模型。") }
         let id = preset?.service ?? assignments[task.id] ?? primary
-        if let preset, preset.isAgent {
+        if let preset, preset.isAgy {
             guard preset.model.range(of: #"^[a-z0-9][a-z0-9._-]{0,95}$"#, options: .regularExpression) != nil else {
                 throw BridgeError(message: "请重新选择 Antigravity 模型。")
             }
@@ -102,6 +108,10 @@ struct AISettings: Codable, Equatable, Sendable {
         }
         var service = try connection(id, key: legacyKey)
         service.model = preset?.model ?? models[task.id] ?? defaultModel(id, task)
+        if service.usesCLI {
+            guard NamedModel.validCLIModel(service.model) else { throw BridgeError(message: "请重新选择本地模型。") }
+            return service
+        }
         guard service.validKey else { throw BridgeError(message: "「\(task.title)」缺少 \(service.name) 密钥，请填写密钥或更换模型。") }
         guard service.valid else { throw BridgeError(message: "请检查「\(task.title)」的接口地址、模型 ID 和密钥。") }
         return service
@@ -136,7 +146,7 @@ private struct ServiceEditor: View {
     @State private var cleared = false
 
     private var duplicate: Bool {
-        ["antigravity", "deepseek"].contains(service.name.lowercased()) || existing.contains { $0.id != service.id && $0.name.lowercased() == service.name.lowercased() }
+        ["antigravity", "deepseek", "claude", "claude code", "codex"].contains(service.name.lowercased()) || existing.contains { $0.id != service.id && $0.name.lowercased() == service.name.lowercased() }
     }
     private func invalidate() {
         if !service.key.isEmpty { service.key = ""; cleared = true }
@@ -183,7 +193,7 @@ private struct ServiceEditor: View {
                             Task {
                                 defer { fetching = false }
                                 do {
-                                    models = try await Task.detached { try current.fetchModels(bridge) }.value
+                                    models = try await Task.detached { try current.fetchModels(bridge).keys.sorted() }.value
                                     feedback = "已读取 \(models.count) 个模型，请选择或手填。"
                                 } catch { feedback = (error as? BridgeError)?.message ?? "无法获取列表，可手填模型 ID。" }
                             }
@@ -250,6 +260,10 @@ struct ServiceList: View {
         } message: { Text("使用该服务的任务将跟随默认服务。请检查分配后保存。") }
         serviceRow(NamedModel.agent, "本机 agy")
         Divider()
+        serviceRow("claude", "本机 claude")
+        Divider()
+        serviceRow("codex", "本机 codex")
+        Divider()
         serviceRow(AISettings.official, "官方接口")
         ForEach(settings.services) { service in
             Divider()
@@ -259,7 +273,7 @@ struct ServiceList: View {
 
     private func serviceRow(_ id: String, _ detail: String) -> some View {
         HStack(spacing: 11) {
-            Image(systemName: id == NamedModel.agent ? "terminal" : "network").foregroundStyle(.tint)
+            Image(systemName: (id == NamedModel.agent || NamedModel.cliNames[id] != nil) ? "terminal" : "network").foregroundStyle(.tint)
             Text(settings.title(id)).fontWeight(.medium)
             Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
@@ -276,29 +290,52 @@ struct ServiceList: View {
     }
 }
 
-struct APIModelField: View {
+struct ModelChoiceField: View {
     let bridge: Bridge
     @Binding var value: String
     let placeholder: String
     var refreshOnOpen = false
     let service: () throws -> AIService
     @State private var fetching = false
-    @State private var fetched: [String] = []
+    @State private var fetched: [String: String] = [:]
+    private var selectedID: String { value.isEmpty && !refreshOnOpen ? placeholder : value }
+    private func label(_ id: String) -> String {
+        guard let name = fetched[id], name != id else { return id }
+        return name + "  ·  " + id
+    }
     @State private var notice = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                TextField(placeholder, text: $value).textFieldStyle(.roundedBorder)
-                if !fetched.isEmpty {
-                    Menu("选择") {
-                        ForEach(fetched, id: \.self) { id in Button(id) { value = id } }
-                    }.fixedSize()
+                if fetched.isEmpty {
+                    TextField(placeholder, text: $value).textFieldStyle(.roundedBorder)
+                } else {
+                    Menu {
+                        ForEach(fetched.keys.sorted(), id: \.self) { id in
+                            Button { value = id } label: {
+                                if selectedID == id { Label(label(id), systemImage: "checkmark") }
+                                else { Text(label(id)) }
+                            }
+                        }
+                    } label: {
+                        Text(selectedID.isEmpty ? "选择模型" : (fetched[selectedID] ?? selectedID))
+                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 Button { fetchModels() } label: {
                     if fetching { ProgressView().controlSize(.small) }
                     else { Image(systemName: "arrow.clockwise") }
-                }.disabled(fetching).help("从 API 服务获取模型列表，也可以手动输入 ID")
+                }.disabled(fetching).help("刷新模型目录")
+            }
+            if !fetched.isEmpty {
+                HStack {
+                    Text("调用 ID").font(.caption).foregroundStyle(.secondary)
+                    TextField(placeholder, text: $value).textFieldStyle(.plain).font(.caption.monospaced())
+                }
+                if !selectedID.isEmpty && fetched[selectedID] == nil {
+                    Text("当前 ID 未列在目录中，已保留原选择。").font(.caption).foregroundStyle(.orange)
+                }
             }
             if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }.onAppear { if refreshOnOpen { fetchModels() } }
@@ -313,11 +350,20 @@ struct APIModelField: View {
             do {
                 let selected = try service()
                 let bridge = bridge
+                let cacheKey = "ICN.modelCatalog." + selected.id
+                if (selected.usesCLI || selected.kind == "deepseek"), fetched.isEmpty {
+                    fetched = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] ?? [:]
+                }
                 let names = try await Task.detached { try selected.fetchModels(bridge) }.value
                 guard selected == (try service()) else { return }
-                fetched = names.filter(AIService.validModel)
-                if fetched.isEmpty { notice = "没有可用模型，请手动输入 ID。" }
-            } catch { notice = error.localizedDescription }
+                fetched = names.filter { AIService.validModel($0.key) }
+                if selected.usesCLI || selected.kind == "deepseek" {
+                    UserDefaults.standard.set(fetched, forKey: cacheKey)
+                }
+                notice = "已刷新 · \(fetched.count) 个选项"
+            } catch {
+                notice = (fetched.isEmpty ? "" : "沿用缓存。") + ((error as? BridgeError)?.message ?? "无法读取模型列表。")
+            }
         }
     }
 }
@@ -326,7 +372,7 @@ extension Bridge {
     func handoutService() throws -> AIService {
         let saved = try DesktopCredentials(root: projectRoot).read()
         let settings = try AISettings.read(saved)
-        if settings.library?.choice(.handout)?.isAgent == true { throw BridgeError(message: "讲义润色服务已切换，请重新打开。") }
+        if settings.library?.choice(.handout)?.isAgy == true { throw BridgeError(message: "讲义润色服务已切换，请重新打开。") }
         return try settings.service(for: .handout, key: saved[DesktopCredentials.api])
     }
 }

@@ -22,17 +22,21 @@ def require_model(provider, model):
         raise ValueError('Incompatible Antigravity engine')
 
 
+def agent_kinds(routes):
+    return {s.get('kind') for s in json.loads(routes or '{}').values()} & {'antigravity', 'claude', 'codex'}
+
+
 def uses_agent(routes):
-    return bool(routes) and any(s.get('kind') == 'antigravity' for s in json.loads(routes).values())
+    return bool(agent_kinds(routes))
 
 
 def prepare_routes():
-    """Use the app's two routing adapters even when a project pins an older engine."""
+    """Use the app's routing adapters even when a project pins an older engine."""
     import src.ai
     folder = Path(__file__).resolve().parents[1] / 'engine/source/src/ai'
     if not folder.is_dir():
         folder = Path(__file__).resolve().parents[2] / 'src/ai'
-    for name in ('agy_provider', 'desktop_api'):
+    for name in ('agy_provider', 'cli_provider', 'desktop_api'):
         spec = importlib.util.spec_from_file_location('src.ai.' + name, folder / (name + '.py'))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

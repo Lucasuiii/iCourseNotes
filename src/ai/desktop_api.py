@@ -46,13 +46,27 @@ def request(service, path, *, body=None, timeout=20):
         return response.json()
 
 
-def models(service):
-    data = request(service, '/models')
-    ids = sorted({row['id'] for row in data.get('data', []) if isinstance(row, dict)
-                  and isinstance(row.get('id'), str) and 0 < len(row['id']) <= 256 and row['id'].isprintable()})
-    if not ids:
+def model_catalog(service):
+    result = {}
+    for row in request(service, '/models').get('data', []):
+        if not isinstance(row, dict):
+            continue
+        ident = row.get('id')
+        if not isinstance(ident, str) or not re.fullmatch(r'[^\s\x00-\x1f]{1,256}', ident):
+            continue
+        name = row.get('name') or row.get('display_name')
+        title = name if isinstance(name, str) and 0 < len(name) <= 160 and name.isprintable() else ident
+        size = row.get('context_window')
+        if type(size) is int and size > 0:
+            title += ' · ' + (f'{size // 1024}K' if size % 1024 == 0 else f'{size:,}') + ' 上下文'
+        result[ident] = title
+    if not result:
         raise ValueError('No model IDs')
-    return ids[:1000]
+    return dict(sorted(result.items())[:1000])
+
+
+def models(service):
+    return list(model_catalog(service))
 
 
 def configure(raw):
@@ -64,7 +78,11 @@ def configure(raw):
     if not isinstance(routes, dict) or set(routes) != set(TASKS):
         raise ValueError('Incomplete AI routes')
     for service in routes.values():
-        if service.get('kind') == 'antigravity':
+        if service.get('kind') in ('codex', 'claude'):
+            from src.ai.cli_provider import MODEL
+            if service.get('key') or service.get('base') or not MODEL.fullmatch(service['model']):
+                raise ValueError('Invalid CLI route')
+        elif service.get('kind') == 'antigravity':
             if service.get('key') or service.get('base') or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,95}', service['model']):
                 raise ValueError('Invalid local agent route')
         else:
@@ -123,6 +141,11 @@ class Client:
 
     def create(self, *, model, messages, timeout=180, max_tokens=None, response_format=None,
                temperature=None, extra_body=None, reasoning_effort=None):
+        if self.protocol in ('codex', 'claude'):
+            from src.ai.cli_provider import complete
+            if self.service.get('key') or self.service.get('base') or model != self.service['model']:
+                raise ValueError('CLI service mismatch')
+            return complete(self.protocol, model, messages, timeout, response_format)
         if self.protocol == 'antigravity':
             from src.ai.agy_provider import AgyVisionClient, normalize_agy_model
             if model != self.service['model'] or normalize_agy_model(model) != model:

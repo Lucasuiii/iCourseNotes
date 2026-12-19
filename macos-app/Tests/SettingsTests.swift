@@ -415,3 +415,20 @@ extension SettingsTests {
         XCTAssertEqual(library.entries, [agent])
     }
 }
+
+extension SettingsTests {
+    func testCLIProfilesDoNotReceiveAPIKeys() throws {
+        let claude = NamedModel(name: "讲义", service: "claude", model: "claude-fable-5-2[1m]")
+        let codex = NamedModel(name: "校对", service: "codex", model: "gpt-new")
+        let library = ModelLibrary(entries: [claude, codex], primary: claude.id, tasks: ["review": codex.id])
+        let ai = AISettings(library: library)
+        XCTAssertEqual(ai.defaultModel(AISettings.official, .summary), "deepseek-flash")
+        let raw = try XCTUnwrap(ai.resolved("never-forward"))
+        XCTAssertFalse(raw.contains("never-forward"))
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(raw.utf8))
+        XCTAssertEqual(routes["review"]?.kind, "codex")
+        XCTAssertEqual(routes["summary"]?.model, claude.model)
+        XCTAssertEqual(try ai.service(for: .handout, key: nil).kind, "claude")
+        XCTAssertFalse(NamedModel.validCLIModel("--invalid"))
+    }
+}

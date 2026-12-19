@@ -120,7 +120,7 @@ struct MaterialPanel: View {
             guard polishing else { return }
             if useAPI {
                 do { api = try bridge.handoutService().handout; apiError = "" }
-                catch { api = nil; apiError = "请在工作台 → AI 服务中配置讲义润色模型和密钥。" }
+                catch { api = nil; apiError = "请检查工作台 → AI 服务中的讲义润色配置。" }
             } else { await app.agy.refresh(bridge) }
         }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -277,8 +277,8 @@ struct MaterialPanel: View {
             if !findPages { Text("已选 \(ranges.count) 份").font(.caption).foregroundStyle(.secondary) }
         }
         if useAPI {
-            if let api {
-                APIModelField(bridge: bridge, value: $overrideModel, placeholder: api.model) {
+            if let api, NamedModel.cliNames[api.kind] == nil {
+                ModelChoiceField(bridge: bridge, value: $overrideModel, placeholder: api.model) {
                     let saved = try bridge.handoutService()
                     guard saved.handout == api else { throw BridgeError(message: "配置已更改，请重新打开。") }
                     return saved
@@ -369,8 +369,8 @@ struct MaterialPanel: View {
 
     private func initialize() {
         let preset = app.activeLibrary?.choice(.handout)
-        useAPI = preset.map { !$0.isAgent } ?? existing.map { $0.api != nil } ?? (provider == .deepSeek)
-        if let preset, preset.isAgent { variant = preset.model }
+        useAPI = preset.map { !$0.isAgy } ?? existing.map { $0.api != nil } ?? (provider == .deepSeek)
+        if let preset, preset.isAgy { variant = preset.model }
         if preset == nil, let existing, existing.api == nil { variant = existing.model }
         if let existing, let previous = existing.api {
             textOnly = existing.textOnly

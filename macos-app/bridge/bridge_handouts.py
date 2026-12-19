@@ -147,6 +147,9 @@ def _service(b, plan):
 
 def _api_turn(b, plan, prompt, files, timeout):
     service = _service(b, plan)
+    if service['kind'] in ('claude', 'codex'):
+        from agy_worker import prepare_routes
+        prepare_routes()
     from src.ai.desktop_api import Client
     content = [{'type': 'text', 'text': prompt}]
     for name, data in (files or {}).items():
@@ -165,7 +168,7 @@ def _api_turn(b, plan, prompt, files, timeout):
                                         timeout=timeout, max_tokens=8192 if files else 2048)
         return result.choices[0].message.content
     except Exception:
-        raise Refused('润色 API 请求失败或返回不完整。请核对模型、输入长度和图片支持，原文未改动。') from None
+        raise Refused('润色服务请求失败或返回不完整。请核对模型、输入长度和图片支持，原文未改动。') from None
 
 
 def _turn(b, plan, prompt, files, timeout):

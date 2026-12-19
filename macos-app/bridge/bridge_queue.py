@@ -547,9 +547,9 @@ def handout_stamp(b):
 def cmd_start(b: Workspace, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
-    from agy_worker import uses_agent
-    agent_routes = not agy_model and uses_agent(b.ENV.get('ICOURSE_AI_ROUTES'))
-    if agent_routes:
+    from agy_worker import agent_kinds
+    agent_routes = set() if agy_model else agent_kinds(b.ENV.get('ICOURSE_AI_ROUTES'))
+    if 'antigravity' in agent_routes:
         bridge_external.agy_executable(b)
     if agy_model:
         if not b.AGY_MODEL.fullmatch(agy_model):

@@ -116,7 +116,8 @@ struct Bridge: Sendable {
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = python
         process.currentDirectoryURL = root
-        let helper = try helper(name)
+        let helper = try name == "model_catalog.py"
+            ? script.deletingLastPathComponent().appending(path: name) : helper(name)
         var environment = ["PATH": executablePath, "HOME": URL.homeDirectory.path]
         if name == "mac_credentials.py" { environment["ICOURSE_MAC_OTP_HELPER"] = otpHelper }
         process.environment = environment

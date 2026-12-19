@@ -232,6 +232,19 @@ extension SettingsTests {
         XCTAssertNil(try AISettings().resolved("legacy"))
     }
 
+    func testHandoutRouteIsSeparateFromRecognition() throws {
+        let service = AIService(name: "Lectures", key: "fixture-secret", model: "default")
+        var settings = AISettings(services: [service], primary: service.id)
+        settings.models["handout"] = "test/vision"
+        let selected = try settings.service(for: .handout, key: nil)
+        XCTAssertEqual(selected.model, "test/vision")
+        let raw = try XCTUnwrap(settings.resolved(nil))
+        XCTAssertFalse(raw.contains("handout"))
+        XCTAssertFalse(raw.contains("test/vision"))
+        let plan = HandoutRequest(course: "42", model: selected.model, instructions: "", pages: [], api: selected.handout)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(plan), as: UTF8.self).contains(service.key))
+    }
+
     func testAIBaseURLRules() {
         for invalid in ["http://remote.test/v1","https://key@host/v1","https://host/v1?key=value","https://host/v1/messages"] {
             XCTAssertFalse(AIService(base: invalid).validEndpoint)

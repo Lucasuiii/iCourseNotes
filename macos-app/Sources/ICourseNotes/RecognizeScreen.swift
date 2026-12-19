@@ -18,7 +18,7 @@ struct RecognizeScreen: View {
     @State private var choosingModel = false
     private var modelLabel: String { model.agy.label(variant) }
     private var needsAgy: Bool {
-        summaryProvider == .gemini || model.recognitionSelection.contains { model.recognitionStore.handouts[$0] != nil }
+        summaryProvider == .gemini || model.recognitionSelection.contains { model.recognitionStore.handouts[$0].map { $0.api == nil } == true }
     }
 
     private var selectedCount: Int { model.recognitionSelection.count }
@@ -28,7 +28,7 @@ struct RecognizeScreen: View {
             VStack(alignment: .leading, spacing: 30) {
                 if let bridge = model.bridge {
                     HStack {
-                        Label(summaryProvider == .gemini ? "识别与润色" : "识别用 API · 润色用 agy", systemImage: "sparkles")
+                        Label(summaryProvider == .gemini ? "识别与润色" : "识别使用 API · 润色可单独选择", systemImage: "sparkles")
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button { choosingModel = true } label: {
@@ -40,7 +40,7 @@ struct RecognizeScreen: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Antigravity").font(.headline)
                                 AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
-                                Text(summaryProvider == .gemini ? "识别、找页和润色使用同一模型。" : "找页与润色使用此模型。可在设置中将识别也切换到 Antigravity。")
+                                Text(summaryProvider == .gemini ? "使用 Antigravity 的识别和润色共享此模型。" : "API 润色模型在设置 → AI 服务 → 按任务分配模型中选择。使用 Antigravity 润色时采用这里的模型。")
                                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }.padding(16).frame(width: 320)
                         }
@@ -88,9 +88,10 @@ struct RecognizeScreen: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            let count = model.recognitionSelection.filter { model.recognitionStore.handouts[$0] != nil }.count
-            if count > 0 {
-                Text("其中 \(count) 讲将额外发送摘要和已选资料给 \(modelLabel) 润色，补充仅保存在本机。")
+            let plans = model.recognitionSelection.compactMap { model.recognitionStore.handouts[$0] }
+            if !plans.isEmpty {
+                let names = Set(plans.map { plan in plan.api.map { "\($0.name) · \(plan.model)" } ?? modelLabel })
+                Text("其中 \(plans.count) 讲将额外发送摘要和所选资料给 \(names.sorted().joined(separator: "、")) 润色，补充仅存本机。")
             }
             if summaryProvider == .gemini {
                 Text(model.personal ? "由 \(modelLabel) 生成笔记，完成后保存在个人工作区。" : "由 \(modelLabel) 写初稿，完成配图和理论复核后进入待审核。")

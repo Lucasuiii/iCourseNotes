@@ -23,6 +23,7 @@ key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') 
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
 assert a.campus_mode == ('webvpn' if tag == '2-22' else 'auto')
 assert a.mlx_batch_size == ('2' if tag == '2-22' else '8')
+assert 'ICOURSE_HANDOUT_API' not in os.environ
 if Path(a.env_file).is_file() and 'AGY_ENABLED=true' in Path(a.env_file).read_text():
     from src.ai.agy_provider import normalize_agy_model
     chosen = next(line.split('=', 1)[1] for line in Path(a.env_file).read_text().splitlines() if line.startswith('AGY_MODEL='))
@@ -187,6 +188,31 @@ print(json.dumps(dict(event='result',result=dict(status='SUCCESS',
                                                    'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
         plan = dict(course='3', model=expected, instructions='', pages=[
             dict(number=1, digest='a'*64, id='12345678-1234-1234-1234-123456789abc', text=True, data='YWJj')])
+        if '--api-handout' in sys.argv:
+            import threading
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    assert self.path == '/v1/chat/completions'
+                    assert self.headers['Authorization'] == 'Bearer fixture-secret'
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    assert body['model'] == 'fixture/custom'
+                    text = body['messages'][0]['content']
+                    assert 'abc' in text and '原始摘要' in text and 'read_file' not in text
+                    reply = json.dumps([dict(after=1, pages=[1], body='模拟补充')])
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(dict(choices=[dict(finish_reason='stop', message=dict(content=reply))])).encode())
+
+                def log_message(self, *_):
+                    pass
+
+            server = HTTPServer(('127.0.0.1', 0), Handler)
+            threading.Thread(target=server.handle_request, daemon=True).start()
+            api = dict(kind='openai', id='fixture', base=f'http://127.0.0.1:{server.server_port}/v1', model='fixture/custom')
+            plan.update(api=api, model=api['model'], textOnly=True)
+            os.environ['ICOURSE_HANDOUT_API'] = json.dumps(dict(api, key='fixture-secret', maxTokens=4096))
         r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33', '--handouts',
                    '--agy-model', expected, payload={'33': plan})
         assert r['ok'] and r['claim'] is not None, r
@@ -195,6 +221,8 @@ print(json.dumps(dict(event='result',result=dict(status='SUCCESS',
         (Path(target['output'])/'summary.md').write_text('### 知识点\n原始摘要')
         env = (control/'queue.env').read_text()
         assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=' + expected in env
+        if '--api-handout' in sys.argv:
+            assert 'fixture-secret' not in env + (q/'handout-routing.json').read_text()
         assert 'SUMMARY_FIGURES=true' in env
         if personal:
             assert r['claim']['status'] == 'skipped'

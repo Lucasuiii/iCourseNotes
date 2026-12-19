@@ -233,7 +233,8 @@ final class RecognitionStore {
         if retryFailed { args.append("--retry-failed") }
         if confirmReviewRetry { args.append("--confirm-review-retry") }
         do {
-            let r = try await bridge.run(args, as: ActionResponse.self)
+            let api = FileManager.default.fileExists(atPath: URL(fileURLWithPath: queue.control).appending(path: "handout-routing.json").path)
+            let r = try await bridge.run(args, as: ActionResponse.self, handoutAPI: api)
             if !r.ok && r.needsConfirmation == true { return r }
             r.ok ? showToast(retryFailed ? "已重新启动失败课次（复用已保存的块）" : "已从断点续跑", false)
                  : showToast(r.message ?? r.errorType ?? "续跑失败", true)
@@ -296,12 +297,14 @@ final class RecognitionStore {
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
             let selectedModel = agyModel ?? AgyModel.selection()
             let plans = handouts.filter { selected.contains($0.key) }.mapValues { plan in
-                HandoutRequest(course: plan.course, model: selectedModel, instructions: plan.instructions,
+                if plan.api != nil { return plan }
+                return HandoutRequest(course: plan.course, model: selectedModel, instructions: plan.instructions,
                                pages: plan.pages, search: plan.search)
             }
             if !plans.isEmpty { args.append("--handouts") }
             let input = plans.isEmpty ? nil : try await Task.detached { try JSONEncoder().encode(plans) }.value
-            let r = try await bridge.run(args, input: input, as: ActionResponse.self, timeout: timeout)
+            let r = try await bridge.run(args, input: input, as: ActionResponse.self, timeout: timeout,
+                                         handoutAPI: plans.values.contains { $0.api != nil })
             if r.ok {
                 handouts.removeAll()
                 showToast(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Antigravity 流程", false)

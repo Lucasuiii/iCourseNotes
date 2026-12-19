@@ -452,7 +452,7 @@ struct AccountSettings: View {
                         Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                card { TaskAssignments(settings: $ai) }
+                card { TaskAssignments(bridge: bridge, officialKey: draft[DesktopCredentials.api], settings: $ai) }
             } else {
                 card {
                     Label("识别与讲义润色", systemImage: "sparkles").font(.headline)

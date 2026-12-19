@@ -536,6 +536,14 @@ def route_stamp(env):
     return hashlib.sha256(json.dumps(routes, sort_keys=True).encode()).hexdigest()
 
 
+def handout_stamp(b):
+    service = getattr(b, 'handout_api', None)
+    if not service:
+        return None
+    public = {k: service[k] for k in ('id', 'kind', 'base', 'model')}
+    return hashlib.sha256(json.dumps(public, sort_keys=True).encode()).hexdigest()
+
+
 def cmd_start(b: Workspace, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
@@ -647,6 +655,8 @@ def cmd_start(b: Workspace, args):
         if agy_model:
             start_description += '\nAntigravity ' + agy_model + ' 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
+    if any(plan.get('api') for plan in plans.values()):
+        b.write_json(control / 'handout-routing.json', {'digest': handout_stamp(b)})
     if digest := route_stamp(b.ENV):
         b.write_json(control / 'ai-routing.json', {'digest': digest})
     b.write_json(control / 'targets.json', prepared)
@@ -662,9 +672,16 @@ def cmd_start(b: Workspace, args):
 
 
 def launch_queue(b: Workspace, control, extra):
+    env = dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'), ICOURSE_PROJECT_ROOT=str(b.BASE))
+    routing = control / 'handout-routing.json'
+    if routing.exists():
+        digest = handout_stamp(b)
+        if not digest or digest != (b.read_json(routing) or {}).get('digest'):
+            raise b.Refused('请恢复原有的润色 API 服务和模型后再续跑。')
+        env['ICOURSE_HANDOUT_API'] = json.dumps(b.handout_api)
     with (control / 'coordinator-private.log').open('ab') as log:
         child = subprocess.Popen([str(b.PY), str(control / 'app_queue.py')] + extra, cwd=b.BASE,
-                                 env=dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'), ICOURSE_PROJECT_ROOT=str(b.BASE)),
+                                 env=env,
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     b.write_json(control / ('launch-result.json' if not extra else 'app-resume-launch.json'),
                  {'pid': child.pid, 'started': time.time(), 'single_model': True, 'checkpoint_blocks': 2, 'args': extra,

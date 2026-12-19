@@ -8,6 +8,7 @@ struct HandoutPages {
         let course: String
         let search: HandoutSearch
         let picks: [Pick]?
+        var textOnly: Bool?
     }
     struct Pick: Decodable {
         let id: UUID
@@ -17,21 +18,6 @@ struct HandoutPages {
         let id: UUID
         let number: Int
         let text: String
-    }
-
-    static func excerpt(_ page: PDFPage) throws -> String {
-        var text = page.string ?? ""
-        if text.filter({ $0.isLetter }).count < 15 {
-            let image = page.thumbnail(of: CGSize(width: 1250, height: 1250), for: .cropBox)
-            if let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLanguages = ["zh-Hans", "en-US"]
-                request.recognitionLevel = .fast
-                try VNImageRequestHandler(cgImage: bitmap).perform([request])
-                text += " " + (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-            }
-        }
-        return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(320))
     }
 
     static func run(_ input: Input, root: URL) throws -> Data {
@@ -56,7 +42,7 @@ struct HandoutPages {
                 }
                 ranges[pick.id, default: []].append(String(pick.number))
             }
-            let result = try shelf.request(ranges.mapValues { $0.joined(separator: ",") }, model: "", instructions: "")
+            let result = try shelf.request(ranges.mapValues { $0.joined(separator: ",") }, model: "", instructions: "", textOnly: input.textOnly == true)
             return try JSONEncoder().encode(result.pages)
         }
         var pages = [Candidate]()
@@ -67,7 +53,7 @@ struct HandoutPages {
             for i in 0..<document.pageCount where i >= item.offset {
                 try autoreleasepool {
                     guard let page = document.page(at: i) else { return }
-                    let text = try excerpt(page)
+                    let text = String(try MaterialShelf.pageText(page).prefix(320))
                     if !text.isEmpty { pages.append(Candidate(id: item.id, number: i + 1 - item.offset, text: text)) }
                 }
                 if pages.count > 2000 { throw BridgeError(message: "超过 2000 页，请缩小讲义范围。") }

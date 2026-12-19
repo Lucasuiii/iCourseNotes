@@ -7,6 +7,7 @@ shared Python environment, wrapper templates, encrypted Store) and never edits
 existing control files except the app-owned markers it creates.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
@@ -19,7 +20,6 @@ if here not in sys.path:
 # Load the shared engine from the active source before command modules import
 # stage/progress contracts.  Installed projects keep their source elsewhere.
 def _add_engine_source():
-    import json
     candidates = [Path(os.environ.get('ICOURSE_PROJECT_ROOT') or Path(here).parents[2])]
     if os.environ.get('ICOURSE_ENGINE_ROOT'):
         candidates.append(Path(os.environ['ICOURSE_ENGINE_ROOT']))
@@ -168,7 +168,10 @@ def main():
     args = p.parse_args()
     routes = os.environ.pop('ICOURSE_AI_ROUTES', None)
     try:
+        handout_api = os.environ.pop('ICOURSE_HANDOUT_API', None)
         workspace = Workspace()
+        if handout_api and args.command in ('handout', 'start', 'resume'):
+            workspace.handout_api = json.loads(handout_api)
         if routes and args.command in ('start', 'resume', 'reprocess'):
             workspace.ENV['ICOURSE_AI_ROUTES'] = routes
         if workspace.PERSONAL and args.command not in {

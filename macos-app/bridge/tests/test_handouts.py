@@ -31,6 +31,22 @@ class HandoutTests(unittest.TestCase):
         self.args = SimpleNamespace(action='generate', control=None, sub_id='123', external=False)
         self.store = self.b.store(self.root/'note-editions')
 
+    def test_api_override_and_approved_destination(self):
+        api = dict(id='demo', kind='anthropic', base='https://example.org/v1', model='default')
+        self.b.handout_api = dict(api, key='fixture-only', maxTokens=4096)
+        plan = dict(self.plan, model='course/custom', api=api)
+        reply = dict(content=[dict(type='text', text=json.dumps([self.block]))], stop_reason='end_turn')
+        with patch('src.ai.desktop_api.request', return_value=reply) as request:
+            edition = h.generate(self.b, self.note, plan)
+            self.assertIn('anthropic/course/custom', edition['summary_model'])
+            body = request.call_args.kwargs['body']
+            self.assertEqual(body['model'], 'course/custom')
+            self.assertEqual(sum(part['type']=='image' for part in body['messages'][0]['content']), 2)
+            self.b.handout_api['base'] = 'https://changed.invalid'
+            with self.assertRaises(h.Refused):
+                h.generate(self.b, self.note, plan)
+            self.assertEqual(request.call_count, 1)
+
     def test_find_then_polish(self):
         plan = dict(self.plan, pages=[], search=dict(scope='a'*64, sources=[dict(id=self.plan['pages'][0]['id'])]))
         candidates = [dict(id=p['id'], number=p['number'], text='讲义摘录') for p in self.plan['pages']]

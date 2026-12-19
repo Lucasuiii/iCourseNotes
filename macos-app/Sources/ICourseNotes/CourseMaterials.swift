@@ -1,5 +1,6 @@
 import CryptoKit
 import PDFKit
+import Vision
 
 struct CourseMaterial: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
@@ -48,12 +49,22 @@ struct HandoutSearch: Codable, Sendable {
     let sources: [Source]
 }
 
+struct HandoutAPI: Codable, Equatable, Sendable {
+    let id: String
+    let kind: String
+    let base: String
+    let model: String
+    let name: String
+}
+
 struct HandoutRequest: Encodable, Sendable {
     let course: String
     let model: String
     let instructions: String
     let pages: [HandoutPage]
     var search: HandoutSearch?
+    var api: HandoutAPI?
+    var textOnly = false
 }
 
 struct HandoutCitation: Decodable {
@@ -193,7 +204,22 @@ struct MaterialShelf: Sendable {
         return data
     }
 
-    func request(_ selection: [UUID: String], model: String, instructions: String) throws -> HandoutRequest {
+    static func pageText(_ page: PDFPage) throws -> String {
+        var text = page.string ?? ""
+        if text.filter({ $0.isLetter }).count < 15 {
+            let image = page.thumbnail(of: CGSize(width: 1250, height: 1250), for: .cropBox)
+            if let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                request.recognitionLevel = .fast
+                try VNImageRequestHandler(cgImage: bitmap).perform([request])
+                text += " " + (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            }
+        }
+        return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+    }
+
+    func request(_ selection: [UUID: String], model: String, instructions: String, textOnly: Bool = false) throws -> HandoutRequest {
         let items = try load().filter { selection[$0.id] != nil }
         guard !items.isEmpty, items.count == selection.count, instructions.count <= 2000 else {
             throw BridgeError(message: "请选取有效的课程资料，附加要求限 2000 字。")
@@ -210,13 +236,18 @@ struct MaterialShelf: Sendable {
                     guard let page = doc?.page(at: number + item.offset - 1) else {
                         throw BridgeError(message: "PDF 页面不存在。")
                     }
+                    if textOnly {
+                        let text = try Self.pageText(page)
+                        guard !text.isEmpty else { throw BridgeError(message: "未识别到页面文字，请使用支持图片的模型。") }
+                        return Data(text.utf8)
+                    }
                     let image = page.thumbnail(of: CGSize(width: 1600, height: 1600), for: .cropBox)
                     guard let tiff = image.tiffRepresentation,
                           let jpg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [.compressionFactor: 0.86])
                     else { throw BridgeError(message: "无法生成讲义页图片。") }
                     return jpg
                 }
-                pages.append(HandoutPage(id: item.id, digest: item.digest, number: number, text: item.text, data: bytes))
+                pages.append(HandoutPage(id: item.id, digest: item.digest, number: number, text: item.text || textOnly, data: bytes))
             }
         }
         guard pages.reduce(0, { $0 + $1.data.count }) <= 32*1024*1024 else {

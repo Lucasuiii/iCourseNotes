@@ -46,6 +46,13 @@ struct MaterialPanel: View {
     @State private var report = ""
     @State private var removing: CourseMaterial?
     @State private var confirm = false
+    @AppStorage("recognitionProvider") private var provider = SummaryProvider.deepSeek
+    @State private var useAPI = false
+    @State private var api: HandoutAPI?
+    @State private var textOnly = true
+    @State private var apiError = ""
+    @State private var overrideModel = ""
+    private var apiModel: String { overrideModel.isEmpty ? (api?.model ?? "") : overrideModel }
     @State private var editing = false
     @State private var filter = ""
     @Environment(AppModel.self) private var app
@@ -53,6 +60,11 @@ struct MaterialPanel: View {
 
     private var shelf: MaterialShelf { MaterialShelf(bridge: bridge, course: course) }
     private var polishing: Bool { row != nil || automatic != nil }
+
+    private var destination: String {
+        if useAPI { return api.map { "\($0.name) · \(apiModel)" } ?? "未配置 API" }
+        return "Antigravity · " + app.agy.label(variant)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -90,10 +102,16 @@ struct MaterialPanel: View {
             }
             Divider()
             footer
-        }.frame(minWidth: 820, idealWidth: 930, maxWidth: 1240, minHeight: 560, idealHeight: 650, maxHeight: 900)
+        }.frame(minWidth: 820, idealWidth: 930, maxWidth: 1240, minHeight: polishing ? 630 : 560, idealHeight: 650, maxHeight: 900)
         .disabled(busy).interactiveDismissDisabled(busy)
         .onAppear { initialize() }
-        .task { if polishing { await app.agy.refresh(bridge) } }
+        .task(id: useAPI) {
+            guard polishing else { return }
+            if useAPI {
+                do { api = try bridge.handoutService().handout; apiError = "" }
+                catch { api = nil; apiError = "请在设置 → AI 服务中配置讲义润色模型和密钥。" }
+            } else { await app.agy.refresh(bridge) }
+        }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { item in
             Button("移除", role: .destructive) {
@@ -108,14 +126,14 @@ struct MaterialPanel: View {
         } message: { item in
             Text(item.reference == nil ? "删除资料库内的副本。已有补充保留，但引用无法打开。" : "仅解除引用，原文件不受影响。")
         }
-        .confirmationDialog(automatic == nil ? "将原摘要和勾选资料发送给 Antigravity？" : "允许本课识别完成后自动发送？",
-                            isPresented: $confirm) {
+        .confirmationDialog(automatic == nil ? "发送给 \(destination)？" : "识别后自动发送给 \(destination)？",
+                            isPresented: $confirm, titleVisibility: .visible) {
             Button(automatic == nil ? "发送并生成" : "确认配置") { Task { await submit() } }
         } message: {
             if findPages {
-                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的原页图片（最多 12 页）、摘要和附加要求生成补充。共两次调用。未匹配时停止，补充仅存本机，可撤销。")
+                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的\(useAPI && textOnly ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。共两次调用。未匹配时停止，补充仅存本机，可撤销。")
             } else {
-                Text("仅提交所选 PDF 页、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
+                Text("仅提交所选 PDF 页\(useAPI && textOnly ? "文字" : "图片")、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
             }
         }
     }
@@ -152,7 +170,7 @@ struct MaterialPanel: View {
                     }
                 }
                 if polishing { options }
-            }.padding(12).frame(width: polishing ? 310 : 260).background(.bar)
+            }.padding(12).frame(width: polishing ? 334 : 260).background(.bar)
             Divider()
             VStack(spacing: 0) {
                 if let item = items.first(where: { $0.id == selected }) {
@@ -182,19 +200,36 @@ struct MaterialPanel: View {
             Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             if polishing && !items.isEmpty {
                 Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
-                    .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || app.agy.catalog[variant] == nil)
+                    .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || (useAPI ? api == nil || !AIService.validModel(apiModel) : app.agy.catalog[variant] == nil))
             }
         }.padding(16)
     }
 
     @ViewBuilder private var options: some View {
         Divider()
+        Picker("润色服务", selection: $useAPI) {
+            Text("Antigravity").tag(false)
+            Text("API 服务").tag(true)
+        }.pickerStyle(.segmented).labelsHidden()
         HStack {
-            Label(app.agy.label(variant), systemImage: "sparkles").font(.callout)
+            Text(destination).font(.callout).lineLimit(1).truncationMode(.middle).help(destination)
             Spacer()
             if !findPages { Text("已选 \(ranges.count) 份").font(.caption).foregroundStyle(.secondary) }
         }
-        if app.agy.catalog[variant] == nil {
+        if useAPI {
+            if let api {
+                APIModelField(bridge: bridge, value: $overrideModel, placeholder: api.model) {
+                    let saved = try bridge.handoutService()
+                    guard saved.handout == api else { throw BridgeError(message: "配置已更改，请重新打开。") }
+                    return saved
+                }
+            }
+            if !apiError.isEmpty { Text(apiError).font(.caption).foregroundStyle(.orange) }
+            Picker("PDF", selection: $textOnly) {
+                Text("提取文字").tag(true)
+                Text("原页图片（需视觉模型）").tag(false)
+            }
+        } else if app.agy.catalog[variant] == nil {
             Text("请在识别页重新选择可用模型。").foregroundStyle(.orange)
         }
         TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
@@ -270,6 +305,10 @@ struct MaterialPanel: View {
                     }
                 }.fixedSize()
             }
+            if !item.text {
+                Button { openPreview(item) } label: { Label("用预览打开", systemImage: "arrow.up.forward.app") }
+                    .help("在 macOS「预览」中打开这份 PDF")
+            }
             Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
                 .help("编辑资料名、类型和页码偏移")
                 .popover(isPresented: $editing) { metadata(item).frame(width: 340) }
@@ -293,6 +332,19 @@ struct MaterialPanel: View {
                 Button("移除…", role: .destructive) { removing = item }
             } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
         }.padding(.horizontal, 16).frame(height: 44)
+    }
+
+    private func openPreview(_ item: CourseMaterial) {
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
+            error = "找不到 macOS「预览」。"
+            return
+        }
+        do {
+            _ = try shelf.verified(item)
+            NSWorkspace.shared.open([shelf.url(item)], withApplicationAt: appURL, configuration: .init()) { _, failure in
+                if let failure { Task { @MainActor in self.error = failure.localizedDescription } }
+            }
+        } catch { self.error = error.localizedDescription }
     }
 
     private func metadata(_ item: CourseMaterial) -> some View {
@@ -329,6 +381,11 @@ struct MaterialPanel: View {
     }
 
     private func initialize() {
+        useAPI = existing.map { $0.api != nil } ?? (provider == .deepSeek)
+        if let existing, let previous = existing.api {
+            textOnly = existing.textOnly
+            if previous.model != existing.model { overrideModel = existing.model }
+        }
         do {
             items = try shelf.load()
             let preferred = items.first(where: \.preferred) ?? items.first
@@ -412,8 +469,11 @@ struct MaterialPanel: View {
         busy = true; error = ""
         defer { busy = false }
         do {
-            let library = shelf, selected = ranges, model = variant, extra = instructions
-            let plan: HandoutRequest
+            let target = useAPI ? api : nil
+            if useAPI && target == nil { throw BridgeError(message: "请先配置 API。") }
+            let library = shelf, selected = ranges, model = useAPI ? apiModel : variant, extra = instructions
+            let asText = useAPI && textOnly
+            var plan: HandoutRequest
             if findPages {
                 let sources = items.filter { searchIDs.contains($0.id) && !$0.text }
                 guard !sources.isEmpty, sources.count == searchIDs.count, extra.count <= 2000 else {
@@ -424,9 +484,11 @@ struct MaterialPanel: View {
                 plan = HandoutRequest(course: course, model: model, instructions: extra, pages: [], search: search)
             } else {
                 plan = try await Task.detached {
-                    try library.request(selected, model: model, instructions: extra)
+                    try library.request(selected, model: model, instructions: extra, textOnly: asText)
                 }.value
             }
+            plan.api = target
+            plan.textOnly = asText
             if let automatic { automatic(plan) }
             if let row {
                 try await bridge.handout(row, request: plan)
@@ -443,7 +505,7 @@ extension Bridge {
         if let control = row.control { args += ["--control", control] }
         if row.isExternal { args.append("--external") }
         let result = try await run(args, input: try request.map { try JSONEncoder().encode($0) },
-                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040)
+                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040, handoutAPI: request?.api != nil)
         guard result.ok else { throw BridgeError(message: result.message ?? result.errorType ?? "未能更新讲义补充。") }
     }
 }

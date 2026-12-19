@@ -7,6 +7,7 @@ frozen plan with the identical command line the backend requires.
 import os,sys,json,subprocess,time,threading,sqlite3,contextlib,shutil
 from pathlib import Path
 os.umask(0o077);ROOT=Path(__file__).resolve().parent;REPO=ROOT/'repo';BASE=ROOT.parents[1]
+handout_api=os.environ.pop('ICOURSE_HANDOUT_API',None)
 personal=os.environ.get('ICOURSE_PERSONAL')=='1'
 PY=Path(sys.executable) if personal else ROOT.parent/'qwen-local-asr-test-env/bin/python'
 sys.path.insert(0,str(REPO))
@@ -141,6 +142,7 @@ try:
    save(handout_status='running')
    try:
     result=subprocess.run([str(PY),os.environ['ICOURSE_APP_BRIDGE'],'handout','automatic','--control',str(ROOT)],
+                          env=dict(os.environ,ICOURSE_HANDOUT_API=handout_api) if handout_api else os.environ,
                           cwd=BASE,capture_output=True,check=True,timeout=2040)
     response=json.loads(result.stdout)
     ok=response.get('ok')

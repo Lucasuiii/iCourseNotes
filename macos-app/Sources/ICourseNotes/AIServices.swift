@@ -1,10 +1,11 @@
 import SwiftUI
 
 enum AITask: String, CaseIterable, Identifiable {
-    case summary, review, revision, vision, transcript
+    case summary, review, revision, vision, transcript, handout
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .handout: "讲义润色"
         case .summary: "课程摘要"
         case .review: "理论复核"
         case .revision: "笔记修订"
@@ -88,23 +89,33 @@ struct AISettings: Codable, Equatable, Sendable {
         }
     }
 
+    func service(for task: AITask, key legacyKey: String?) throws -> AIService {
+        let id = assignments[task.id] ?? primary
+        var service: AIService
+        if id == Self.official {
+            guard let legacyKey, !legacyKey.isEmpty else {
+                throw BridgeError(message: "请为「\(task.title)」选择已配置的服务，或填写 DeepSeek 官方密钥。")
+            }
+            let model = [.summary, .transcript, .handout].contains(task) ? "deepseek-v4-flash" : "deepseek-flash"
+            service = AIService(id: id, kind: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1", key: legacyKey, model: model, maxTokens: 32768)
+        } else if let found = services.first(where: { $0.id == id }) {
+            service = found
+        } else { throw BridgeError(message: "请重新选择「\(task.title)」的服务。") }
+        if let override = models[task.id] { service.model = override }
+        guard service.valid else { throw BridgeError(message: "请检查「\(task.title)」的接口地址、模型 ID 和密钥。") }
+        return service
+    }
+
     func resolved(_ legacyKey: String?) throws -> String? {
-        guard primary != Self.official || !assignments.isEmpty || !models.isEmpty else { return nil }
+        if assignments["handout"] != nil || models["handout"] != nil {
+            _ = try service(for: .handout, key: legacyKey)
+        }
+        // Recognition engines expect exactly their original five routes.
+        let tasks = AITask.allCases.filter { $0 != .handout }
+        guard primary != Self.official || tasks.contains(where: { assignments[$0.id] != nil || models[$0.id] != nil }) else { return nil }
         var result: [String: AIService] = [:]
-        for task in AITask.allCases {
-            let id = assignments[task.id] ?? primary
-            var service: AIService
-            if id == Self.official {
-                guard let legacyKey, !legacyKey.isEmpty else {
-                    throw BridgeError(message: "请为「\(task.title)」选择已配置的服务，或填写 DeepSeek 官方密钥。")
-                }
-                let model = [.summary, .transcript].contains(task) ? "deepseek-v4-flash" : "deepseek-flash"
-                service = AIService(id: id, kind: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1", key: legacyKey, model: model, maxTokens: 32768)
-            } else if let found = services.first(where: { $0.id == id }) {
-                service = found
-            } else { throw BridgeError(message: "请重新选择「\(task.title)」的服务。") }
-            if let override = models[task.id] { service.model = override }
-            guard service.valid else { throw BridgeError(message: "请检查「\(task.title)」的接口地址、模型 ID 和密钥。") }
+        for task in tasks {
+            var service = try service(for: task, key: legacyKey)
             service.name = ""
             result[task.id] = service
         }
@@ -271,6 +282,8 @@ struct ServiceList: View {
 }
 
 struct TaskAssignments: View {
+    let bridge: Bridge
+    let officialKey: String?
     @Binding var settings: AISettings
     @State private var expanded = false
     var body: some View {
@@ -287,9 +300,16 @@ struct TaskAssignments: View {
                             Text("DeepSeek").tag(AISettings.official)
                             ForEach(settings.services) { Text($0.name).tag($0.id) }
                         }.labelsHidden().frame(width: 144)
-                        TextField("默认模型", text: Binding(get: { settings.models[task.id] ?? "" }, set: {
+                        let value = Binding(get: { settings.models[task.id] ?? "" }, set: {
                             settings.models[task.id] = $0.isEmpty ? nil : $0
-                        })).textFieldStyle(.roundedBorder)
+                        })
+                        if task == .handout {
+                            APIModelField(bridge: bridge, value: value, placeholder: "默认模型") {
+                                var config = settings
+                                config.models[task.id] = nil
+                                return try config.service(for: task, key: officialKey)
+                            }.id(settings.assignments[task.id] ?? settings.primary)
+                        } else { TextField("默认模型", text: value).textFieldStyle(.roundedBorder) }
                     }
                 }
                 Text("读图需支持图片输入。语音识别在本机完成，转录疑点复核仅在启用语音复核的任务中使用。")
@@ -305,4 +325,61 @@ struct TaskAssignments: View {
             }
         }
     }
+
+}
+
+struct APIModelField: View {
+    let bridge: Bridge
+    @Binding var value: String
+    let placeholder: String
+    let service: () throws -> AIService
+    @State private var fetching = false
+    @State private var fetched: [String] = []
+    @State private var notice = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                TextField(placeholder, text: $value).textFieldStyle(.roundedBorder)
+                if !fetched.isEmpty {
+                    Menu("选择") {
+                        ForEach(fetched, id: \.self) { id in Button(id) { value = id } }
+                    }.fixedSize()
+                }
+                Button { fetchModels() } label: {
+                    if fetching { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }.disabled(fetching).help("从 API 服务获取模型列表，也可以手动输入 ID")
+            }
+            if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func fetchModels() {
+        fetching = true
+        notice = ""
+        fetched = []
+        Task {
+            defer { fetching = false }
+            do {
+                let selected = try service()
+                let bridge = bridge
+                let names = try await Task.detached { try selected.fetchModels(bridge) }.value
+                guard selected.handout == (try service()).handout else { return }
+                fetched = names.filter(AIService.validModel)
+                if fetched.isEmpty { notice = "没有可用模型，请手动输入 ID。" }
+            } catch { notice = error.localizedDescription }
+        }
+    }
+}
+
+extension Bridge {
+    func handoutService() throws -> AIService {
+        let saved = try DesktopCredentials(root: projectRoot).read()
+        return try AISettings.read(saved).service(for: .handout, key: saved[DesktopCredentials.api])
+    }
+}
+
+extension AIService {
+    var handout: HandoutAPI { .init(id: id, kind: kind, base: base, model: model, name: name) }
 }

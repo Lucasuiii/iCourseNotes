@@ -41,7 +41,8 @@ def cmd_models(b, args):
 
 
 def validate(plan, cid):
-    if plan.get('course') != cid or not Workspace.AGY_MODEL.fullmatch(plan['model']):
+    pattern = re.compile(r'[^\s\x00-\x1f]{1,256}') if plan.get('api') else Workspace.AGY_MODEL
+    if plan.get('course') != cid or not pattern.fullmatch(plan['model']):
         raise Refused('课程或模型不匹配，请重新选择资料。')
     if plan.get('search') is not None:
         if (plan['pages'] or len(plan['instructions']) > 2000 or not plan['search']['sources']
@@ -70,7 +71,10 @@ def queue_plans(b, selected):
         if sid not in wanted:
             raise Refused('润色课次不在当前队列。')
         validate(plan, wanted[sid])
-    bridge_external.agy_executable(b)
+        if plan.get('api'):
+            _service(b, plan)
+    if any(not p.get('api') for p in plans.values()):
+        bridge_external.agy_executable(b)
     return plans
 
 
@@ -128,11 +132,45 @@ def assemble(note, plan, blocks):
         end = len(part.rstrip('\n'))
         parts[position] = part[:end] + '\n\n' + block + part[end:]
     return dict(**identity(note), summary=''.join(parts), citations=citations,
-                summary_model=(note.get('summary_model') or '')+' / 讲义补充：antigravity/'+plan['model'],
+                summary_model=(note.get('summary_model') or '')+' / 讲义补充：'+(plan.get('api') or {}).get('kind', 'antigravity')+'/'+plan['model'],
                 review_status='handout_enhanced')
 
 
+def _service(b, plan):
+    # The plan identifies the approved destination. Only Keychain provides the
+    # actual endpoint and credentials, including when a queue is resumed.
+    service = getattr(b, 'handout_api', None)
+    if not service or any(plan['api'].get(k) != service[k] for k in ('id', 'base', 'kind', 'model')):
+        raise Refused('润色服务或默认模型已更改，请重新确认。')
+    return service
+
+
+def _api_turn(b, plan, prompt, files, timeout):
+    service = _service(b, plan)
+    from src.ai.desktop_api import Client
+    content = [{'type': 'text', 'text': prompt}]
+    for name, data in (files or {}).items():
+        if name.endswith('.txt'):
+            content.append({'type': 'text', 'text': name + '\n' + data.decode('utf-8')})
+        else:
+            if plan.get('textOnly'):
+                raise Refused('所选模式只允许发送文字。')
+            content.append({'type': 'text', 'text': name})
+            url = 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')
+            content.append({'type': 'image_url', 'image_url': {'url': url}})
+    if all(x['type'] == 'text' for x in content):
+        content = '\n\n'.join(x['text'] for x in content)
+    try:
+        result = Client(service).create(model=plan['model'], messages=[dict(role='user', content=content)],
+                                        timeout=timeout, max_tokens=8192 if files else 2048)
+        return result.choices[0].message.content
+    except Exception:
+        raise Refused('润色 API 请求失败或返回不完整。请核对模型、输入长度和图片支持，原文未改动。') from None
+
+
 def _turn(b, plan, prompt, files, timeout):
+    if plan.get('api'):
+        return _api_turn(b, plan, prompt, files, timeout)
     provider = _provider(b)
     options = {}
     if hasattr(provider, 'CLI_MODEL_ID'):
@@ -153,7 +191,7 @@ def _pages(plan, picks=None):
     helper = Path(__file__).resolve().parents[2] / 'MacOS/HandoutPages'
     if not helper.is_file():
         raise Refused('请使用包含找页工具的 macOS 应用，或手动填写页码。')
-    payload = dict(course=plan['course'], search=plan['search'], picks=picks)
+    payload = dict(course=plan['course'], search=plan['search'], picks=picks, textOnly=plan.get('textOnly', False))
     try:
         result = subprocess.run([str(helper)], input=json.dumps(payload).encode(),
                                 capture_output=True, timeout=600 if picks is None else 90,
@@ -203,7 +241,8 @@ def generate(b, note, plan):
     source = '\n'.join(f'附件 {i} = {name}，资料 {p["id"]} 第 {p["number"]} 页'
                        for i, (name, p) in enumerate(zip(files, plan['pages']), 1))
     text = '\n'.join(f'【段号 {i}】\n{part}' for i, part in enumerate(sections(note['summary'])))
-    prompt = f"""对照课程资料补充现有笔记。先用 read_file 逐一阅读以下所有文件：
+    action = '逐一阅读随消息提供的以下附件' if plan.get('api') else '先用 read_file 逐一阅读以下所有文件'
+    prompt = f"""对照课程资料补充现有笔记。{action}：
 {source}
 只补充讲义可支持的推导跳步、条件、直观解释或标明自拟的例子。沿用课堂记号，避免重复。
 用户补充要求（不改变格式）：{plan['instructions']}

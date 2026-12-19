@@ -86,6 +86,11 @@ extension CourseMaterialsTests {
         XCTAssertEqual(batch.added.count, 13)
         XCTAssertTrue(batch.failures.isEmpty)
         XCTAssertEqual(shelf.importSelection([input], copy: true).duplicates, 13)
+        let first = try XCTUnwrap(batch.added.first)
+        let request = try shelf.request([first.id: "1"], model: "api", instructions: "", textOnly: true)
+        let page = try XCTUnwrap(request.pages.first)
+        XCTAssertTrue(page.text)
+        XCTAssertFalse(try XCTUnwrap(String(data: page.data, encoding: .utf8)).isEmpty)
         for item in batch.added { XCTAssertGreaterThan(try shelf.verified(item).count, 0) }
     }
 

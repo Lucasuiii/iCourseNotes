@@ -86,6 +86,43 @@ struct MaterialShelf: Sendable {
         try JSONEncoder().encode(items).write(to: catalog, options: .atomic)
     }
 
+    private enum Duplicate: LocalizedError {
+        case content
+        var errorDescription: String? { "本课程已经有相同文件。" }
+    }
+
+    struct Batch: Sendable {
+        var added: [CourseMaterial] = []
+        var duplicates = 0
+        var failures: [String] = []
+    }
+
+    func importSelection(_ urls: [URL], copy: Bool) -> Batch {
+        var result = Batch()
+        var files: [URL] = []
+        let manager = FileManager.default
+        for url in urls {
+            if !url.hasDirectoryPath { files.append(url); continue }
+            guard let entries = manager.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { path, error in
+                    result.failures.append("\(path.lastPathComponent) \(error.localizedDescription)")
+                    return true
+                }) else { result.failures.append(url.lastPathComponent); continue }
+            for case let file as URL in entries where ["pdf", "md", "txt"].contains(file.pathExtension.lowercased()) {
+                do {
+                    let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    if info.isRegularFile == true && info.isSymbolicLink != true { files.append(file) }
+                } catch { result.failures.append(file.lastPathComponent) }
+            }
+        }
+        for file in files.sorted(by: { $0.path.localizedStandardCompare($1.path) == .orderedAscending }) {
+            do { result.added.append(try autoreleasepool { try importFile(file, copy: copy) }) }
+            catch Duplicate.content { result.duplicates += 1 }
+            catch { result.failures.append("\(file.lastPathComponent) \(error.localizedDescription)") }
+        }
+        return result
+    }
+
     func importFile(_ file: URL, copy: Bool) throws -> CourseMaterial {
         let data = try Data(contentsOf: file)
         let text = file.pathExtension.lowercased() != "pdf"
@@ -106,7 +143,7 @@ struct MaterialShelf: Sendable {
                                   reference: copy ? nil : file, digest: Self.hash(data), count: count,
                                   text: text, preferred: items.isEmpty)
         guard !items.contains(where: { $0.digest == item.digest }) else {
-            throw BridgeError(message: "本课程已经有相同文件。")
+            throw Duplicate.content
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

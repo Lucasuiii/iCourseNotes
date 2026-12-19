@@ -81,6 +81,19 @@ class AgyProviderTests(unittest.TestCase):
         FakeProcess.reply_factory = None
         FakeProcess.reply = b''
 
+    def test_model_discovery_and_exact_selection(self):
+        output = b'Fetching...\ngemini-helium-medium\tGemini Helium (Medium)\n--unsafe\tbad\n'
+        with patch.object(agy, 'find_agy_executable', return_value='/bin/agy'), \
+                patch.object(agy.subprocess, 'run', return_value=SimpleNamespace(stdout=output)) as run:
+            self.assertEqual(agy.available_models(), {'gemini-helium-medium': 'Gemini Helium (Medium)'})
+            self.assertEqual(run.call_args.args[0], ['/bin/agy', 'models'])
+        FakeProcess.reply = _stream('ok')
+        with patch.object(agy.subprocess, 'Popen', FakeProcess):
+            agy._run_agy_turn('test', model='gemini-helium-medium', exact_model=True, executable='/bin/agy')
+            self.assertEqual(FakeProcess.last_args[FakeProcess.last_args.index('--model')+1], 'gemini-helium-medium')
+            with self.assertRaises(agy.AgyProviderError):
+                agy._run_agy_turn('test', model='--unsafe', exact_model=True, executable='/bin/agy')
+
     def test_model_whitelist_and_flag(self):
         self.assertEqual(agy.normalize_agy_model('gemini-4-neon-high'), 'gemini-4-neon-high')
         self.assertEqual(agy.normalize_agy_model('evil; rm -rf'), agy.DEFAULT_AGY_MODEL)

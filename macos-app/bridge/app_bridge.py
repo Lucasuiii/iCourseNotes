@@ -60,6 +60,7 @@ def apply_editorial_revision(*args):
 
 
 COMMANDS = {
+    'agy-models': bridge_handouts.cmd_models,
     'handout': bridge_handouts.cmd_handout,
     'status': bridge_queue.cmd_status,
     'scan': bridge_queue.cmd_scan,
@@ -158,6 +159,7 @@ def main():
     s = sub.add_parser('annotations-delete'); s.add_argument('--id', required=True)
     sub.add_parser('summary-prompts-get')
     sub.add_parser('summary-prompts-save')
+    sub.add_parser('agy-models')
     s = sub.add_parser('handout')
     s.add_argument('action', choices=['generate', 'automatic', 'undo'])
     s.add_argument('--control')
@@ -173,7 +175,7 @@ def main():
             'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'edit-queue', 'notes-list', 'note',
             'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary',
             'annotations-list', 'annotations-upsert', 'annotations-delete',
-            'summary-prompts-get', 'summary-prompts-save', 'handout',
+            'summary-prompts-get', 'summary-prompts-save', 'handout', 'agy-models',
         }:
             raise Refused('个人工作区不连接 GitHub，也不发布笔记。')
         COMMANDS[args.command](workspace, args)

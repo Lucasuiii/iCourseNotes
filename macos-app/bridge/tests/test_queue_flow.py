@@ -69,6 +69,11 @@ def main():
         (work/'qwen-local-asr-test-env/bin').mkdir(parents=True)
         (work/'qwen-local-asr-test-env/bin/python').symlink_to(PY)
         shutil.copytree(APP/'bridge', root/'local-app/bridge')
+        personal = '--personal' in sys.argv
+        if personal:
+            bundled = root/'local-app/engine/source/src/ai'
+            bundled.mkdir(parents=True)
+            shutil.copy(APP.parent/'src/ai/agy_provider.py', bundled)
         src = rt/'fake-source'; (src/'scripts/local_history').mkdir(parents=True); (src/'.git').mkdir()
         for module in ('storage.py', 'note_cache.py'):
             shutil.copy(SOURCE/'scripts/local_history'/module, src/'scripts/local_history'/module)
@@ -80,7 +85,6 @@ def main():
         (src/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(root/'key'), 'env_files': []}))
         (rt/'active-source.json').write_text(json.dumps({'path': str(src), 'sha': 'test'}))
         os.environ['ICOURSE_QUEUE_POLL'] = '0.25'
-        personal = '--personal' in sys.argv
         if personal:
             os.environ.update(ICOURSE_PERSONAL='1', ICOURSE_ENGINE_ROOT=str(root),
                               DB_ENCRYPTION_KEY='test-key-not-secret-'+'0'*32, COURSE_IDS='3')
@@ -139,9 +143,11 @@ def main():
         fake_bin.mkdir()
         fake_agy = fake_bin/'agy'
         os.environ['HOME'] = str(root)
-        fake_agy.write_text(f"#!{Path(sys.executable).resolve()}\n" + """
+        expected = 'gemini-helium-medium' if personal else 'gemini-4-hydrogen-medium'
+        fake_agy.write_text(f"#!{Path(sys.executable).resolve()}\nexpected = {expected!r}\n" + """
 import json, sys
 from pathlib import Path
+assert sys.argv[sys.argv.index('--model') + 1] == expected
 assert '原始摘要' in sys.stdin.read()
 assert Path('page-1.txt').read_text() == 'abc'
 print(json.dumps(dict(event='step_update', step_update=dict(step_type='tool',tool_name='read_file',
@@ -175,7 +181,7 @@ print(json.dumps(dict(event='result',result=dict(status='SUCCESS',
         lecture = {'course_id': '3', 'sub_id': '33', 'date': '2026-12-05', 'course_title': '模拟课程'}
         (q/'inventory.json').write_text(json.dumps({'status': 'complete', 'source_sha': sha, 'mode': 'direct',
                                                    'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
-        plan = dict(course='3', model='gemini-4-hydrogen-medium', instructions='', pages=[
+        plan = dict(course='3', model=expected, instructions='', pages=[
             dict(number=1, digest='a'*64, id='12345678-1234-1234-1234-123456789abc', text=True, data='YWJj')])
         r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33', '--handouts',
                    '--agy-model', 'gemini-4-hydrogen-high', payload={'33': plan})

@@ -234,6 +234,8 @@ struct NotesScreen: View {
     }
 
     private func syncToolbarBridge() {
+        toolbarBridge.hasHandouts = meta.hasHandouts
+        toolbarBridge.canUndoHandout = meta.canUndoHandout
         let canExport = canExportCurrent
         let canReturn = searchReturn != nil
         if toolbarBridge.canExportCurrent != canExport { toolbarBridge.canExportCurrent = canExport }

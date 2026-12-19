@@ -41,8 +41,10 @@ struct MaterialPanel: View {
     @State private var page = 0
     @State private var busy = false
     @State private var error = ""
+    @State private var report = ""
     @State private var removing: CourseMaterial?
     @State private var confirm = false
+    @State private var available = true
     @AppStorage("handoutModel") private var variant = "gemini-4-hydrogen-medium"
 
     private var shelf: MaterialShelf { MaterialShelf(bridge: bridge, course: course) }
@@ -57,8 +59,8 @@ struct MaterialPanel: View {
                 }
                 Spacer()
                 Menu {
-                    Button("保存独立副本…") { add(copy: true) }
-                    Button("引用原文件路径…") { add(copy: false) }
+                    Button("文件或文件夹 · 保存副本…") { add(copy: true) }
+                    Button("文件或文件夹 · 引用路径…") { add(copy: false) }
                 } label: { Label("导入资料", systemImage: "plus") }.fixedSize()
             }.padding(18)
             Divider()
@@ -66,7 +68,7 @@ struct MaterialPanel: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if items.isEmpty {
                         ContentUnavailableView("还没有资料", systemImage: "books.vertical",
-                            description: Text("导入 PDF、扫描件或 Markdown、TXT 文本。\n资料只保存在本机，按课程独立管理。"))
+                            description: Text("可多选文件或文件夹，含子目录中的 PDF、MD 和 TXT。\n资料只保存在本机，按课程独立管理。"))
                     } else {
                         ScrollView {
                             VStack(spacing: 8) {
@@ -93,6 +95,7 @@ struct MaterialPanel: View {
             Divider()
             HStack {
                 if busy { ProgressView().controlSize(.small); Text("正在处理，请稍候…") }
+                if error.isEmpty && !report.isEmpty { Text(report).font(.callout) }
                 if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
                 Spacer()
                 if let automatic, existing != nil {
@@ -101,7 +104,7 @@ struct MaterialPanel: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 if polishing {
                     Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
-                        .keyboardShortcut(.defaultAction).disabled(ranges.isEmpty)
+                        .keyboardShortcut(.defaultAction).disabled(ranges.isEmpty || !available)
                 }
             }.padding(16)
         }.frame(width: 890, height: 636).disabled(busy).interactiveDismissDisabled(busy)
@@ -129,13 +132,7 @@ struct MaterialPanel: View {
 
     @ViewBuilder private var options: some View {
         Divider()
-        Picker("模型", selection: $variant) {
-            ForEach(GeminiModel.allCases) { model in
-                ForEach(model.efforts) { effort in
-                    Text("\(model.title) · \(effort.title)").tag(model.variant(effort))
-                }
-            }
-        }
+        HandoutModelPicker(bridge: bridge, variant: $variant, available: $available)
         TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
         Button("填入课程提示词") {
             Task {
@@ -294,14 +291,31 @@ struct MaterialPanel: View {
 
     private func add(copy: Bool) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf, .plainText, UTType(filenameExtension: "md") ?? .text]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let item = try shelf.importFile(url, copy: copy)
-            items = try shelf.load()
-            if polishing && ranges.isEmpty { ranges[item.id] = "" }
-            preview(item, number: legacyPage)
-        } catch { self.error = error.localizedDescription }
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.message = "可多选文件或文件夹，递归导入 PDF、MD、TXT，跳过重复内容。"
+        panel.allowedContentTypes = [.folder, .pdf, .plainText, UTType(filenameExtension: "md") ?? .text]
+        guard panel.runModal() == .OK else { return }
+        let library = shelf, urls = panel.urls
+        busy = true
+        error = ""
+        report = ""
+        Task {
+            defer { busy = false }
+            let batch = await Task.detached { library.importSelection(urls, copy: copy) }.value
+            do { items = try library.load() }
+            catch { self.error = error.localizedDescription; return }
+            if let first = batch.added.first {
+                if polishing && ranges.isEmpty && batch.added.count == 1 { ranges[first.id] = "" }
+                preview(first, number: legacyPage)
+            }
+            let counts = "已导入 \(batch.added.count) 份，重复 \(batch.duplicates) 份"
+            if let failure = batch.failures.first {
+                error = "\(counts)，失败 \(batch.failures.count) 份。\(failure)"
+            } else {
+                report = batch.added.isEmpty && batch.duplicates == 0 ? "未找到 PDF、MD 或 TXT 文件。" : counts
+            }
+        }
     }
 
     private func submit() async {

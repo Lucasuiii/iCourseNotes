@@ -229,6 +229,31 @@ def _diagnose_failure(chosen_model: str, result: dict, stderr: bytes, *, timeout
     return AgyProviderError('Antigravity 调用失败，请检查网络、登录状态与可用额度后重试。')
 
 
+# CLI model ids are passed as a single argument, never as shell fragments.
+CLI_MODEL_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,95}')
+
+
+def available_models() -> dict[str, str]:
+    exe = find_agy_executable()
+    if not exe:
+        raise AgyProviderError('未找到 agy，请检查安装。')
+    env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOWLIST}
+    try:
+        with tempfile.TemporaryDirectory(prefix='icourse-models-') as directory:
+            result = subprocess.run([exe, 'models'], cwd=directory, env=env, timeout=20,
+                                    stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AgyProviderError('无法获取模型，请检查 agy 登录和网络。') from exc
+    models = {}
+    for line in result.stdout.decode('utf-8', 'replace').splitlines():
+        key, _, label = line.partition('\t')
+        if CLI_MODEL_ID.fullmatch(key) and label.strip() and 'orchestrator' not in key:
+            models[key] = label.strip()
+    if not models:
+        raise AgyProviderError('agy 未返回可用模型。')
+    return models
+
+
 def _run_agy_turn(
     prompt: str,
     *,
@@ -238,13 +263,16 @@ def _run_agy_turn(
     executable: str | None = None,
     timeout_message: str = 'Antigravity 请求超时，请稍后重试。',
     prefix: str = 'icourse-agy-',
+    exact_model: bool = False,
 ) -> tuple[str, str, dict, set[str]]:
     exe = executable or find_agy_executable()
     if not exe:
         raise AgyProviderError('未找到本机 Antigravity CLI（agy），请先安装并登录后重试。')
 
     raw_model = (model or '').removeprefix('antigravity/') or os.environ.get('AGY_MODEL')
-    chosen_model = normalize_agy_model(raw_model)
+    if exact_model and not CLI_MODEL_ID.fullmatch(model or ''):
+        raise AgyProviderError('无效的 agy 模型。')
+    chosen_model = model if exact_model else normalize_agy_model(raw_model)
     env = {k: v for k, v in os.environ.items() if k.upper() in _ENV_ALLOWLIST}
     workspace_files: dict[str, bytes | Path] = dict(staged_files or {})
     prompt_bytes = prompt.encode('utf-8')

@@ -32,7 +32,7 @@ class HandoutTests(unittest.TestCase):
         self.store = self.b.store(self.root/'note-editions')
 
     def test_supplements_are_additive_and_reversible(self):
-        with patch.object(h, 'read_base', return_value=self.note), patch.object(h.bridge_external, '_agy_provider') as cli:
+        with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
             cli.return_value._run_agy_turn.return_value = (json.dumps([self.block]), self.plan['model'], {},
                                                             {'page-1.jpg', 'page-2.jpg'})
             for _ in range(2):
@@ -53,7 +53,7 @@ class HandoutTests(unittest.TestCase):
         corrected = dict(**h.identity(self.note), summary='### 公式\n校订正文', summary_model='local',
                          review_status='reviewed_locally')
         self.store.save(h.INDEX, {'schema': 1, 'notes': {'123': corrected}})
-        with patch.object(h, 'read_base', return_value=self.note), patch.object(h.bridge_external, '_agy_provider') as cli:
+        with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
             cli.return_value._run_agy_turn.return_value = (json.dumps([dict(self.block, after=1)]), self.plan['model'],
                                                             {}, {'page-1.jpg', 'page-2.jpg'})
             for _ in range(2):
@@ -78,7 +78,7 @@ class HandoutTests(unittest.TestCase):
         self.args.control = str(self.root/'lesson')
         staged = self.b.store(self.root/'lesson/handouts')
         staged.save(h.REQUEST, self.plan)
-        with patch.object(h, 'read_base', return_value=self.note), patch.object(h.bridge_external, '_agy_provider') as cli:
+        with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
             cli.return_value._run_agy_turn.return_value = ('[]', self.plan['model'], {}, {'page-1.jpg'})
             with self.assertRaises(h.Refused):
                 h.cmd_handout(self.b, self.args)

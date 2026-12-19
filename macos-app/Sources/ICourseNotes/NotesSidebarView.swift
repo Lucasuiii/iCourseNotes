@@ -170,6 +170,10 @@ struct NotesSidebarView: View {
                 }
                 if group.expanded {
                     VStack(alignment: .leading, spacing: 1.5) {
+                        Button { managing = group } label: {
+                            Label("课程资料", systemImage: "books.vertical")
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                        }.buttonStyle(.plain).foregroundStyle(.secondary)
                         ForEach(group.notes) { row in
                             SidebarNoteButton(row: row, showCourse: false, selected: model.selectedNote == row, accent: model.accent) {
                                 model.selectedNote = row

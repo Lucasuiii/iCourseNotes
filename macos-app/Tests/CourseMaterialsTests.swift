@@ -63,3 +63,36 @@ final class CourseMaterialsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: shelf.url(copy).path))
     }
 }
+
+extension CourseMaterialsTests {
+    func testFolder() throws {
+        let input = root.appending(path: "lecture", directoryHint: .isDirectory)
+        let child = input.appending(path: "sub")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        for name in ["10.md", "2.TXT", ".secret.txt", "ignore.jpg", "broken.pdf", "sub/notes.md"] {
+            try Data(name.utf8).write(to: input.appending(path: name))
+        }
+        let batch = shelf.importSelection([input], copy: true)
+        XCTAssertEqual(batch.added.map(\.name), ["2", "10", "notes"])
+        XCTAssertEqual(batch.failures.count, 1)
+        XCTAssertEqual(shelf.importSelection([input], copy: false).duplicates, 3)
+        XCTAssertEqual(try shelf.load().count, 3)
+    }
+
+    func testLectureFixture() throws {
+        guard let path = ProcessInfo.processInfo.environment["ICOURSE_LECTURE_FIXTURE"] else { return }
+        let input = URL(fileURLWithPath: path, isDirectory: true)
+        let batch = shelf.importSelection([input], copy: false)
+        XCTAssertEqual(batch.added.count, 13)
+        XCTAssertTrue(batch.failures.isEmpty)
+        XCTAssertEqual(shelf.importSelection([input], copy: true).duplicates, 13)
+        for item in batch.added { XCTAssertGreaterThan(try shelf.verified(item).count, 0) }
+    }
+
+    func testModelFamily() {
+        let model = HandoutModel(id: "gemini-helium-medium", label: "Gemini Helium (Medium)")
+        XCTAssertEqual(model.family, "gemini-helium")
+        XCTAssertEqual(model.title, "Gemini Helium")
+        XCTAssertEqual(model.effort, .medium)
+    }
+}

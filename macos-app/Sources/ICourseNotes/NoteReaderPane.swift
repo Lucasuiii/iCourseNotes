@@ -53,19 +53,10 @@ struct NoteReaderPane: View {
         Task { await model.loadNotes(syncIfEmpty: false) }
     }
 
-    private func handoutBar(_ row: NoteRow, _ bridge: Bridge) -> some View {
-        HStack(spacing: 14) {
-            Button { panel = Panel() } label: { Label("课程资料", systemImage: "books.vertical") }
-            Button { panel = Panel(polish: true) } label: { Label("讲义润色", systemImage: "text.badge.plus") }
-            Spacer()
-            if meta.hasHandouts {
-                Button(hidden ? "显示讲义补充" : "隐藏讲义补充") { hidden.toggle() }
-            }
-            if meta.canUndoHandout {
-                Button("撤销润色") { undo = true }
-            }
-        }
-        .buttonStyle(.borderless).font(.callout).padding(.horizontal, 20).padding(.vertical, 7)
+    private func handoutDialogs(_ row: NoteRow, _ bridge: Bridge) -> some View {
+        Color.clear.frame(height: 0)
+        .onChange(of: toolbarBridge.polishSignal) { panel = Panel(polish: true) }
+        .onChange(of: toolbarBridge.undoSignal) { undo = true }
         .sheet(item: $panel) { selection in
             MaterialPanel(bridge: bridge, course: row.courseId, title: row.courseTitle + " · " + row.date,
                           row: selection.polish ? row : nil, citation: selection.citation,
@@ -88,7 +79,7 @@ struct NoteReaderPane: View {
         let annsJSON = NoteAnnotation.encodeSnakeCase(model.annotations)
         return VStack(spacing: 0) {
             if let row = model.selectedNote, let bridge = model.bridge, hasCurrentDocument, !summaryViewOpen {
-                handoutBar(row, bridge)
+                handoutDialogs(row, bridge)
             }
             if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent, !summaryViewOpen { reviewBanner }
             ZStack {

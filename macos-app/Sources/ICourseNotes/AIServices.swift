@@ -361,16 +361,16 @@ struct ModelChoiceField: View {
                 let bridge = bridge
                 let cacheKey = "ICN.modelCatalog." + selected.id
                 if (selected.usesCLI || selected.kind == "deepseek"), fetched.isEmpty {
-                    efforts = UserDefaults.standard.dictionary(forKey: cacheKey + ".efforts") as? [String: [String]] ?? [:]
-                    fetched = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] ?? [:]
+                    efforts = LocalAccount.current.defaults.dictionary(forKey: cacheKey + ".efforts") as? [String: [String]] ?? [:]
+                    fetched = LocalAccount.current.defaults.dictionary(forKey: cacheKey) as? [String: String] ?? [:]
                 }
                 let names = try await Task.detached { try selected.fetchModels(bridge) }.value
                 guard selected == (try service()) else { return }
                 efforts = names.efforts
                 fetched = names.models.filter { AIService.validModel($0.key) }
                 if selected.usesCLI || selected.kind == "deepseek" {
-                    UserDefaults.standard.set(efforts, forKey: cacheKey + ".efforts")
-                    UserDefaults.standard.set(fetched, forKey: cacheKey)
+                    LocalAccount.current.defaults.set(efforts, forKey: cacheKey + ".efforts")
+                    LocalAccount.current.defaults.set(fetched, forKey: cacheKey)
                 }
                 notice = ""
             } catch {
@@ -384,7 +384,7 @@ extension Bridge {
     func handoutService() throws -> (service: AIService, profile: HandoutProfile) {
         let saved = try DesktopCredentials(root: projectRoot).read()
         var settings = try AISettings.read(saved)
-        let provider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
+        let provider = LocalAccount.current.defaults.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
         settings.library = ModelLibrary.initial(settings, provider: provider, options: RecognitionOptions())
         return try settings.handoutService(key: saved[DesktopCredentials.api])
     }

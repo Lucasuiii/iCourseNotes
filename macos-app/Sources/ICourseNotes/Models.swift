@@ -218,13 +218,13 @@ struct RecognitionOptions: Equatable {
     var variant: String
     let legacyHandoutVariant: String
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = LocalAccount.current.defaults) {
         lowMemory = defaults.bool(forKey: "qwenLowMemory")
         variant = AgyModel.selection(defaults)
         legacyHandoutVariant = defaults.string(forKey: "agyHandoutVariant") ?? ""
     }
 
-    func save(defaults: UserDefaults = .standard) {
+    func save(defaults: UserDefaults = LocalAccount.current.defaults) {
         defaults.set(lowMemory, forKey: "qwenLowMemory")
         defaults.set(variant, forKey: AgyModel.key)
     }

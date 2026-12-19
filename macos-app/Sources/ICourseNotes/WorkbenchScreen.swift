@@ -42,8 +42,7 @@ struct WorkbenchScreen: View {
                 link(.prompts, "摘要风格", "text.alignleft")
                 Text("设置").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                     .padding(.leading, 10).padding(.top, 20).padding(.bottom, 4)
-                link(.profile, "个人账号", "person.crop.circle")
-                link(.settings, "工作区", "folder")
+                link(.settings, "账号", "person.crop.circle")
                 link(.campus, "校园账号", "graduationcap")
                 if model.personal {
                     link(.resources, "本地识别", "waveform")
@@ -53,6 +52,11 @@ struct WorkbenchScreen: View {
                 link(.updates, "软件更新", "arrow.triangle.2.circlepath")
             }
             .padding(.horizontal, 12).padding(.vertical, 18)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button { model.showWorkbench(.settings) } label: {
+                SidebarAccount(profile: nil).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("账号与工作区")
         }
         .frame(width: min(280, max(200, sidebarWidth)))
         .background(AppTheme.sidebarBackground)

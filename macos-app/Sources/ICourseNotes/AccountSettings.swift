@@ -10,10 +10,9 @@ struct AccountSettings: View {
     @Binding var retainDraft: Bool
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case profile = "个人账号", welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
+        case welcome = "欢迎", ready = "就绪检查", workspace = "账号", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
         var icon: String {
             switch self {
-            case .profile: "person.crop.circle"
             case .welcome: "sun.horizon"
             case .ready: "checkmark.seal"
             case .workspace: "folder"
@@ -28,11 +27,10 @@ struct AccountSettings: View {
         }
         var hint: String {
             switch self {
-            case .profile: "在这台 Mac 上自定义笔记侧栏的显示名称和头像。留空时沿用 GitHub 资料。"
             case .welcome: ""
             case .ready: "查看各项准备情况，点击任意一项返回调整。"
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
-            case .workspace: "选择笔记的保存位置和同步方式。"
+            case .workspace: "管理本机账号、个人资料和工作区。头像与用户名自动保存。"
             case .campus: "个人与项目工作区共用校园账号。修改后将在两个工作区生效。"
             case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
@@ -79,6 +77,7 @@ struct AccountSettings: View {
     @State private var busy = false
     @State private var loaded = false
     @State private var showOTP = false
+    @State private var enrolling = false
     @State private var otpAvailableFor: String?
     private var otpCandidate: String? {
         guard personal, loaded, draft["UIS_OTP_SECRET"] == nil,
@@ -125,7 +124,6 @@ struct AccountSettings: View {
         case .courses: page = .courses
         case .prompts: page = .prompts
         case .settings: page = .workspace
-        case .profile: page = .profile
         case .campus: page = .campus
         case .health: page = .health
         case .updates: page = .updates
@@ -204,7 +202,6 @@ struct AccountSettings: View {
                             case .welcome: welcome
                             case .ready: readiness
                             case .workspace: workspace(bridge)
-                            case .profile: card { ProfileEditor() }
                             case .updates: EmptyView()
                             case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
@@ -256,7 +253,7 @@ struct AccountSettings: View {
                         if step > 0 { Button("上一步") { page = pages[step-1]; message = "" } }
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
-                    } else if page == .profile || page == .updates {
+                    } else if page == .updates {
                         Text("更改自动保存").foregroundStyle(.secondary)
                     } else if loaded {
                         Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; options = savedOptions; promptDraft = savedPromptDraft; catalog = [:]; checks = [:]; message = "" }
@@ -279,7 +276,6 @@ struct AccountSettings: View {
             case .api: target = .api
             case .courses: target = .courses
             case .prompts: target = .prompts
-            case .profile: target = .profile
             case .campus: target = .campus
             case .health: target = .health
             case .updates: target = .updates
@@ -292,7 +288,7 @@ struct AccountSettings: View {
         .onChange(of: busy || changed) { _, needed in retainDraft = needed }
         .tint(accent)
         .onAppear {
-            if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
+            if onboarding { page = model.account.defaults.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
             perform(.load)
         }
         .onChange(of: currentVariant) { _, id in
@@ -321,6 +317,11 @@ struct AccountSettings: View {
     private func workspace(_ bridge: Bridge) -> some View {
         Group {
             card {
+                AccountChooser(model: model, switchWorkspace: switchWorkspace).disabled(changed)
+                ProfileEditor()
+            }
+            card {
+                Label("工作区", systemImage: "folder").font(.headline)
                 ForEach([true, false], id: \.self) { local in
                     if !local { Divider() }
                     Button { if local != personal { confirmSwitch = true } } label: {
@@ -338,6 +339,21 @@ struct AccountSettings: View {
                                 .font(.title3).foregroundStyle(local == personal ? accent : Color.secondary)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(changed || (!local && !bridge.hasProjectSettings))
+                }
+                if bridge.account != .original && !bridge.hasProjectSettings {
+                    Button("关联独立项目…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        guard panel.runModal() == .OK, let url = panel.url else { return }
+                        guard model.canSwitchWorkspace else { message = "请等当前任务完成。"; return }
+                        guard Bridge(projectRoot: url).hasProjectSettings else { message = "请选择已配置的项目目录。"; return }
+                        guard Bridge.availableProject(url, for: bridge.account) else {
+                            message = "此项目已关联其他本机账号，请选择独立的项目目录。"; return
+                        }
+                        bridge.account.defaults.set(url.path, forKey: "projectRoot")
+                        switchWorkspace(false)
+                    }.disabled(changed)
                 }
             }
             if !personal {
@@ -441,7 +457,12 @@ struct AccountSettings: View {
                     Text("仅填入验证器密钥，保存后两个工作区共用。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Label("学校要求双重验证时，输入验证器中的六位动态码。", systemImage: "lock.shield")
+                HStack {
+                    Label(draft["UIS_OTP_SECRET"] == nil ? "校园动态口令" : "已配置校园动态口令", systemImage: "lock.shield")
+                    Spacer()
+                    Button("短信验证绑定…") { enrolling = true }.disabled(!loginFilled)
+                }
+                Text("也可以在登录时手动输入验证器的六位动态码。")
                     .font(.callout).foregroundStyle(.secondary)
                 DisclosureGroup(draft["UIS_OTP_SECRET"] == nil ? "自动验证（可选）" : "已填写自动验证密钥", isExpanded: $showOTP) {
                     SecureField("验证器绑定密钥（Base32）", text: field("UIS_OTP_SECRET")).padding(.top, 6)
@@ -458,6 +479,16 @@ struct AccountSettings: View {
                 }
             }
             privacy
+        }
+        .sheet(isPresented: $enrolling) {
+            if let bridge = model.bridge, let student = draft["STUID"], let password = draft["UISPSW"] {
+                CampusEnrollment(bridge: bridge, student: student.trimmingCharacters(in: .whitespacesAndNewlines), password: password) { secret in
+                    draft["UIS_OTP_SECRET"] = secret
+                    for key in DesktopCredentials.campus { saved[key] = draft[key] }
+                    checks[.campus] = nil
+                    message = "已绑定动态口令并保存校园账号。"
+                }
+            }
         }
         .task(id: otpCandidate) {
             otpAvailableFor = nil
@@ -575,7 +606,7 @@ struct AccountSettings: View {
     }
 
     private func finishSetup(openRecognition: Bool) {
-        UserDefaults.standard.set(true, forKey: "personalSetupComplete")
+        model.account.defaults.set(true, forKey: "personalSetupComplete")
         model.showSetup = false
         if openRecognition { model.showWorkbench(.recognize) }
     }
@@ -611,7 +642,7 @@ struct AccountSettings: View {
             }
             finishAfterSave = true
             perform(.save)
-        case .profile, .workspace, .prompts, .health, .updates: break
+        case .workspace, .prompts, .health, .updates: break
         }
         failed = false
     }
@@ -666,7 +697,7 @@ struct AccountSettings: View {
         if action == .save && !onboarding && !workspaceChanged && !promptsChanged {
             options.save()
             savedOptions = options
-            UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+            model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
             savedProvider = provider
             failed = false
             message = "已保存，下次启动任务时生效。"
@@ -687,12 +718,10 @@ struct AccountSettings: View {
             defer { busy = false; finishAfterSave = false }
             do {
                 if case .changeWorkspace = action {
-                    guard !model.scanning, !model.starting, !model.syncing, !model.publicationBusy, !model.installer.running,
-                          !model.startingPush, model.busyAction == nil, model.exporting == nil,
-                          !(model.status?.queues ?? []).contains(where: { $0.coordinatorAlive }) else {
+                    guard model.canSwitchWorkspace else {
                         throw BridgeError(message: "请等任务完成或暂停后再切换。")
                     }
-                    if !personal { _ = try await Task.detached { try PersonalWorkspace.prepare() }.value }
+                    if !personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.account.root) }.value }
                     switchWorkspace(!personal)
                     return
                 }
@@ -733,7 +762,7 @@ struct AccountSettings: View {
                     if promptsOnly {
                         options.save()
                         savedOptions = options
-                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+                        model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
                         savedProvider = provider
                         failed = false
                         message = "已保存，下次启动或重生成摘要时生效。"
@@ -800,17 +829,17 @@ struct AccountSettings: View {
                     if case .save = action {
                         model.activeLibrary = settings.library
                         options.save()
-                        UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
+                        model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
                     }
                     if case .save = action, personal || followCloud != savedFollowCloud || courses != savedCourses {
-                        UserDefaults.standard.set(followCloud ? nil : ids, forKey: bridge.courseKey)
+                        model.account.defaults.set(followCloud ? nil : ids, forKey: bridge.courseKey)
                         model.inventory = nil
                         model.selection = []
                     }
                     if action == .reset { catalog = [:] }
                     savedOptions = RecognitionOptions()
                     options = savedOptions
-                    savedProvider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
+                    savedProvider = model.account.defaults.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
                     provider = savedProvider
                     savedAI = try AISettings.read(result)
                     model.activeLibrary = savedAI.library
@@ -820,9 +849,9 @@ struct AccountSettings: View {
                     saved = result.filter { $0.key != AISettings.storage }
                     draft = saved
                     loaded = true
-                    savedFollowCloud = !personal && UserDefaults.standard.string(forKey: bridge.courseKey) == nil
+                    savedFollowCloud = !personal && model.account.defaults.string(forKey: bridge.courseKey) == nil
                     followCloud = savedFollowCloud
-                    savedCourses = UserDefaults.standard.string(forKey: bridge.courseKey) ?? ""
+                    savedCourses = model.account.defaults.string(forKey: bridge.courseKey) ?? ""
                     courses = savedCourses
                     if case .save = action {
                         message = "已保存，下次启动任务时生效。"

@@ -124,7 +124,7 @@ struct CourseChooser: View {
                 .disabled(list.isEmpty || sending || RepositoryPicker.slug(repo) != repo)
             if !notice.isEmpty { Text(notice).font(.callout) }
         }
-        .onAppear { cloud = UserDefaults.standard.string(forKey: key) ?? "" }
+        .onAppear { cloud = LocalAccount.current.defaults.string(forKey: key) ?? "" }
         .alert("替换云端全部课程？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
             Button("替换", role: .destructive) {
@@ -147,7 +147,7 @@ struct CourseChooser: View {
                             return p.terminationStatus == 0
                         } catch { return false }
                     }.value
-                    if ok { UserDefaults.standard.set(list, forKey: key) }
+                    if ok { LocalAccount.current.defaults.set(list, forKey: key) }
                     notice = ok ? "已更新云端，下次运行生效。" : "更新失败，请检查 GitHub CLI 登录和仓库密钥权限。"
                 }
             }

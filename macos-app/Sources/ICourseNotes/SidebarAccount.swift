@@ -34,7 +34,7 @@ private struct AccountIdentity: View {
                     Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
                 }
             }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
-            Text(name.isEmpty ? account?.displayName ?? "本机用户" : name)
+            Text(name.isEmpty ? account?.displayName ?? LocalAccount.current.name : name)
                 .font(.callout.weight(.medium)).lineLimit(1)
             Spacer(minLength: 0)
         }

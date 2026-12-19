@@ -3,7 +3,7 @@ import SwiftUI
 struct AgyModel: Identifiable {
     static let key = "agyVariant"
 
-    static func selection(_ defaults: UserDefaults = .standard) -> String {
+    static func selection(_ defaults: UserDefaults = LocalAccount.current.defaults) -> String {
         if let saved = defaults.string(forKey: key) { return saved }
         if let name = defaults.string(forKey: "recognitionGeminiModel"), let model = GeminiModel(rawValue: name) {
             let effort = defaults.string(forKey: "recognitionGeminiEffort").flatMap(GeminiEffort.init) ?? .medium
@@ -37,10 +37,11 @@ private struct ModelList: Decodable {
 
 @MainActor @Observable
 final class AgyCatalog {
+    private let defaults = LocalAccount.current.defaults
     private(set) var refreshing = false
     private(set) var warning = ""
-    private var updated = UserDefaults.standard.double(forKey: "handoutCatalogTime")
-    private(set) var catalog = UserDefaults.standard.data(forKey: "handoutCatalog")
+    private var updated = LocalAccount.current.defaults.double(forKey: "handoutCatalogTime")
+    private(set) var catalog = LocalAccount.current.defaults.data(forKey: "handoutCatalog")
         .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? AgyModel.fallback
 
     func label(_ variant: String) -> String { catalog[variant] ?? variant }
@@ -54,10 +55,10 @@ final class AgyCatalog {
             guard let models = response.models, !models.isEmpty else {
                 throw BridgeError(message: response.message ?? "无法更新模型。")
             }
-            UserDefaults.standard.set(try JSONEncoder().encode(models), forKey: "handoutCatalog")
+            defaults.set(try JSONEncoder().encode(models), forKey: "handoutCatalog")
             catalog = models
             updated = Date.now.timeIntervalSince1970
-            UserDefaults.standard.set(updated, forKey: "handoutCatalogTime")
+            defaults.set(updated, forKey: "handoutCatalogTime")
             warning = ""
         } catch { warning = "更新失败，沿用本地列表。\(error.localizedDescription)" }
     }

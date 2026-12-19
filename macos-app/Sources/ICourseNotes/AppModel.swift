@@ -6,7 +6,7 @@ import SwiftUI
 enum AppSection { case notes, workbench }
 
 enum WorkbenchTab: String {
-    case recognize, sync, materials, api, courses, prompts, settings, profile, campus, resources, ready, health, updates
+    case recognize, sync, materials, api, courses, prompts, settings, campus, resources, ready, health, updates
 
     var isConfiguration: Bool {
         switch self {
@@ -24,6 +24,12 @@ struct Toast: Identifiable, Equatable {
 
 @MainActor @Observable
 final class AppModel {
+    let account = LocalAccount.current
+    var canSwitchWorkspace: Bool {
+        !scanning && !starting && !syncing && !publicationBusy && !installer.running &&
+        !startingPush && busyAction == nil && exporting == nil && status?.workerActive != true &&
+        !(status?.queues ?? []).contains { $0.coordinatorAlive }
+    }
     let agy = AgyCatalog()
     var activeLibrary: ModelLibrary?
     let recognitionStore = RecognitionStore()
@@ -59,8 +65,8 @@ final class AppModel {
         section = .workbench
     }
 
-    var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
-        didSet { UserDefaults.standard.set(accent.rawValue, forKey: "appAccent") }
+    var accent: AppAccent = AppAccent(rawValue: LocalAccount.current.defaults.string(forKey: "appAccent") ?? "") ?? .clay {
+        didSet { account.defaults.set(accent.rawValue, forKey: "appAccent") }
     }
     var bridge: Bridge?
     var macmon: Macmon { recognitionStore.macmon }
@@ -189,16 +195,16 @@ final class AppModel {
     }
 
     // ticked-off attention items (persisted; see Attention.swift)
-    var acknowledged: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "acknowledgedAttention") ?? []) {
-        didSet { UserDefaults.standard.set(Array(acknowledged), forKey: "acknowledgedAttention") }
+    var acknowledged: Set<String> = Set(LocalAccount.current.defaults.stringArray(forKey: "acknowledgedAttention") ?? []) {
+        didSet { account.defaults.set(Array(acknowledged), forKey: "acknowledgedAttention") }
     }
 
     var toast: Toast?
     var exporting: (done: Int, total: Int, label: String)?
     var showBatchExport = false
     var showCurrentExport = false
-    var exportIncludeAnnotations: Bool = (UserDefaults.standard.object(forKey: "exportIncludeAnnotations") as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(exportIncludeAnnotations, forKey: "exportIncludeAnnotations") }
+    var exportIncludeAnnotations: Bool = (LocalAccount.current.defaults.object(forKey: "exportIncludeAnnotations") as? Bool) ?? true {
+        didSet { account.defaults.set(exportIncludeAnnotations, forKey: "exportIncludeAnnotations") }
     }
     @ObservationIgnored private var pdfExporter: PDFExporter?
     var exporter: PDFExporter {
@@ -233,7 +239,7 @@ final class AppModel {
     }
 
     private func cleanAudio(_ bridge: Bridge) {
-        guard bridge.personal, let days = UserDefaults.standard.object(forKey: "audioRetention") as? Int, days >= 0 else { return }
+        guard bridge.personal, let days = LocalAccount.current.defaults.object(forKey: "audioRetention") as? Int, days >= 0 else { return }
         Task.detached(priority: .utility) {
             let _: WorkspaceReport? = try? bridge.exchange("mac_health.py", in: bridge.projectRoot,
                 request: ["personal": true, "model": ModelInstaller.location.path, "audioDays": days], timeout: 90)
@@ -246,9 +252,9 @@ final class AppModel {
         if bridge.personal {
             Task {
                 do {
-                    _ = try await Task.detached { try PersonalWorkspace.prepare() }.value
+                    _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.projectRoot) }.value
                     guard self.bridge?.projectRoot == bridge.projectRoot else { return }
-                    showSetup = !UserDefaults.standard.bool(forKey: "personalSetupComplete")
+                    showSetup = !LocalAccount.current.defaults.bool(forKey: "personalSetupComplete")
                     cleanAudio(bridge)
                     installer.inspect(bridge)
                     startPolling()
@@ -277,11 +283,15 @@ final class AppModel {
     }
 
     func setProject(_ url: URL) {
+        guard Bridge.availableProject(url, for: account) else {
+            show("此项目已关联其他本机账号", error: true)
+            return
+        }
         pollTask?.cancel()
         pollRefresh?.task.cancel()
         pollRefresh = nil
         lastPollAt = 0
-        UserDefaults.standard.set(url.path, forKey: "projectRoot")
+        account.defaults.set(url.path, forKey: "projectRoot")
         bridge = Bridge.locateProject().map(Bridge.configured)
         recognitionStore.resetWorkspaceState()
         notesStore.resetForWorkspaceChange()

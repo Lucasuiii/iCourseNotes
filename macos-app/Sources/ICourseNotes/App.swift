@@ -41,9 +41,10 @@ struct ICourseLocalApp: App {
         Window("iCourseNotes", id: "main") {
             RootView(appearance: $appearance) { personal in
                 model.stopWorkspace()
-                UserDefaults.standard.set(personal, forKey: PersonalWorkspace.preference)
+                LocalAccount.current.defaults.set(personal, forKey: PersonalWorkspace.preference)
                 model = AppModel()
             }
+                .defaultAppStorage(model.account.defaults)
                 .environment(model)
                 .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)

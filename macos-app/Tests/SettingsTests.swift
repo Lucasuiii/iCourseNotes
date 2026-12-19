@@ -3,6 +3,21 @@ import PDFKit
 @testable import ICourseNotes
 
 final class SettingsTests: XCTestCase {
+    func testLocalAccountIsolation() {
+        let first = LocalAccount(id: UUID()), second = LocalAccount(id: UUID())
+        let key = "displayUsername"
+        defer { first.defaults.removeObject(forKey: key) }
+        first.defaults.set("Account A", forKey: key)
+        XCTAssertEqual(first.name, "Account A")
+        XCTAssertNil(second.defaults.string(forKey: key))
+        XCTAssertNotEqual(first.courseKey, second.courseKey)
+        XCTAssertEqual(LocalAccount.original.root, PersonalWorkspace.root)
+        XCTAssertNotEqual(first.root, LocalAccount.original.root)
+        let bridge = Bridge(projectRoot: URL.temporaryDirectory, personal: true, account: second)
+        XCTAssertEqual(bridge.projectRoot, second.root)
+        XCTAssertNotEqual(bridge.projectRoot, first.root)
+    }
+
     func testMaterialsByTerm() throws {
         let note = NoteRow(subId: "1", courseId: "old", courseTitle: "数学", date: "", title: "",
                            source: .data, status: nil, figures: nil, emailed: false, termLabel: "2025–2026 春季学期")

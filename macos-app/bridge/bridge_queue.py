@@ -86,6 +86,7 @@ def lecture_status(b: Workspace, item, crypto, queue_entry=None):
            'agy_model': b.safe_code(item.get('agy_summary_model') or item.get('agy_model')),
            'summary_version': b.safe_code(status.get('summary_version')),
            'handout_status': status.get('handout_status'),
+           'handout_error': str(status.get('handout_error') or '')[:240] if status.get('handout_status') == 'failed' else None,
            'summary_error': status.get('summary_error') if status.get('phase') == 'agy_summary' else None,
            'error_type': b.safe_code(status.get('error_type')), 'data_commit': b.safe_code(status.get('data_commit')),
            'email_status': b.safe_code(status.get('email_status')), 'cleanup_complete': status.get('cleanup_complete') is True,

@@ -486,3 +486,20 @@ extension SettingsTests {
         XCTAssertFalse(NamedModel.validCLIModel("--invalid"))
     }
 }
+
+extension SettingsTests {
+    func testBatchRequiresDistinctLecturesOfOneCourseAndAutomaticSearch() throws {
+        func note(_ course: String, _ id: String) -> NoteRow {
+            NoteRow(subId: id, courseId: course, courseTitle: "课", date: "", title: "",
+                    source: .data, status: nil, figures: nil, emailed: false)
+        }
+        var plan = HandoutRequest(course: "A", model: "test", instructions: "", pages: [])
+        let rows = [note("A", "1"), note("A", "2")]
+        XCTAssertThrowsError(try plan.validateBatch(rows))
+        plan.search = HandoutSearch(scope: "test", sources: [])
+        XCTAssertNoThrow(try plan.validateBatch(rows))
+        XCTAssertThrowsError(try plan.validateBatch(rows + [note("B", "3")]))
+        XCTAssertThrowsError(try plan.validateBatch(rows + [rows[0]]))
+        XCTAssertThrowsError(try plan.validateBatch([]))
+    }
+}

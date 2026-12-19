@@ -19,13 +19,26 @@ extension MaterialShelf {
     }
 }
 
+extension HandoutRequest {
+    func validateBatch(_ rows: [NoteRow]) throws {
+        guard search != nil, !rows.isEmpty, rows.allSatisfy({ $0.courseId == course }),
+              Set(rows.map(\.subId)).count == rows.count else {
+            throw BridgeError(message: "请选择同一门课程的不同课次，并使用 AI 找页。")
+        }
+    }
+}
+
 struct MaterialPanel: View {
     @Environment(\.dismiss) private var dismiss
     let bridge: Bridge
     let course: String
     let title: String
     var embedded = false
-    var row: NoteRow?
+    var rows: [NoteRow] = []
+    @State private var progress = ""
+    @State private var stopping = false
+    @State private var results: [String] = []
+    private var batch: Bool { rows.count > 1 }
     var automatic: ((HandoutRequest?) -> Void)?
     var existing: HandoutRequest?
     var completed: () -> Void = {}
@@ -48,7 +61,7 @@ struct MaterialPanel: View {
     @State private var filter = ""
     @State private var hoveringDrop = false
     private var shelf: MaterialShelf { MaterialShelf(bridge: bridge, course: course) }
-    private var polishing: Bool { row != nil || automatic != nil }
+    private var polishing: Bool { !rows.isEmpty || automatic != nil }
 
     private var destination: String { profile?.description ?? "未配置讲义润色模型" }
 
@@ -60,7 +73,7 @@ struct MaterialPanel: View {
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(polishing ? (row == nil ? "识别后润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
+                        Text(polishing ? (rows.isEmpty ? "识别后润色" : batch ? "批量润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
                         Text(polishing ? title : "课程资料 · \(items.count) 份").font(.callout).lineLimit(1).foregroundStyle(.secondary)
                     }
                 }
@@ -105,6 +118,25 @@ struct MaterialPanel: View {
             }
         }.frame(minWidth: embedded ? 0 : 820, idealWidth: embedded ? nil : 930, maxWidth: embedded ? .infinity : 1240, minHeight: embedded ? 0 : (polishing ? 630 : 560), idealHeight: embedded ? nil : 650, maxHeight: embedded ? .infinity : 900)
         .disabled(busy).interactiveDismissDisabled(busy)
+        .overlay {
+            if busy && batch {
+                VStack(spacing: 14) {
+                    ProgressView()
+                    Text(progress)
+                    Button(stopping ? "本讲完成后停止" : "处理完本讲后停止") { stopping = true }.disabled(stopping)
+                }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+        .sheet(isPresented: Binding(get: { !results.isEmpty }, set: { if !$0 { results = [] } }), onDismiss: { dismiss() }) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("批量润色结果").font(.title2.bold())
+                List(results.indices, id: \.self) { index in Text(results[index]).textSelection(.enabled) }
+                HStack {
+                    Spacer()
+                    Button("完成") { results = [] }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(20).frame(width: 540, height: 380).interactiveDismissDisabled()
+        }
         .onAppear { initialize() }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { item in
@@ -124,8 +156,11 @@ struct MaterialPanel: View {
                             isPresented: $confirm, titleVisibility: .visible) {
             Button(automatic == nil ? "发送并生成" : "确认配置") { Task { await submit() } }
         } message: {
+            if batch {
+                Text("将按顺序处理 \(rows.count) 讲，每讲分别找页和润色，最多调用 \(rows.count * 2) 次。已有补充将被替换，每讲可撤销上一次更新。")
+            }
             if findPages {
-                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的\(sendText ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。共两次调用。未匹配时停止，补充仅存本机，可撤销。")
+                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的\(sendText ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。每讲最多两次调用。未匹配时停止，补充仅存本机，可撤销。")
             } else {
                 Text("仅提交所选 PDF 页\(sendText ? "文字" : "图片")、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
             }
@@ -143,10 +178,14 @@ struct MaterialPanel: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 if polishing {
-                    Picker("选页", selection: $findPages) {
-                        Text("AI 找页并润色").tag(true)
-                        Text("手动填页").tag(false)
-                    }.pickerStyle(.segmented).labelsHidden()
+                    if batch {
+                        Text("每讲单独从所选 PDF 中找页并润色").font(.headline)
+                    } else {
+                        Picker("选页", selection: $findPages) {
+                            Text("AI 找页并润色").tag(true)
+                            Text("手动填页").tag(false)
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
                     if findPages {
                         HStack {
                             Text("已选 \(searchIDs.count) 份 PDF").foregroundStyle(.secondary)
@@ -344,7 +383,7 @@ struct MaterialPanel: View {
             items = try shelf.load()
             let preferred = items.first(where: \.preferred) ?? items.first
             searchIDs = Set(items.filter { !$0.text }.map(\.id))
-            findPages = items.isEmpty || !searchIDs.isEmpty
+            findPages = batch || items.isEmpty || !searchIDs.isEmpty
             if let existing {
                 findPages = existing.search != nil
                 if let search = existing.search { searchIDs = Set(search.sources.map(\.id)) }
@@ -419,7 +458,32 @@ struct MaterialPanel: View {
             plan.api = profile.api
             plan.textOnly = asText
             if let automatic { automatic(plan) }
-            if let row {
+            if batch {
+                try plan.validateBatch(rows)
+                var lines: [String] = []
+                var succeeded = 0
+                for (index, row) in rows.enumerated() {
+                    if stopping { break }
+                    let label = "\(row.date) \(row.title)"
+                    progress = "\(index + 1) / \(rows.count) · \(label)"
+                    do {
+                        guard try bridge.handoutService().profile == profile else {
+                            lines.append("模型配置已变更，剩余课次未发送。")
+                            break
+                        }
+                        try await bridge.handout(row, request: plan)
+                        succeeded += 1
+                        lines.append("已完成 · " + label)
+                    } catch {
+                        lines.append("未完成 · " + label + " · " + error.localizedDescription)
+                    }
+                }
+                if stopping && lines.count < rows.count { lines.append("已停止，剩余 \(rows.count - lines.count) 讲未发送。") }
+                if succeeded > 0 { completed() }
+                results = ["已完成 \(succeeded) / \(rows.count) 讲"] + lines
+                return
+            }
+            if let row = rows.first {
                 try await bridge.handout(row, request: plan)
                 completed()
             }

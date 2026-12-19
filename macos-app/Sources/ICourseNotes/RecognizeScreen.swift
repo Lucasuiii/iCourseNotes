@@ -404,7 +404,13 @@ private struct PolishNoteChooser: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var selected: NoteRow?
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let rows: [NoteRow]
+    }
+    @State private var selected: Selection?
+    @State private var batching = false
+    @State private var checked: Set<String> = []
     @State private var loading = true
 
     @State private var term = CampusCourse.currentTermLabel()
@@ -425,12 +431,20 @@ private struct PolishNoteChooser: View {
             HStack {
                 Text("润色已有摘要").font(.title2.bold())
                 Spacer()
+                if batching {
+                    Button("取消多选") { batching = false; checked = [] }
+                    Button("批量润色（\(checked.count)）…") {
+                        selected = Selection(rows: rows.filter { checked.contains($0.id) })
+                    }.disabled(checked.isEmpty).buttonStyle(.borderedProminent)
+                } else {
+                    Button("批量润色…") { batching = true }
+                }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(18)
             Divider()
             HStack(spacing: 0) {
                 VStack {
-                    Picker("学期", selection: Binding(get: { active }, set: { term = $0; course = ""; query = "" })) {
+                    Picker("学期", selection: Binding(get: { active }, set: { term = $0; course = ""; query = ""; checked = [] })) {
                         if terms.isEmpty { Text("暂无学期").tag("") }
                         ForEach(terms, id: \.self) { Text($0).tag($0) }
                     }.labelsHidden().padding([.top, .horizontal], 12)
@@ -443,18 +457,36 @@ private struct PolishNoteChooser: View {
                 }.frame(width: 216).background(AppTheme.sidebarBackground)
                 Divider()
                 VStack(spacing: 0) {
-                    TextField("搜索课程、日期或标题", text: $query).textFieldStyle(.roundedBorder).padding(14)
+                    HStack {
+                        TextField("搜索课程、日期或标题", text: $query).textFieldStyle(.roundedBorder)
+                        if batching {
+                            Button("全选本课") { checked = Set(matches.map(\.id)) }
+                                .disabled(course.isEmpty || matches.isEmpty)
+                            Button("清空") { checked = [] }
+                        }
+                    }.padding(14)
+                    if batching {
+                        Text("每批限同一门课程。切换课程会清空勾选。").font(.caption).foregroundStyle(.secondary)
+                    }
                     List {
                         ForEach(ids, id: \.self) { id in
                             if let notes = sections[id], let first = notes.first {
                                 Section(first.courseTitle) {
                                     ForEach(notes) { row in
-                                        Button { selected = row } label: {
+                                        Button {
+                                            if !batching { selected = Selection(rows: [row]); return }
+                                            if course.isEmpty { course = row.courseId }
+                                            if !checked.insert(row.id).inserted { checked.remove(row.id) }
+                                        } label: {
                                             HStack {
+                                                if batching {
+                                                    Image(systemName: checked.contains(row.id) ? "checkmark.square.fill" : "square")
+                                                        .foregroundStyle(Color.accentColor)
+                                                }
                                                 Text(row.date).monospacedDigit().foregroundStyle(.secondary)
                                                 Text(row.title.isEmpty ? row.courseTitle : row.title).lineLimit(2)
                                                 Spacer()
-                                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                                if !batching { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
                                             }.padding(.vertical, 5).contentShape(Rectangle())
                                         }.buttonStyle(.plain)
                                     }
@@ -470,9 +502,12 @@ private struct PolishNoteChooser: View {
             }
         }.frame(width: 780, height: 530)
         .task { await model.loadNotes(syncIfEmpty: false); loading = false }
-        .sheet(item: $selected) { row in
-            if let bridge = model.bridge {
-                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(row.date)", row: row, completed: {
+        .sheet(item: $selected) { selection in
+            if let bridge = model.bridge, let row = selection.rows.first {
+                let detail = selection.rows.count == 1 ? row.date : "\(selection.rows.count) 讲"
+                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(detail)", rows: selection.rows, completed: {
+                    checked = []
+                    batching = false
                     model.handoutRevision += 1
                     model.show("已保存讲义补充，可在笔记中查看。")
                     Task { await model.loadNotes(syncIfEmpty: false) }
@@ -481,7 +516,7 @@ private struct PolishNoteChooser: View {
         }
     }
     private func courseButton(_ title: String, _ id: String, _ count: Int) -> some View {
-        Button { course = id; query = "" } label: {
+        Button { if course != id { checked = [] }; course = id; query = "" } label: {
             HStack {
                 Text(title).lineLimit(2)
                 Spacer()

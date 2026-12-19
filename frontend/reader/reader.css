@@ -451,6 +451,8 @@ details.fold > summary .count { margin-left: auto; font-weight: 400; color: var(
 
 .prose .search-hit { outline: 1px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
 
+html.hide-handouts .prose .handout-supplement { display: none; }
+html:not(.print) .handout-supplement > p:first-child > strong { cursor: pointer; }
 /* In-flow notes from the instructor's handout keep the full formula width. */
 .prose .handout-supplement {
   margin: 1.85em -18px;

@@ -1,0 +1,65 @@
+import XCTest
+import PDFKit
+@testable import ICourseNotes
+
+final class CourseMaterialsTests: XCTestCase {
+    private var root: URL!
+    private var shelf: MaterialShelf!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        shelf = MaterialShelf(root: root, scope: "one", course: "42")
+    }
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
+
+    func testPathIsVerifiedAndNeverDeleted() throws {
+        let file = root.appending(path: "source.md")
+        try Data("讲义".utf8).write(to: file)
+        let ref = try shelf.importFile(file, copy: false)
+        XCTAssertEqual(ref.reference, file)
+        XCTAssertThrowsError(try shelf.importFile(file, copy: true))
+        XCTAssertTrue(try MaterialShelf(root: root, scope: "one", course: "43").load().isEmpty)
+        XCTAssertTrue(try MaterialShelf(root: root, scope: "two", course: "42").load().isEmpty)
+        let moved = root.appending(path: "moved.md")
+        try FileManager.default.moveItem(at: file, to: moved)
+        try shelf.relink(ref, to: moved)
+        let linked = try XCTUnwrap(shelf.load().first)
+        XCTAssertEqual(linked.reference, moved)
+        try Data("changed".utf8).write(to: file)
+        XCTAssertThrowsError(try shelf.relink(linked, to: file))
+        XCTAssertThrowsError(try shelf.verified(ref))
+        try shelf.remove(linked)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+    }
+
+    func testScannedCopyOffsetsAndPayload() throws {
+        let file = root.appending(path: "scan.pdf")
+        let doc = PDFDocument()
+        for n in 0..<5 {
+            let image = NSImage(size: NSSize(width: 45, height: 70), flipped: false) { rect in
+                (n == 2 ? NSColor.red : NSColor.blue).setFill()
+                rect.fill()
+                return true
+            }
+            doc.insert(try XCTUnwrap(PDFPage(image: image)), at: n)
+        }
+        XCTAssertTrue(doc.write(to: file))
+        var copy = try shelf.importFile(file, copy: true)
+        try FileManager.default.removeItem(at: file)
+        copy.offset = 2
+        try shelf.save([copy])
+        XCTAssertEqual(try copy.numbers("3, 1–2、2"), [1,2,3])
+        for invalid in ["", "0", "4", "3-2", "1,,2", "1--2", "-1", "1-99999999"] {
+            XCTAssertThrowsError(try copy.numbers(invalid))
+        }
+        let request = try shelf.request([copy.id:"1,3"], model: "gemini-4-hydrogen-medium", instructions: "")
+        XCTAssertEqual(request.pages.map(\.number), [1,3])
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: request.pages[0].data))
+        let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide/2, y: bitmap.pixelsHigh/2)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(color.redComponent, 0.8)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(request), as: UTF8.self).contains(file.path))
+        try shelf.remove(copy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shelf.url(copy).path))
+    }
+}

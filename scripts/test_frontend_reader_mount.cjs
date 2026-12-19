@@ -102,6 +102,12 @@ const DOMPurify = require('dompurify');
     ].join('\n'),
   };
 
+  w.webkit = {};
+  reader.load({ ...note1, summary: '### 定理\n\n<div class="handout-supplement">\n\n**讲义补充 · 第 125–127 页**\n\n正文\n\n</div>' },
+              { readerID: 'demo', marks: [], relatedLookup: false });
+  w.document.querySelector('.handout-supplement strong').click();
+  assert(events.some(e => e.type === 'handout' && e.index === 0 && e.page === 125 && e.readerID === 'demo'));
+  delete w.webkit;
   reader.load(note1, { readerID: 'd1', marks: [], relatedLookup: false });
 
   // 1. Verify Alpine slot preservation + callout normalization

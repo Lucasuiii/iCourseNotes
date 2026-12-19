@@ -38,12 +38,58 @@ struct NoteReaderPane: View {
     let onOpenRelatedTarget: (String, String?, String?, ReaderPosition?) -> Void
     let onReloadNote: (NoteRow) -> Void
 
+    @State private var panel: Panel?
+    @State private var undo = false
+    @AppStorage("hideHandouts") private var hidden = false
+    private struct Panel: Identifiable {
+        let id = UUID()
+        var polish = false
+        var citation: HandoutCitation?
+        var page: Int?
+    }
+
+    private func refresh(_ row: NoteRow) {
+        onReloadNote(row)
+        Task { await model.loadNotes(syncIfEmpty: false) }
+    }
+
+    private func handoutBar(_ row: NoteRow, _ bridge: Bridge) -> some View {
+        HStack(spacing: 14) {
+            Button { panel = Panel() } label: { Label("课程资料", systemImage: "books.vertical") }
+            Button { panel = Panel(polish: true) } label: { Label("讲义润色", systemImage: "text.badge.plus") }
+            Spacer()
+            if meta.hasHandouts {
+                Button(hidden ? "显示讲义补充" : "隐藏讲义补充") { hidden.toggle() }
+            }
+            if meta.canUndoHandout {
+                Button("撤销润色") { undo = true }
+            }
+        }
+        .buttonStyle(.borderless).font(.callout).padding(.horizontal, 20).padding(.vertical, 7)
+        .sheet(item: $panel) { selection in
+            MaterialPanel(bridge: bridge, course: row.courseId, title: row.courseTitle + " · " + row.date,
+                          row: selection.polish ? row : nil, citation: selection.citation,
+                          legacyPage: selection.page, completed: { refresh(row) })
+        }
+        .confirmationDialog("恢复上一版？没有上一版时将显示原摘要。", isPresented: $undo) {
+            Button("撤销本次润色", role: .destructive) {
+                Task {
+                    do { try await bridge.handout(row, request: nil); refresh(row) }
+                    catch { model.show(error.localizedDescription, error: true) }
+                }
+            }
+        }
+    }
+
     private var meta: NoteMeta { loadedDocument?.meta ?? NoteMeta() }
 
     var body: some View {
         let visible = hasCurrentDocument || summaryViewOpen
         let annsJSON = NoteAnnotation.encodeSnakeCase(model.annotations)
         return VStack(spacing: 0) {
+            if let row = model.selectedNote, let bridge = model.bridge, hasCurrentDocument, !summaryViewOpen {
+                handoutBar(row, bridge)
+            }
             if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent, !summaryViewOpen { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
@@ -55,6 +101,12 @@ struct NoteReaderPane: View {
                             tocToggleSignal: tocToggleSignal,
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,
+                            hideHandouts: hidden,
+                            openHandout: { index, page in
+                                if meta.citations.indices.contains(index) {
+                                    panel = Panel(citation: meta.citations[index])
+                                } else { panel = Panel(page: page) }
+                            },
                             annotationsJSON: annsJSON,
                             annotationsVersion: model.annotationsVersion,
                             relatedLookupResponse: relatedLookupResponse,

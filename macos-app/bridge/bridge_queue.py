@@ -85,6 +85,7 @@ def lecture_status(b: Workspace, item, crypto, queue_entry=None):
            'transcript_only': item.get('transcript_only') is True,
            'agy_model': b.safe_code(item.get('agy_summary_model') or item.get('agy_model')),
            'summary_version': b.safe_code(status.get('summary_version')),
+           'handout_status': status.get('handout_status'),
            'summary_error': status.get('summary_error') if status.get('phase') == 'agy_summary' else None,
            'error_type': b.safe_code(status.get('error_type')), 'data_commit': b.safe_code(status.get('data_commit')),
            'email_status': b.safe_code(status.get('email_status')), 'cleanup_complete': status.get('cleanup_complete') is True,
@@ -581,6 +582,10 @@ def cmd_start(b: Workspace, args):
     personal = b.PERSONAL
     width = qwen_decode_width(source, b.ENV)
     prepared = []
+    plans = {}
+    if getattr(args, 'handouts', False):
+        import bridge_handouts
+        plans = bridge_handouts.queue_plans(b, selected)
     for row in selected:
         cid, sid, day = row['course_id'], row['sub_id'], row['date']
         r = b.WORK / f'local-latest-{cid}-{sid}-{stamp}'
@@ -630,6 +635,8 @@ def cmd_start(b: Workspace, args):
         b.write_json(r / 'control-files.json', files)
         for old in retired.get(sid, []):
             supersede_failed(b, old, r)
+        if sid in plans:
+            b.store(r/'handouts').save(bridge_handouts.REQUEST, plans[sid])
         row.update(control=str(r), output=str(output))
         prepared.append(row)
         start_description = '完整识别包含转录、课件 OCR、作业读图、配图、摘要与理论复核，完成后进入待审核。'

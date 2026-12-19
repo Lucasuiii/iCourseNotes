@@ -135,6 +135,17 @@ try:
  else:
   save(phase='content_validation')
   if invoke(cmd+['review'],'review-private.log'):raise RuntimeError('LocalReviewExportFailed')
+  if (ROOT/'handouts/handout-request.enc').exists():
+   save(handout_status='running')
+   try:
+    result=subprocess.run([str(PY),os.environ['ICOURSE_APP_BRIDGE'],'handout','automatic','--control',str(ROOT)],
+                          cwd=BASE,capture_output=True,check=True,timeout=960)
+    response=json.loads(result.stdout)
+    ok=response.get('ok')
+    if not ok:save(handout_error=response.get('error_type') or response.get('message'))
+   except (OSError,KeyError,ValueError,subprocess.SubprocessError):
+    ok=False
+   save(handout_status='complete' if ok else 'failed')
   save(status='completed' if personal else 'awaiting_content_review',phase='complete' if personal else 'independent_review',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
 except SystemExit:raise
 except BaseException as e:

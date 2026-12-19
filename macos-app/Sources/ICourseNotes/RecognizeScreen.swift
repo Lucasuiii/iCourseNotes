@@ -5,6 +5,7 @@ import SwiftUI
 struct RecognizeScreen: View {
     @Environment(AppModel.self) private var model
     @State private var range: TrendRange = .fifteen
+    @State private var configuring: InventoryLecture?
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
     @State private var reviewRetryConfirm: (queue: QueueInfo, only: String?, message: String)?
@@ -47,6 +48,13 @@ struct RecognizeScreen: View {
         }
         .background(AppTheme.paperBackground)
         .navigationTitle("")
+        .sheet(item: $configuring) { lecture in
+            if let bridge = model.bridge {
+                MaterialPanel(bridge: bridge, course: lecture.courseId, title: lecture.courseTitle + " · " + lecture.date,
+                              automatic: { model.recognitionStore.handouts[lecture.subId] = $0 },
+                              existing: model.recognitionStore.handouts[lecture.subId])
+            }
+        }
         .confirmationDialog("用 \(summaryProvider == .gemini ? "Gemini" : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
                 let variant = summaryProvider == .gemini ? geminiModel.variant(geminiEffort) : nil
@@ -54,6 +62,10 @@ struct RecognizeScreen: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
+            let count = model.recognitionSelection.filter { model.recognitionStore.handouts[$0] != nil }.count
+            if count > 0 {
+                Text("其中 \(count) 讲将额外发送摘要和已选资料给 Antigravity 润色，补充仅保存在本机。")
+            }
             if summaryProvider == .gemini {
                 Text(model.personal ? "由 Antigravity Gemini 生成笔记，完成后保存在个人工作区。" : "由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
@@ -119,7 +131,22 @@ struct RecognizeScreen: View {
                         ForEach(Array(ready.enumerated()), id: \.element.id) { i, l in
                             if i > 0 { Divider().padding(.leading, 64) }
                             ReadyRow(lecture: l, checked: model.selection.contains(l.subId), started: model.inventory?.started == true) { on in
-                                if on { model.selection.insert(l.subId) } else { model.selection.remove(l.subId) }
+                                if on { model.selection.insert(l.subId) } else {
+                                    model.selection.remove(l.subId)
+                                    model.recognitionStore.handouts[l.subId] = nil
+                                }
+                            }
+                            if model.selection.contains(l.subId), l.selectable == true, model.inventory?.started != true {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        configuring = l
+                                    } label: {
+                                        if let plan = model.recognitionStore.handouts[l.subId] {
+                                            Label("已选 \(plan.pages.count) 页 · 识别后润色", systemImage: "checkmark.circle.fill")
+                                        } else { Label("识别后润色…", systemImage: "book.pages") }
+                                    }.buttonStyle(.borderless).disabled(model.starting)
+                                }.padding(.trailing, 16).padding(.bottom, 8)
                             }
                         }
                     }

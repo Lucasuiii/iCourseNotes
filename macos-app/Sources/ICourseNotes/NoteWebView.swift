@@ -71,6 +71,8 @@ struct NoteWebView: NSViewRepresentable {
     let tocToggleSignal: Int
     let summaryToggleSignal: Int
     let visibilityToggleSignal: Int
+    let hideHandouts: Bool
+    let openHandout: (Int, Int) -> Void
     let annotationsJSON: String
     let annotationsVersion: Int
     let relatedLookupResponse: RelatedLookupResponse?
@@ -125,6 +127,7 @@ struct NoteWebView: NSViewRepresentable {
         var shownRequest: UUID?
         var shownScale: Double?
         var shownAccent: String?
+        var hiddenHandouts: Bool?
         var lastTocToggleSignal: Int = 0
         var lastSummaryToggleSignal: Int = 0
         var lastVisibilityToggleSignal: Int = 0
@@ -168,6 +171,10 @@ struct NoteWebView: NSViewRepresentable {
 
         func apply() {
             guard ready, let web else { return }
+            if parent.hideHandouts != hiddenHandouts {
+                hiddenHandouts = parent.hideHandouts
+                web.evaluateJavaScript("document.documentElement.classList.toggle('hide-handouts', \(parent.hideHandouts))")
+            }
             if parent.accent != shownAccent {
                 shownAccent = parent.accent
                 web.evaluateJavaScript("ICSApp.setAccent(\(encode(parent.accent)))")
@@ -235,7 +242,11 @@ struct NoteWebView: NSViewRepresentable {
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
             switch body["type"] as? String {
+            case "handout":
+                if let index = body["index"] as? Int, let page = body["page"] as? Int,
+                   let id = body["readerID"] as? String, id == parent.noteID { parent.openHandout(index, page) }
             case "ready":
+                hiddenHandouts = nil
                 ready = true; shownPayloadVersion = nil; shownNoteID = nil; shownRequest = nil
                 shownScale = nil; shownAccent = nil; shownNeighbors = nil; shownAnnotationsVersion = nil
                 shownRelatedToken = nil

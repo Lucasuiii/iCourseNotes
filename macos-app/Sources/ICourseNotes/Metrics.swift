@@ -361,6 +361,11 @@ struct LectureRunCard: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(lecture.courseTitle ?? lecture.courseId).font(.headline)
+                        if let state = lecture.handoutStatus {
+                            Text(state == "failed" ? "讲义润色未完成，原摘要已保留，可在笔记中重试" :
+                                 state == "complete" ? "已添加讲义补充" : "正在润色讲义…")
+                                .font(.caption).foregroundStyle(state == "failed" ? Color.orange : Color.secondary)
+                        }
                         Text(subtitleText)
                             .font(.callout).foregroundStyle(.secondary)
                     }

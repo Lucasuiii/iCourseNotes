@@ -90,6 +90,7 @@ struct LectureRun: Decodable, Identifiable, Hashable {
     let agyModel: String?
     let summaryVersion: String?
     let summaryError: String?
+    let handoutStatus: String?
     let phase: String?
     let errorType: String?
     let dataCommit: String?

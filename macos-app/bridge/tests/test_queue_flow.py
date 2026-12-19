@@ -45,8 +45,8 @@ except KeyboardInterrupt:
     progress['lectures'][tag] = {'status': 'paused'}; progress['status'] = 'paused'; s.save('progress.enc', progress)
 '''
 
-def bridge(root, *args):
-    out = subprocess.run([str(PY), str(root/'local-app/bridge/app_bridge.py'), *args], capture_output=True, text=True, cwd=root, env=dict(os.environ, ICOURSE_PROJECT_ROOT=str(root)))
+def bridge(root, *args, payload=None):
+    out = subprocess.run([str(PY), str(root/'local-app/bridge/app_bridge.py'), *args], input=json.dumps(payload) if payload else None, capture_output=True, text=True, cwd=root, env=dict(os.environ, ICOURSE_PROJECT_ROOT=str(root)))
     return json.loads(out.stdout)
 
 
@@ -70,7 +70,8 @@ def main():
         (work/'qwen-local-asr-test-env/bin/python').symlink_to(PY)
         shutil.copytree(APP/'bridge', root/'local-app/bridge')
         src = rt/'fake-source'; (src/'scripts/local_history').mkdir(parents=True); (src/'.git').mkdir()
-        shutil.copy(SOURCE/'scripts/local_history/storage.py', src/'scripts/local_history/storage.py')
+        for module in ('storage.py', 'note_cache.py'):
+            shutil.copy(SOURCE/'scripts/local_history'/module, src/'scripts/local_history'/module)
         (src/'scripts/__init__.py').write_text(''); (src/'scripts/local_history/__init__.py').write_text('')
         (src/'scripts/local_history_refresh.py').write_text(FAKE_REFRESH)
         (src/'scripts/local_history/providers.py').touch()
@@ -137,7 +138,17 @@ def main():
         fake_bin = root/'bin'
         fake_bin.mkdir()
         fake_agy = fake_bin/'agy'
-        fake_agy.write_text('#!/bin/sh\nexit 0\n')
+        os.environ['HOME'] = str(root)
+        fake_agy.write_text(f"#!{Path(sys.executable).resolve()}\n" + """
+import json, sys
+from pathlib import Path
+assert '原始摘要' in sys.stdin.read()
+assert Path('page-1.txt').read_text() == 'abc'
+print(json.dumps(dict(event='step_update', step_update=dict(step_type='tool',tool_name='read_file',
+    state='DONE',tool_info=dict(parameters=dict(path='page-1.txt'))))))
+print(json.dumps(dict(event='result',result=dict(status='SUCCESS',
+    response=json.dumps([dict(after=1, pages=[1], body='模拟补充')])))))
+""")
         fake_agy.chmod(0o700)
         os.environ['PATH'] = str(fake_bin) + os.pathsep + os.environ['PATH']
         os.environ['ICOURSE_QUEUE_POLL'] = '0.2'
@@ -164,11 +175,14 @@ def main():
         lecture = {'course_id': '3', 'sub_id': '33', 'date': '2026-12-05', 'course_title': '模拟课程'}
         (q/'inventory.json').write_text(json.dumps({'status': 'complete', 'source_sha': sha, 'mode': 'direct',
                                                    'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
-        r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33',
-                   '--agy-model', 'gemini-4-hydrogen-high')
+        plan = dict(course='3', model='gemini-4-hydrogen-medium', instructions='', pages=[
+            dict(number=1, digest='a'*64, id='12345678-1234-1234-1234-123456789abc', text=True, data='YWJj')])
+        r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33', '--handouts',
+                   '--agy-model', 'gemini-4-hydrogen-high', payload={'33': plan})
         assert r['ok'] and r['claim'] is not None, r
         target = json.loads((q/'targets.json').read_text())[0]
         control = Path(target['control'])
+        (Path(target['output'])/'summary.md').write_text('### 知识点\n原始摘要')
         env = (control/'queue.env').read_text()
         assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=gemini-4-hydrogen-high' in env
         assert 'SUMMARY_FIGURES=true' in env
@@ -184,7 +198,12 @@ def main():
         ready = wait(lambda: (lambda x: x if x['status'] == finished else None)(snap()))
         row = ready['lectures'][0]
         assert row['status'] == finished and row['phase'] == ('complete' if personal else 'independent_review'), row
-        print('Gemini pipeline reached', finished)
+        assert row['handout_status'] == 'complete', json.loads((control/'execution-status.json').read_text())
+        assert not (control/'handouts/handout-request.enc').exists()
+        result = bridge(root, 'note', '--control', str(control))
+        assert '模拟补充' in result['note']['summary'], result
+        assert '模拟补充' not in (Path(target['output'])/'summary.md').read_text()
+        print('Gemini pipeline reached', finished, 'with a local handout overlay')
 
     finally:
         if os.environ.get("KEEP"): print("kept", root)

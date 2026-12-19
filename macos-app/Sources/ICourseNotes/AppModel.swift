@@ -3,6 +3,8 @@ import Foundation
 import Observation
 import SwiftUI
 
+enum AppSection { case notes, workbench }
+
 enum WorkbenchTab: String {
     case recognize, sync
 }
@@ -21,31 +23,25 @@ final class AppModel {
     let syncStore = SyncCloudStore()
     let mcpStore = MCPStore()
 
-    @ObservationIgnored private var openWindow: OpenWindowAction?
+    var section: AppSection = .notes {
+        didSet { macmon.setPublishing(isRecognizeActive) }
+    }
     var workbenchTab: WorkbenchTab = .recognize {
         didSet { macmon.setPublishing(isRecognizeActive) }
     }
-    var workbenchVisible = false {
-        didSet { macmon.setPublishing(isRecognizeActive) }
-    }
-    private var isRecognizeActive: Bool { workbenchVisible && workbenchTab == .recognize }
-
-    // Both scenes use one workspace. Reopening a window must not restart polling.
-    func connectWindows(_ action: OpenWindowAction) {
-        let initial = openWindow == nil
-        openWindow = action
-        if initial { startup() }
+    var isRecognizeActive: Bool {
+        section == .workbench && (personal || workbenchTab == .recognize)
     }
 
     func showReader() {
-        openWindow?(id: "main")
+        section = .notes
     }
 
     func showWorkbench(_ tab: WorkbenchTab? = nil) {
-        guard bridge != nil else { showReader(); return }
+        guard bridge != nil else { return }
         if personal { workbenchTab = .recognize }
         else if let tab { workbenchTab = tab }
-        openWindow?(id: "workbench")
+        section = .workbench
     }
 
     var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
@@ -252,7 +248,10 @@ final class AppModel {
         startCloudPolling()
         // Launch arguments (e.g. `--args -section notes -noteSub 695615`) open a view directly.
         let d = UserDefaults.standard
-        if let tab = d.string(forKey: "section").flatMap(WorkbenchTab.init(rawValue:)) { showWorkbench(tab) }
+        if let target = d.string(forKey: "section") {
+            if target == "workbench" { showWorkbench() }
+            else if let tab = WorkbenchTab(rawValue: target) { showWorkbench(tab) }
+        }
         Task {
             await loadNotes(); await loadInventory()
             if let sub = d.string(forKey: "noteSub") { selectedNote = noteRows.first { $0.subId == sub } }

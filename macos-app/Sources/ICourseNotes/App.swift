@@ -43,7 +43,7 @@ struct ICourseLocalApp: App {
                 .environment(model)
                 .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)
-                .modifier(WindowConnection(model: model))
+                .onAppear { model.startup() }
                 .task { await updates.check(automatic: true) }
                 .environment(updates)
                 .id(ObjectIdentifier(model))
@@ -57,8 +57,8 @@ struct ICourseLocalApp: App {
             CommandGroup(replacing: .newItem) {}
             NoteSearchCommands()
             CommandMenu("工作台") {
-                Button("阅读") { model.showReader() }.keyboardShortcut("1")
-                Button("打开工作台") { model.showWorkbench() }.keyboardShortcut("2")
+                Button("笔记") { model.showReader() }.keyboardShortcut("1")
+                Button("工作台") { model.showWorkbench() }.keyboardShortcut("2")
                     .disabled(model.bridge == nil)
                 Divider()
                 Button("检查新回放") { model.showWorkbench(.recognize); Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
@@ -73,17 +73,6 @@ struct ICourseLocalApp: App {
                 }
             }
         }
-        Window("工作台", id: "workbench") {
-            WorkbenchScreen()
-                .environment(model)
-                .environment(updates)
-                .tint(AppTheme.accent(for: model.accent))
-                .frame(minWidth: 810, minHeight: 590)
-                .modifier(WindowConnection(model: model))
-                .id(ObjectIdentifier(model))
-        }
-        .defaultSize(width: 930, height: 760)
-        .windowToolbarStyle(.unified)
         Settings {
             AccountSettings(model: model) { personal in
                 model.stopWorkspace()
@@ -147,7 +136,16 @@ struct RootView: View {
             if model.bridge == nil {
                 ProjectPicker()
             } else {
-                NotesScreen(toolbarBridge: notesToolbar)
+                ZStack {
+                    // Keep NotesScreen + WKWebView mounted across section switches for 0ms instant return.
+                    NotesScreen(toolbarBridge: notesToolbar, isActive: model.section == .notes)
+                        .opacity(model.section == .notes ? 1 : 0)
+                        .allowsHitTesting(model.section == .notes)
+                        .accessibilityHidden(model.section != .notes)
+                    if model.section == .workbench {
+                        WorkbenchScreen()
+                    }
+                }
             }
         }
         .sheet(isPresented: $model.showSetup) {
@@ -156,12 +154,13 @@ struct RootView: View {
                 .interactiveDismissDisabled()
         }
         .toolbar {
+            // Left navigation group + centered principal + flexible spacers + far-right primaryAction group.
             ToolbarItemGroup(placement: .navigation) {
                 if model.personal {
                     Label("个人工作区", systemImage: "internaldrive").labelStyle(.titleAndIcon)
                         .foregroundStyle(.secondary)
                 } else if model.bridge != nil { AttentionButton() }
-                if model.bridge != nil {
+                if model.bridge != nil, model.section == .notes {
                     Button {
                         notesSidebarVisible.toggle()
                     } label: {
@@ -174,12 +173,48 @@ struct RootView: View {
             if #available(macOS 26.0, *) {
                 ToolbarSpacer(.flexible)
             }
+            ToolbarItem(placement: .principal) {
+                if model.bridge != nil {
+                    Picker("页面", selection: $model.section) {
+                        Text(notesTitle).tag(AppSection.notes)
+                        Text("工作台").tag(AppSection.workbench)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 178)
+                }
+            }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
             ToolbarItemGroup(placement: .primaryAction) {
-                if !notesSidebarVisible {
+                if model.section == .notes && !notesSidebarVisible {
                     SettingsLink { Label("设置", systemImage: "gearshape") }
                         .help("设置（⌘,）")
                 }
-                if model.bridge != nil {
+                if model.installer.running && !model.isRecognizeActive {
+                    Button { model.showWorkbench(.recognize) } label: {
+                        if model.installer.downloading {
+                            HStack {
+                                ProgressView(value: model.installer.progress).frame(width: 74)
+                                Text(model.installer.progress, format: .percent).monospacedDigit()
+                            }
+                        } else { Text(model.installer.status) }
+                    }.help("查看语音模型准备进度")
+                }
+                if model.currentQueue?.coordinatorAlive == true && !model.isRecognizeActive {
+                    RunningChip()
+                }
+                if model.bridge != nil, model.isRecognizeActive,
+                   let qs = model.status?.queues, qs.count > 1 {
+                    Menu {
+                        ForEach(qs) { q in
+                            Button("\(shortTime(q.startedDate)) · \(q.lectures.map { $0.courseTitle ?? "" }.joined(separator: "、")) · \(Labels.status(q.status))") {
+                                model.selectedQueue = q.control; Task { await model.refreshStatus() }
+                            }
+                        }
+                    } label: { Label("历史队列", systemImage: "clock.arrow.circlepath") }
+                    .help("查看以前的识别队列")
+                }
+                if model.bridge != nil, model.section == .notes {
                     if notesToolbar.canReturnToReading {
                         Button { notesToolbar.onReturnToReading?() } label: {
                             Label("返回阅读位置", systemImage: "arrow.uturn.backward")
@@ -257,9 +292,11 @@ struct RootView: View {
                         }
                     }
                     .pickerStyle(.inline)
-                    Divider()
-                    Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
-                        notesToolbar.onToggleAnnotationsVisible?()
+                    if model.section == .notes {
+                        Divider()
+                        Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
+                            notesToolbar.onToggleAnnotationsVisible?()
+                        }
                     }
                 } label: {
                     Label("外观", systemImage: appearance.icon)
@@ -267,7 +304,6 @@ struct RootView: View {
                 .accessibilityLabel("外观与重点色")
                 .accessibilityValue("\(appearance.title)，\(model.accent.title)")
                 .help("外观 · \(appearance.title) · 重点色 · \(model.accent.title)")
-                if model.bridge != nil { WorkbenchButton() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -286,6 +322,35 @@ struct RootView: View {
             }
             .animation(.spring(duration: 0.35), value: model.toast)
         }
+    }
+
+    private var notesTitle: String {
+        let count = model.personal ? 0 : model.notes?.local?.filter {
+            $0.status == "awaiting_content_review" && $0.approved != true
+        }.count ?? 0
+        return count > 0 ? "笔记 \(count)" : "笔记"
+    }
+}
+
+struct RunningChip: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Button { model.showWorkbench(.recognize) } label: {
+            HStack(spacing: 6) {
+                Circle().fill(AppTheme.accent(for: model.accent)).frame(width: 6, height: 6)
+                if let l = model.activeLecture {
+                    Text("\(l.courseTitle ?? "") · \(l.acquisitionProgress?.title ?? Labels.stage(l.stage ?? l.phase))")
+                    if l.acquisitionProgress == nil, let f = l.fraction { Text(String(format: "%.0f%%", f * 100)).monospacedDigit().foregroundStyle(.secondary) }
+                } else {
+                    Text("识别中")
+                }
+                if let s = model.macmon.latest {
+                    Text(String(format: "GPU %.0f%%", s.gpuPercent)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+        }
+        .help("识别进行中，点击查看进度")
     }
 }
 

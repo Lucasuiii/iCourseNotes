@@ -1,37 +1,6 @@
 import SwiftUI
 
-struct WindowConnection: ViewModifier {
-    let model: AppModel
-    @Environment(\.openWindow) private var openWindow
-
-    func body(content: Content) -> some View {
-        content.onAppear { model.connectWindows(openWindow) }
-    }
-}
-
-struct WorkbenchButton: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let running = model.currentQueue?.coordinatorAlive == true || model.installer.running
-        Button {
-            model.showWorkbench(running ? .recognize : nil)
-        } label: {
-            HStack(spacing: 5) {
-                if running {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "rectangle.grid.2x2")
-                }
-                Text("工作台")
-            }
-        }
-        .help(running ? "查看识别与模型准备进度（⌘2）" : "打开独立工作台（⌘2）")
-    }
-}
-
 struct WorkbenchScreen: View {
-    @Environment(\.scenePhase) private var phase
     @Environment(AppModel.self) private var model
 
     private var recognizeTitle: String {
@@ -44,53 +13,43 @@ struct WorkbenchScreen: View {
         return pending > 0 ? "同步 \(pending)" : "同步"
     }
 
+    private func tab(_ value: WorkbenchTab, _ title: String, icon: String) -> some View {
+        let selected = model.workbenchTab == value
+        let accent = AppTheme.accent(for: model.accent)
+        return Button { model.workbenchTab = value } label: {
+            Label(title, systemImage: icon)
+                .font(.body.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? accent : .secondary)
+                .padding(.horizontal, 4).frame(height: 42)
+                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) {
+                    if selected { Capsule().fill(accent).frame(height: 2) }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
-            if model.bridge == nil {
-                ContentUnavailableView("请先在阅读窗口关联项目", systemImage: "folder")
-            } else if !model.personal && model.workbenchTab == .sync {
+            if !model.personal {
+                HStack(spacing: 24) {
+                    tab(.recognize, recognizeTitle, icon: "waveform")
+                    tab(.sync, syncTitle, icon: "arrow.triangle.2.circlepath")
+                    Spacer()
+                }
+                .background(alignment: .bottom) { Divider() }
+                .padding(.horizontal, 32).padding(.top, 8)
+                .frame(maxWidth: model.currentQueue?.coordinatorAlive == true ? 880 : 720)
+            }
+            if !model.personal && model.workbenchTab == .sync {
                 SyncScreen()
             } else {
                 RecognizeScreen()
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button { model.showReader() } label: {
-                    Label("阅读", systemImage: "book")
-                }.help("回到阅读窗口（⌘1）")
-            }
-            if !model.personal && model.bridge != nil {
-                ToolbarItem(placement: .principal) {
-                    Picker("工作台", selection: $model.workbenchTab) {
-                        Text(recognizeTitle).tag(WorkbenchTab.recognize)
-                        Text(syncTitle).tag(WorkbenchTab.sync)
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 190)
-                }
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if model.workbenchTab == .recognize,
-                   let qs = model.status?.queues, qs.count > 1 {
-                    Menu {
-                        ForEach(qs) { q in
-                            Button("\(shortTime(q.startedDate)) · \(q.lectures.map { $0.courseTitle ?? "" }.joined(separator: "、")) · \(Labels.status(q.status))") {
-                                model.selectedQueue = q.control; Task { await model.refreshStatus() }
-                            }
-                        }
-                    } label: { Label("历史队列", systemImage: "clock.arrow.circlepath") }
-                    .help("查看以前的识别队列")
-                }
-                SettingsLink { Label("设置", systemImage: "gearshape") }
-            }
-        }
-        // macOS can keep the scene mounted after its window closes.
-        .onChange(of: phase, initial: true) {
-            model.workbenchVisible = phase != .background
-            if phase == .active { model.refreshPollIfStale() }
-        }
-        .overlay(alignment: .bottom) {
-            if let toast = model.toast { ToastView(toast: toast) }
-        }
+        .background(AppTheme.paperBackground)
+        .navigationTitle("")
+        .onAppear { model.refreshPollIfStale() }
     }
 }

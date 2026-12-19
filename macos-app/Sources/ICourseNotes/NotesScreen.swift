@@ -5,6 +5,7 @@ struct NotesScreen: View {
 
     @Environment(AppModel.self) private var model
     let toolbarBridge: NotesToolbarBridge
+    let isActive: Bool
     @AppStorage("readerScale") private var scale = 1.0
     @AppStorage("notesSidebarVisible") private var sidebarVisible = true
     @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
@@ -124,6 +125,7 @@ struct NotesScreen: View {
                 searchReturn: $searchReturn,
                 chosenTerm: $chosenTerm,
                 scale: scale,
+                isActive: isActive,
                 canExportCurrent: canExportCurrent,
                 hasCurrentDocument: hasCurrentDocument,
                 loading: loading,
@@ -164,11 +166,15 @@ struct NotesScreen: View {
             let account = try? await bridge.run(["github-profile"], as: GitHubProfile.self, timeout: 9)
             if !Task.isCancelled { profile = account }
         }
-        .focusedSceneValue(\.focusNoteSearch, focusSearchTarget)
+        .focusedSceneValue(\.focusNoteSearch, isActive ? focusSearchTarget : nil)
         .onAppear {
             loadExpansionIfNeeded()
             syncToolbarBridge()
             openLastNote()
+        }
+        .onChange(of: isActive) { _, active in
+            if !active && hoveringDivider { NSCursor.pop(); hoveringDivider = false }
+            if active { syncToolbarBridge() }
         }
         .onChange(of: canExportCurrent) { _, _ in syncToolbarBridge() }
         .onChange(of: loadedNoteID) { _, _ in syncToolbarBridge() }

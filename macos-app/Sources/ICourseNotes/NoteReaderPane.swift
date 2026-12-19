@@ -17,6 +17,7 @@ struct NoteReaderPane: View {
     @Binding var searchReturn: ReaderRequest?
     @Binding var chosenTerm: String
     let scale: Double
+    let isActive: Bool
     let canExportCurrent: Bool
     let hasCurrentDocument: Bool
     let loading: Bool
@@ -85,7 +86,7 @@ struct NoteReaderPane: View {
                             noteID: loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             accent: model.accent.rawValue,
-                            isActive: visible,
+                            isActive: isActive && visible,
                             tocToggleSignal: tocToggleSignal,
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,

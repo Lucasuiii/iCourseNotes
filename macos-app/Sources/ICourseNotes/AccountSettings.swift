@@ -6,6 +6,7 @@ struct AccountSettings: View {
     @State private var savedOptions = RecognitionOptions()
     let model: AppModel
     var onboarding = false
+    @Binding var retainDraft: Bool
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
         case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
@@ -30,7 +31,7 @@ struct AccountSettings: View {
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
             case .workspace: "选择笔记的保存位置和同步方式。"
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
-            case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
+            case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "选择本机识别模式和摘要服务，保存后用于新任务。"
             case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
@@ -231,7 +232,9 @@ struct AccountSettings: View {
                 }.disabled(busy).padding(.horizontal, 22).frame(minHeight: 62)
             }.background(AppTheme.paperBackground)
         }
-        .frame(width: 814, height: 580)
+        .frame(maxWidth: onboarding ? 814 : 880, maxHeight: onboarding ? 580 : .infinity)
+        .frame(width: onboarding ? 814 : nil, height: onboarding ? 580 : nil)
+        .onChange(of: busy || changed) { _, needed in retainDraft = needed }
         .tint(accent)
         .onAppear {
             if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
@@ -527,7 +530,7 @@ struct AccountSettings: View {
     private func finishSetup(openRecognition: Bool) {
         UserDefaults.standard.set(true, forKey: "personalSetupComplete")
         model.showSetup = false
-        if openRecognition { model.section = .recognize }
+        if openRecognition { model.showWorkbench(.recognize) }
     }
 
     private func advance() {

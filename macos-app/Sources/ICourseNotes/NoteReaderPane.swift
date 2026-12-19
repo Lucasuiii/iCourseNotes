@@ -154,7 +154,7 @@ struct NoteReaderPane: View {
                         onReloadNote(row)
                     }
                 }
-                Button("去同步") { model.section = .sync }.buttonStyle(.borderedProminent)
+                Button("前往工作台同步") { model.showWorkbench(.sync) }.buttonStyle(.borderedProminent)
             } else if meta.publishable {
                 if meta.canReprocess, let control = meta.control, let version = meta.reviewVersion {
                     if model.reprocessing == control {

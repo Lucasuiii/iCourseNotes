@@ -47,7 +47,6 @@ final class RecognitionStore {
     func refreshStatus(
         bridge: Bridge?,
         personal: Bool,
-        isRecognizeActive: Bool,
         getNoteRows: () -> [NoteRow],
         getSelectedNote: () -> NoteRow?,
         selectNote: (NoteRow) -> Void,
@@ -85,7 +84,6 @@ final class RecognitionStore {
             let alive = fresh.queues?.first(where: { $0.control == (selectedQueue ?? fresh.latestControl) })?.coordinatorAlive
                 ?? fresh.queues?.first?.coordinatorAlive ?? false
             if alive {
-                macmon.setPublishing(isRecognizeActive)
                 macmon.start()
             } else {
                 macmon.stop()

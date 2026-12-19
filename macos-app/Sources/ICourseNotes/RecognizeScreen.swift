@@ -46,7 +46,6 @@ struct RecognizeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .navigationTitle("")
         .confirmationDialog("用 \(summaryProvider == .gemini ? "Gemini" : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
                 let variant = summaryProvider == .gemini ? geminiModel.variant(geminiEffort) : nil

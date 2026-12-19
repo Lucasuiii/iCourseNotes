@@ -3,23 +3,10 @@ import Foundation
 import Observation
 import SwiftUI
 
-enum AppSection: String, CaseIterable, Identifiable {
-    case recognize, notes, sync
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .recognize: return "识别"
-        case .notes: return "笔记"
-        case .sync: return "同步"
-        }
-    }
-    var icon: String {
-        switch self {
-        case .recognize: return "waveform"
-        case .notes: return "book.pages"
-        case .sync: return "arrow.triangle.2.circlepath"
-        }
-    }
+enum AppSection { case notes, workbench }
+
+enum WorkbenchTab: String {
+    case recognize, sync, settings
 }
 
 struct Toast: Identifiable, Equatable {
@@ -36,11 +23,26 @@ final class AppModel {
     let mcpStore = MCPStore()
 
     var section: AppSection = .notes {
-        didSet {
-            if section == .notes && oldValue != .notes && notes == nil { Task { await loadNotes() } }
-            macmon.setPublishing(section == .recognize)
-        }
+        didSet { macmon.setPublishing(isRecognizeActive) }
     }
+    private(set) var workbenchTab: WorkbenchTab = .recognize {
+        didSet { macmon.setPublishing(isRecognizeActive) }
+    }
+    var isRecognizeActive: Bool {
+        section == .workbench && workbenchTab == .recognize
+    }
+
+    func showReader() {
+        section = .notes
+    }
+
+    func showWorkbench(_ tab: WorkbenchTab? = nil) {
+        guard bridge != nil else { return }
+        let target = tab ?? workbenchTab
+        workbenchTab = personal && target == .sync ? .recognize : target
+        section = .workbench
+    }
+
     var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
         didSet { UserDefaults.standard.set(accent.rawValue, forKey: "appAccent") }
     }
@@ -244,7 +246,10 @@ final class AppModel {
         startCloudPolling()
         // Launch arguments (e.g. `--args -section notes -noteSub 695615`) open a view directly.
         let d = UserDefaults.standard
-        if let s = d.string(forKey: "section").flatMap(AppSection.init(rawValue:)) { section = s }
+        if let target = d.string(forKey: "section") {
+            if target == "workbench" { showWorkbench() }
+            else if let tab = WorkbenchTab(rawValue: target) { showWorkbench(tab) }
+        }
         Task {
             await loadNotes(); await loadInventory()
             if let sub = d.string(forKey: "noteSub") { selectedNote = noteRows.first { $0.subId == sub } }
@@ -332,7 +337,6 @@ final class AppModel {
         await recognitionStore.refreshStatus(
             bridge: bridge,
             personal: personal,
-            isRecognizeActive: section == .recognize,
             getNoteRows: { noteRows },
             getSelectedNote: { selectedNote },
             selectNote: { selectedNote = $0 },
@@ -398,10 +402,9 @@ final class AppModel {
             bridge: bridge,
             personal: personal,
             installerReady: installer.ready,
-            onNeedSetup: { showSetup = true },
+            onNeedSetup: { showReader(); showSetup = true },
             onStarted: {
                 await refreshStatus()
-                section = .recognize
             },
             showToast: { msg, err in show(msg, error: err) }
         )
@@ -413,7 +416,7 @@ final class AppModel {
         await loadNotes(syncIfEmpty: false)
         guard let row = noteRows.first(where: { $0.isExternal && $0.subId == subId }) else { return }
         selectedNote = row
-        section = .notes
+        showReader()
     }
 
     func clearNoteCache(_ id: NoteRow.ID? = nil) {

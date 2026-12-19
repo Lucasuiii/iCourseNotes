@@ -26,7 +26,6 @@ struct SyncScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .navigationTitle("")
         .task { await model.refreshPublication(); await model.checkRemote(); await model.refreshMCPStatus() }
         .onChange(of: selectable.map(\.control)) { _, controls in selection.formIntersection(controls) }
         .sheet(isPresented: $showReview) { BatchReviewSheet() }
@@ -205,7 +204,7 @@ struct SyncScreen: View {
             }
             ForEach(reviewing) { item in
                 row(item, accessory: AnyView(Button("去审核") {
-                    model.section = .notes
+                    model.showReader()
                     model.selectedNote = model.noteRows.first { $0.control == item.control }
                 }))
             }
@@ -642,7 +641,7 @@ struct PushSheet: View {
             }
             Button {
                 close()
-                model.section = .notes
+                model.showReader()
                 model.selectedNote = model.noteRows.first { !$0.isLocal && $0.subId == item.subId }
             } label: { Label("先在笔记里对照阅读两份", systemImage: "book.pages") }
             .buttonStyle(.link)

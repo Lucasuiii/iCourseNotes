@@ -38,15 +38,8 @@ struct NoteReaderPane: View {
     let onOpenRelatedTarget: (String, String?, String?, ReaderPosition?) -> Void
     let onReloadNote: (NoteRow) -> Void
 
-    @State private var panel: Panel?
     @State private var undo = false
     @AppStorage("hideHandouts") private var hidden = false
-    private struct Panel: Identifiable {
-        let id = UUID()
-        var citation: HandoutCitation?
-        var page: Int?
-    }
-
     private func refresh(_ row: NoteRow) {
         onReloadNote(row)
         Task { await model.loadNotes(syncIfEmpty: false) }
@@ -55,11 +48,6 @@ struct NoteReaderPane: View {
     private func handoutDialogs(_ row: NoteRow, _ bridge: Bridge) -> some View {
         Color.clear.frame(height: 0)
         .onChange(of: toolbarBridge.undoSignal) { undo = true }
-        .sheet(item: $panel) { selection in
-            MaterialPanel(bridge: bridge, course: row.courseId, title: row.courseTitle + " · " + row.date,
-                          citation: selection.citation,
-                          legacyPage: selection.page)
-        }
         .confirmationDialog("恢复上一版？没有上一版时将显示原摘要。", isPresented: $undo) {
             Button("撤销本次润色", role: .destructive) {
                 Task {
@@ -92,9 +80,20 @@ struct NoteReaderPane: View {
                             visibilityToggleSignal: visibilityToggleSignal,
                             hideHandouts: hidden,
                             openHandout: { index, page in
-                                if meta.citations.indices.contains(index) {
-                                    panel = Panel(citation: meta.citations[index])
-                                } else { panel = Panel(page: page) }
+                                guard let row = model.selectedNote, let bridge = model.bridge else { return }
+                                let shelf = MaterialShelf(bridge: bridge, course: row.courseId)
+                                do {
+                                    guard meta.citations.indices.contains(index) else {
+                                        model.showMaterials(for: row.courseId)
+                                        return
+                                    }
+                                    let citation = meta.citations[index]
+                                    guard let item = try shelf.load().first(where: { $0.digest == citation.digest }) else {
+                                        throw BridgeError(message: "引用的原资料已移除。")
+                                    }
+                                    shelf.openDocument(item) { model.show($0, error: true) }
+                                    if page > 0 { model.show("引用页 · 第 \(page) 页") }
+                                } catch { model.show(error.localizedDescription, error: true) }
                             },
                             annotationsJSON: annsJSON,
                             annotationsVersion: model.annotationsVersion,

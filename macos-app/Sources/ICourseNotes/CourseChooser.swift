@@ -6,12 +6,22 @@ struct CampusCourse: Codable, Identifiable {
     let teacher: String
     let count: Int
 
-    static func termLabel(_ offset: Int, now: Date = Date()) -> String {
+    private static func semester(_ offset: Int, now: Date) -> Int {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let month = calendar.component(.month, from: now)
         let year = calendar.component(.year, from: now) - (month == 1 ? 1 : 0)
-        let term = year * 2 + (month >= 8 || month == 1 ? 1 : 0) - offset
+        return year * 2 + (month >= 8 || month == 1 ? 1 : 0) - offset
+    }
+
+    static func currentTermLabel(now: Date = Date()) -> String {
+        let term = semester(0, now: now)
+        let start = (term - 1) / 2
+        return "\(start)–\(start + 1) " + (term % 2 == 1 ? "秋季学期" : "春季学期")
+    }
+
+    static func termLabel(_ offset: Int, now: Date = Date()) -> String {
+        let term = semester(offset, now: now)
         return String(term / 2) + (term % 2 == 1 ? " 秋" : " 春")
     }
 }

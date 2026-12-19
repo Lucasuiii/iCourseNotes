@@ -163,13 +163,6 @@ struct NotesSidebarView: View {
                         Divider()
                         Button("恢复本学期默认顺序") { saveCourseOrder([]) }
                     }
-                    Button { model.showMaterials(for: group.courseID) } label: {
-                        Image(systemName: "folder").font(.system(size: 12))
-                            .frame(width: 22, height: 24).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("管理「\(group.title)」的课程资料")
-                    .accessibilityLabel("\(group.title)课程资料")
                 }
                 if group.expanded {
                     VStack(alignment: .leading, spacing: 1.5) {

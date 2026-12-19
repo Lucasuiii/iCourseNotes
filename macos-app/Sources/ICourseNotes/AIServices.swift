@@ -282,50 +282,75 @@ struct ServiceList: View {
 }
 
 struct TaskAssignments: View {
+    let provider: SummaryProvider
+    let catalog: AgyCatalog
+    @Binding var options: RecognitionOptions
+    private var customized: Bool {
+        provider == .gemini ? !options.handoutVariant.isEmpty : !settings.assignments.isEmpty || !settings.models.isEmpty
+    }
+
+    @ViewBuilder private var agyRows: some View {
+        Text(AITask.summary.title).font(.headline)
+        AgyModelPicker(store: catalog, bridge: bridge, variant: $options.variant)
+        Divider()
+        HStack {
+            Text(AITask.handout.title).font(.headline)
+            Spacer()
+            Toggle("跟随课程摘要", isOn: Binding(get: { options.handoutVariant.isEmpty }, set: {
+                options.handoutVariant = $0 ? "" : options.variant
+            }))
+        }
+        if !options.handoutVariant.isEmpty {
+            AgyModelPicker(store: catalog, bridge: bridge, variant: $options.handoutVariant)
+        }
+        Text("本机 agy 负责生成摘要。讲义润色可单独选择模型，也可在润色时临时更改。")
+            .font(.callout).foregroundStyle(.secondary)
+    }
+
     let bridge: Bridge
     let officialKey: String?
     @Binding var settings: AISettings
-    @State private var expanded = false
+    @State private var expanded = true
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(AITask.allCases) { task in
-                    HStack {
-                        Text(task.title).frame(width: 96, alignment: .leading)
-                        Picker(task.title, selection: Binding(get: { settings.assignments[task.id] ?? "" }, set: { id in
-                            settings.assignments[task.id] = id.isEmpty ? nil : id
-                            settings.models[task.id] = nil
-                        })) {
-                            Text("跟随默认").tag("")
-                            Text("DeepSeek").tag(AISettings.official)
-                            ForEach(settings.services) { Text($0.name).tag($0.id) }
-                        }.labelsHidden().frame(width: 144)
-                        let value = Binding(get: { settings.models[task.id] ?? "" }, set: {
-                            settings.models[task.id] = $0.isEmpty ? nil : $0
-                        })
-                        if task == .handout {
-                            APIModelField(bridge: bridge, value: value, placeholder: "默认模型") {
-                                var config = settings
-                                config.models[task.id] = nil
-                                return try config.service(for: task, key: officialKey)
-                            }.id(settings.assignments[task.id] ?? settings.primary)
-                        } else { TextField("默认模型", text: value).textFieldStyle(.roundedBorder) }
-                    }
-                }
-                Text("读图需支持图片输入。语音识别在本机完成，转录疑点复核仅在启用语音复核的任务中使用。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("全部跟随默认") { settings.assignments = [:]; settings.models = [:] }.buttonStyle(.link)
+                if provider == .gemini { agyRows } else { apiRows }
             }.padding(.top, 12)
         } label: {
             HStack {
                 Text("按任务分配模型").font(.headline)
                 Spacer()
-                Text(settings.assignments.isEmpty && settings.models.isEmpty ? "全部跟随默认" : "已自定义")
-                    .foregroundStyle(.secondary).font(.callout)
+                Text(customized ? "已自定义" : "全部跟随默认").foregroundStyle(.secondary).font(.callout)
             }
         }
     }
 
+    @ViewBuilder private var apiRows: some View {
+        ForEach(AITask.allCases) { task in
+            HStack {
+                Text(task.title).frame(width: 96, alignment: .leading)
+                Picker(task.title, selection: Binding(get: { settings.assignments[task.id] ?? "" }, set: { id in
+                    settings.assignments[task.id] = id.isEmpty ? nil : id
+                    settings.models[task.id] = nil
+                })) {
+                    Text("跟随默认").tag("")
+                    Text("DeepSeek").tag(AISettings.official)
+                    ForEach(settings.services) { Text($0.name).tag($0.id) }
+                }.labelsHidden().frame(width: 144)
+                let value = Binding(get: { settings.models[task.id] ?? "" }, set: {
+                    settings.models[task.id] = $0.isEmpty ? nil : $0
+                })
+                APIModelField(bridge: bridge, value: value, placeholder: "默认模型") {
+                    var config = settings
+                    config.models[task.id] = nil
+                    return try config.service(for: task, key: officialKey)
+                }.id(settings.assignments[task.id] ?? settings.primary)
+            }
+        }
+        Text("读图需支持图片输入。语音识别在本机完成，转录疑点复核仅在启用语音复核的任务中使用。")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Button("全部跟随默认") { settings.assignments = [:]; settings.models = [:] }.buttonStyle(.link)
+    }
 }
 
 struct APIModelField: View {
@@ -365,7 +390,7 @@ struct APIModelField: View {
                 let selected = try service()
                 let bridge = bridge
                 let names = try await Task.detached { try selected.fetchModels(bridge) }.value
-                guard selected.handout == (try service()).handout else { return }
+                guard selected == (try service()) else { return }
                 fetched = names.filter(AIService.validModel)
                 if fetched.isEmpty { notice = "没有可用模型，请手动输入 ID。" }
             } catch { notice = error.localizedDescription }

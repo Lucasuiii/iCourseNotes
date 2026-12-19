@@ -490,14 +490,11 @@ struct AccountSettings: View {
                         Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                card { TaskAssignments(bridge: bridge, officialKey: draft[DesktopCredentials.api], settings: $ai) }
-            } else {
+            }
+            if let bridge = model.bridge {
                 card {
-                    Label("识别与讲义润色", systemImage: "sparkles").font(.headline)
-                    if let bridge = model.bridge {
-                        AgyModelPicker(store: model.agy, bridge: bridge, variant: $options.variant)
-                    }
-                    Text("需在本机安装并登录 agy，无需填写 API Key。").foregroundStyle(.secondary)
+                    TaskAssignments(provider: provider, catalog: model.agy, options: $options,
+                                    bridge: bridge, officialKey: draft[DesktopCredentials.api], settings: $ai)
                 }
             }
             Label("密钥按工作区存入本机钥匙串。切换默认服务后，请保存再开始识别。", systemImage: "lock.shield")

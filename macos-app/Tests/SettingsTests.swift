@@ -362,3 +362,30 @@ extension SettingsTests {
         XCTAssertEqual(resp.titles?.status, "failed")
     }
 }
+
+extension SettingsTests {
+    func testAgyPolishingFollowsSummaryUnlessOverridden() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var options = RecognitionOptions(defaults: defaults)
+        options.variant = "model-a"
+        XCTAssertEqual(options.polishingModel, "model-a")
+        options.handoutVariant = "model-b"
+        options.save(defaults: defaults)
+        var restored = RecognitionOptions(defaults: defaults)
+        restored.variant = "model-c"
+        XCTAssertEqual(restored.polishingModel, "model-b")
+        restored.handoutVariant = ""
+        restored.save(defaults: defaults)
+        XCTAssertEqual(RecognitionOptions(defaults: defaults).polishingModel, "model-c")
+    }
+
+    func testPolishingTermUsesCampusCalendar() throws {
+        let parser = ISO8601DateFormatter()
+        let winter = try XCTUnwrap(parser.date(from: "2027-01-03T04:00:00Z"))
+        let spring = try XCTUnwrap(parser.date(from: "2027-02-10T04:00:00Z"))
+        XCTAssertEqual(CampusCourse.currentTermLabel(now: winter), "2026–2027 秋季学期")
+        XCTAssertEqual(CampusCourse.currentTermLabel(now: spring), "2026–2027 春季学期")
+    }
+}

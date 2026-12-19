@@ -293,12 +293,8 @@ final class RecognitionStore {
             let timeout = max(900.0, TimeInterval(selected.count) * 480.0)
             var args = ["start", "--control", control, "--sub-ids", selected.joined(separator: ",")]
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
-            let selectedModel = agyModel ?? AgyModel.selection()
-            let plans = handouts.filter { selected.contains($0.key) }.mapValues { plan in
-                if plan.api != nil { return plan }
-                return HandoutRequest(course: plan.course, model: selectedModel, instructions: plan.instructions,
-                               pages: plan.pages, search: plan.search)
-            }
+            // Each confirmed plan already carries its chosen service and model.
+            let plans = handouts.filter { selected.contains($0.key) }
             if !plans.isEmpty { args.append("--handouts") }
             let input = plans.isEmpty ? nil : try await Task.detached { try JSONEncoder().encode(plans) }.value
             let r = try await bridge.run(args, input: input, as: ActionResponse.self, timeout: timeout,

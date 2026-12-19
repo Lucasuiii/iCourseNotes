@@ -17,8 +17,12 @@ struct RecognizeScreen: View {
     @AppStorage(AgyModel.key) private var variant = AgyModel.selection()
     @State private var choosingModel = false
     private var modelLabel: String { model.agy.label(variant) }
-    private var needsAgy: Bool {
-        summaryProvider == .gemini || model.recognitionSelection.contains { model.recognitionStore.handouts[$0].map { $0.api == nil } == true }
+    private var unavailableModel: Bool {
+        if summaryProvider == .gemini && model.agy.catalog[variant] == nil { return true }
+        return model.recognitionSelection.contains { id in
+            guard let plan = model.recognitionStore.handouts[id], plan.api == nil else { return false }
+            return model.agy.catalog[plan.model] == nil
+        }
     }
 
     private var selectedCount: Int { model.recognitionSelection.count }
@@ -27,25 +31,19 @@ struct RecognizeScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text("识别").font(.system(size: 24, weight: .semibold))
-                if let bridge = model.bridge {
-                    HStack {
-                        Label(summaryProvider == .gemini ? "识别与润色" : "识别使用 API · 润色可单独选择", systemImage: "sparkles")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button { choosingModel = true } label: {
-                            HStack {
-                                Text(modelLabel)
-                                Image(systemName: "chevron.up.chevron.down").font(.caption)
-                            }
-                        }.popover(isPresented: $choosingModel) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Antigravity").font(.headline)
-                                AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
-                                Text(summaryProvider == .gemini ? "使用 Antigravity 的识别和润色共享此模型。" : "API 润色模型在工作台 → AI 服务 → 按任务分配模型中选择。使用 Antigravity 润色时采用这里的模型。")
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }.padding(16).frame(width: 320)
-                        }
-                    }.task { if summaryProvider == .gemini { await model.agy.refresh(bridge) } }
+                HStack {
+                    Label("课程摘要", systemImage: "sparkles").foregroundStyle(.secondary)
+                    Spacer()
+                    if summaryProvider == .gemini, let bridge = model.bridge {
+                        Button(modelLabel) { choosingModel = true }
+                            .popover(isPresented: $choosingModel) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Antigravity").font(.headline)
+                                    AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
+                                }.padding(16).frame(width: 320)
+                            }.task { await model.agy.refresh(bridge) }
+                    } else { Text("API 服务").foregroundStyle(.secondary) }
+                    Button("按任务分配模型…") { model.showWorkbench(.api) }
                 }
                 if let bridge = model.bridge, bridge.personal, !model.installer.ready {
                     ModelSetup(installer: model.installer, bridge: bridge)
@@ -89,7 +87,7 @@ struct RecognizeScreen: View {
         } message: {
             let plans = model.recognitionSelection.compactMap { model.recognitionStore.handouts[$0] }
             if !plans.isEmpty {
-                let names = Set(plans.map { plan in plan.api.map { "\($0.name) · \(plan.model)" } ?? modelLabel })
+                let names = Set(plans.map { plan in plan.api.map { "\($0.name) · \(plan.model)" } ?? model.agy.label(plan.model) })
                 Text("其中 \(plans.count) 讲将额外发送摘要和所选资料给 \(names.sorted().joined(separator: "、")) 润色，补充仅存本机。")
             }
             if summaryProvider == .gemini {
@@ -228,7 +226,7 @@ struct RecognizeScreen: View {
             .padding(.horizontal, 6)
         }
         .buttonStyle(.borderedProminent).controlSize(.large)
-        .disabled((needsAgy && model.agy.catalog[variant] == nil) || (model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
+        .disabled(unavailableModel || (model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
                   model.currentQueue?.coordinatorAlive == true)
     }
 
@@ -427,35 +425,68 @@ private struct PolishNoteChooser: View {
     @State private var selected: NoteRow?
     @State private var loading = true
 
+    @State private var term = CampusCourse.currentTermLabel()
+    @State private var course = ""
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let terms = model.termLabels
+        let active = terms.contains(term) ? term : (terms.first ?? "")
+        let rows = model.noteRows.filter { $0.termLabel == active }
+        let groups = Dictionary(grouping: rows, by: \.courseId)
+        let ids = groups.keys.sorted { (groups[$0]?.first?.courseTitle ?? "") < (groups[$1]?.first?.courseTitle ?? "") }
+        let matches = rows.filter { row in
+            (course.isEmpty || course == row.courseId) &&
+            (query.isEmpty || "\(row.courseTitle) \(row.date) \(row.title)".localizedCaseInsensitiveContains(query))
+        }
+        let sections = Dictionary(grouping: matches, by: \.courseId)
+        VStack(spacing: 0) {
             HStack {
                 Text("润色已有摘要").font(.title2.bold())
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            TextField("搜索课程、日期或标题", text: $query)
-            List {
-                ForEach(model.noteRows.filter { row in
-                    query.isEmpty || "\(row.courseTitle) \(row.date) \(row.title)".localizedCaseInsensitiveContains(query)
-                }) { row in
-                    Button { selected = row } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(row.title.isEmpty ? row.courseTitle : row.title).lineLimit(1)
-                                Text("\(row.courseTitle) · \(row.date) · \(row.termLabel)").foregroundStyle(.secondary)
+            }.padding(18)
+            Divider()
+            HStack(spacing: 0) {
+                VStack {
+                    Picker("学期", selection: Binding(get: { active }, set: { term = $0; course = ""; query = "" })) {
+                        if terms.isEmpty { Text("暂无学期").tag("") }
+                        ForEach(terms, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().padding([.top, .horizontal], 12)
+                    List {
+                        courseButton("全部课程", "", rows.count)
+                        ForEach(ids, id: \.self) { id in
+                            courseButton(groups[id]?.first?.courseTitle ?? id, id, groups[id]?.count ?? 0)
+                        }
+                    }.listStyle(.sidebar)
+                }.frame(width: 216).background(AppTheme.sidebarBackground)
+                Divider()
+                VStack(spacing: 0) {
+                    TextField("搜索课程、日期或标题", text: $query).textFieldStyle(.roundedBorder).padding(14)
+                    List {
+                        ForEach(ids, id: \.self) { id in
+                            if let notes = sections[id], let first = notes.first {
+                                Section(first.courseTitle) {
+                                    ForEach(notes) { row in
+                                        Button { selected = row } label: {
+                                            HStack {
+                                                Text(row.date).monospacedDigit().foregroundStyle(.secondary)
+                                                Text(row.title.isEmpty ? row.courseTitle : row.title).lineLimit(2)
+                                                Spacer()
+                                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                            }.padding(.vertical, 5).contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
+                                    }
+                                }
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).padding(.vertical, 4)
-                }
-            }.overlay {
-                if model.noteRows.isEmpty {
-                    if loading { ProgressView() } else { Text("暂无可选摘要").foregroundStyle(.secondary) }
+                        }
+                    }.overlay {
+                        if matches.isEmpty {
+                            if loading { ProgressView() } else { Text("没有匹配的摘要").foregroundStyle(.secondary) }
+                        }
+                    }
                 }
             }
-        }.padding(20).frame(width: 590, height: 490)
+        }.frame(width: 780, height: 530)
         .task { await model.loadNotes(syncIfEmpty: false); loading = false }
         .sheet(item: $selected) { row in
             if let bridge = model.bridge {
@@ -466,5 +497,15 @@ private struct PolishNoteChooser: View {
                 })
             }
         }
+    }
+    private func courseButton(_ title: String, _ id: String, _ count: Int) -> some View {
+        Button { course = id; query = "" } label: {
+            HStack {
+                Text(title).lineLimit(2)
+                Spacer()
+                Text(String(count)).foregroundStyle(.secondary)
+            }.padding(7).background(course == id ? Color.accentColor.opacity(0.15) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }

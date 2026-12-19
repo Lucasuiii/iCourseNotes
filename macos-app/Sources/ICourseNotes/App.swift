@@ -237,18 +237,12 @@ struct RootView: View {
                               systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter")
                     }
                     .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
-                    if notesToolbar.canExportCurrent && !notesToolbar.summaryOpen && (notesToolbar.hasHandouts || notesToolbar.canUndoHandout) {
-                        Menu {
-                            if notesToolbar.hasHandouts {
-                                Toggle("隐藏讲义补充", isOn: $hideHandouts)
-                            }
-                            if notesToolbar.canUndoHandout {
-                                Button("撤销润色…") { notesToolbar.undoSignal += 1 }
-                            }
-                        } label: { Label("讲义补充", systemImage: "book.pages") }
-                        .help("显示或撤销讲义补充")
-                    }
                     Menu {
+                        if notesToolbar.hasHandouts { Toggle("隐藏讲义补充", isOn: $hideHandouts) }
+                        if notesToolbar.canUndoHandout {
+                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        }
+                        if notesToolbar.hasHandouts || notesToolbar.canUndoHandout { Divider() }
                         Toggle("导出时包含个人批注", isOn: $model.exportIncludeAnnotations)
                         Divider()
                         Button("当前笔记导出为 PDF…") { notesToolbar.onExportPDF?(false) }

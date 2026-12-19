@@ -230,7 +230,7 @@ struct MaterialPanel: View {
                 Text("原页图片（需视觉模型）").tag(false)
             }
         } else if app.agy.catalog[variant] == nil {
-            Text("请在识别页重新选择可用模型。").foregroundStyle(.orange)
+            Text("请在工作台的「识别」中重新选择模型。").foregroundStyle(.orange)
         }
         TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
         Button("填入课程提示词") {

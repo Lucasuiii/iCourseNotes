@@ -72,7 +72,6 @@ struct RecognizeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .navigationTitle("")
         .sheet(isPresented: $choosingNote) { PolishNoteChooser() }
         .sheet(item: $configuring) { lecture in
             if let bridge = model.bridge {

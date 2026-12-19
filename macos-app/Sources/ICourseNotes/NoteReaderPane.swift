@@ -17,7 +17,6 @@ struct NoteReaderPane: View {
     @Binding var searchReturn: ReaderRequest?
     @Binding var chosenTerm: String
     let scale: Double
-    let isActive: Bool
     let canExportCurrent: Bool
     let hasCurrentDocument: Bool
     let loading: Bool
@@ -86,7 +85,7 @@ struct NoteReaderPane: View {
                             noteID: loadedNoteID,
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             accent: model.accent.rawValue,
-                            isActive: isActive && visible,
+                            isActive: visible,
                             tocToggleSignal: tocToggleSignal,
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,
@@ -195,7 +194,7 @@ struct NoteReaderPane: View {
                         onReloadNote(row)
                     }
                 }
-                Button("去同步") { model.section = .sync }.buttonStyle(.borderedProminent)
+                Button("前往工作台同步") { model.showWorkbench(.sync) }.buttonStyle(.borderedProminent)
             } else if meta.publishable {
                 if meta.canReprocess, let control = meta.control, let version = meta.reviewVersion {
                     if model.reprocessing == control {

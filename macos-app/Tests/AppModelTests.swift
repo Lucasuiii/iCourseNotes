@@ -36,6 +36,24 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.findRowForAnnotation(lectureKey: "102", noteId: "unknown")?.id, "l102")
     }
 
+    func testWorkbenchRoutesPreserveReadingAndRespectPersonalMode() throws {
+        let model = AppModel()
+        let root = FileManager.default.temporaryDirectory
+        model.bridge = Bridge(projectRoot: root)
+        model.notes = try decodeJSON(NotesList.self, #"""
+        {"ok":true,"lectures":[{"sub_id":"101","course_id":"10","course_title":"概率论","date":"2026-12-01","title":"第一讲","source":"data"}]}
+        """#)
+        model.selectedNote = try XCTUnwrap(model.noteRows.first)
+        model.showWorkbench(.sync)
+        model.showReader()
+        model.showWorkbench()
+        XCTAssertEqual(model.workbenchTab, .sync)
+        XCTAssertEqual(model.selectedNote?.subId, "101")
+        model.bridge = Bridge(projectRoot: root, personal: true)
+        model.showWorkbench(.sync)
+        XCTAssertEqual(model.workbenchTab, .recognize)
+    }
+
     func testQueueSelectionAndPublicationBusyState() throws {
         let model = AppModel()
         let status = try decodeJSON(StatusResponse.self, #"""

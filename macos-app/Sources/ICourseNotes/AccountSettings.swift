@@ -31,7 +31,7 @@ struct AccountSettings: View {
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
             case .workspace: "选择笔记的保存位置和同步方式。"
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
-            case .courses: "勾选需要生成笔记的课程，保存后在识别页检查回放。"
+            case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "选择本机识别模式和摘要服务，保存后用于新任务。"
             case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
@@ -526,7 +526,7 @@ struct AccountSettings: View {
     private func finishSetup(openRecognition: Bool) {
         UserDefaults.standard.set(true, forKey: "personalSetupComplete")
         model.showSetup = false
-        if openRecognition { model.section = .recognize }
+        if openRecognition { model.showWorkbench(.recognize) }
     }
 
     private func advance() {

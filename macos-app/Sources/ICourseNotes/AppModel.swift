@@ -93,6 +93,7 @@ final class AppModel {
         get { notesStore.notes }
         set { notesStore.notes = newValue }
     }
+    var handoutRevision = 0
     var noteRows: [NoteRow] { notesStore.noteRows }
     var courses: [String] { notesStore.courses }
     var termLabels: [String] { notesStore.termLabels }

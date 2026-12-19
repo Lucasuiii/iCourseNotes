@@ -38,11 +38,22 @@ struct HandoutPage: Encodable, Sendable {
     let data: Data
 }
 
+struct HandoutSearch: Codable, Sendable {
+    struct Source: Codable, Sendable {
+        let id: UUID
+        let digest: String
+        let offset: Int
+    }
+    let scope: String
+    let sources: [Source]
+}
+
 struct HandoutRequest: Encodable, Sendable {
     let course: String
     let model: String
     let instructions: String
     let pages: [HandoutPage]
+    var search: HandoutSearch?
 }
 
 struct HandoutCitation: Decodable {
@@ -57,14 +68,13 @@ struct MaterialShelf: Sendable {
     private var catalog: URL { folder.appending(path: "index.json") }
 
     init(root: URL, scope: String, course: String) {
-        self.course = course
-        folder = root.appending(path: Self.hash(Data(scope.utf8)))
-            .appending(path: Self.hash(Data(course.utf8)))
+        self.init(root: root, scopeHash: Self.hash(Data(scope.utf8)), course: course)
     }
 
-    init(bridge: Bridge, course: String) {
-        self.init(root: URL.applicationSupportDirectory.appending(path: "iCourseNotes/CourseMaterials"),
-                  scope: bridge.courseKey, course: course)
+    init(root: URL, scopeHash: String, course: String) {
+        self.course = course
+        folder = root.appending(path: scopeHash)
+            .appending(path: Self.hash(Data(course.utf8)))
     }
 
     private static func hash(_ data: Data) -> String {

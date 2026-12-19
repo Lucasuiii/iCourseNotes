@@ -5,6 +5,7 @@ import SwiftUI
 struct RecognizeScreen: View {
     @Environment(AppModel.self) private var model
     @State private var range: TrendRange = .fifteen
+    @State private var choosingNote = false
     @State private var configuring: InventoryLecture?
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
@@ -48,6 +49,7 @@ struct RecognizeScreen: View {
         }
         .background(AppTheme.paperBackground)
         .navigationTitle("")
+        .sheet(isPresented: $choosingNote) { PolishNoteChooser() }
         .sheet(item: $configuring) { lecture in
             if let bridge = model.bridge {
                 MaterialPanel(bridge: bridge, course: lecture.courseId, title: lecture.courseTitle + " · " + lecture.date,
@@ -113,6 +115,7 @@ struct RecognizeScreen: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("润色已有摘要…") { choosingNote = true }.disabled(model.bridge == nil)
                 Button("本学期选课") { choosingCourses = true }
                     .disabled(model.scanning)
                     .sheet(isPresented: $choosingCourses) { TermCourseSheet() }
@@ -143,7 +146,7 @@ struct RecognizeScreen: View {
                                         configuring = l
                                     } label: {
                                         if let plan = model.recognitionStore.handouts[l.subId] {
-                                            Label("已选 \(plan.pages.count) 页 · 识别后润色", systemImage: "checkmark.circle.fill")
+                                            Label(plan.search == nil ? "已选 \(plan.pages.count) 页 · 识别后润色" : "AI 找页 · 识别后润色", systemImage: "checkmark.circle.fill")
                                         } else { Label("识别后润色…", systemImage: "book.pages") }
                                     }.buttonStyle(.borderless).disabled(model.starting)
                                 }.padding(.trailing, 16).padding(.bottom, 8)
@@ -390,5 +393,54 @@ struct RecognizeScreen: View {
         }
         .padding(16)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct PolishNoteChooser: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var selected: NoteRow?
+    @State private var loading = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("润色已有摘要").font(.title2.bold())
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            TextField("搜索课程、日期或标题", text: $query)
+            List {
+                ForEach(model.noteRows.filter { row in
+                    query.isEmpty || "\(row.courseTitle) \(row.date) \(row.title)".localizedCaseInsensitiveContains(query)
+                }) { row in
+                    Button { selected = row } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.title.isEmpty ? row.courseTitle : row.title).lineLimit(1)
+                                Text("\(row.courseTitle) · \(row.date) · \(row.termLabel)").foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.vertical, 4)
+                }
+            }.overlay {
+                if model.noteRows.isEmpty {
+                    if loading { ProgressView() } else { Text("暂无可选摘要").foregroundStyle(.secondary) }
+                }
+            }
+        }.padding(20).frame(width: 590, height: 490)
+        .task { await model.loadNotes(syncIfEmpty: false); loading = false }
+        .sheet(item: $selected) { row in
+            if let bridge = model.bridge {
+                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(row.date)", row: row, completed: {
+                    model.handoutRevision += 1
+                    model.show("已保存讲义补充，可在笔记中查看。")
+                    Task { await model.loadNotes(syncIfEmpty: false) }
+                })
+            }
+        }
     }
 }

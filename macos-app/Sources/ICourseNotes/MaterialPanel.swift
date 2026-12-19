@@ -34,6 +34,8 @@ struct MaterialPanel: View {
     var completed: () -> Void = {}
     @State private var items: [CourseMaterial] = []
     @State private var selected: UUID?
+    @State private var findPages = true
+    @State private var searchIDs: Set<UUID> = []
     @State private var ranges: [UUID: String] = [:]
     @State private var instructions = ""
     @State private var pdf: PDFDocument?
@@ -66,6 +68,20 @@ struct MaterialPanel: View {
             Divider()
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 12) {
+                    if polishing {
+                        Picker("选页", selection: $findPages) {
+                            Text("AI 找页并润色").tag(true)
+                            Text("手动填页").tag(false)
+                        }.pickerStyle(.segmented).labelsHidden()
+                        if findPages {
+                            HStack {
+                                Text("搜索范围 · \(searchIDs.count) 份 PDF").foregroundStyle(.secondary)
+                                Spacer()
+                                Button("全选") { searchIDs = Set(items.filter { !$0.text }.map(\.id)) }
+                                Button("清空") { searchIDs.removeAll() }
+                            }.controlSize(.small)
+                        }
+                    }
                     if items.isEmpty {
                         ContentUnavailableView("还没有资料", systemImage: "books.vertical",
                             description: Text("可多选文件或文件夹，含子目录中的 PDF、MD 和 TXT。\n资料只保存在本机，按课程独立管理。"))
@@ -104,7 +120,7 @@ struct MaterialPanel: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 if polishing {
                     Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
-                        .keyboardShortcut(.defaultAction).disabled(ranges.isEmpty || !available)
+                        .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || !available)
                 }
             }.padding(16)
         }.frame(width: 890, height: 636).disabled(busy).interactiveDismissDisabled(busy)
@@ -115,6 +131,7 @@ struct MaterialPanel: View {
                 do {
                     try shelf.remove(item)
                     items = try shelf.load()
+                    searchIDs.remove(item.id)
                     ranges[item.id] = nil
                     preview(items.first)
                 } catch { self.error = error.localizedDescription }
@@ -126,7 +143,11 @@ struct MaterialPanel: View {
                             isPresented: $confirm) {
             Button(automatic == nil ? "发送并生成" : "确认配置") { Task { await submit() } }
         } message: {
-            Text("仅提交所选 PDF 页、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
+            if findPages {
+                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的原页图片（最多 12 页）、摘要和附加要求生成补充。共两次调用。未匹配时停止，补充仅存本机，可撤销。")
+            } else {
+                Text("仅提交所选 PDF 页、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
+            }
         }
     }
 
@@ -145,14 +166,18 @@ struct MaterialPanel: View {
                 } catch { self.error = error.localizedDescription }
             }
         }.controlSize(.small)
-        Text("按印刷页码填写，每讲最多 24 页。选中的文本将全文发送。")
+        Text(findPages ? "按本讲摘要匹配原页。扫描件在本机识别，文本资料请用手动模式。" : "按印刷页码填写，每讲最多 24 页。选中的文本将全文发送。")
             .font(.caption).foregroundStyle(.secondary)
     }
 
     private func materialRow(_ item: CourseMaterial) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                if polishing {
+                if polishing && findPages && !item.text {
+                    Toggle("搜索", isOn: Binding(get: { searchIDs.contains(item.id) }, set: { on in
+                        if on { searchIDs.insert(item.id) } else { searchIDs.remove(item.id) }
+                    })).labelsHidden()
+                } else if polishing && !findPages {
                     Toggle("使用", isOn: Binding(get: { ranges[item.id] != nil }, set: { on in
                         ranges[item.id] = on ? "" : nil
                         if on { preview(item) }
@@ -186,7 +211,7 @@ struct MaterialPanel: View {
                     Button("移除…", role: .destructive) { removing = item }
                 } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
             }
-            if ranges[item.id] != nil && !item.text {
+            if !findPages && ranges[item.id] != nil && !item.text {
                 HStack {
                     TextField("例  12–18, 23", text: Binding(get: { ranges[item.id] ?? "" }, set: { ranges[item.id] = $0 }))
                         .onSubmit { jump(item) }
@@ -248,7 +273,11 @@ struct MaterialPanel: View {
         do {
             items = try shelf.load()
             let preferred = items.first(where: \.preferred) ?? items.first
+            searchIDs = Set(items.filter { !$0.text }.map(\.id))
+            findPages = items.isEmpty || !searchIDs.isEmpty
             if let existing {
+                findPages = existing.search != nil
+                if let search = existing.search { searchIDs = Set(search.sources.map(\.id)) }
                 variant = existing.model
                 instructions = existing.instructions
                 for (id, pages) in Dictionary(grouping: existing.pages, by: \.id) {
@@ -306,6 +335,8 @@ struct MaterialPanel: View {
             do { items = try library.load() }
             catch { self.error = error.localizedDescription; return }
             if let first = batch.added.first {
+                searchIDs.formUnion(batch.added.filter { !$0.text }.map(\.id))
+                if searchIDs.isEmpty { findPages = false }
                 if polishing && ranges.isEmpty && batch.added.count == 1 { ranges[first.id] = "" }
                 preview(first, number: legacyPage)
             }
@@ -323,9 +354,20 @@ struct MaterialPanel: View {
         defer { busy = false }
         do {
             let library = shelf, selected = ranges, model = variant, extra = instructions
-            let plan = try await Task.detached {
-                try library.request(selected, model: model, instructions: extra)
-            }.value
+            let plan: HandoutRequest
+            if findPages {
+                let sources = items.filter { searchIDs.contains($0.id) && !$0.text }
+                guard !sources.isEmpty, sources.count == searchIDs.count, extra.count <= 2000 else {
+                    throw BridgeError(message: "请重新选择 PDF，附加要求限 2000 字。")
+                }
+                let search = HandoutSearch(scope: library.folder.deletingLastPathComponent().lastPathComponent,
+                                           sources: sources.map { .init(id: $0.id, digest: $0.digest, offset: $0.offset) })
+                plan = HandoutRequest(course: course, model: model, instructions: extra, pages: [], search: search)
+            } else {
+                plan = try await Task.detached {
+                    try library.request(selected, model: model, instructions: extra)
+                }.value
+            }
             if let automatic { automatic(plan) }
             if let row {
                 try await bridge.handout(row, request: plan)
@@ -342,7 +384,14 @@ extension Bridge {
         if let control = row.control { args += ["--control", control] }
         if row.isExternal { args.append("--external") }
         let result = try await run(args, input: try request.map { try JSONEncoder().encode($0) },
-                                   as: ActionResponse.self, timeout: 960)
+                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040)
         guard result.ok else { throw BridgeError(message: result.message ?? result.errorType ?? "未能更新讲义补充。") }
+    }
+}
+
+extension MaterialShelf {
+    init(bridge: Bridge, course: String) {
+        self.init(root: URL.applicationSupportDirectory.appending(path: "iCourseNotes/CourseMaterials"),
+                  scope: bridge.courseKey, course: course)
     }
 }

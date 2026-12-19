@@ -139,7 +139,7 @@ try:
    save(handout_status='running')
    try:
     result=subprocess.run([str(PY),os.environ['ICOURSE_APP_BRIDGE'],'handout','automatic','--control',str(ROOT)],
-                          cwd=BASE,capture_output=True,check=True,timeout=960)
+                          cwd=BASE,capture_output=True,check=True,timeout=2040)
     response=json.loads(result.stdout)
     ok=response.get('ok')
     if not ok:save(handout_error=response.get('error_type') or response.get('message'))

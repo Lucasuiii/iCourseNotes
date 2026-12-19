@@ -1,10 +1,5 @@
 import Foundation
 
-struct BridgeError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 struct StatusResponse: Decodable {
     let ok: Bool
     let time: Double?

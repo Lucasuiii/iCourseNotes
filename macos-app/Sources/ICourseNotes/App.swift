@@ -101,7 +101,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor @Observable
 final class NotesToolbarBridge {
-    var polishSignal = 0
     var undoSignal = 0
     var hasHandouts = false
     var canUndoHandout = false
@@ -229,17 +228,16 @@ struct RootView: View {
                               systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter")
                     }
                     .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
-                    if notesToolbar.canExportCurrent && !notesToolbar.summaryOpen {
+                    if notesToolbar.canExportCurrent && !notesToolbar.summaryOpen && (notesToolbar.hasHandouts || notesToolbar.canUndoHandout) {
                         Menu {
-                            Button("用讲义润色…") { notesToolbar.polishSignal += 1 }
                             if notesToolbar.hasHandouts {
                                 Toggle("隐藏讲义补充", isOn: $hideHandouts)
                             }
                             if notesToolbar.canUndoHandout {
                                 Button("撤销润色…") { notesToolbar.undoSignal += 1 }
                             }
-                        } label: { Label("讲义润色", systemImage: "text.badge.plus") }
-                        .help("讲义润色")
+                        } label: { Label("讲义补充", systemImage: "book.pages") }
+                        .help("显示或撤销讲义补充")
                     }
                     Menu {
                         Toggle("导出时包含个人批注", isOn: $model.exportIncludeAnnotations)

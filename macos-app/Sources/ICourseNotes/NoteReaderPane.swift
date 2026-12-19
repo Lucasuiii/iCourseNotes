@@ -43,7 +43,6 @@ struct NoteReaderPane: View {
     @AppStorage("hideHandouts") private var hidden = false
     private struct Panel: Identifiable {
         let id = UUID()
-        var polish = false
         var citation: HandoutCitation?
         var page: Int?
     }
@@ -55,12 +54,11 @@ struct NoteReaderPane: View {
 
     private func handoutDialogs(_ row: NoteRow, _ bridge: Bridge) -> some View {
         Color.clear.frame(height: 0)
-        .onChange(of: toolbarBridge.polishSignal) { panel = Panel(polish: true) }
         .onChange(of: toolbarBridge.undoSignal) { undo = true }
         .sheet(item: $panel) { selection in
             MaterialPanel(bridge: bridge, course: row.courseId, title: row.courseTitle + " · " + row.date,
-                          row: selection.polish ? row : nil, citation: selection.citation,
-                          legacyPage: selection.page, completed: { refresh(row) })
+                          citation: selection.citation,
+                          legacyPage: selection.page)
         }
         .confirmationDialog("恢复上一版？没有上一版时将显示原摘要。", isPresented: $undo) {
             Button("撤销本次润色", role: .destructive) {

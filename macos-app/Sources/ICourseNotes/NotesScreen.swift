@@ -62,7 +62,7 @@ struct NotesScreen: View {
     }
 
     private var positionKey: String { ReaderPosition.storageKey(model.bridge?.projectRoot) }
-    private var readerLoadKey: ReaderLoadKey { .init(row: model.selectedNote, revision: reloadRevision) }
+    private var readerLoadKey: ReaderLoadKey { .init(row: model.selectedNote, revision: reloadRevision &+ model.handoutRevision) }
     private var loadedNoteID: NoteRow.ID? { loadedRequest?.row?.id }
     private var meta: NoteMeta { loadedDocument?.meta ?? NoteMeta() }
     private var hasCurrentDocument: Bool { loadedDocument != nil && loadedRequest == readerLoadKey }

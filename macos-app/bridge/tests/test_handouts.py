@@ -31,6 +31,24 @@ class HandoutTests(unittest.TestCase):
         self.args = SimpleNamespace(action='generate', control=None, sub_id='123', external=False)
         self.store = self.b.store(self.root/'note-editions')
 
+    def test_find_then_polish(self):
+        plan = dict(self.plan, pages=[], search=dict(scope='a'*64, sources=[dict(id=self.plan['pages'][0]['id'])]))
+        candidates = [dict(id=p['id'], number=p['number'], text='讲义摘录') for p in self.plan['pages']]
+        with patch.object(h, '_pages', side_effect=[candidates, self.plan['pages']]) as extract, \
+                patch.object(h, '_turn', side_effect=['[2,1,2]', json.dumps([self.block])]) as turn:
+            edition = h.generate(self.b, self.note, plan)
+            self.assertIn('125、127', edition['summary'])
+            self.assertEqual([x['number'] for x in extract.call_args.args[1]], [127, 125])
+            self.assertIsNone(turn.call_args_list[0].args[3])
+            self.assertEqual(set(turn.call_args.args[3]), {'page-1.jpg', 'page-2.jpg'})
+        for reply in ('[]', '[true]', '[0]', '[3]', 'bad'):
+            with patch.object(h, '_pages', return_value=candidates) as extract, \
+                    patch.object(h, '_turn', return_value=reply) as turn:
+                with self.assertRaises(h.Refused):
+                    h.generate(self.b, self.note, plan)
+                self.assertEqual(turn.call_count, 1)
+                self.assertEqual(extract.call_count, 1)
+
     def test_supplements_are_additive_and_reversible(self):
         with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
             cli.return_value._run_agy_turn.return_value = (json.dumps([self.block]), self.plan['model'], {},

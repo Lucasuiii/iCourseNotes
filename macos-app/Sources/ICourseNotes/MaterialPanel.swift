@@ -40,27 +40,17 @@ struct MaterialPanel: View {
     @State private var report = ""
     @State private var removing: CourseMaterial?
     @State private var confirm = false
-    @AppStorage("recognitionProvider") private var provider = SummaryProvider.deepSeek
-    @State private var useAPI = false
-    @State private var api: HandoutAPI?
+    @State private var profile: HandoutProfile?
     @State private var textOnly = true
-    @State private var apiError = ""
-    @State private var overrideModel = ""
-    private var apiModel: String { overrideModel.isEmpty ? (api?.model ?? "") : overrideModel }
+    private var sendText: Bool { profile?.api != nil && textOnly }
     @State private var editing: CourseMaterial?
     @State private var sortOrder = [KeyPathComparator(\CourseMaterial.name, comparator: .localizedStandard)]
     @State private var filter = ""
     @State private var hoveringDrop = false
-    @Environment(AppModel.self) private var app
-    @State private var variant = RecognitionOptions().polishingModel
-
     private var shelf: MaterialShelf { MaterialShelf(bridge: bridge, course: course) }
     private var polishing: Bool { row != nil || automatic != nil }
 
-    private var destination: String {
-        if useAPI { return api.map { "\($0.name) · \(apiModel)" + ($0.effort.map { " · " + ModelEffortPicker.title($0) } ?? "") } ?? "未配置 API" }
-        return "Antigravity · " + app.agy.label(variant)
-    }
+    private var destination: String { profile?.description ?? "未配置讲义润色模型" }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,13 +106,6 @@ struct MaterialPanel: View {
         }.frame(minWidth: embedded ? 0 : 820, idealWidth: embedded ? nil : 930, maxWidth: embedded ? .infinity : 1240, minHeight: embedded ? 0 : (polishing ? 630 : 560), idealHeight: embedded ? nil : 650, maxHeight: embedded ? .infinity : 900)
         .disabled(busy).interactiveDismissDisabled(busy)
         .onAppear { initialize() }
-        .task(id: useAPI) {
-            guard polishing else { return }
-            if useAPI {
-                do { api = try bridge.handoutService().handout; apiError = "" }
-                catch { api = nil; apiError = "请检查工作台 → AI 服务中的讲义润色配置。" }
-            } else { await app.agy.refresh(bridge) }
-        }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { item in
             Button("移除", role: .destructive) {
@@ -142,9 +125,9 @@ struct MaterialPanel: View {
             Button(automatic == nil ? "发送并生成" : "确认配置") { Task { await submit() } }
         } message: {
             if findPages {
-                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的\(useAPI && textOnly ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。共两次调用。未匹配时停止，补充仅存本机，可撤销。")
+                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的\(sendText ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。共两次调用。未匹配时停止，补充仅存本机，可撤销。")
             } else {
-                Text("仅提交所选 PDF 页\(useAPI && textOnly ? "文字" : "图片")、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
+                Text("仅提交所选 PDF 页\(sendText ? "文字" : "图片")、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
             }
         }
     }
@@ -256,41 +239,28 @@ struct MaterialPanel: View {
             if !embedded { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
             if polishing && !items.isEmpty {
                 Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
-                    .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || (useAPI ? api == nil || !AIService.validModel(apiModel) : app.agy.catalog[variant] == nil))
+                    .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || profile == nil)
             }
         }.padding(16)
     }
 
     @ViewBuilder private var options: some View {
         Divider()
-        if let choice = app.activeLibrary?.choice(.handout) {
-            Label("讲义润色 · " + choice.name, systemImage: "sparkles").font(.headline)
-        } else {
-            Picker("润色服务", selection: $useAPI) {
-                Text("Antigravity").tag(false)
-                Text("API 服务").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
-        }
         HStack {
-            Text(destination).font(.callout).lineLimit(1).truncationMode(.middle).help(destination)
+            if let profile {
+                Label(profile.name, systemImage: "sparkles").font(.headline)
+                Text(destination).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(destination)
+            } else {
+                Text("请在工作台 → AI 服务 → 我的模型中配置讲义润色并保存。").foregroundStyle(.orange)
+            }
             Spacer()
             if !findPages { Text("已选 \(ranges.count) 份").font(.caption).foregroundStyle(.secondary) }
         }
-        if useAPI {
-            if let api, NamedModel.cliNames[api.kind] == nil {
-                ModelChoiceField(bridge: bridge, value: $overrideModel, placeholder: api.model) {
-                    let saved = try bridge.handoutService()
-                    guard saved.handout == api else { throw BridgeError(message: "配置已更改，请重新打开。") }
-                    return saved
-                }
-            }
-            if !apiError.isEmpty { Text(apiError).font(.caption).foregroundStyle(.orange) }
+        if profile?.api != nil {
             Picker("PDF", selection: $textOnly) {
                 Text("提取文字").tag(true)
                 Text("原页图片（需视觉模型）").tag(false)
             }
-        } else {
-            AgyModelPicker(store: app.agy, bridge: bridge, variant: $variant)
         }
         TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
         Button("填入课程提示词") {
@@ -368,14 +338,8 @@ struct MaterialPanel: View {
     }
 
     private func initialize() {
-        let preset = app.activeLibrary?.choice(.handout)
-        useAPI = preset.map { !$0.isAgy } ?? existing.map { $0.api != nil } ?? (provider == .deepSeek)
-        if let preset, preset.isAgy { variant = preset.model }
-        if preset == nil, let existing, existing.api == nil { variant = existing.model }
-        if let existing, let previous = existing.api {
-            textOnly = existing.textOnly
-            if preset == nil && previous.model != existing.model { overrideModel = existing.model }
-        }
+        if polishing { profile = try? bridge.handoutService().profile }
+        if let existing, existing.api != nil { textOnly = existing.textOnly }
         do {
             items = try shelf.load()
             let preferred = items.first(where: \.preferred) ?? items.first
@@ -433,10 +397,11 @@ struct MaterialPanel: View {
         busy = true; error = ""
         defer { busy = false }
         do {
-            let target = useAPI ? api : nil
-            if useAPI && target == nil { throw BridgeError(message: "请先配置 API。") }
-            let library = shelf, selected = ranges, model = useAPI ? apiModel : variant, extra = instructions
-            let asText = useAPI && textOnly
+            guard let profile, try bridge.handoutService().profile == profile else {
+                throw BridgeError(message: "讲义润色配置已更改，请重新打开。")
+            }
+            let library = shelf, selected = ranges, model = profile.model, extra = instructions
+            let asText = sendText
             var plan: HandoutRequest
             if findPages {
                 let sources = items.filter { searchIDs.contains($0.id) && !$0.text }
@@ -451,7 +416,7 @@ struct MaterialPanel: View {
                     try library.request(selected, model: model, instructions: extra, textOnly: asText)
                 }.value
             }
-            plan.api = target
+            plan.api = profile.api
             plan.textOnly = asText
             if let automatic { automatic(plan) }
             if let row {

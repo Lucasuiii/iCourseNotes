@@ -102,7 +102,6 @@ struct AgyModelPicker: View {
     let store: AgyCatalog
     let bridge: Bridge
     @Binding var variant: String
-    var refreshOnOpen = false
 
     private var catalog: [String: String] { store.catalog }
 
@@ -125,7 +124,7 @@ struct AgyModelPicker: View {
                 Task { await store.refresh(bridge, force: true) }
             }
         }
-        .task { await store.refresh(bridge, force: refreshOnOpen) }
+        .task { await store.refresh(bridge, force: true) }
         if current.effort != nil && !choices.isEmpty {
             let levels = GeminiEffort.allCases.filter { level in choices.contains { $0.effort == level } }
             ModelEffortPicker(levels: levels.map(\.rawValue), selection: Binding(

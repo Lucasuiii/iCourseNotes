@@ -382,21 +382,39 @@ extension SettingsTests {
 }
 
 extension SettingsTests {
-    func testAgyPolishingFollowsSummaryUnlessOverridden() throws {
+    func testHandoutUsesLibraryAndRejectsStalePlans() throws {
+        let agent = NamedModel(name: "日常", service: NamedModel.agent, model: "gemini-new-high")
+        let api = NamedModel(name: "讲义", service: AISettings.official, model: "deepseek-flash", effort: "low")
+        var settings = AISettings(library: .init(entries: [agent, api], primary: agent.id, tasks: [:]))
+        let fallback = try settings.handoutService(key: nil).profile
+        XCTAssertNil(fallback.api)
+        XCTAssertEqual(fallback.model, agent.model)
+        settings.library?.tasks["handout"] = api.id
+        XCTAssertThrowsError(try settings.handoutService(key: nil))
+        let assigned = try settings.handoutService(key: "fixture").profile
+        XCTAssertEqual(assigned.name, api.name)
+        XCTAssertEqual(assigned.api?.effort, "low")
+        var plan = HandoutRequest(course: "42", model: api.model, instructions: "", pages: [], api: assigned.api)
+        XCTAssertTrue(assigned.matches(plan))
+        XCTAssertFalse(fallback.matches(plan))
+        plan.api?.effort = "high"
+        XCTAssertFalse(assigned.matches(plan))
+        settings.library?.tasks["handout"] = "missing"
+        XCTAssertThrowsError(try settings.handoutService(key: "fixture"))
+    }
+
+    func testLegacyHandoutMigratesOnlyBeforeLibraryExists() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("model-b", forKey: "agyHandoutVariant")
         var options = RecognitionOptions(defaults: defaults)
         options.variant = "model-a"
-        XCTAssertEqual(options.polishingModel, "model-a")
-        options.handoutVariant = "model-b"
-        options.save(defaults: defaults)
-        var restored = RecognitionOptions(defaults: defaults)
-        restored.variant = "model-c"
-        XCTAssertEqual(restored.polishingModel, "model-b")
-        restored.handoutVariant = ""
-        restored.save(defaults: defaults)
-        XCTAssertEqual(RecognitionOptions(defaults: defaults).polishingModel, "model-c")
+        var library = ModelLibrary.initial(AISettings(), provider: .gemini, options: options)
+        XCTAssertEqual(library.choice(.handout)?.model, "model-b")
+        library.tasks["handout"] = nil
+        let saved = ModelLibrary.initial(AISettings(library: library), provider: .gemini, options: options)
+        XCTAssertEqual(saved.choice(.handout)?.model, "model-a")
     }
 
     func testPolishingTermUsesCampusCalendar() throws {

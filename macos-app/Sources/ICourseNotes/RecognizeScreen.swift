@@ -15,39 +15,16 @@ struct RecognizeScreen: View {
     @AppStorage("qwenLowMemory") private var qwenLowMemory = false
     @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
     @AppStorage(AgyModel.key) private var variant = AgyModel.selection()
-    @State private var choosingModel = false
     private var legacyAgent: Bool { model.activeLibrary == nil && summaryProvider == .gemini }
     private var modelLabel: String {
-        model.activeLibrary?.choice(.summary)?.name ?? (legacyAgent ? model.agy.label(variant) : "API 服务")
+        model.activeLibrary?.choice(.summary)?.name ?? (legacyAgent ? model.agy.label(variant) : "课程摘要")
     }
-    private var unavailableModel: Bool {
-        if legacyAgent && model.agy.catalog[variant] == nil { return true }
-        return model.recognitionSelection.contains { id in
-            guard let plan = model.recognitionStore.handouts[id], plan.api == nil else { return false }
-            return model.agy.catalog[plan.model] == nil
-        }
-    }
-
     private var selectedCount: Int { model.recognitionSelection.count }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text("识别").font(.system(size: 24, weight: .semibold))
-                HStack {
-                    Label("课程摘要", systemImage: "sparkles").foregroundStyle(.secondary)
-                    Spacer()
-                    if legacyAgent, let bridge = model.bridge {
-                        Button(modelLabel) { choosingModel = true }
-                            .popover(isPresented: $choosingModel) {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text("Antigravity").font(.headline)
-                                    AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
-                                }.padding(16).frame(width: 320)
-                            }.task { await model.agy.refresh(bridge) }
-                    } else { Text(modelLabel).foregroundStyle(.secondary) }
-                    Button("按任务分配模型…") { model.showWorkbench(.api) }
-                }
                 if let bridge = model.bridge, bridge.personal, !model.installer.ready {
                     ModelSetup(installer: model.installer, bridge: bridge)
                         .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
@@ -231,7 +208,7 @@ struct RecognizeScreen: View {
             .padding(.horizontal, 6)
         }
         .buttonStyle(.borderedProminent).controlSize(.large)
-        .disabled(unavailableModel || (model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
+        .disabled((model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
                   model.currentQueue?.coordinatorAlive == true)
     }
 

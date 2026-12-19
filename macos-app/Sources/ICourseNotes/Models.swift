@@ -215,19 +215,17 @@ enum GeminiEffort: String, CaseIterable, Identifiable {
 struct RecognitionOptions: Equatable {
     var lowMemory: Bool
     var variant: String
-    var handoutVariant: String
-    var polishingModel: String { handoutVariant.isEmpty ? variant : handoutVariant }
+    let legacyHandoutVariant: String
 
     init(defaults: UserDefaults = .standard) {
         lowMemory = defaults.bool(forKey: "qwenLowMemory")
         variant = AgyModel.selection(defaults)
-        handoutVariant = defaults.string(forKey: "agyHandoutVariant") ?? ""
+        legacyHandoutVariant = defaults.string(forKey: "agyHandoutVariant") ?? ""
     }
 
     func save(defaults: UserDefaults = .standard) {
         defaults.set(lowMemory, forKey: "qwenLowMemory")
         defaults.set(variant, forKey: AgyModel.key)
-        defaults.set(handoutVariant, forKey: "agyHandoutVariant")
     }
 }
 

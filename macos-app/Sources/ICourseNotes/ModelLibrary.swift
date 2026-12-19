@@ -55,7 +55,7 @@ struct ModelLibrary: Codable, Equatable, Sendable {
         for task in AITask.allCases {
             if !agent && settings == AISettings() { continue }
             let service = agent ? NamedModel.agent : settings.assignments[task.id] ?? settings.primary
-            let model = agent ? (task == .handout ? options.polishingModel : options.variant)
+            let model = agent ? (task == .handout && !options.legacyHandoutVariant.isEmpty ? options.legacyHandoutVariant : options.variant)
                 : settings.models[task.id] ?? settings.defaultModel(service, task)
             if service == first.service && model == first.model { continue }
             let entry = library.entries.first { $0.service == service && $0.model == model }
@@ -198,10 +198,10 @@ private struct NamedModelEditor: View {
                 entry.model = entry.isAgy ? AgyModel.selection() : settings.defaultModel(id, .summary)
             }
             if entry.isAgy {
-                AgyModelPicker(store: catalog, bridge: bridge, variant: $entry.model, refreshOnOpen: true)
+                AgyModelPicker(store: catalog, bridge: bridge, variant: $entry.model)
                 Text("调用 ID  " + entry.model).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             } else {
-                ModelChoiceField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true,
+                ModelChoiceField(bridge: bridge, value: $entry.model, placeholder: "模型 ID",
                                  effort: NamedModel.cliNames[entry.service] == nil ? nil : $entry.effort) {
                     try settings.connection(entry.service, key: officialKey)
                 }.id(entry.service)

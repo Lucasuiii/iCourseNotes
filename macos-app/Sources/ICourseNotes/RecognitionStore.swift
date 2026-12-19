@@ -293,9 +293,14 @@ final class RecognitionStore {
             let timeout = max(900.0, TimeInterval(selected.count) * 480.0)
             var args = ["start", "--control", control, "--sub-ids", selected.joined(separator: ",")]
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
-            // Each confirmed plan already carries its chosen service and model.
             let plans = handouts.filter { selected.contains($0.key) }
-            if !plans.isEmpty { args.append("--handouts") }
+            if !plans.isEmpty {
+                let profile = try bridge.handoutService().profile
+                guard plans.values.allSatisfy(profile.matches) else {
+                    throw BridgeError(message: "讲义润色模型已更改，请重新确认所选课次的润色设置。")
+                }
+                args.append("--handouts")
+            }
             let input = plans.isEmpty ? nil : try await Task.detached { try JSONEncoder().encode(plans) }.value
             let r = try await bridge.run(args, input: input, as: ActionResponse.self, timeout: timeout,
                                          handoutAPI: plans.values.contains { $0.api != nil })

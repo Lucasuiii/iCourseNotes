@@ -296,13 +296,11 @@ struct ModelChoiceField: View {
     let bridge: Bridge
     @Binding var value: String
     let placeholder: String
-    var refreshOnOpen = false
     var effort: Binding<String?>?
     @State private var efforts: [String: [String]] = [:]
     let service: () throws -> AIService
     @State private var fetching = false
     @State private var fetched: [String: String] = [:]
-    private var selectedID: String { value.isEmpty && !refreshOnOpen ? placeholder : value }
     private func label(_ id: String) -> String {
         guard let name = fetched[id], name != id else { return id }
         return name + "  ·  " + id
@@ -319,23 +317,23 @@ struct ModelChoiceField: View {
                     Menu {
                         ForEach(fetched.keys.sorted(), id: \.self) { id in
                             Button { value = id } label: {
-                                if selectedID == id { Label(label(id), systemImage: "checkmark") }
+                                if value == id { Label(label(id), systemImage: "checkmark") }
                                 else { Text(label(id)) }
                             }
                         }
                     } label: {
-                        Text(selectedID.isEmpty ? "选择模型" : (fetched[selectedID] ?? selectedID))
+                        Text(value.isEmpty ? "选择模型" : (fetched[value] ?? value))
                             .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 ModelRefreshButton(refreshing: fetching, refresh: fetchModels)
             }
             if let effort {
-                let levels = efforts[selectedID] ?? []
+                let levels = efforts[value] ?? []
                 let saved = effort.wrappedValue
                 ModelEffortPicker(levels: levels, selection: effort)
                     .onChange(of: value) { _, _ in effort.wrappedValue = nil }
-                if !fetching, let saved, let supported = efforts[selectedID], !supported.contains(saved) {
+                if !fetching, let saved, let supported = efforts[value], !supported.contains(saved) {
                     Text("目录中没有这个强度，请重新选择或使用默认。").font(.caption).foregroundStyle(.orange)
                 }
             }
@@ -344,12 +342,12 @@ struct ModelChoiceField: View {
                     Text("调用 ID").font(.caption).foregroundStyle(.secondary)
                     TextField(placeholder, text: $value).textFieldStyle(.plain).font(.caption.monospaced())
                 }
-                if !selectedID.isEmpty && fetched[selectedID] == nil {
+                if !value.isEmpty && fetched[value] == nil {
                     Text("当前 ID 未列在目录中，已保留原选择。").font(.caption).foregroundStyle(.orange)
                 }
             }
             if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
-        }.onAppear { if refreshOnOpen { fetchModels() } }
+        }.onAppear { fetchModels() }
     }
 
     private func fetchModels() {
@@ -383,11 +381,38 @@ struct ModelChoiceField: View {
 }
 
 extension Bridge {
-    func handoutService() throws -> AIService {
+    func handoutService() throws -> (service: AIService, profile: HandoutProfile) {
         let saved = try DesktopCredentials(root: projectRoot).read()
-        let settings = try AISettings.read(saved)
-        if settings.library?.choice(.handout)?.isAgy == true { throw BridgeError(message: "讲义润色服务已切换，请重新打开。") }
-        return try settings.service(for: .handout, key: saved[DesktopCredentials.api])
+        var settings = try AISettings.read(saved)
+        let provider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
+        settings.library = ModelLibrary.initial(settings, provider: provider, options: RecognitionOptions())
+        return try settings.handoutService(key: saved[DesktopCredentials.api])
+    }
+}
+
+extension AISettings {
+    func handoutService(key: String?) throws -> (service: AIService, profile: HandoutProfile) {
+        guard let choice = library?.choice(.handout) else {
+            throw BridgeError(message: "请在「我的模型」中选择讲义润色模型。")
+        }
+        let service = try service(for: .handout, key: key)
+        let profile = HandoutProfile(name: choice.name, model: service.model, api: choice.isAgy ? nil : service.handout)
+        return (service, profile)
+    }
+}
+
+struct HandoutProfile: Equatable {
+    let name: String
+    let model: String
+    let api: HandoutAPI?
+
+    @MainActor var description: String {
+        let service = api?.name ?? "Antigravity"
+        return service + " · " + model + (api?.effort.map { " · " + ModelEffortPicker.title($0) } ?? "")
+    }
+
+    func matches(_ request: HandoutRequest) -> Bool {
+        model == request.model && api == request.api
     }
 }
 

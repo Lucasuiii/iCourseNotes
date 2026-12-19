@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from scripts.local_history import annotations as annotations_mod
 from scripts.local_history.storage import Store
+from windows_app.materials import Materials
 from windows_app.library import list_remote, read_remote, remote_summaries
 from windows_app.note_features import write_markdown
 from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
@@ -34,6 +35,7 @@ class Controller:
         self.web_root = ROOT / 'frontend/reader'
         self._key = self.work.load()['local_key']
         self._store = Store(self.workspace / 'queue', self._key)
+        self.materials = Materials(self.workspace, self._key)
         self._annotations_store = Store(self.workspace / 'annotations', self._key)
         self._ownership = self._store.lock()
         try:
@@ -197,6 +199,8 @@ class Controller:
             jobs = []
             for row in self._state['jobs']:
                 job = {field: row[field] for field in ('id', 'kind', 'title', 'course_title', 'date', 'status', 'error', 'claim') if field in row}
+                if row.get('handout_error'):
+                    job['error'] = row['handout_error']
                 if row['status'] in ('running', 'paused', 'failed', 'blocked'):
                     job.update(self._progress(row['id']))
                 if row['kind'] == 'campus':
@@ -266,7 +270,7 @@ class Controller:
             self._idle.notify_all()
         return self.status()
 
-    def enqueue(self, lecture_ids):
+    def enqueue(self, lecture_ids, *, plans=None):
         with self._lock:
             if not isinstance(lecture_ids, list) or not lecture_ids or len(set(lecture_ids)) != len(lecture_ids):
                 raise ClientError('请选择要识别的课次。')
@@ -274,6 +278,10 @@ class Controller:
             if not chosen.issubset(self._found):
                 raise ClientError('课次列表已变化，请重新检查新回放。')
             targets = [dict(row, kind='campus') for sid, row in self._found.items() if sid in chosen]
+            for target in targets:
+                plan = (plans or {}).get(str(target['course_id']))
+                if plan:
+                    target['handout'] = plan
             result = self._add(targets)
             for sid in chosen:
                 self._found.pop(sid, None)
@@ -329,7 +337,13 @@ class Controller:
     def _run_job(self, job, confirm_review=False):
         try:
             payload = dict(job, confirm_review_retry=True) if confirm_review else dict(job)
+            plan = payload.pop('handout', None)
             result = self._request('run', job=payload)
+            if plan and result['status'] in ('awaiting_content_review', 'complete'):
+                try:
+                    self.materials.generate(self, 'local:'+job['id'], plan)
+                except Exception:
+                    result['handout_error'] = '自动润色失败，原文已保留。请在课程资料中重试。'
         except Exception as error:
             detail = str(error) if isinstance(error, ClientError) else type(error).__name__
             result = {'status': 'failed', 'error': detail}
@@ -411,6 +425,9 @@ class Controller:
         return [dict(id=row['id'], course_id=str(row.get('course_id') or ''), term=row.get('term_label'),
                      date=row.get('date'), course_title=row.get('course_title'), title=row.get('title'),
                      summary=row['summary']) for row in rows if row.get('summary')]
+
+    def display_note(self, note_id):
+        return self.materials.display(dict(self.read_note(note_id), id=note_id))
 
     def read_note(self, note_id):
         if str(note_id).startswith('data:'):
@@ -641,7 +658,7 @@ class Controller:
         return self.list_annotations(lecture_key=lkey)
 
     def export_markdown(self, note_id, path, *, include_annotations=True):
-        note = self.read_note(note_id)
+        note = self.display_note(note_id)
         anns = self.annotations_for_note(note_id, note) if include_annotations else []
         write_markdown(note, path, annotations=anns, include_annotations=include_annotations)
 

@@ -4,7 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
-import selectors
+import queue
+import threading
 import shutil
 import signal
 import subprocess
@@ -22,6 +23,12 @@ CLAUDE = ['-p', '--safe-mode', '--no-session-persistence', '--strict-mcp-config'
 def executable(kind):
     if kind not in KINDS:
         raise ValueError('Unknown agent')
+    if os.name == 'nt':
+        # Launch native executables only, never pass model arguments through cmd.exe.
+        found = shutil.which(kind + '.exe')
+        if found and os.path.isabs(found):
+            return Path(found)
+        raise RuntimeError(f'请安装 {kind}.exe 并加入 PATH。')
     home = Path.home()
     paths = [home/'.local/bin'/kind, Path('/opt/homebrew/bin')/kind, Path('/usr/local/bin')/kind]
     if kind == 'codex':
@@ -42,12 +49,25 @@ def executable(kind):
 def launch(kind, args, cwd):
     exe = executable(kind)
     env = {k: os.environ[k] for k in ('HOME', 'USER', 'TMPDIR', 'LANG', 'LC_ALL') if k in os.environ}
+    if os.name == 'nt':
+        for key in ('SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'PATH'):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        return subprocess.Popen([str(exe), *args], cwd=cwd, env=env,
+                                creationflags=subprocess.CREATE_NO_WINDOW,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     env['PATH'] = str(exe.parent) + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
     return subprocess.Popen([str(exe), *args], cwd=cwd, env=env, start_new_session=True,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
 def stop(proc):
+    if os.name == 'nt' and proc.poll() is None:
+        subprocess.run(['taskkill.exe', '/PID', str(proc.pid), '/T', '/F'],
+                       capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
     if proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -84,7 +104,7 @@ def catalog(kind):
     claude = kind == 'claude'
     args = CLAUDE if claude else [
         'app-server', '--listen', 'stdio://']
-    with tempfile.TemporaryDirectory(prefix='icn-list-') as folder, selectors.DefaultSelector() as selector:
+    with tempfile.TemporaryDirectory(prefix='icn-list-') as folder:
         proc = launch(kind, args, folder)
         def send(obj):
             proc.stdin.write(json.dumps(obj).encode() + b'\n')
@@ -96,11 +116,22 @@ def catalog(kind):
                 send(dict(method='initialize', id=1, params=dict(clientInfo=dict(name='icn', version='1'))))
                 send(dict(method='initialized'))
                 send(dict(method='model/list', id=2, params={}))
-            selector.register(proc.stdout, selectors.EVENT_READ)
+            # Windows selectors cannot watch anonymous pipes.
+            output = queue.SimpleQueue()
+            def read_pipe():
+                try:
+                    while part := os.read(proc.stdout.fileno(), 65536):
+                        output.put(part)
+                finally:
+                    output.put(b'')
+            threading.Thread(target=read_pipe, daemon=True).start()
             deadline = time.monotonic() + 20
             results, efforts, buf = {}, {}, b''
-            while selector.select(max(0, deadline - time.monotonic())):
-                part = os.read(proc.stdout.fileno(), 65536)
+            while time.monotonic() < deadline:
+                try:
+                    part = output.get(timeout=max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    break
                 if not part or time.monotonic() > deadline:
                     break
                 buf += part

@@ -26,7 +26,8 @@ from windows_app.notes_sidebar import NotesSidebar
 from windows_app.reader_view import ReaderPane
 from windows_app.recognize_view import RecognizePane
 from windows_app.setup_ui import SetupDialog
-from windows_app.sidebar import github_profile
+from windows_app.sidebar import AccountFooter, github_profile
+from windows_app.materials_ui import MaterialsPage
 from windows_app.sync_ui import AttentionButton, SyncPanel
 from windows_app.theme import (
     ACCENTS,
@@ -368,11 +369,12 @@ class MainWindow(QMainWindow):
         segments = QHBoxLayout(rail)
         segments.setSpacing(2)
         segments.setContentsMargins(3, 3, 3, 3)
-        for i, title in enumerate(('识别', '笔记', '同步')):
+        self.work_index = 0
+        for i, title in enumerate(('笔记', '工作台')):
             b = QPushButton(title)
             b.setObjectName('mainSegment')
             b.setCheckable(True)
-            b.clicked.connect(lambda checked=False, index=i: self._switch(index))
+            b.clicked.connect(lambda checked=False, index=i: self._switch(self.work_index if index else 1))
             segments.addWidget(b)
             self.tabs.append(b)
         bar.addWidget(rail, 0, Qt.AlignmentFlag.AlignCenter)
@@ -389,21 +391,79 @@ class MainWindow(QMainWindow):
         bar.addLayout(right_slot, 1)
 
         outer.addWidget(toolbar)
-        outer.addWidget(self.stack, 1)
+        content = QHBoxLayout()
+        content.setSpacing(0)
+        outer.addLayout(content, 1)
+        self.work_sidebar = QWidget()
+        self.work_sidebar.setObjectName('sidebar')
+        self.work_sidebar.setFixedWidth(202)
+        nav = QVBoxLayout(self.work_sidebar)
+        nav.setContentsMargins(14, 18, 14, 12)
+        nav.setSpacing(5)
+        self.work_buttons = {}
+        self.settings_page = None
+        for heading, entries in (
+            ('工作台', [(0, '识别'), (2, '同步'), (3, '课程资料')]),
+            ('配置', [(6, 'AI 服务'), (5, '校园账号与订阅'), (7, '摘要风格')]),
+            ('设置', [(4, '账号与工作区'), (8, '本地识别与诊断')]),
+        ):
+            nav.addSpacing(8)
+            nav.addWidget(_label(heading, 'muted'))
+            for index, title in entries:
+                button = _button(title, lambda checked=False, i=index: self._switch(i), object_name='setupNav')
+                button.setCheckable(True)
+                nav.addWidget(button)
+                self.work_buttons[index] = button
+        nav.addWidget(_button('软件更新 ↗', lambda: QDesktopServices.openUrl(
+            QUrl('https://github.com/Lucasuiii/iCourseNotes/releases?q=windows-app')), object_name='ghostButton'))
+        nav.addStretch()
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        nav.addWidget(line)
+        self.work_account = AccountFooter(self.open_settings)
+        nav.addWidget(self.work_account)
+        content.addWidget(self.work_sidebar)
+        content.addWidget(self.stack, 1)
         self.stack.addWidget(self._recognize_page())
         self.stack.addWidget(self._notes_page())
         self.stack.addWidget(self._sync_page())
+        self.materials_page = MaterialsPage(self)
+        self.stack.addWidget(self.materials_page)
         self._switch(1)
         self.statusBar().showMessage('就绪')
 
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self._focus_search)
         QShortcut(QKeySequence('Ctrl+\\'), self, activated=self._toggle_sidebar)
 
+    def course_rank(self, term, title):
+        order = self._reader_positions.value(self._position_prefix + '/course_order/' + term, [], type=list)
+        return order.index(title) if title in order else len(order)
+
     def _switch(self, index):
-        self.stack.setCurrentIndex(index)
+        if index >= 4:
+            if not self._settings_data:
+                self.statusBar().showMessage('正在读取配置，请稍后重试。', 3000)
+                return
+            if self.settings_page is None:
+                page = SetupDialog(self.controller, self._call, self._settings_data, notes=self._notes, parent=self)
+                page.setWindowFlags(Qt.WindowType.Widget)
+                page.sidebar.hide()
+                page.close_button.setText('取消')
+                page.finished.connect(self._finish_settings)
+                self.stack.addWidget(page)
+                self.settings_page = page
+            self.settings_page._show_page(index-4)
+        if index != 1:
+            self.work_index = index
+        if index == 3 and self.materials_page.isEnabled():
+            self.materials_page.load(self._notes + self.recognize_pane.lectures)
+        self.work_sidebar.setVisible(index != 1)
+        for key, button in self.work_buttons.items():
+            button.setChecked(key == index)
+        self.stack.setCurrentIndex(min(4, index))
         self.toolbar_settings.setVisible(index == 1 and not self._sidebar_visible)
         for i, button in enumerate(self.tabs):
-            button.setChecked(i == index)
+            button.setChecked(i == int(index != 1))
         if index == 0:
             self.refresh_hardware()
         elif index == 1:
@@ -767,13 +827,30 @@ class MainWindow(QMainWindow):
     def _refresh_account(self):
         self._profile_request = request = object()
         self.account.show_profile(None)
+        self.work_account.show_profile(None)
         if self._settings_data.get('repository') and 'DB_ENCRYPTION_KEY' in self._settings_data.get('configured', []):
             def loaded(profile):
                 if request is self._profile_request:
                     self.account.show_profile(profile)
+                    self.work_account.show_profile(profile)
             self._call(github_profile, loaded, error=False)
 
+    def _finish_settings(self, result):
+        page = self.settings_page
+        self._settings_data = page.status
+        if self.work_index >= 4:
+            self.work_index = 0
+            if self.stack.currentWidget() == page:
+                self._switch(0)
+        self.stack.removeWidget(page)
+        page.deleteLater()
+        self.settings_page = None
+        self._refresh_account()
+
     def open_settings(self, *, first_launch=False):
+        if not first_launch:
+            self._switch(4)
+            return
         dialog = SetupDialog(
             self.controller,
             self._call,

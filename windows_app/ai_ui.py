@@ -4,6 +4,7 @@ from uuid import uuid4
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QSpinBox, QWidget)
 
+from src.ai.cli_provider import EFFORTS, KINDS
 from windows_app.ai_services import TASK_NAMES
 from windows_app.settings import ClientError
 
@@ -13,12 +14,13 @@ class ServiceEditor(QDialog):
         super().__init__(parent)
         self.setup = parent
         self.uid = service.get('id') or uuid4().hex
-        self.setWindowTitle('兼容 API 服务')
+        self.setWindowTitle('AI 服务')
         self.setMinimumWidth(480)
         layout = QFormLayout(self)
         self.name = QLineEdit(service.get('name', ''))
         self.kind = QComboBox()
-        for text, kind in [('OpenAI 兼容', 'openai'), ('Anthropic 兼容', 'anthropic'), ('DeepSeek 官方', 'deepseek')]:
+        for text, kind in [('OpenAI 兼容', 'openai'), ('Anthropic 兼容', 'anthropic'), ('DeepSeek 官方', 'deepseek'),
+                           ('Antigravity', 'antigravity'), ('Claude Code', 'claude'), ('Codex', 'codex')]:
             self.kind.addItem(text, kind)
         self.kind.setCurrentIndex(self.kind.findData(service.get('kind', 'openai')))
         self.base = QLineEdit(service.get('base', ''))
@@ -30,6 +32,7 @@ class ServiceEditor(QDialog):
         self.model.setEditable(True)
         self.model.setEditText(service.get('model', ''))
         self.model.lineEdit().setPlaceholderText('输入模型 ID 或获取列表')
+        self.effort = QComboBox()
         self.limit = QSpinBox()
         self.limit.setRange(256, 131072)
         self.limit.setValue(service.get('maxTokens', 8192))
@@ -42,16 +45,30 @@ class ServiceEditor(QDialog):
         self.buttons.rejected.connect(self.reject)
         for title, field in [('名称', self.name), ('协议', self.kind), ('Base URL', self.base),
                              ('API Key', self.key), ('默认模型', self.model), ('', self.fetch),
-                             ('最大输出 Token', self.limit)]:
+                             ('推理强度', self.effort), ('最大输出 Token', self.limit)]:
             layout.addRow(title, field)
         layout.addRow(self.notice)
         layout.addRow(self.buttons)
         self.kind.currentIndexChanged.connect(self.protocol_changed)
         self.protocol_changed()
+        self.effort.setCurrentIndex(max(0, self.effort.findData(service.get('effort'))))
         self.kind.currentIndexChanged.connect(self.key.clear)
 
     def protocol_changed(self):
-        official = self.kind.currentData() == 'deepseek'
+        kind = self.kind.currentData()
+        local = kind in (*KINDS, 'antigravity')
+        for field in (self.base, self.key, self.limit):
+            self.layout().setRowVisible(field, not local)
+        if local:
+            self.base.clear()
+            self.key.clear()
+        self.effort.clear()
+        self.effort.addItem('沿用任务默认', None)
+        levels = EFFORTS.get(kind, ('off', 'low', 'high', 'max') if kind == 'deepseek' else ())
+        for level in levels:
+            self.effort.addItem(level, level)
+        self.layout().setRowVisible(self.effort, bool(levels))
+        official = kind == 'deepseek'
         self.base.setReadOnly(official)
         self.base.setPlaceholderText('https://api.example.com/v1')
         if official:
@@ -62,10 +79,10 @@ class ServiceEditor(QDialog):
     def value(self):
         return dict(id=self.uid, name=self.name.text().strip(), kind=self.kind.currentData(),
                     base=self.base.text().strip().rstrip('/'), key=self.key.text().strip(),
-                    model=self.model.currentText().strip(), maxTokens=self.limit.value())
+                    effort=self.effort.currentData(), model=self.model.currentText().strip(), maxTokens=self.limit.value())
 
     def accept(self):
-        if not all(self.value()[k] for k in ('name', 'base', 'model')):
+        if not self.value()['name'] or not self.value()['model'] or (self.base.isVisible() and not self.value()['base']):
             self.notice.setText('请填写名称、基础地址和模型 ID。')
             return
         super().accept()
@@ -123,7 +140,7 @@ class RoutingPanel(QWidget):
             row.addWidget(button)
         form.addRow('服务管理', row)
         self.tasks = {}
-        for task, title in TASK_NAMES.items():
+        for task, title in dict(TASK_NAMES, handout='讲义润色').items():
             select = QComboBox()
             select.currentIndexChanged.connect(self.changed)
             model = QLineEdit()

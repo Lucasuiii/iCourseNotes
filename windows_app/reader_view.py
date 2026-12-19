@@ -494,10 +494,11 @@ class ReaderPane:
                 self.pdf_button.setEnabled(True)
                 self.update_review_actions()
 
-        self._call(lambda: self.controller.read_note(note_id), loaded)
+        self._call(lambda: getattr(self.controller, 'display_note', self.controller.read_note)(note_id), loaded)
 
     def update_review_actions(self):
         payload = self.note_payload or {}
+        self.approve_button.setText('审核原文' if payload.get('handout_edition') else '审核通过')
         self.set_approve_state(payload.get('status') == 'awaiting_content_review' and bool(payload.get('publishable')))
         self.reprocess_button.setVisible(bool(payload.get('can_reprocess')))
         self.reprocess_button.setEnabled(not self._reprocessing)
@@ -535,6 +536,15 @@ class ReaderPane:
         )
 
     def approve(self):
+        if (self.note_payload or {}).get('handout_edition'):
+            def original(note):
+                self.note_payload = note
+                self.render_note()
+                self.update_review_actions()
+            note_id = self.selected_note
+            self._call(lambda: self.controller.read_note(note_id),
+                       lambda note: original(note) if self.selected_note == note_id else None)
+            return
         note_id = self.selected_note
         version = (self.note_payload or {}).get('review_version')
         if note_id and QMessageBox.question(self._parent, '审核通过', '确认已阅读并审核这份笔记？') == QMessageBox.StandardButton.Yes:
@@ -587,7 +597,13 @@ class ReaderPane:
         course = QComboBox()
         kind = QComboBox()
         term.addItems(['全部学期'] + sorted({str(n.get('term_label')) for n in notes if n.get('term_label')}, reverse=True))
-        course.addItems(['全部课程'] + sorted({str(n.get('course_title')) for n in notes if n.get('course_title')}))
+        def update_courses():
+            selected_term = term.currentText() if term.currentIndex() else ''
+            titles = {n['course_title'] for n in notes if n.get('course_title')
+                      and (not selected_term or selected_term == n.get('term_label'))}
+            course.clear()
+            course.addItems(['全部课程'] + sorted(titles, key=lambda t: (self._parent.course_rank(selected_term, t), t)))
+        update_courses()
         kind.addItems(['Markdown', 'PDF'])
         filters.addWidget(term, 1)
         filters.addWidget(course, 1)
@@ -617,6 +633,7 @@ class ReaderPane:
                 item.setCheckState(Qt.CheckState.Checked)
                 listing.addItem(item)
 
+        term.currentIndexChanged.connect(update_courses)
         term.currentIndexChanged.connect(fill)
         course.currentIndexChanged.connect(fill)
         fill()
@@ -758,7 +775,7 @@ class ReaderPane:
                 batch['index'] += 1
                 self._batch_next()
 
-            self._call(lambda: self.controller.read_note(note['id']), loaded, error=False, on_error=failed)
+            self._call(lambda: getattr(self.controller, 'display_note', self.controller.read_note)(note['id']), loaded, error=False, on_error=failed)
 
     def wait_batch_print(self, batch, path, attempt):
         if self.batch is not batch:

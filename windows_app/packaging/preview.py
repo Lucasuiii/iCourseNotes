@@ -15,6 +15,8 @@ class SampleLibrary:
     web_root = Path(__file__).resolve().parents[2] / 'frontend/reader'
 
     def __init__(self, workspace):
+        from windows_app.materials import Materials
+        self.materials = Materials(Path(workspace), 'preview'*8)
         self.workspace = workspace
         self.rows = []
         for i, (course, title, summary) in enumerate([
@@ -40,7 +42,7 @@ $$G_{X_1+\cdots+X_n}(s)=(1-p+ps)^n$$
             ('数值线性代数', '正交投影', '### 最小二乘\n\n残差与矩阵的列空间正交。'),
             ('高等代数', '线性变换', '### 基与坐标\n\n固定一组基后，线性变换可以用矩阵表示。'),
         ]):
-            self.rows.append(dict(id=f'data:{i+1}', course_title=course, title=title, summary=summary,
+            self.rows.append(dict(id=f'data:{i+1}', course_id=str(i+1), course_title=course, title=title, summary=summary,
                                   date=f'2026-12-{11-i:02}', term_label='2026–2027 秋季学期', source='data'))
 
     def status(self):
@@ -97,6 +99,12 @@ class Preview(MainWindow):
         for button in self.findChildren(QPushButton):
             if button.text() == '导入音频…':
                 button.setEnabled(False)
+
+    def _switch(self, index):
+        if index >= 4:
+            self.open_settings()
+        else:
+            super()._switch(index)
 
     def _scan_busy(self, busy):
         super()._scan_busy(busy)

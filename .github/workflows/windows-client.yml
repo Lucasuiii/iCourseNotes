@@ -75,9 +75,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'Installed imports or assets failed' }
           & $py -m windows_app --workspace "$env:RUNNER_TEMP\client-workspace" --doctor
           if ($LASTEXITCODE) { throw 'Installed doctor failed' }
+          & $py "$env:GITHUB_WORKSPACE\windows_app\packaging\check_launch.py" "$env:RUNNER_TEMP\first launch"
+          if ($LASTEXITCODE) { throw 'Installed first launch or workbench failed' }
           New-Item -ItemType Directory "$install\tests" | Out-Null
           Copy-Item "$env:GITHUB_WORKSPACE\tests\test_windows_ui.py" "$install\tests\test_windows_ui.py"
-          & $py -m unittest discover -s "$install\tests" -p test_windows_ui.py -v
+          Copy-Item "$env:GITHUB_WORKSPACE\tests\test_windows_workbench.py" "$install\tests\test_windows_workbench.py"
+          & $py -m unittest discover -s "$install\tests" -p "test_windows*.py" -v
           if ($LASTEXITCODE) { throw 'Installed Qt reader smoke failed' }
         } finally { Pop-Location }
     - name: Upload tested installer
@@ -113,11 +116,10 @@ jobs:
         cat > release-notes.md <<'EOF'
         iCourseNotes Windows x64 正式版。请下载 EXE 和所有 BIN，放在同一个目录，再运行安装程序。
 
-        - 跨设备加密批注与汇总导出：划词或双击公式添加高亮、星级、待复习/已掌握标记与个人笔记，支持同课程关联跳转、按 `M` 键隐藏标记、三端加密同步（`annotations/annotations.enc`）及附带批注导出。
-        - 三端统一阅读器与离线检索：与 macOS/网页共享统一阅读器，支持概念与划词/公式关联检索、课程拖拽排序、更紧凑的跨段选区与公式预览。
-        - 分阶段重处理与按版本批量审核：支持仅重跑摘要、配图或理论审核（保留既有识别与版本一致性校验），并支持多选待审核课次批量审核。
-        - 三层自定义摘要风格：支持在设置中配置系统约束、单课指令与个人风格预设，自定义推导与排版偏好。
-        - 同步与登录优化：升级 WebVPN 选路、UIS 验证码处理与共享 bare Git 增量缓存推送，保留 OpenAI / Anthropic 兼容接口、按任务分配模型、CUDA 识别与首次引导。
+        - 顶部切换笔记与工作台，在同一窗口管理识别、同步、课程资料和配置。
+        - 引用本地 PDF，按学期和课程选择课次，手动选页或自动找页，批量润色或识别后补充。补充版本仅用于本机阅读与导出，可恢复原文。
+        - 支持命名的 Antigravity、Claude Code、Codex 和 API 服务，按任务分配模型，配置推理强度。命令行服务需另行安装、登录。
+        - 支持独立本机账号和校园动态口令绑定。保留旧工作区、加密同步、批注和 CUDA 识别。
         - 安装器带 Python、Qt 与 CUDA 版 PyTorch。Git、GitHub CLI、FFmpeg、NVIDIA 驱动和模型权重按需准备。
         - 安装程序未签名。自动验证覆盖安装、阅读器和模拟识别，真实 NVIDIA 上的整堂课识别有待实测。
         EOF

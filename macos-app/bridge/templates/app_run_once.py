@@ -66,6 +66,8 @@ with marker.open('x') as f:json.dump({'initial_blocks':initial_blocks,'pid':os.g
 env=dict(os.environ,DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib',PYTHONUNBUFFERED='1',OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='4')
 manifest=STORE.read('manifest.enc')
 cmd=[str(PY),'-m','scripts.local_history_refresh','--env-file',str(ROOT/'queue.env'),'--run-dir',str(STORE.root),'--campus-mode',manifest.get('campus_access','auto'),'--automatic-terms','--mlx-batch-size',str(manifest['mlx_batch_size']),'--review-scope','theory']
+if selection.get('agy_summary_model'):
+ cmd[1:1]=[str(Path(os.environ['ICOURSE_APP_BRIDGE']).with_name('agy_worker.py')),selection['agy_summary_model']]
 if TRANSCRIPT_ONLY:cmd.append('--transcript-only')
 stop=threading.Event()
 os.environ.pop('ICOURSE_AI_ROUTES',None)

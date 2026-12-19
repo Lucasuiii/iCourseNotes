@@ -32,7 +32,7 @@ def cmd_reprocess(b, args):
         sid, cid = note['sub_id'], note['course_id']
         store = b.store(control / ('lecture-' + sid))
         if args.agy_model and not b.AGY_MODEL.fullmatch(args.agy_model):
-            raise Refused('请选择有效的 Gemini 模型')
+            raise Refused('请选择有效的 Antigravity 模型')
         with store.lock(), open(os.devnull, 'w') as sink, contextlib.redirect_stdout(sink):
             manifest = store.read('manifest.enc')
             target = next((t for t in manifest['targets'] if str(t['sub_id']) == sid
@@ -49,6 +49,10 @@ def cmd_reprocess(b, args):
                               DATA_DIR=str(store.root/'scratch'), HF_HUB_OFFLINE='1')
             from src.ai import desktop_api
             desktop_api.configure(b.ENV.get('ICOURSE_AI_ROUTES', ''))
+            if args.agy_model:
+                from agy_worker import require_model
+                from src.ai import agy_provider
+                require_model(agy_provider, args.agy_model)
             from scripts.local_history.reprocess import reprocess_locked
             from src.pipeline.summary_review import SummaryReviewBlocked
             try:

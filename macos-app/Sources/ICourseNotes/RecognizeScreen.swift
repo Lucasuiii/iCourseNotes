@@ -14,14 +14,38 @@ struct RecognizeScreen: View {
     @State private var showOverview = false
     @AppStorage("qwenLowMemory") private var qwenLowMemory = false
     @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
-    @AppStorage("recognitionGeminiModel") private var geminiModel = GeminiModel.hydrogen
-    @AppStorage("recognitionGeminiEffort") private var geminiEffort = GeminiEffort.medium
+    @AppStorage(AgyModel.key) private var variant = AgyModel.selection()
+    @State private var choosingModel = false
+    private var modelLabel: String { model.agy.label(variant) }
+    private var needsAgy: Bool {
+        summaryProvider == .gemini || model.recognitionSelection.contains { model.recognitionStore.handouts[$0] != nil }
+    }
 
     private var selectedCount: Int { model.recognitionSelection.count }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                if let bridge = model.bridge {
+                    HStack {
+                        Label(summaryProvider == .gemini ? "识别与润色" : "识别用 API · 润色用 agy", systemImage: "sparkles")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button { choosingModel = true } label: {
+                            HStack {
+                                Text(modelLabel)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption)
+                            }
+                        }.popover(isPresented: $choosingModel) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Antigravity").font(.headline)
+                                AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
+                                Text(summaryProvider == .gemini ? "识别、找页和润色使用同一模型。" : "找页与润色使用此模型。可在设置中将识别也切换到 Antigravity。")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }.padding(16).frame(width: 320)
+                        }
+                    }.task { if summaryProvider == .gemini { await model.agy.refresh(bridge) } }
+                }
                 if let bridge = model.bridge, bridge.personal, !model.installer.ready {
                     ModelSetup(installer: model.installer, bridge: bridge)
                         .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
@@ -57,19 +81,19 @@ struct RecognizeScreen: View {
                               existing: model.recognitionStore.handouts[lecture.subId])
             }
         }
-        .confirmationDialog("用 \(summaryProvider == .gemini ? "Gemini" : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
+        .confirmationDialog("用 \(summaryProvider == .gemini ? modelLabel : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
-                let variant = summaryProvider == .gemini ? geminiModel.variant(geminiEffort) : nil
-                Task { await model.startRecognition(agyModel: variant) }
+                let selectedModel = summaryProvider == .gemini ? variant : nil
+                Task { await model.startRecognition(agyModel: selectedModel) }
             }
             Button("取消", role: .cancel) {}
         } message: {
             let count = model.recognitionSelection.filter { model.recognitionStore.handouts[$0] != nil }.count
             if count > 0 {
-                Text("其中 \(count) 讲将额外发送摘要和已选资料给 Antigravity 润色，补充仅保存在本机。")
+                Text("其中 \(count) 讲将额外发送摘要和已选资料给 \(modelLabel) 润色，补充仅保存在本机。")
             }
             if summaryProvider == .gemini {
-                Text(model.personal ? "由 Antigravity Gemini 生成笔记，完成后保存在个人工作区。" : "由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
+                Text(model.personal ? "由 \(modelLabel) 生成笔记，完成后保存在个人工作区。" : "由 \(modelLabel) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
                 Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 本机 Qwen 识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
             }
@@ -172,7 +196,7 @@ struct RecognizeScreen: View {
             HStack(spacing: 10) {
                 Label(qwenLowMemory || model.inventory?.supportsEightLanes != true ? "Qwen · 双路" : "Qwen · 八路", systemImage: "waveform")
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                Text(summaryProvider == .gemini ? "Gemini · \(geminiModel.title) · \(geminiEffort.title)" : "API 服务")
+                Text(summaryProvider == .gemini ? modelLabel : "API 服务")
                 Spacer()
                 startButton
             }
@@ -183,7 +207,7 @@ struct RecognizeScreen: View {
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
                 Text(model.personal ? "识别完成后保存在个人工作区" : summaryProvider == .gemini
-                     ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。Gemini 4 \(geminiModel.title) 写初稿，完成后进入待审核"
+                     ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。\(modelLabel) 写初稿，完成后进入待审核"
                      : "本机 Qwen BF16 识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -204,7 +228,7 @@ struct RecognizeScreen: View {
             .padding(.horizontal, 6)
         }
         .buttonStyle(.borderedProminent).controlSize(.large)
-        .disabled((model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
+        .disabled((needsAgy && model.agy.catalog[variant] == nil) || (model.personal && !model.installer.ready) || selectedCount == 0 || model.starting || model.status?.workerActive == true ||
                   model.currentQueue?.coordinatorAlive == true)
     }
 

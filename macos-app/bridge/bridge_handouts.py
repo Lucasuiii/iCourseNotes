@@ -11,7 +11,7 @@ import subprocess
 
 import bridge_external
 import bridge_notes
-from bridge_runtime import Refused
+from bridge_runtime import Refused, Workspace
 
 REQUEST = 'handout-request.enc'
 INDEX = 'revisions.enc'
@@ -41,7 +41,7 @@ def cmd_models(b, args):
 
 
 def validate(plan, cid):
-    if plan.get('course') != cid or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,95}', plan['model']):
+    if plan.get('course') != cid or not Workspace.AGY_MODEL.fullmatch(plan['model']):
         raise Refused('课程或模型不匹配，请重新选择资料。')
     if plan.get('search') is not None:
         if (plan['pages'] or len(plan['instructions']) > 2000 or not plan['search']['sources']

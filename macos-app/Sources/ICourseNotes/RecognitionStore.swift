@@ -294,13 +294,17 @@ final class RecognitionStore {
             let timeout = max(900.0, TimeInterval(selected.count) * 480.0)
             var args = ["start", "--control", control, "--sub-ids", selected.joined(separator: ",")]
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
-            let plans = handouts.filter { selected.contains($0.key) }
+            let selectedModel = agyModel ?? AgyModel.selection()
+            let plans = handouts.filter { selected.contains($0.key) }.mapValues { plan in
+                HandoutRequest(course: plan.course, model: selectedModel, instructions: plan.instructions,
+                               pages: plan.pages, search: plan.search)
+            }
             if !plans.isEmpty { args.append("--handouts") }
             let input = plans.isEmpty ? nil : try await Task.detached { try JSONEncoder().encode(plans) }.value
             let r = try await bridge.run(args, input: input, as: ActionResponse.self, timeout: timeout)
             if r.ok {
                 handouts.removeAll()
-                showToast(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Gemini 流程", false)
+                showToast(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Antigravity 流程", false)
                 selectedQueue = nil
                 await loadInventory(bridge: bridge, personal: personal)
                 await onStarted()

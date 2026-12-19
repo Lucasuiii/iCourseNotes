@@ -29,9 +29,7 @@ import time
 from types import SimpleNamespace
 
 
-AGY_MODEL_PATTERN = re.compile(
-    r'gemini-4-(?:(?:hydrogen|neon)-(?:low|medium|high|xhigh)|carbon-(?:low|medium|high))'
-)
+AGY_MODEL_PATTERN = re.compile(r'[a-z0-9][a-z0-9._-]{0,95}')
 DEFAULT_AGY_MODEL = 'gemini-4-neon-medium'
 AGY_MODELS: tuple[tuple[str, str], ...] = (
     ('gemini-4-neon-medium', 'Gemini 4 Neon · 标准（推荐）'),
@@ -230,7 +228,7 @@ def _diagnose_failure(chosen_model: str, result: dict, stderr: bytes, *, timeout
 
 
 # CLI model ids are passed as a single argument, never as shell fragments.
-CLI_MODEL_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,95}')
+CLI_MODEL_ID = AGY_MODEL_PATTERN
 
 
 def available_models() -> dict[str, str]:

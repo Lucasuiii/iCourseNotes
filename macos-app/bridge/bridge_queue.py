@@ -619,6 +619,8 @@ def cmd_start(b: Workspace, args):
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
                '--campus-mode', 'auto', '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
+        if agy_model:
+            cmd[1:1] = [str(b.HERE / 'agy_worker.py'), agy_model]
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
         for suffix, name in preparation:
             with (r / name).open('wb') as log:
@@ -643,7 +645,7 @@ def cmd_start(b: Workspace, args):
         if seeded:
             start_description += '\n已找到完整转录，核对音频与识别配置后沿用。'
         if agy_model:
-            start_description += '\nAntigravity Gemini 负责生成初稿。'
+            start_description += '\nAntigravity ' + agy_model + ' 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
     if digest := route_stamp(b.ENV):
         b.write_json(control / 'ai-routing.json', {'digest': digest})

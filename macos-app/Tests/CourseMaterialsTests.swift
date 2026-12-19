@@ -90,7 +90,7 @@ extension CourseMaterialsTests {
     }
 
     func testModelFamily() {
-        let model = HandoutModel(id: "gemini-helium-medium", label: "Gemini Helium (Medium)")
+        let model = AgyModel(id: "gemini-helium-medium", label: "Gemini Helium (Medium)")
         XCTAssertEqual(model.family, "gemini-helium")
         XCTAssertEqual(model.title, "Gemini Helium")
         XCTAssertEqual(model.effort, .medium)

@@ -23,6 +23,10 @@ key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') 
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
 assert a.campus_mode == ('webvpn' if tag == '2-22' else 'auto')
 assert a.mlx_batch_size == ('2' if tag == '2-22' else '8')
+if Path(a.env_file).is_file() and 'AGY_ENABLED=true' in Path(a.env_file).read_text():
+    from src.ai.agy_provider import normalize_agy_model
+    chosen = next(line.split('=', 1)[1] for line in Path(a.env_file).read_text().splitlines() if line.startswith('AGY_MODEL='))
+    assert normalize_agy_model(chosen) == chosen
 if a.command == 'plan':
     s.save('manifest.enc', {'mlx_batch_size': int(a.mlx_batch_size), 'campus_access': a.campus_mode})
 Path(a.env_file).read_text()
@@ -184,13 +188,13 @@ print(json.dumps(dict(event='result',result=dict(status='SUCCESS',
         plan = dict(course='3', model=expected, instructions='', pages=[
             dict(number=1, digest='a'*64, id='12345678-1234-1234-1234-123456789abc', text=True, data='YWJj')])
         r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33', '--handouts',
-                   '--agy-model', 'gemini-4-hydrogen-high', payload={'33': plan})
+                   '--agy-model', expected, payload={'33': plan})
         assert r['ok'] and r['claim'] is not None, r
         target = json.loads((q/'targets.json').read_text())[0]
         control = Path(target['control'])
         (Path(target['output'])/'summary.md').write_text('### 知识点\n原始摘要')
         env = (control/'queue.env').read_text()
-        assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=gemini-4-hydrogen-high' in env
+        assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=' + expected in env
         assert 'SUMMARY_FIGURES=true' in env
         if personal:
             assert r['claim']['status'] == 'skipped'

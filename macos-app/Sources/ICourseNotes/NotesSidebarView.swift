@@ -148,32 +148,37 @@ struct NotesSidebarView: View {
         let groups = courseGroups
         ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
             VStack(alignment: .leading, spacing: 2) {
-                SidebarCourseHeading(title: group.title, courseID: group.courseID,
-                                     count: group.count, expanded: group.expanded, key: group.key) {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { setCourseExpanded(!group.expanded, key: group.key) }
-                } insert: { source, before in
-                    guard let order = CourseOrder.moving(source, to: group.key, before: before,
-                                                         in: groups.map(\.key)) else { return false }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { saveCourseOrder(order) }
-                    return true
-                }
-                .help("单击展开或收起，按住拖到课程上半部或下半部排序")
-                .contextMenu {
-                    Button("课程资料…") { managing = group }
-                    Divider()
-                    Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
-                    Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
-                    Divider()
-                    Button("恢复本学期默认顺序") { saveCourseOrder([]) }
+                HStack(spacing: 2) {
+                    SidebarCourseHeading(title: group.title, courseID: group.courseID,
+                                         count: group.count, expanded: group.expanded, key: group.key) {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { setCourseExpanded(!group.expanded, key: group.key) }
+                    } insert: { source, before in
+                        guard let order = CourseOrder.moving(source, to: group.key, before: before,
+                                                             in: groups.map(\.key)) else { return false }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { saveCourseOrder(order) }
+                        return true
+                    }
+                    .help("单击展开或收起，按住拖到课程上半部或下半部排序")
+                    .contextMenu {
+                        Button("课程资料…") { managing = group }
+                        Divider()
+                        Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
+                        Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
+                        Divider()
+                        Button("恢复本学期默认顺序") { saveCourseOrder([]) }
+                    }
+                    Button { managing = group } label: {
+                        Image(systemName: "folder").font(.system(size: 12))
+                            .frame(width: 22, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("管理「\(group.title)」的课程资料")
+                    .accessibilityLabel("\(group.title)课程资料")
                 }
                 if group.expanded {
                     VStack(alignment: .leading, spacing: 1.5) {
-                        Button { managing = group } label: {
-                            Label("课程资料", systemImage: "books.vertical")
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                        }.buttonStyle(.plain).foregroundStyle(.secondary)
                         ForEach(group.notes) { row in
                             SidebarNoteButton(row: row, showCourse: false, selected: model.selectedNote == row, accent: model.accent) {
                                 model.selectedNote = row

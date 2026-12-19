@@ -30,6 +30,7 @@ struct Toast: Identifiable, Equatable {
 
 @MainActor @Observable
 final class AppModel {
+    let agy = AgyCatalog()
     let recognitionStore = RecognitionStore()
     let notesStore = NotesLibraryStore()
     let syncStore = SyncCloudStore()

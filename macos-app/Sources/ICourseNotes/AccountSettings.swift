@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AccountSettings: View {
     @Environment(AppUpdates.self) private var updates
+    @AppStorage(AgyModel.key) private var currentVariant = AgyModel.selection()
     @State private var options = RecognitionOptions()
     @State private var savedOptions = RecognitionOptions()
     let model: AppModel
@@ -237,6 +238,10 @@ struct AccountSettings: View {
             if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
             perform(.load)
         }
+        .onChange(of: currentVariant) { _, id in
+            if options.variant == savedOptions.variant { options.variant = id }
+            savedOptions.variant = id
+        }
         .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
         .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
@@ -450,15 +455,9 @@ struct AccountSettings: View {
                 card { TaskAssignments(settings: $ai) }
             } else {
                 card {
-                    Label("Gemini · Antigravity", systemImage: "sparkles").font(.headline)
-                    HStack {
-                        Picker("摘要模型", selection: $options.gemini) {
-                            ForEach(GeminiModel.allCases) { Text($0.title).tag($0) }
-                        }
-                        .onChange(of: options.gemini) { _, _ in options.normalize() }
-                        Picker("思考档位", selection: $options.effort) {
-                            ForEach(options.gemini.efforts) { Text($0.title).tag($0) }
-                        }
+                    Label("识别与讲义润色", systemImage: "sparkles").font(.headline)
+                    if let bridge = model.bridge {
+                        AgyModelPicker(store: model.agy, bridge: bridge, variant: $options.variant)
                     }
                     Text("需在本机安装并登录 agy，无需填写 API Key。").foregroundStyle(.secondary)
                 }

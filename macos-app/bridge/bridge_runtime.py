@@ -1,4 +1,5 @@
 """Per-workspace paths, storage and process boundaries shared by bridge commands."""
+from agy_worker import MODEL_ID
 import contextlib
 import fcntl
 import importlib.util
@@ -21,7 +22,7 @@ class Workspace:
     UPSTREAM = 'Lucasuiii/iCourseNotes'
     WORKER_PATTERN = 'python.*-m scripts.local_history_refresh.* run'
     ID = re.compile(r'^\d{1,12}$')
-    AGY_MODEL = re.compile(r'gemini-4-(?:(?:hydrogen|neon)-(?:low|medium|high|xhigh)|carbon-(?:low|medium|high))')
+    AGY_MODEL = MODEL_ID
 
     def __init__(self, root=None):
         self.BASE = Path(root or os.environ.get('ICOURSE_PROJECT_ROOT') or self.HERE.parents[1]).resolve()

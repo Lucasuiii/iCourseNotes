@@ -215,24 +215,16 @@ enum GeminiEffort: String, CaseIterable, Identifiable {
 
 struct RecognitionOptions: Equatable {
     var lowMemory: Bool
-    var gemini: GeminiModel
-    var effort: GeminiEffort
+    var variant: String
 
     init(defaults: UserDefaults = .standard) {
         lowMemory = defaults.bool(forKey: "qwenLowMemory")
-        gemini = defaults.string(forKey: "recognitionGeminiModel").flatMap(GeminiModel.init(rawValue:)) ?? .hydrogen
-        effort = defaults.string(forKey: "recognitionGeminiEffort").flatMap(GeminiEffort.init(rawValue:)) ?? .medium
-        normalize()
-    }
-
-    mutating func normalize() {
-        if !gemini.efforts.contains(effort) { effort = .medium }
+        variant = AgyModel.selection(defaults)
     }
 
     func save(defaults: UserDefaults = .standard) {
         defaults.set(lowMemory, forKey: "qwenLowMemory")
-        defaults.set(gemini.rawValue, forKey: "recognitionGeminiModel")
-        defaults.set(effort.rawValue, forKey: "recognitionGeminiEffort")
+        defaults.set(variant, forKey: AgyModel.key)
     }
 }
 

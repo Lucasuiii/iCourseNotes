@@ -1,0 +1,110 @@
+import SwiftUI
+
+struct AgyModel: Identifiable {
+    static let key = "agyVariant"
+
+    static func selection(_ defaults: UserDefaults = .standard) -> String {
+        if let saved = defaults.string(forKey: key) { return saved }
+        if let name = defaults.string(forKey: "recognitionGeminiModel"), let model = GeminiModel(rawValue: name) {
+            let effort = defaults.string(forKey: "recognitionGeminiEffort").flatMap(GeminiEffort.init) ?? .medium
+            return model.variant(effort)
+        }
+        return defaults.string(forKey: "handoutModel") ?? GeminiModel.hydrogen.variant(.medium)
+    }
+
+    let id: String
+    let family: String
+    let title: String
+    let effort: GeminiEffort?
+
+    init(id: String, label: String) {
+        self.id = id
+        let level = id.split(separator: "-").last.flatMap { GeminiEffort(rawValue: String($0)) }
+        effort = level
+        family = level.map { String(id.dropLast($0.rawValue.count + 1)) } ?? id
+        title = level == nil ? label : label.components(separatedBy: " (").first ?? label
+    }
+
+    static let fallback = Dictionary(uniqueKeysWithValues: GeminiModel.allCases.flatMap { model in
+        model.efforts.map { (model.variant($0), "Gemini " + model.title) }
+    })
+}
+
+private struct ModelList: Decodable {
+    let models: [String: String]?
+    let message: String?
+}
+
+@MainActor @Observable
+final class AgyCatalog {
+    private(set) var refreshing = false
+    private(set) var warning = ""
+    private var updated = UserDefaults.standard.double(forKey: "handoutCatalogTime")
+    private(set) var catalog = UserDefaults.standard.data(forKey: "handoutCatalog")
+        .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? AgyModel.fallback
+
+    func label(_ variant: String) -> String { catalog[variant] ?? variant }
+
+    func refresh(_ bridge: Bridge, force: Bool = false) async {
+        guard !refreshing, force || Date.now.timeIntervalSince1970 - updated > 3600 else { return }
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            let response = try await bridge.run(["agy-models"], as: ModelList.self, timeout: 30)
+            guard let models = response.models, !models.isEmpty else {
+                throw BridgeError(message: response.message ?? "无法更新模型。")
+            }
+            UserDefaults.standard.set(try JSONEncoder().encode(models), forKey: "handoutCatalog")
+            catalog = models
+            updated = Date.now.timeIntervalSince1970
+            UserDefaults.standard.set(updated, forKey: "handoutCatalogTime")
+            warning = ""
+        } catch { warning = "更新失败，沿用本地列表。\(error.localizedDescription)" }
+    }
+}
+
+struct AgyModelPicker: View {
+    let store: AgyCatalog
+    let bridge: Bridge
+    @Binding var variant: String
+
+    private var catalog: [String: String] { store.catalog }
+
+    var body: some View {
+        let groups = Dictionary(grouping: catalog.map { AgyModel(id: $0.key, label: $0.value) }, by: \.family)
+        let current = AgyModel(id: variant, label: catalog[variant] ?? variant)
+        let choices = groups[current.family] ?? []
+        HStack {
+            Picker("模型", selection: Binding(get: { current.family }, set: { family in
+                guard let options = groups[family] else { return }
+                variant = (options.first { $0.effort == current.effort }
+                    ?? options.first { $0.effort == .medium } ?? options[0]).id
+            })) {
+                if choices.isEmpty { Text(variant).tag(current.family) }
+                ForEach(groups.keys.sorted(), id: \.self) { family in
+                    Text(groups[family]?.first?.title ?? family).tag(family)
+                }
+            }
+            Button { Task { await store.refresh(bridge, force: true) } } label: {
+                if store.refreshing { ProgressView().controlSize(.small) }
+                else { Image(systemName: "arrow.clockwise") }
+            }.disabled(store.refreshing).help("从 agy 更新模型列表")
+        }
+        .task { await store.refresh(bridge) }
+        if current.effort != nil && !choices.isEmpty {
+            Picker("强度", selection: $variant) {
+                ForEach(GeminiEffort.allCases) { level in
+                    if let item = choices.first(where: { $0.effort == level }) {
+                        Text(level.title).tag(item.id)
+                    }
+                }
+                if catalog[variant] == nil { Text("不可用").tag(variant) }
+            }.pickerStyle(.segmented)
+        }
+        if catalog[variant] == nil {
+            Text("此模型或强度已不可用，请重新选择。").font(.caption).foregroundStyle(.orange)
+        } else if !store.warning.isEmpty {
+            Text(store.warning).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

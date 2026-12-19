@@ -189,7 +189,9 @@ def external_figure_files(folder):
 
 def agy_summary(b: Workspace, executable, model, prompt, *, figures=None):
     provider = _agy_provider(b)
+    from agy_worker import require_model
     try:
+        require_model(provider, model)
         text, _ = provider.summarize_with_agy(
             prompt, model=model, timeout=AGY_TIMEOUT, executable=executable, figures=figures, quiet=True,
         )

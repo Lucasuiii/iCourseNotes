@@ -46,8 +46,10 @@ struct MaterialPanel: View {
     @State private var report = ""
     @State private var removing: CourseMaterial?
     @State private var confirm = false
-    @State private var available = true
-    @AppStorage("handoutModel") private var variant = "gemini-4-hydrogen-medium"
+    @State private var editing = false
+    @State private var filter = ""
+    @Environment(AppModel.self) private var app
+    @AppStorage(AgyModel.key) private var variant = AgyModel.selection()
 
     private var shelf: MaterialShelf { MaterialShelf(bridge: bridge, course: course) }
     private var polishing: Bool { row != nil || automatic != nil }
@@ -56,75 +58,42 @@ struct MaterialPanel: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(polishing ? (row == nil ? "识别后润色" : "讲义润色") : "课程资料").font(.title2.bold())
-                    Text(title).lineLimit(1).foregroundStyle(.secondary)
+                    Text(polishing ? (row == nil ? "识别后润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
+                    Text(polishing ? title : "课程资料 · \(items.count) 份").font(.callout).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Menu {
-                    Button("文件或文件夹 · 保存副本…") { add(copy: true) }
-                    Button("文件或文件夹 · 引用路径…") { add(copy: false) }
-                } label: { Label("导入资料", systemImage: "plus") }.fixedSize()
-            }.padding(18)
+                if !items.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("搜索资料", text: $filter).textFieldStyle(.plain)
+                        if !filter.isEmpty {
+                            Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                        }
+                    }.padding(6).frame(width: 180).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+                    importMenu
+                }
+            }.padding(.horizontal, 18).padding(.vertical, 12)
             Divider()
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if polishing {
-                        Picker("选页", selection: $findPages) {
-                            Text("AI 找页并润色").tag(true)
-                            Text("手动填页").tag(false)
-                        }.pickerStyle(.segmented).labelsHidden()
-                        if findPages {
-                            HStack {
-                                Text("搜索范围 · \(searchIDs.count) 份 PDF").foregroundStyle(.secondary)
-                                Spacer()
-                                Button("全选") { searchIDs = Set(items.filter { !$0.text }.map(\.id)) }
-                                Button("清空") { searchIDs.removeAll() }
-                            }.controlSize(.small)
-                        }
+            if items.isEmpty {
+                ContentUnavailableView {
+                    Label("添加课程资料", systemImage: "folder.badge.plus")
+                } description: {
+                    Text("选择 PDF、Markdown、TXT 或整个文件夹。资料只保存在本机。")
+                } actions: {
+                    HStack {
+                        Button("引用原文件…") { add(copy: false) }
+                        Button("保存独立副本…") { add(copy: true) }.buttonStyle(.borderedProminent)
                     }
-                    if items.isEmpty {
-                        ContentUnavailableView("还没有资料", systemImage: "books.vertical",
-                            description: Text("可多选文件或文件夹，含子目录中的 PDF、MD 和 TXT。\n资料只保存在本机，按课程独立管理。"))
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 8) {
-                                ForEach(items) { item in materialRow(item) }
-                            }
-                        }
-                    }
-                    if polishing { options }
-                }.padding(14).frame(width: 332)
-                Divider()
-                VStack {
-                    if let pdf {
-                        MaterialPDF(document: pdf, page: page)
-                    } else if !plain.isEmpty {
-                        ScrollView { Text(plain).textSelection(.enabled).padding() }
-                    } else {
-                        ContentUnavailableView("原页预览", systemImage: "doc.text.magnifyingglass")
-                    }
-                    if let item = items.first(where: { $0.id == selected }) {
-                        metadata(item)
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                workspace
             }
             Divider()
-            HStack {
-                if busy { ProgressView().controlSize(.small); Text("正在处理，请稍候…") }
-                if error.isEmpty && !report.isEmpty { Text(report).font(.callout) }
-                if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
-                Spacer()
-                if let automatic, existing != nil {
-                    Button("取消自动润色") { automatic(nil); dismiss() }
-                }
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-                if polishing {
-                    Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
-                        .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || !available)
-                }
-            }.padding(16)
-        }.frame(width: 890, height: 636).disabled(busy).interactiveDismissDisabled(busy)
+            footer
+        }.frame(minWidth: 820, idealWidth: 930, maxWidth: 1240, minHeight: 560, idealHeight: 650, maxHeight: 900)
+        .disabled(busy).interactiveDismissDisabled(busy)
         .onAppear { initialize() }
+        .task { if polishing { await app.agy.refresh(bridge) } }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { item in
             Button("移除", role: .destructive) {
@@ -151,9 +120,83 @@ struct MaterialPanel: View {
         }
     }
 
+    private var importMenu: some View {
+        Menu {
+            Button("文件或文件夹 · 保存副本…") { add(copy: true) }
+            Button("文件或文件夹 · 引用路径…") { add(copy: false) }
+        } label: { Label("导入资料", systemImage: "plus") }.fixedSize()
+    }
+
+    private var workspace: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                if polishing {
+                    Picker("选页", selection: $findPages) {
+                        Text("AI 找页并润色").tag(true)
+                        Text("手动填页").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden()
+                    if findPages {
+                        HStack {
+                            Text("已选 \(searchIDs.count) 份 PDF").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("全选 PDF") { searchIDs = Set(items.filter { !$0.text }.map(\.id)) }
+                            Button("清空") { searchIDs.removeAll() }
+                        }.controlSize(.small)
+                    }
+                }
+                let matches = items.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(matches) { item in materialRow(item) }
+                        if matches.isEmpty { Text("没有匹配的资料").foregroundStyle(.secondary).padding() }
+                    }
+                }
+                if polishing { options }
+            }.padding(12).frame(width: polishing ? 310 : 260).background(.bar)
+            Divider()
+            VStack(spacing: 0) {
+                if let item = items.first(where: { $0.id == selected }) {
+                    previewBar(item)
+                    Divider()
+                }
+                if let pdf {
+                    MaterialPDF(document: pdf, page: page)
+                } else if !plain.isEmpty {
+                    ScrollView { Text(plain).textSelection(.enabled).padding() }
+                } else {
+                    ContentUnavailableView("原页预览", systemImage: "doc.text.magnifyingglass")
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            if busy { ProgressView().controlSize(.small); Text("正在处理，请稍候…") }
+            if error.isEmpty && !report.isEmpty { Text(report).font(.callout) }
+            if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
+            Spacer()
+            if let automatic, existing != nil {
+                Button("取消自动润色") { automatic(nil); dismiss() }
+            }
+            Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            if polishing && !items.isEmpty {
+                Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
+                    .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || app.agy.catalog[variant] == nil)
+            }
+        }.padding(16)
+    }
+
     @ViewBuilder private var options: some View {
         Divider()
-        HandoutModelPicker(bridge: bridge, variant: $variant, available: $available)
+        HStack {
+            Label(app.agy.label(variant), systemImage: "sparkles").font(.callout)
+            Spacer()
+            if !findPages { Text("已选 \(ranges.count) 份").font(.caption).foregroundStyle(.secondary) }
+        }
+        if app.agy.catalog[variant] == nil {
+            Text("请在识别页重新选择可用模型。").foregroundStyle(.orange)
+        }
         TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
         Button("填入课程提示词") {
             Task {
@@ -184,32 +227,18 @@ struct MaterialPanel: View {
                     })).labelsHidden()
                 }
                 Button { preview(item) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.name).lineLimit(2).font(.headline)
-                        Text([item.kind, item.text ? "文本" : "\(item.count) 页",
-                              item.reference == nil ? "副本" : "路径", item.preferred ? "默认" : ""]
-                            .filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                Menu {
-                    Button("设为默认资料") {
-                        update(item) { $0.preferred = true }
-                    }
-                    if item.reference != nil {
-                        Button("重新定位原文件…") {
-                            let panel = NSOpenPanel()
-                            if panel.runModal() == .OK, let url = panel.url {
-                                do {
-                                    try shelf.relink(item, to: url)
-                                    items = try shelf.load()
-                                    preview(items.first { $0.id == item.id })
-                                } catch { self.error = error.localizedDescription }
-                            }
+                    HStack(spacing: 9) {
+                        Image(systemName: item.text ? "doc.plaintext" : "doc.richtext")
+                            .font(.title3).foregroundStyle(item.text ? Color.secondary : Color.accentColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.name).lineLimit(1).truncationMode(.middle).fontWeight(.medium)
+                            Text(item.text ? item.kind : "\(item.kind) · \(item.count) 页")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                    }
-                    Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([shelf.url(item)]) }
-                    Button("移除…", role: .destructive) { removing = item }
-                } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+                        Spacer(minLength: 0)
+                        if item.preferred { Image(systemName: "star.fill").font(.caption).foregroundStyle(.secondary).help("默认资料") }
+                    }.contentShape(Rectangle()).help(item.name)
+                }.buttonStyle(.plain)
             }
             if !findPages && ranges[item.id] != nil && !item.text {
                 HStack {
@@ -225,8 +254,45 @@ struct MaterialPanel: View {
                     }
                 }
             }
-        }.padding(10).background(selected == item.id ? Color.accentColor.opacity(0.11) : Color.secondary.opacity(0.06),
+        }.padding(8).background(selected == item.id ? Color.accentColor.opacity(0.14) : Color.clear,
                                 in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func previewBar(_ item: CourseMaterial) -> some View {
+        HStack(spacing: 10) {
+            Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text(item.reference == nil ? "独立副本" : "引用原文件").font(.caption).foregroundStyle(.secondary)
+            if let citation, citation.digest == item.digest {
+                Menu("引用页") {
+                    ForEach(citation.pages, id: \.self) { number in
+                        Button("第 \(number) 页") { page = number + item.offset - 1 }
+                    }
+                }.fixedSize()
+            }
+            Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
+                .help("编辑资料名、类型和页码偏移")
+                .popover(isPresented: $editing) { metadata(item).frame(width: 340) }
+            Menu {
+                Button("设为默认资料") {
+                    update(item) { $0.preferred = true }
+                }
+                if item.reference != nil {
+                    Button("重新定位原文件…") {
+                        let panel = NSOpenPanel()
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do {
+                                try shelf.relink(item, to: url)
+                                items = try shelf.load()
+                                preview(items.first { $0.id == item.id })
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    }
+                }
+                Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([shelf.url(item)]) }
+                Button("移除…", role: .destructive) { removing = item }
+            } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+        }.padding(.horizontal, 16).frame(height: 44)
     }
 
     private func metadata(_ item: CourseMaterial) -> some View {
@@ -245,13 +311,6 @@ struct MaterialPanel: View {
                         update(item) { $0.offset = min(item.count - 1, max(-10000, value)) }
                     }), format: .number).frame(width: 56)
                     Spacer()
-                    if let citation, citation.digest == item.digest {
-                        Menu("引用页") {
-                            ForEach(citation.pages, id: \.self) { number in
-                                Button("第 \(number) 页") { page = number + item.offset - 1 }
-                            }
-                        }.fixedSize()
-                    }
                 }.font(.callout)
             }
         }.padding(12)
@@ -278,7 +337,6 @@ struct MaterialPanel: View {
             if let existing {
                 findPages = existing.search != nil
                 if let search = existing.search { searchIDs = Set(search.sources.map(\.id)) }
-                variant = existing.model
                 instructions = existing.instructions
                 for (id, pages) in Dictionary(grouping: existing.pages, by: \.id) {
                     ranges[id] = pages.map { String($0.number) }.joined(separator: ", ")
@@ -335,6 +393,7 @@ struct MaterialPanel: View {
             do { items = try library.load() }
             catch { self.error = error.localizedDescription; return }
             if let first = batch.added.first {
+                filter = ""
                 searchIDs.formUnion(batch.added.filter { !$0.text }.map(\.id))
                 if searchIDs.isEmpty { findPages = false }
                 if polishing && ranges.isEmpty && batch.added.count == 1 { ranges[first.id] = "" }

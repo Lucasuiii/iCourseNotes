@@ -81,6 +81,7 @@ struct ProfileEditor: View {
 }
 
 struct SidebarAccount: View {
+    @Environment(\.displayScale) private var displayScale
     let profile: GitHubProfile?
     @AppStorage("cachedGitHubProfile") private var cached = Data()
     @AppStorage("cachedGitHubAvatar") private var githubImage = Data()
@@ -94,8 +95,10 @@ struct SidebarAccount: View {
                 if let (data, _) = try? await URLSession.shared.data(from: url), !Task.isCancelled,
                    data.count < 512000, NSImage(data: data) != nil { githubImage = data }
             }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .overlay(alignment: .top) { Divider().padding(.horizontal, 12) }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .overlay(alignment: .top) {
+                Rectangle().fill(.separator).frame(height: 1 / displayScale).padding(.horizontal, 12)
+            }
     }
 }

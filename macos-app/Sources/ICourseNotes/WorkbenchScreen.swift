@@ -25,7 +25,7 @@ struct WorkbenchScreen: View {
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var navigation: some View {
+    private var navigationLinks: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 3) {
                 Text("工作台").font(.system(size: 18, weight: .bold)).padding(.leading, 10).padding(.bottom, 16)
@@ -53,9 +53,15 @@ struct WorkbenchScreen: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 18)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+    }
+
+    private var navigation: some View {
+        VStack(spacing: 0) {
+            navigationLinks
             Button { model.showWorkbench(.settings) } label: {
-                SidebarAccount(profile: nil).contentShape(Rectangle())
+                SidebarAccount(profile: nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain).help("账号与工作区")
         }
         .frame(width: min(280, max(200, sidebarWidth)))

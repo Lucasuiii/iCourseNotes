@@ -19,6 +19,7 @@ from src.api.webvpn_auth import encrypt_password, totp
 from src.runtime.local_setup import validate_input
 
 ORIGIN = 'https://id.fudan.edu.cn'
+CALLBACK = '/api-uc/login/oauth2/code/biam-uc'
 
 
 class EnrollmentError(Exception):
@@ -46,11 +47,17 @@ class ResultForm(HTMLParser):
             self.collecting = False
 
 
-def checked(url):
+def checked(url, phase='登录'):
     target = urlsplit(url)
-    if target.scheme != 'https' or target.netloc != 'id.fudan.edu.cn':
-        raise EnrollmentError('登录跳转不属于复旦账号中心，已停止。')
-    return url
+    host = target.netloc.lower()
+    # Normalize the account center's explicit default port before comparing origins.
+    if target.scheme == 'https' and host in ('id.fudan.edu.cn', 'id.fudan.edu.cn:443'):
+        return target._replace(netloc='id.fudan.edu.cn').geturl()
+    # A reverse proxy may generate an HTTP callback. Never send the ticket over HTTP.
+    if (target.scheme == 'http' and host in ('id.fudan.edu.cn', 'id.fudan.edu.cn:80')
+            and target.path == CALLBACK):
+        return target._replace(scheme='https', netloc='id.fudan.edu.cn').geturl()
+    raise EnrollmentError(f'{phase}地址不属于复旦账号中心，已停止。')
 
 
 def envelope():
@@ -65,15 +72,20 @@ class Enrollment:
         self.stage = 'start'
         self.retry = 0
 
-    def request(self, path, **kwargs):
+    def request(self, path, *, phase="登录", **kwargs):
         url = urljoin(ORIGIN, path)
         for _ in range(10):
             response = self.session.request('POST' if 'data' in kwargs or 'json' in kwargs else 'GET',
-                                            checked(url), timeout=(8, 20), allow_redirects=False, **kwargs)
+                                            checked(url, phase), timeout=(8, 20), allow_redirects=False, **kwargs)
             if not response.is_redirect:
                 response.raise_for_status()
                 return response
+            # The OAuth callback sets the session cookie. Check it via the authenticated
+            # account API instead of following the browser's post-login landing page.
+            if urlsplit(response.url).path == CALLBACK and response.status_code in (302, 303):
+                return response
             url = urljoin(response.url, response.headers['Location'])
+            phase = '账号中心跳转'
             if response.status_code not in (307, 308):
                 kwargs = {}
         raise EnrollmentError('登录跳转次数过多，请重新打开。')
@@ -135,11 +147,13 @@ class Enrollment:
         if not form.form or not form.fields:
             raise EnrollmentError('账号中心要求额外验证，请先在学校网站完成验证。')
         method = 'data' if form.form.get('method', '').lower() == 'post' else 'params'
-        landing = self.request(form.form['action'], **{method: form.fields})
+        landing = self.request(form.form['action'], phase='登录回调', **{method: form.fields})
         if urlsplit(landing.url).path.startswith(('/idp/', '/ac/')):
             raise EnrollmentError('学校要求进一步验证，请先在账号中心完成登录。')
         config = self.api('accountSecurity/getConfigurationByUser', {'code': 'ucChangeOTP'})
-        if 'mobile' not in config.get('value', []):
+        if not isinstance(config.get('value'), list):
+            raise EnrollmentError('未取得账号中心的登录状态，请重新登录。')
+        if 'mobile' not in config['value']:
             raise EnrollmentError('此账号未开通短信绑定，请使用已有验证器密钥。')
         phone = self.api('user/get')['valueMap'].get('mobile')
         if not phone:

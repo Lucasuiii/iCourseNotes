@@ -76,7 +76,7 @@ struct CampusEnrollment: View {
             Divider()
             switch step.stage {
             case "start", "restart":
-                Text("使用当前学号和密码登录复旦账号中心，验证绑定手机后可设置动态口令。若已在其他设备绑定，建议优先导入原密钥。")
+                Text("登录后，通过手机短信验证身份并绑定动态口令。已有验证器？建议优先导入原密钥。")
                 Button("登录账号中心") { send("login") }
             case "captcha":
                 if let data = step.image, let image = NSImage(data: data) { Image(nsImage: image) }
@@ -110,7 +110,7 @@ struct CampusEnrollment: View {
                 Spacer()
                 Button("取消") { dismiss() }.disabled(step.stage == "confirmed").keyboardShortcut(.cancelAction)
             }
-        }.padding(24).frame(width: 450).disabled(busy).interactiveDismissDisabled(busy || step.stage == "confirmed")
+        }.lineLimit(nil).padding(24).frame(width: 450).fixedSize(horizontal: false, vertical: true).disabled(busy).interactiveDismissDisabled(busy || step.stage == "confirmed")
         .confirmationDialog("为 \(student) 绑定新的动态口令？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认绑定并保存校园账号") { send("bind", code) }
             Button("取消", role: .cancel) {}

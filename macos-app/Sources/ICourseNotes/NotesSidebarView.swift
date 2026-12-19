@@ -62,12 +62,10 @@ struct NotesSidebarView: View {
 
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "book.pages")
-                    .font(.system(size: 21, weight: .regular)).symbolRenderingMode(.monochrome)
-                    .foregroundStyle(.primary).accessibilityHidden(true)
-                Text("iCourseNotes").font(.system(size: 18, weight: .bold)).tracking(-0.5)
-            }.padding(.vertical, 4)
+            Text("iCourseNotes")
+                .font(.system(size: 18, weight: .bold))
+                .tracking(-0.5)
+                .padding(.vertical, 4)
             if searchKey.query.isEmpty { termMenu }
             NotesSearchControls(
                 query: $query,

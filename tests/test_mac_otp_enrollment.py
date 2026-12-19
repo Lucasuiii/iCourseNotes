@@ -17,6 +17,32 @@ class EnrollmentTests(unittest.TestCase):
             self.flow.request('//example.org/')
         self.flow.session.request.assert_not_called()
 
+    def test_callback_is_always_sent_over_canonical_https(self):
+        path = '/api-uc/login/oauth2/code/biam-uc?state=test'
+        for origin in ('https://ID.FUDAN.EDU.CN:443', 'http://id.fudan.edu.cn'):
+            request = Mock(return_value=Mock(is_redirect=False))
+            self.flow.session.request = request
+            self.flow.request(origin + path, data={'ticket': 'test'})
+            self.assertEqual(request.call_args.args, ('POST', 'https://id.fudan.edu.cn' + path))
+
+    def test_unsafe_redirect_never_receives_form(self):
+        for host in ('id.fudan.edu.cn:8443', 'id.fudan.edu.cn.example.org', 'x@id.fudan.edu.cn'):
+            redirect = Mock(is_redirect=True, status_code=307, url='https://id.fudan.edu.cn/',
+                            headers={'Location': 'https://' + host + '/'})
+            request = Mock(return_value=redirect)
+            self.flow.session.request = request
+            with self.assertRaisesRegex(EnrollmentError, '账号中心跳转'):
+                self.flow.request('/', data={'ticket': 'test'})
+            request.assert_called_once()
+
+    def test_no_browser_navigation_after_oauth_callback(self):
+        callback = 'https://id.fudan.edu.cn/api-uc/login/oauth2/code/biam-uc'
+        redirect = Mock(is_redirect=True, status_code=302, url=callback,
+                        headers={'Location': 'https://example.org/home'})
+        self.flow.session.request = Mock(return_value=redirect)
+        self.assertIs(self.flow.request(callback), redirect)
+        self.flow.session.request.assert_called_once()
+
     def test_login_challenge(self):
         start = Mock(url='https://id.fudan.edu.cn/#/login?lck=a&entityId=b')
         methods, challenge = Mock(), Mock()

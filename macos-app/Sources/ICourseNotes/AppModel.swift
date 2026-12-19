@@ -6,7 +6,14 @@ import SwiftUI
 enum AppSection { case notes, workbench }
 
 enum WorkbenchTab: String {
-    case recognize, sync
+    case recognize, sync, materials, api, courses, prompts, settings
+
+    var isConfiguration: Bool {
+        switch self {
+        case .api, .courses, .prompts, .settings: true
+        default: false
+        }
+    }
 }
 
 struct Toast: Identifiable, Equatable {
@@ -26,21 +33,28 @@ final class AppModel {
     var section: AppSection = .notes {
         didSet { macmon.setPublishing(isRecognizeActive) }
     }
-    var workbenchTab: WorkbenchTab = .recognize {
+    private(set) var workbenchTab: WorkbenchTab = .recognize {
         didSet { macmon.setPublishing(isRecognizeActive) }
     }
     var isRecognizeActive: Bool {
-        section == .workbench && (personal || workbenchTab == .recognize)
+        section == .workbench && workbenchTab == .recognize
     }
 
     func showReader() {
         section = .notes
     }
 
+    var materialCourseID: String?
+
+    func showMaterials(for course: String) {
+        materialCourseID = course
+        showWorkbench(.materials)
+    }
+
     func showWorkbench(_ tab: WorkbenchTab? = nil) {
         guard bridge != nil else { return }
-        if personal { workbenchTab = .recognize }
-        else if let tab { workbenchTab = tab }
+        let target = tab ?? workbenchTab
+        workbenchTab = personal && target == .sync ? .recognize : target
         section = .workbench
     }
 

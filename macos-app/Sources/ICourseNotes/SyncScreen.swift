@@ -15,14 +15,15 @@ struct SyncScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("同步").font(.system(size: 24, weight: .semibold))
                 pullBlock
                 pushBlock
                 historyBlock
                 mcpBlock
             }
             .padding(.horizontal, 32).padding(.vertical, 24)
-            .frame(maxWidth: 720)
+            .frame(maxWidth: 880)
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)

@@ -25,7 +25,8 @@ struct RecognizeScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("识别").font(.system(size: 24, weight: .semibold))
                 if let bridge = model.bridge {
                     HStack {
                         Label(summaryProvider == .gemini ? "识别与润色" : "识别使用 API · 润色可单独选择", systemImage: "sparkles")
@@ -40,7 +41,7 @@ struct RecognizeScreen: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Antigravity").font(.headline)
                                 AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
-                                Text(summaryProvider == .gemini ? "使用 Antigravity 的识别和润色共享此模型。" : "API 润色模型在设置 → AI 服务 → 按任务分配模型中选择。使用 Antigravity 润色时采用这里的模型。")
+                                Text(summaryProvider == .gemini ? "使用 Antigravity 的识别和润色共享此模型。" : "API 润色模型在工作台 → AI 服务 → 按任务分配模型中选择。使用 Antigravity 润色时采用这里的模型。")
                                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }.padding(16).frame(width: 320)
                         }
@@ -67,8 +68,7 @@ struct RecognizeScreen: View {
                 }
             }
             .padding(.horizontal, 32).padding(.vertical, 24)
-            // Hardware tiles need room only while recognising.
-            .frame(maxWidth: model.currentQueue?.coordinatorAlive == true ? 880 : 720)
+            .frame(maxWidth: 880)
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)

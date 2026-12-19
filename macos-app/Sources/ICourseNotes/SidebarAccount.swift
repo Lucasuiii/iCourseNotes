@@ -14,6 +14,7 @@ struct GitHubProfile: Decodable {
 }
 
 struct SidebarAccount: View {
+    @Environment(AppModel.self) private var model
     let profile: GitHubProfile?
     let personal: Bool
 
@@ -35,7 +36,7 @@ struct SidebarAccount: View {
                 .truncationMode(.tail)
                 .help(profile.map { "GitHub · @\($0.login)" } ?? "本机工作区")
             Spacer(minLength: 0)
-            SettingsLink {
+            Button { model.showWorkbench(.settings) } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 14))
                     .frame(width: 28, height: 28)

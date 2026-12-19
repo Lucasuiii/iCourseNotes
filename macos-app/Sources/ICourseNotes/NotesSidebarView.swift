@@ -11,7 +11,6 @@ struct CourseGroup: Identifiable {
 }
 
 struct NotesSidebarView: View {
-    @State private var managing: CourseGroup?
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -52,11 +51,6 @@ struct NotesSidebarView: View {
             .frame(width: width)
             .background(AppTheme.sidebarBackground)
             sidebarDivider
-        }
-        .sheet(item: $managing) { group in
-            if let bridge = model.bridge {
-                MaterialPanel(bridge: bridge, course: group.courseID, title: group.title)
-            }
         }
     }
 
@@ -162,14 +156,14 @@ struct NotesSidebarView: View {
                     }
                     .help("单击展开或收起，按住拖到课程上半部或下半部排序")
                     .contextMenu {
-                        Button("课程资料…") { managing = group }
+                        Button("课程资料…") { model.showMaterials(for: group.courseID) }
                         Divider()
                         Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
                         Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
                         Divider()
                         Button("恢复本学期默认顺序") { saveCourseOrder([]) }
                     }
-                    Button { managing = group } label: {
+                    Button { model.showMaterials(for: group.courseID) } label: {
                         Image(systemName: "folder").font(.system(size: 12))
                             .frame(width: 22, height: 24).contentShape(Rectangle())
                     }

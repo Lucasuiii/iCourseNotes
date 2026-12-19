@@ -39,7 +39,11 @@ struct ICourseLocalApp: App {
 
     var body: some Scene {
         Window("iCourseNotes", id: "main") {
-            RootView(appearance: $appearance)
+            RootView(appearance: $appearance) { personal in
+                model.stopWorkspace()
+                UserDefaults.standard.set(personal, forKey: PersonalWorkspace.preference)
+                model = AppModel()
+            }
                 .environment(model)
                 .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)
@@ -55,6 +59,11 @@ struct ICourseLocalApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { model.showWorkbench(.settings) }
+                    .keyboardShortcut(",")
+                    .disabled(model.bridge == nil || model.showSetup)
+            }
             NoteSearchCommands()
             CommandMenu("工作台") {
                 Button("笔记") { model.showReader() }.keyboardShortcut("1")
@@ -72,16 +81,6 @@ struct ICourseLocalApp: App {
                     Button("Markdown…") { model.showReader(); model.showBatchMarkdownExport = true }
                 }
             }
-        }
-        Settings {
-            AccountSettings(model: model) { personal in
-                model.stopWorkspace()
-                UserDefaults.standard.set(personal, forKey: PersonalWorkspace.preference)
-                model = AppModel()
-            }
-                .environment(updates)
-                .id(ObjectIdentifier(model))
-                .tint(AppTheme.accent(for: model.accent))
         }
     }
 }
@@ -125,6 +124,8 @@ final class NotesToolbarBridge {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Binding var appearance: AppAppearance
+    let switchWorkspace: (Bool) -> Void
+    @State private var retainSettings = false
     @AppStorage("notesSidebarVisible") private var notesSidebarVisible = true
     @AppStorage("readerScale") private var readerScale = 1.0
     @AppStorage("hideHandouts") private var hideHandouts = false
@@ -142,14 +143,18 @@ struct RootView: View {
                         .opacity(model.section == .notes ? 1 : 0)
                         .allowsHitTesting(model.section == .notes)
                         .accessibilityHidden(model.section != .notes)
-                    if model.section == .workbench {
-                        WorkbenchScreen()
+                    if model.section == .workbench || retainSettings {
+                        WorkbenchScreen(retainSettings: $retainSettings, switchWorkspace: switchWorkspace)
+                            .opacity(model.section == .workbench ? 1 : 0)
+                            .disabled(model.section != .workbench)
+                            .allowsHitTesting(model.section == .workbench)
+                            .accessibilityHidden(model.section != .workbench)
                     }
                 }
             }
         }
         .sheet(isPresented: $model.showSetup) {
-            AccountSettings(model: model, onboarding: true, switchWorkspace: { _ in })
+            AccountSettings(model: model, onboarding: true, retainDraft: .constant(false), switchWorkspace: { _ in })
                 .tint(AppTheme.accent(for: model.accent))
                 .interactiveDismissDisabled()
         }
@@ -186,8 +191,8 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if model.section == .notes && !notesSidebarVisible {
-                    SettingsLink { Label("设置", systemImage: "gearshape") }
+                if model.bridge != nil && model.section == .notes && !notesSidebarVisible {
+                    Button { model.showWorkbench(.settings) } label: { Label("设置", systemImage: "gearshape") }
                         .help("设置（⌘,）")
                 }
                 if model.installer.running && !model.isRecognizeActive {

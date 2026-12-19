@@ -26,6 +26,7 @@ struct MaterialPanel: View {
     let bridge: Bridge
     let course: String
     let title: String
+    var embedded = false
     var row: NoteRow?
     var automatic: ((HandoutRequest?) -> Void)?
     var existing: HandoutRequest?
@@ -69,9 +70,13 @@ struct MaterialPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(polishing ? (row == nil ? "识别后润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
-                    Text(polishing ? title : "课程资料 · \(items.count) 份").font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                if embedded {
+                    Text("共 \(items.count) 份资料").foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(polishing ? (row == nil ? "识别后润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
+                        Text(polishing ? title : "课程资料 · \(items.count) 份").font(.callout).lineLimit(1).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 if !items.isEmpty {
@@ -100,16 +105,18 @@ struct MaterialPanel: View {
             } else {
                 workspace
             }
-            Divider()
-            footer
-        }.frame(minWidth: 820, idealWidth: 930, maxWidth: 1240, minHeight: polishing ? 630 : 560, idealHeight: 650, maxHeight: 900)
+            if !embedded || busy || !error.isEmpty || !report.isEmpty {
+                Divider()
+                footer
+            }
+        }.frame(minWidth: embedded ? 0 : 820, idealWidth: embedded ? nil : 930, maxWidth: embedded ? .infinity : 1240, minHeight: embedded ? 0 : (polishing ? 630 : 560), idealHeight: embedded ? nil : 650, maxHeight: embedded ? .infinity : 900)
         .disabled(busy).interactiveDismissDisabled(busy)
         .onAppear { initialize() }
         .task(id: useAPI) {
             guard polishing else { return }
             if useAPI {
                 do { api = try bridge.handoutService().handout; apiError = "" }
-                catch { api = nil; apiError = "请在设置 → AI 服务中配置讲义润色模型和密钥。" }
+                catch { api = nil; apiError = "请在工作台 → AI 服务中配置讲义润色模型和密钥。" }
             } else { await app.agy.refresh(bridge) }
         }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -197,7 +204,7 @@ struct MaterialPanel: View {
             if let automatic, existing != nil {
                 Button("取消自动润色") { automatic(nil); dismiss() }
             }
-            Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            if !embedded { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
             if polishing && !items.isEmpty {
                 Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
                     .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || (useAPI ? api == nil || !AIService.validModel(apiModel) : app.agy.catalog[variant] == nil))

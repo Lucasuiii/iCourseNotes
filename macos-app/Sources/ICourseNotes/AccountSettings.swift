@@ -7,6 +7,7 @@ struct AccountSettings: View {
     @State private var savedOptions = RecognitionOptions()
     let model: AppModel
     var onboarding = false
+    @Binding var retainDraft: Bool
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
         case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
@@ -51,7 +52,7 @@ struct AccountSettings: View {
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
         if onboarding { return [.welcome, .campus, .courses, .api, .resources, .ready] }
-        return personal ? [.workspace, .campus, .courses, .api, .prompts, .resources, .ready, .health, .updates] : [.workspace, .campus, .courses, .api, .prompts, .health, .updates]
+        return personal ? [.workspace, .campus, .resources, .ready, .health, .updates] : [.workspace, .campus, .health, .updates]
     }
     private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
@@ -106,58 +107,81 @@ struct AccountSettings: View {
         })
     }
 
+    private func selectConfiguration(_ tab: WorkbenchTab) {
+        guard !onboarding else { return }
+        switch tab {
+        case .api: page = .api
+        case .courses: page = .courses
+        case .prompts: page = .prompts
+        case .settings: if !pages.contains(page) { page = .workspace }
+        default: return
+        }
+        message = ""
+    }
+
+    private var setupSidebar: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 9) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 37, height: 37)
+                Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
+            }.padding(.leading, 8).padding(.bottom, 22)
+            if onboarding {
+                HStack { Text("首次设置"); Spacer(); Text("\(step + 1) / \(pages.count)").monospacedDigit() }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    ForEach(pages.indices, id: \.self) { index in
+                        Capsule().fill(index <= step ? accent.opacity(0.82) : AppTheme.guideLine).frame(height: 3)
+                    }
+                }.padding(.top, 4).padding(.bottom, 15)
+            }
+            ForEach(pages, id: \.self) { item in
+                Button { page = item; message = "" } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.icon).font(.system(size: 15, weight: .regular))
+                            .frame(width: 24, height: 26)
+                            .foregroundStyle(page == item ? accent : Color.secondary.opacity(0.95))
+                        Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
+                        Spacer()
+                        if isVerified(item) { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .padding(.horizontal, 10).frame(height: 44)
+                    .background(page == item ? accent.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .foregroundStyle(page == item ? accent : Color.primary.opacity(0.78))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Spacer()
+            if model.installer.running, page != .resources {
+                Button { page = .resources } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if model.installer.downloading {
+                            ProgressView(value: model.installer.progress)
+                            Text(model.installer.status).monospacedDigit()
+                        } else { Text(model.installer.status) }
+                    }.font(.caption).padding(.bottom, 10)
+                }.buttonStyle(.plain)
+            }
+            Label(personal ? "个人工作区" : "项目工作区", systemImage: personal ? "internaldrive" : "arrow.triangle.2.circlepath")
+                .font(.callout).foregroundStyle(.secondary).padding(.leading, 10)
+        }.padding(.horizontal, 14).padding(.vertical, 24).frame(width: 204).background(AppTheme.sidebarBackground)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 9) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 37, height: 37)
-                    Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
-                }.padding(.leading, 8).padding(.bottom, 22)
-                if onboarding {
-                    HStack { Text("首次设置"); Spacer(); Text("\(step + 1) / \(pages.count)").monospacedDigit() }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    HStack(spacing: 4) {
-                        ForEach(pages.indices, id: \.self) { index in
-                            Capsule().fill(index <= step ? accent.opacity(0.82) : AppTheme.guideLine).frame(height: 3)
-                        }
-                    }.padding(.top, 4).padding(.bottom, 15)
-                }
-                ForEach(pages, id: \.self) { item in
-                    Button { page = item; message = "" } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.icon).font(.system(size: 15, weight: .regular))
-                                .frame(width: 24, height: 26)
-                                .foregroundStyle(page == item ? accent : Color.secondary.opacity(0.95))
-                            Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
-                            Spacer()
-                            if isVerified(item) { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        .padding(.horizontal, 10).frame(height: 44)
-                        .background(page == item ? accent.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                        .foregroundStyle(page == item ? accent : Color.primary.opacity(0.78))
-                        .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }
-                Spacer()
-                if model.installer.running, page != .resources {
-                    Button { page = .resources } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if model.installer.downloading {
-                                ProgressView(value: model.installer.progress)
-                                Text(model.installer.status).monospacedDigit()
-                            } else { Text(model.installer.status) }
-                        }.font(.caption).padding(.bottom, 10)
-                    }.buttonStyle(.plain)
-                }
-                Label(personal ? "个人工作区" : "项目工作区", systemImage: personal ? "internaldrive" : "arrow.triangle.2.circlepath")
-                    .font(.callout).foregroundStyle(.secondary).padding(.leading, 10)
-            }.padding(.horizontal, 14).padding(.vertical, 24).frame(width: 204).background(AppTheme.sidebarBackground)
-            Divider()
+            if onboarding {
+                setupSidebar
+                Divider()
+            }
             VStack(spacing: 0) {
+                if !onboarding && model.workbenchTab == .settings {
+                    Picker("设置", selection: $page) {
+                        ForEach(pages, id: \.self) { item in Text(item.rawValue).tag(item) }
+                    }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 26).padding(.top, 22)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 6) {
                             if page != .welcome {
-                                Text(page.rawValue).font(.system(size: 24, weight: .semibold, design: .serif))
+                                Text(page.rawValue).font(.system(size: 24, weight: .semibold))
                                 Text(page.hint).foregroundStyle(.secondary)
                             }
                         }
@@ -232,7 +256,21 @@ struct AccountSettings: View {
                 }.disabled(busy).padding(.horizontal, 22).frame(minHeight: 62)
             }.background(AppTheme.paperBackground)
         }
-        .frame(width: 814, height: 580)
+        .frame(maxWidth: onboarding ? 814 : 880, maxHeight: onboarding ? 580 : .infinity)
+        .frame(width: onboarding ? 814 : nil, height: onboarding ? 580 : nil)
+        .onChange(of: model.workbenchTab, initial: true) { _, tab in selectConfiguration(tab) }
+        .onChange(of: page) { _, page in
+            guard !onboarding, model.section == .workbench, model.workbenchTab.isConfiguration else { return }
+            let target: WorkbenchTab
+            switch page {
+            case .api: target = .api
+            case .courses: target = .courses
+            case .prompts: target = .prompts
+            default: target = .settings
+            }
+            if target != model.workbenchTab { model.showWorkbench(target) }
+        }
+        .onChange(of: busy || changed) { _, needed in retainDraft = needed }
         .tint(accent)
         .onAppear {
             if onboarding { page = UserDefaults.standard.bool(forKey: "personalSetupComplete") ? .resources : .welcome }

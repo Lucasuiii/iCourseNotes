@@ -4,7 +4,8 @@ from uuid import uuid4
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QSpinBox, QWidget)
 
-from src.ai.cli_provider import EFFORTS, KINDS
+from src.ai.cli_provider import EFFORTS
+from src.ai.desktop_api import LOCAL_KINDS
 from windows_app.ai_services import TASK_NAMES
 from windows_app.settings import ClientError
 
@@ -56,7 +57,7 @@ class ServiceEditor(QDialog):
 
     def protocol_changed(self):
         kind = self.kind.currentData()
-        local = kind in (*KINDS, 'antigravity')
+        local = kind in LOCAL_KINDS
         for field in (self.base, self.key, self.limit):
             self.layout().setRowVisible(field, not local)
         if local:

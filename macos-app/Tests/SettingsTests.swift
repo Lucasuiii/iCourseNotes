@@ -389,3 +389,29 @@ extension SettingsTests {
         XCTAssertEqual(CampusCourse.currentTermLabel(now: spring), "2026–2027 春季学期")
     }
 }
+
+extension SettingsTests {
+    func testNamedModelsFollowStableIDsAndSeparateAgentKeys() throws {
+        let agent = NamedModel(name: "日常", service: NamedModel.agent, model: "gemini-new-high")
+        let ds = NamedModel(name: "复核", service: AISettings.official, model: "deepseek-new")
+        var library = ModelLibrary(entries: [agent, ds], primary: agent.id, tasks: ["review": ds.id])
+        library.entries[1].name = "精校"
+        XCTAssertEqual(library.choice(.review)?.name, "精校")
+        let settings = AISettings(library: library)
+        let copy = try AISettings.read([AISettings.storage: try XCTUnwrap(settings.encoded())])
+        XCTAssertEqual(copy, settings)
+        XCTAssertThrowsError(try copy.resolved(nil))
+        let raw = try XCTUnwrap(copy.resolved("fixture"))
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(raw.utf8))
+        XCTAssertEqual(routes.count, 5)
+        XCTAssertEqual(routes["summary"]?.model, "gemini-new-high")
+        XCTAssertEqual(routes["summary"]?.key, "")
+        XCTAssertEqual(routes["review"]?.model, "deepseek-new")
+        XCTAssertEqual(routes["review"]?.key, "fixture")
+        XCTAssertEqual(copy.library?.choice(.handout), agent)
+        library.remove(ds.id)
+        XCTAssertEqual(library.choice(.review), agent)
+        library.remove(agent.id)
+        XCTAssertEqual(library.entries, [agent])
+    }
+}

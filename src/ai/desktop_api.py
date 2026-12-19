@@ -64,7 +64,11 @@ def configure(raw):
     if not isinstance(routes, dict) or set(routes) != set(TASKS):
         raise ValueError('Incomplete AI routes')
     for service in routes.values():
-        endpoint(service)
+        if service.get('kind') == 'antigravity':
+            if service.get('key') or service.get('base') or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,95}', service['model']):
+                raise ValueError('Invalid local agent route')
+        else:
+            endpoint(service)
         if not re.fullmatch(r'[^\s\x00-\x1f]{1,256}', service['model']):
             raise ValueError('Invalid model')
         if type(service['maxTokens']) is not int or not 256 <= service['maxTokens'] <= 131072:
@@ -119,6 +123,12 @@ class Client:
 
     def create(self, *, model, messages, timeout=180, max_tokens=None, response_format=None,
                temperature=None, extra_body=None, reasoning_effort=None):
+        if self.protocol == 'antigravity':
+            from src.ai.agy_provider import AgyVisionClient, normalize_agy_model
+            if model != self.service['model'] or normalize_agy_model(model) != model:
+                raise ValueError('Antigravity model mismatch')
+            return AgyVisionClient(model).chat.completions.create(
+                model=model, messages=messages, timeout=timeout, response_format=response_format)
         limit = self.service['maxTokens']
         if max_tokens:
             limit = min(max_tokens, limit)

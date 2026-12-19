@@ -123,7 +123,11 @@ struct MaterialShelf: Sendable {
         var files: [URL] = []
         let manager = FileManager.default
         for url in urls {
-            if !url.hasDirectoryPath { files.append(url); continue }
+            guard url.isFileURL else { result.failures.append("仅支持本机文件"); continue }
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+                files.append(url)
+                continue
+            }
             guard let entries = manager.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
                 options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { path, error in
                     result.failures.append("\(path.lastPathComponent) \(error.localizedDescription)")
@@ -145,6 +149,10 @@ struct MaterialShelf: Sendable {
     }
 
     func importFile(_ file: URL, copy: Bool) throws -> CourseMaterial {
+        guard ["md", "txt", "pdf"].contains(file.pathExtension.lowercased()),
+              try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw BridgeError(message: "仅支持 PDF、Markdown 和 TXT 文件。")
+        }
         let data = try Data(contentsOf: file)
         let text = file.pathExtension.lowercased() != "pdf"
         let count: Int

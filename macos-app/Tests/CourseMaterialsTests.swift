@@ -65,6 +65,17 @@ final class CourseMaterialsTests: XCTestCase {
 }
 
 extension CourseMaterialsTests {
+    func testDroppedDirectoryWithoutTrailingSlashReferencesFiles() throws {
+        let dir = root.appending(path: "lecture")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appending(path: "one.md")
+        try Data("example".utf8).write(to: file)
+        let batch = shelf.importSelection([URL(fileURLWithPath: dir.path, isDirectory: false)], copy: false)
+        XCTAssertEqual(batch.added.count, 1)
+        XCTAssertEqual(batch.added.first?.reference?.resolvingSymlinksInPath().path, file.resolvingSymlinksInPath().path)
+        XCTAssertEqual(shelf.importSelection([file], copy: false).duplicates, 1)
+    }
+
     func testFolder() throws {
         let input = root.appending(path: "lecture", directoryHint: .isDirectory)
         let child = input.appending(path: "sub")

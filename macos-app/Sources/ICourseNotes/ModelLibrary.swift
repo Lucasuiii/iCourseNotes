@@ -1,0 +1,193 @@
+import SwiftUI
+
+struct NamedModel: Identifiable, Codable, Equatable, Sendable {
+    static let agent = "antigravity"
+    var id = UUID().uuidString
+    var name: String
+    var service: String
+    var model: String
+    var isAgent: Bool { service == Self.agent }
+
+    static func draft(service: String, settings: AISettings) -> Self {
+        let used = Set(settings.library?.entries.map(\.name) ?? [])
+        var index = 1
+        while used.contains("模型 \(index)") { index += 1 }
+        return Self(name: "模型 \(index)", service: service, model: service == agent
+                    ? AgyModel.selection() : settings.defaultModel(service, .summary))
+    }
+}
+
+struct ModelLibrary: Codable, Equatable, Sendable {
+    var entries: [NamedModel]
+    var primary: String
+    var tasks: [String: String] = [:]
+
+    func choice(_ task: AITask) -> NamedModel? {
+        entries.first { $0.id == (tasks[task.id] ?? primary) }
+    }
+
+    mutating func remove(_ id: String) {
+        guard id != primary else { return }
+        entries.removeAll { $0.id == id }
+        tasks = tasks.filter { $0.value != id }
+    }
+
+    static func initial(_ settings: AISettings, provider: SummaryProvider, options: RecognitionOptions) -> Self {
+        if let library = settings.library { return library }
+        let agent = provider == .gemini
+        let first = NamedModel(name: agent ? "Antigravity" : settings.title(settings.primary),
+                               service: agent ? NamedModel.agent : settings.primary,
+                               model: agent ? options.variant : settings.defaultModel(settings.primary, .summary))
+        var library = Self(entries: [first], primary: first.id)
+        for task in AITask.allCases {
+            if !agent && settings == AISettings() { continue }
+            let service = agent ? NamedModel.agent : settings.assignments[task.id] ?? settings.primary
+            let model = agent ? (task == .handout ? options.polishingModel : options.variant)
+                : settings.models[task.id] ?? settings.defaultModel(service, task)
+            if service == first.service && model == first.model { continue }
+            let entry = library.entries.first { $0.service == service && $0.model == model }
+                ?? NamedModel(name: settings.title(service) + " · " + task.title, service: service, model: model)
+            if !library.entries.contains(entry) { library.entries.append(entry) }
+            library.tasks[task.id] = entry.id
+        }
+        return library
+    }
+}
+
+extension AISettings {
+    func defaultModel(_ id: String, _ task: AITask) -> String {
+        if id == Self.official {
+            return [.summary, .transcript, .handout].contains(task) ? "deepseek-v4-flash" : "deepseek-flash"
+        }
+        return services.first { $0.id == id }?.model ?? ""
+    }
+
+    func connection(_ id: String, key: String?) throws -> AIService {
+        if id == Self.official {
+            return AIService(id: id, kind: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1",
+                             key: key ?? "", model: defaultModel(id, .summary), maxTokens: 32768)
+        }
+        guard let found = services.first(where: { $0.id == id }) else {
+            throw BridgeError(message: "请重新选择模型使用的服务。")
+        }
+        return found
+    }
+}
+
+struct ModelLibraryEditor: View {
+    let bridge: Bridge
+    let catalog: AgyCatalog
+    let officialKey: String?
+    @Binding var settings: AISettings
+    let accent: Color
+    @Binding var editing: NamedModel?
+    @State private var removing: NamedModel?
+
+    var body: some View {
+        if let library = settings.library {
+            HStack {
+                Label("我的模型", systemImage: "square.stack.3d.up").font(.headline)
+                Spacer()
+                Button {
+                    let id = officialKey == nil ? settings.services.first?.id ?? NamedModel.agent : AISettings.official
+                    editing = .draft(service: id, settings: settings)
+                } label: { Label("添加模型", systemImage: "plus") }
+            }
+            ForEach(library.entries) { entry in
+                HStack {
+                    Button { settings.library?.primary = entry.id } label: {
+                        Image(systemName: library.primary == entry.id ? "checkmark.circle.fill" : "circle")
+                            .font(.title3).foregroundStyle(library.primary == entry.id ? accent : .secondary)
+                    }.buttonStyle(.plain).help("设为默认模型")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.name).fontWeight(.medium)
+                        Text(settings.title(entry.service) + " · " + entry.model).font(.callout)
+                            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    if library.primary == entry.id { Text("默认").font(.caption).foregroundStyle(.secondary) }
+                    Button("编辑") { editing = entry }
+                    Button { removing = entry } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.plain).disabled(library.primary == entry.id).help("移除模型")
+                }
+            }
+            Divider()
+            HStack {
+                Text("按任务分配模型").font(.headline)
+                Spacer()
+                Button("全部跟随默认") { settings.library?.tasks = [:] }.buttonStyle(.link)
+            }
+            ForEach(AITask.allCases) { task in
+                HStack {
+                    Text(task.title).frame(width: 110, alignment: .leading)
+                    Picker(task.title, selection: Binding(get: { settings.library?.tasks[task.id] ?? "" }, set: { id in
+                        settings.library?.tasks[task.id] = id.isEmpty ? nil : id
+                    })) {
+                        Text("跟随默认").tag("")
+                        ForEach(library.entries) { Text($0.name).tag($0.id) }
+                    }.labelsHidden().frame(width: 182)
+                    if let choice = library.choice(task) {
+                        Text(settings.title(choice.service) + " · " + choice.model)
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+            }
+            Text("读图与配图需要支持图片的模型。改动保存后用于新任务。").font(.callout).foregroundStyle(.secondary)
+                .sheet(item: $editing) { entry in
+                    NamedModelEditor(bridge: bridge, catalog: catalog, settings: settings,
+                                     officialKey: officialKey, entry: entry) { value in
+                        if let index = library.entries.firstIndex(where: { $0.id == value.id }) {
+                            settings.library?.entries[index] = value
+                        } else { settings.library?.entries.append(value) }
+                    }
+                }
+                .alert("移除这个模型？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+                    Button("取消", role: .cancel) {}
+                    Button("移除", role: .destructive) { if let removing { settings.library?.remove(removing.id) } }
+                } message: { Text("使用它的任务将改为跟随默认模型。") }
+        }
+    }
+}
+
+private struct NamedModelEditor: View {
+    let bridge: Bridge
+    let catalog: AgyCatalog
+    let settings: AISettings
+    let officialKey: String?
+    @State var entry: NamedModel
+    let save: (NamedModel) -> Void
+    @Environment(\.dismiss) private var dismiss
+    private var name: String { entry.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var duplicate: Bool {
+        settings.library?.entries.contains { $0.id != entry.id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame } == true
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Text("模型配置").font(.title2.bold())
+            TextField("名称，例如「日常摘要」", text: $entry.name)
+            Picker("服务", selection: $entry.service) {
+                Text("Antigravity · agy").tag(NamedModel.agent)
+                Text("DeepSeek").tag(AISettings.official)
+                ForEach(settings.services) { Text($0.name).tag($0.id) }
+            }.onChange(of: entry.service) { _, id in
+                entry.model = entry.isAgent ? AgyModel.selection() : settings.defaultModel(id, .summary)
+            }
+            if entry.isAgent {
+                AgyModelPicker(store: catalog, bridge: bridge, variant: $entry.model, refreshOnOpen: true)
+                Text(entry.model).font(.caption.monospaced()).foregroundStyle(.secondary)
+            } else {
+                APIModelField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true) {
+                    try settings.connection(entry.service, key: officialKey)
+                }.id(entry.service)
+            }
+            if duplicate { Text("这个名称已使用。").foregroundStyle(.orange) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("完成") { entry.name = name; save(entry); dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(duplicate || name.isEmpty || (entry.isAgent ? catalog.catalog[entry.model] == nil : !AIService.validModel(entry.model)))
+            }
+        }.padding(24).frame(width: 490).background(AppTheme.paperBackground)
+    }
+}

@@ -16,9 +16,12 @@ struct RecognizeScreen: View {
     @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
     @AppStorage(AgyModel.key) private var variant = AgyModel.selection()
     @State private var choosingModel = false
-    private var modelLabel: String { model.agy.label(variant) }
+    private var legacyAgent: Bool { model.activeLibrary == nil && summaryProvider == .gemini }
+    private var modelLabel: String {
+        model.activeLibrary?.choice(.summary)?.name ?? (legacyAgent ? model.agy.label(variant) : "API 服务")
+    }
     private var unavailableModel: Bool {
-        if summaryProvider == .gemini && model.agy.catalog[variant] == nil { return true }
+        if legacyAgent && model.agy.catalog[variant] == nil { return true }
         return model.recognitionSelection.contains { id in
             guard let plan = model.recognitionStore.handouts[id], plan.api == nil else { return false }
             return model.agy.catalog[plan.model] == nil
@@ -34,7 +37,7 @@ struct RecognizeScreen: View {
                 HStack {
                     Label("课程摘要", systemImage: "sparkles").foregroundStyle(.secondary)
                     Spacer()
-                    if summaryProvider == .gemini, let bridge = model.bridge {
+                    if legacyAgent, let bridge = model.bridge {
                         Button(modelLabel) { choosingModel = true }
                             .popover(isPresented: $choosingModel) {
                                 VStack(alignment: .leading, spacing: 10) {
@@ -42,7 +45,7 @@ struct RecognizeScreen: View {
                                     AgyModelPicker(store: model.agy, bridge: bridge, variant: $variant)
                                 }.padding(16).frame(width: 320)
                             }.task { await model.agy.refresh(bridge) }
-                    } else { Text("API 服务").foregroundStyle(.secondary) }
+                    } else { Text(modelLabel).foregroundStyle(.secondary) }
                     Button("按任务分配模型…") { model.showWorkbench(.api) }
                 }
                 if let bridge = model.bridge, bridge.personal, !model.installer.ready {
@@ -78,9 +81,9 @@ struct RecognizeScreen: View {
                               existing: model.recognitionStore.handouts[lecture.subId])
             }
         }
-        .confirmationDialog("用 \(summaryProvider == .gemini ? modelLabel : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
+        .confirmationDialog("用 \(modelLabel) 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
-                let selectedModel = summaryProvider == .gemini ? variant : nil
+                let selectedModel = legacyAgent ? variant : nil
                 Task { await model.startRecognition(agyModel: selectedModel) }
             }
             Button("取消", role: .cancel) {}
@@ -90,7 +93,9 @@ struct RecognizeScreen: View {
                 let names = Set(plans.map { plan in plan.api.map { "\($0.name) · \(plan.model)" } ?? model.agy.label(plan.model) })
                 Text("其中 \(plans.count) 讲将额外发送摘要和所选资料给 \(names.sorted().joined(separator: "、")) 润色，补充仅存本机。")
             }
-            if summaryProvider == .gemini {
+            if let library = model.activeLibrary {
+                Text("将按任务使用 " + Set(AITask.allCases.filter { $0 != .handout }.compactMap { library.choice($0)?.name }).sorted().joined(separator: "、"))
+            } else if legacyAgent {
                 Text(model.personal ? "由 \(modelLabel) 生成笔记，完成后保存在个人工作区。" : "由 \(modelLabel) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
                 Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 本机 Qwen 识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
@@ -194,7 +199,7 @@ struct RecognizeScreen: View {
             HStack(spacing: 10) {
                 Label(qwenLowMemory || model.inventory?.supportsEightLanes != true ? "Qwen · 双路" : "Qwen · 八路", systemImage: "waveform")
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                Text(summaryProvider == .gemini ? modelLabel : "API 服务")
+                Text(modelLabel)
                 Spacer()
                 startButton
             }
@@ -204,7 +209,7 @@ struct RecognizeScreen: View {
                     .fill(AppTheme.accent(for: model.accent))
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
-                Text(model.personal ? "识别完成后保存在个人工作区" : summaryProvider == .gemini
+                Text(model.personal ? "识别完成后保存在个人工作区" : legacyAgent
                      ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。\(modelLabel) 写初稿，完成后进入待审核"
                      : "本机 Qwen BF16 识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)

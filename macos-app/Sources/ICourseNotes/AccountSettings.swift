@@ -34,7 +34,7 @@ struct AccountSettings: View {
             case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
             case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
-            case .api: "选择本机识别模式和摘要服务，保存后用于新任务。"
+            case .api: "添加并命名模型，选择默认模型，再为需要的任务单独指定。"
             case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
             case .updates: "从官方 GitHub Releases 获取 macOS 正式版。"
             }
@@ -47,7 +47,16 @@ struct AccountSettings: View {
     @State private var finishAfterSave = false
     @State private var ai = AISettings()
     @State private var savedAI = AISettings()
-    private var hasAPI: Bool { ai.primary != AISettings.official || draft[DesktopCredentials.api] != nil }
+    @State private var editingModel: NamedModel?
+    @State private var legacyModels = false
+    private var settingsToSave: AISettings {
+        var settings = ai
+        if legacyModels && ai.library == savedAI.library && !onboarding { settings.library = nil }
+        return settings
+    }
+    private var hasAPI: Bool {
+        (ai.library?.choice(.summary)?.service ?? ai.primary) != AISettings.official || draft[DesktopCredentials.api] != nil
+    }
     @State private var provider: SummaryProvider = .deepSeek
     @State private var savedProvider: SummaryProvider = .deepSeek
     private var pages: [Page] {
@@ -386,7 +395,7 @@ struct AccountSettings: View {
 
     private var readiness: some View {
         let count = (try? PersonalWorkspace.normalize(courses).split(separator: ",").count) ?? 0
-        let agy = provider == .gemini
+        let agy = ai.library?.choice(.summary)?.isAgent ?? (provider == .gemini)
         return VStack(alignment: .leading, spacing: 16) {
             card {
                 readinessRow(.campus, checks[.campus].map { feedback($0, .campus) } ?? (loginFilled ? "已填写 · 未验证" : "待填写"), ok: isVerified(.campus))
@@ -394,7 +403,7 @@ struct AccountSettings: View {
                 readinessRow(.courses, "已选 " + String(count) + " 门", ok: count > 0)
                 Divider()
                 readinessRow(.api, agy ? "Antigravity · 需本机登录" :
-                    ai.primary != AISettings.official ? ai.title(ai.primary) + " · 已配置" : checks[.api].map { feedback($0, .api) } ?? (!hasAPI ? "待填写" : "已填写 · 未验证"),
+                    (ai.library?.choice(.summary)?.service ?? ai.primary) != AISettings.official ? (ai.library?.choice(.summary)?.name ?? ai.title(ai.primary)) + " · 已配置" : checks[.api].map { feedback($0, .api) } ?? (!hasAPI ? "待填写" : "已填写 · 未验证"),
                     ok: !agy && ai.primary == AISettings.official && isVerified(.api))
                 Divider()
                 readinessRow(.resources, model.installer.status, ok: model.installer.ready)
@@ -472,13 +481,13 @@ struct AccountSettings: View {
                     Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。").foregroundStyle(.secondary)
                 }
             }
-            Picker("课程摘要", selection: $provider) {
-                Text("API 服务").tag(SummaryProvider.deepSeek)
-                Text("Antigravity").tag(SummaryProvider.gemini)
-            }.pickerStyle(.segmented)
-            if provider == .deepSeek, let bridge = model.bridge {
-                card { ServiceList(bridge: bridge, accent: accent, hasLegacyKey: draft[DesktopCredentials.api] != nil, settings: $ai) }
-                if ai.primary == AISettings.official || ai.assignments.values.contains(AISettings.official) {
+            if let bridge = model.bridge {
+                card {
+                    ServiceList(bridge: bridge, settings: $ai) { id in
+                        editingModel = .draft(service: id, settings: ai)
+                    }
+                }
+                DisclosureGroup("DeepSeek 密钥与连接") {
                     card {
                         HStack {
                             Text("DeepSeek").font(.headline)
@@ -493,11 +502,11 @@ struct AccountSettings: View {
             }
             if let bridge = model.bridge {
                 card {
-                    TaskAssignments(provider: provider, catalog: model.agy, options: $options,
-                                    bridge: bridge, officialKey: draft[DesktopCredentials.api], settings: $ai)
+                    ModelLibraryEditor(bridge: bridge, catalog: model.agy,
+                                       officialKey: draft[DesktopCredentials.api], settings: $ai, accent: accent, editing: $editingModel)
                 }
             }
-            Label("密钥按工作区存入本机钥匙串。切换默认服务后，请保存再开始识别。", systemImage: "lock.shield")
+            Label("密钥按工作区存入本机钥匙串。请保存配置后再开始识别。", systemImage: "lock.shield")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -657,7 +666,7 @@ struct AccountSettings: View {
             return
         }
         let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
-        let settings = ai
+        let settings = settingsToSave
         let values = draft
         let requestedTerm = term
         let shouldSavePrompts = action == .save && promptsChanged
@@ -782,6 +791,7 @@ struct AccountSettings: View {
                     message = values == draft ? "没有可补充的凭据。" : "已填入，请检查后保存。"
                 default:
                     if case .save = action {
+                        model.activeLibrary = settings.library
                         options.save()
                         UserDefaults.standard.set(provider.rawValue, forKey: "recognitionProvider")
                     }
@@ -796,6 +806,9 @@ struct AccountSettings: View {
                     savedProvider = UserDefaults.standard.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
                     provider = savedProvider
                     savedAI = try AISettings.read(result)
+                    model.activeLibrary = savedAI.library
+                    legacyModels = savedAI.library == nil
+                    savedAI.library = ModelLibrary.initial(savedAI, provider: provider, options: options)
                     ai = savedAI
                     saved = result.filter { $0.key != AISettings.storage }
                     draft = saved

@@ -62,6 +62,26 @@ class ProtocolTests(unittest.TestCase):
             api.models(dict(self.oai, base=self.base+'/redirect'))
         self.assertEqual(len(self.calls), 3)
 
+    def test_mixed_agent_routes(self):
+        routes = {name: dict(self.oai, model=name) for name in api.TASKS}
+        routes['summary'] = dict(kind='antigravity', key='', base='', model='new-model-2027', maxTokens=32768)
+        api.configure(json.dumps(routes))
+        client, model = api.route('summary')
+        with patch('src.ai.agy_provider.vision_chat_with_agy') as turn:
+            client.create(model=model, messages=[{'role':'user', 'content':'example'}])
+            self.assertEqual(turn.call_args.kwargs['model'], 'new-model-2027')
+            self.assertNotIn('oai-test', str(turn.call_args))
+            with self.assertRaises(ValueError):
+                client.create(model='wrong', messages=[])
+            turn.assert_called_once()
+        self.assertEqual(self.calls, [])
+        client, model = api.route('review')
+        client.create(model=model, messages=[{'role':'user', 'content':'example'}])
+        self.assertEqual(self.calls[0][2]['model'], 'review')
+        for invalid in [{'key':'secret'}, {'base':'https://example.org'}, {'model':'invalid id'}]:
+            with self.assertRaises(ValueError):
+                api.configure(json.dumps(dict(routes, summary=dict(routes['summary'], **invalid))))
+
     def test_routes(self):
         summary = Summarizer()
         with patch('src.ai.summarizer.enrich_summary', side_effect=lambda text, **kw: text):

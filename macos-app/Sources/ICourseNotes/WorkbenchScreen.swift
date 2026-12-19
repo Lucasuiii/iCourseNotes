@@ -115,11 +115,10 @@ private struct MaterialsLibrary: View {
                             Text(entry.term + " · " + entry.title).tag(entry.id)
                         }
                     }.labelsHidden().frame(maxWidth: 340)
-                }.padding(.horizontal, 24).padding(.vertical, 20)
-                Divider()
+                }.padding(.horizontal, 18).padding(.top, 24)
                 MaterialPanel(bridge: bridge, course: current.id, title: current.title, embedded: true)
                     .id(current.id)
-            }
+            }.padding(.horizontal, 14).padding(.bottom, 18).frame(maxWidth: 920)
         } else {
             ContentUnavailableView("暂无课程", systemImage: "folder", description: Text("已有笔记或新回放的课程会显示在这里。"))
         }

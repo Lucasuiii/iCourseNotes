@@ -50,6 +50,7 @@ struct MaterialPanel: View {
     @State private var editing: CourseMaterial?
     @State private var sortOrder = [KeyPathComparator(\CourseMaterial.name, comparator: .localizedStandard)]
     @State private var filter = ""
+    @State private var hoveringDrop = false
     @Environment(AppModel.self) private var app
     @State private var variant = RecognitionOptions().polishingModel
 
@@ -65,7 +66,8 @@ struct MaterialPanel: View {
         VStack(spacing: 0) {
             HStack {
                 if embedded {
-                    Text("共 \(items.count) 份资料").foregroundStyle(.secondary)
+                    Label("\(items.count) 份资料 · 拖入文件或文件夹以引用原路径", systemImage: "folder")
+                        .font(.callout).foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(polishing ? (row == nil ? "识别后润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
@@ -81,24 +83,32 @@ struct MaterialPanel: View {
                             Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                         }
                     }.padding(6).frame(width: 180).background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
-                    importMenu
                 }
+                importMenu
             }.padding(.horizontal, 18).padding(.vertical, 12)
-            Divider()
-            if items.isEmpty {
-                ContentUnavailableView {
-                    Label("添加课程资料", systemImage: "folder.badge.plus")
-                } description: {
-                    Text("选择 PDF、Markdown、TXT 或整个文件夹。资料只保存在本机。")
-                } actions: {
-                    HStack {
-                        Button("引用原文件…") { add(copy: false) }
-                        Button("保存独立副本…") { add(copy: true) }.buttonStyle(.borderedProminent)
-                    }
+            Group {
+                if items.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "folder.badge.plus").font(.system(size: 38)).foregroundStyle(Color.accentColor)
+                        Text("将资料拖到这里").font(.title3.weight(.semibold))
+                        Text("支持 PDF、Markdown、TXT 和文件夹。拖入只记录原路径。")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Button("选择文件或文件夹…") { add(copy: false) }.buttonStyle(.borderedProminent)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    workspace
                 }
-            } else {
-                workspace
             }
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(
+                hoveringDrop ? Color.accentColor : AppTheme.cardBorder, lineWidth: hoveringDrop ? 2 : 0.8))
+            .contentShape(Rectangle())
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !busy, !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
+                importFiles(urls, copy: false)
+                return true
+            } isTargeted: { hoveringDrop = $0 }
+            .padding(.horizontal, 14)
             if !embedded || busy || !error.isEmpty || !report.isEmpty {
                 Divider()
                 footer
@@ -195,6 +205,8 @@ struct MaterialPanel: View {
                 }
             }.width(polishing ? (findPages ? 86 : 190) : 34)
         }
+        .scrollContentBackground(.hidden)
+        .alternatingRowBackgrounds(.disabled)
         .contextMenu(forSelectionType: UUID.self) { ids in
             if let item = matches.first(where: { ids.contains($0.id) }) { fileActions(item) }
         } primaryAction: { ids in
@@ -251,10 +263,14 @@ struct MaterialPanel: View {
 
     @ViewBuilder private var options: some View {
         Divider()
-        Picker("润色服务", selection: $useAPI) {
-            Text("Antigravity").tag(false)
-            Text("API 服务").tag(true)
-        }.pickerStyle(.segmented).labelsHidden()
+        if let choice = app.activeLibrary?.choice(.handout) {
+            Label("讲义润色 · " + choice.name, systemImage: "sparkles").font(.headline)
+        } else {
+            Picker("润色服务", selection: $useAPI) {
+                Text("Antigravity").tag(false)
+                Text("API 服务").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+        }
         HStack {
             Text(destination).font(.callout).lineLimit(1).truncationMode(.middle).help(destination)
             Spacer()
@@ -352,11 +368,13 @@ struct MaterialPanel: View {
     }
 
     private func initialize() {
-        useAPI = existing.map { $0.api != nil } ?? (provider == .deepSeek)
-        if let existing, existing.api == nil { variant = existing.model }
+        let preset = app.activeLibrary?.choice(.handout)
+        useAPI = preset.map { !$0.isAgent } ?? existing.map { $0.api != nil } ?? (provider == .deepSeek)
+        if let preset, preset.isAgent { variant = preset.model }
+        if preset == nil, let existing, existing.api == nil { variant = existing.model }
         if let existing, let previous = existing.api {
             textOnly = existing.textOnly
-            if previous.model != existing.model { overrideModel = existing.model }
+            if preset == nil && previous.model != existing.model { overrideModel = existing.model }
         }
         do {
             items = try shelf.load()
@@ -381,7 +399,12 @@ struct MaterialPanel: View {
         panel.message = "可多选文件或文件夹，递归导入 PDF、MD、TXT，跳过重复内容。"
         panel.allowedContentTypes = [.folder, .pdf, .plainText, UTType(filenameExtension: "md") ?? .text]
         guard panel.runModal() == .OK else { return }
-        let library = shelf, urls = panel.urls
+        importFiles(panel.urls, copy: copy)
+    }
+
+    private func importFiles(_ urls: [URL], copy: Bool) {
+        guard !busy else { return }
+        let library = shelf
         busy = true
         error = ""
         report = ""

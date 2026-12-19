@@ -67,6 +67,7 @@ struct AgyModelPicker: View {
     let store: AgyCatalog
     let bridge: Bridge
     @Binding var variant: String
+    var refreshOnOpen = false
 
     private var catalog: [String: String] { store.catalog }
 
@@ -90,7 +91,7 @@ struct AgyModelPicker: View {
                 else { Image(systemName: "arrow.clockwise") }
             }.disabled(store.refreshing).help("从 agy 更新模型列表")
         }
-        .task { await store.refresh(bridge) }
+        .task { await store.refresh(bridge, force: refreshOnOpen) }
         if current.effort != nil && !choices.isEmpty {
             Picker("强度", selection: $variant) {
                 ForEach(GeminiEffort.allCases) { level in

@@ -1,5 +1,8 @@
 """Keep the selected CLI id when running against an older project engine."""
 from pathlib import Path
+import importlib.util
+import json
+import os
 import re
 import runpy
 import sys
@@ -19,12 +22,35 @@ def require_model(provider, model):
         raise ValueError('Incompatible Antigravity engine')
 
 
+def uses_agent(routes):
+    return bool(routes) and any(s.get('kind') == 'antigravity' for s in json.loads(routes).values())
+
+
+def prepare_routes():
+    """Use the app's two routing adapters even when a project pins an older engine."""
+    import src.ai
+    folder = Path(__file__).resolve().parents[1] / 'engine/source/src/ai'
+    if not folder.is_dir():
+        folder = Path(__file__).resolve().parents[2] / 'src/ai'
+    for name in ('agy_provider', 'desktop_api'):
+        spec = importlib.util.spec_from_file_location('src.ai.' + name, folder / (name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[spec.name] = module
+        setattr(src.ai, name, module)
+
+
 if __name__ == '__main__':
     model, flag, module = sys.argv[1:4]
     if (flag, module) != ('-m', 'scripts.local_history_refresh'):
         raise SystemExit(2)
     sys.path[0] = str(Path.cwd())
-    from src.ai import agy_provider
-    require_model(agy_provider, model)
+    if model == '--routes':
+        if not uses_agent(os.environ.get('ICOURSE_AI_ROUTES')):
+            raise SystemExit('Missing task model assignments')
+        prepare_routes()
+    else:
+        from src.ai import agy_provider
+        require_model(agy_provider, model)
     sys.argv = [module, *sys.argv[4:]]
     runpy.run_module(module, run_name='__main__', alter_sys=True)

@@ -547,6 +547,10 @@ def handout_stamp(b):
 def cmd_start(b: Workspace, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
+    from agy_worker import uses_agent
+    agent_routes = not agy_model and uses_agent(b.ENV.get('ICOURSE_AI_ROUTES'))
+    if agent_routes:
+        bridge_external.agy_executable(b)
     if agy_model:
         if not b.AGY_MODEL.fullmatch(agy_model):
             raise b.Refused('请选择支持的 Antigravity 模型和推理档位')
@@ -621,14 +625,16 @@ def cmd_start(b: Workspace, args):
         if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
         (r / 'queue.env').write_text(queue_env)
+        if agent_routes:
+            row['agent_routes'] = True
         if agy_model:
             row['agy_summary_model'] = agy_model
         b.write_json(r / 'selection.json', row)
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
                '--campus-mode', 'auto', '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
-        if agy_model:
-            cmd[1:1] = [str(b.HERE / 'agy_worker.py'), agy_model]
+        if agy_model or agent_routes:
+            cmd[1:1] = [str(b.HERE / 'agy_worker.py'), agy_model or '--routes']
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
         for suffix, name in preparation:
             with (r / name).open('wb') as log:

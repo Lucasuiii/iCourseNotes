@@ -47,6 +47,9 @@ def cmd_reprocess(b, args):
                               AGY_MODEL=args.agy_model or '', SUMMARY_FIGURES='true',
                               COURSE_IDS=cid, SEND_EMAIL='false', PUBLISH_RESULTS='false',
                               DATA_DIR=str(store.root/'scratch'), HF_HUB_OFFLINE='1')
+            from agy_worker import prepare_routes, uses_agent
+            if uses_agent(b.ENV.get('ICOURSE_AI_ROUTES')):
+                prepare_routes()
             from src.ai import desktop_api
             desktop_api.configure(b.ENV.get('ICOURSE_AI_ROUTES', ''))
             if args.agy_model:

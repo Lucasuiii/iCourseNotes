@@ -61,6 +61,7 @@ struct AISettings: Codable, Equatable, Sendable {
     static let storage = "ICOURSE_AI_SETTINGS"
     static let routes = "ICOURSE_AI_ROUTES"
     static let official = "deepseek"
+    var library: ModelLibrary?
     var services: [AIService] = []
     var primary = AISettings.official
     var assignments: [String: String] = [:]
@@ -77,7 +78,7 @@ struct AISettings: Codable, Equatable, Sendable {
     }
 
     func title(_ id: String) -> String {
-        id == Self.official ? "DeepSeek" : services.first { $0.id == id }?.name ?? "请选择服务"
+        id == NamedModel.agent ? "Antigravity" : id == Self.official ? "DeepSeek" : services.first { $0.id == id }?.name ?? "请选择服务"
     }
 
     mutating func remove(_ service: AIService) {
@@ -90,29 +91,29 @@ struct AISettings: Codable, Equatable, Sendable {
     }
 
     func service(for task: AITask, key legacyKey: String?) throws -> AIService {
-        let id = assignments[task.id] ?? primary
-        var service: AIService
-        if id == Self.official {
-            guard let legacyKey, !legacyKey.isEmpty else {
-                throw BridgeError(message: "请为「\(task.title)」选择已配置的服务，或填写 DeepSeek 官方密钥。")
+        let preset = library?.choice(task)
+        if library != nil && preset == nil { throw BridgeError(message: "请为「\(task.title)」重新选择模型。") }
+        let id = preset?.service ?? assignments[task.id] ?? primary
+        if let preset, preset.isAgent {
+            guard preset.model.range(of: #"^[a-z0-9][a-z0-9._-]{0,95}$"#, options: .regularExpression) != nil else {
+                throw BridgeError(message: "请重新选择 Antigravity 模型。")
             }
-            let model = [.summary, .transcript, .handout].contains(task) ? "deepseek-v4-flash" : "deepseek-flash"
-            service = AIService(id: id, kind: "deepseek", name: "DeepSeek", base: "https://api.deepseek.com/v1", key: legacyKey, model: model, maxTokens: 32768)
-        } else if let found = services.first(where: { $0.id == id }) {
-            service = found
-        } else { throw BridgeError(message: "请重新选择「\(task.title)」的服务。") }
-        if let override = models[task.id] { service.model = override }
+            return AIService(id: id, kind: id, name: "Antigravity", base: "", model: preset.model)
+        }
+        var service = try connection(id, key: legacyKey)
+        service.model = preset?.model ?? models[task.id] ?? defaultModel(id, task)
+        guard service.validKey else { throw BridgeError(message: "「\(task.title)」缺少 \(service.name) 密钥，请填写密钥或更换模型。") }
         guard service.valid else { throw BridgeError(message: "请检查「\(task.title)」的接口地址、模型 ID 和密钥。") }
         return service
     }
 
     func resolved(_ legacyKey: String?) throws -> String? {
-        if assignments["handout"] != nil || models["handout"] != nil {
+        if library != nil || assignments["handout"] != nil || models["handout"] != nil {
             _ = try service(for: .handout, key: legacyKey)
         }
         // Recognition engines expect exactly their original five routes.
         let tasks = AITask.allCases.filter { $0 != .handout }
-        guard primary != Self.official || tasks.contains(where: { assignments[$0.id] != nil || models[$0.id] != nil }) else { return nil }
+        guard library != nil || primary != Self.official || tasks.contains(where: { assignments[$0.id] != nil || models[$0.id] != nil }) else { return nil }
         var result: [String: AIService] = [:]
         for task in tasks {
             var service = try service(for: task, key: legacyKey)
@@ -135,7 +136,7 @@ private struct ServiceEditor: View {
     @State private var cleared = false
 
     private var duplicate: Bool {
-        service.name.lowercased() == "deepseek" || existing.contains { $0.id != service.id && $0.name.lowercased() == service.name.lowercased() }
+        ["antigravity", "deepseek"].contains(service.name.lowercased()) || existing.contains { $0.id != service.id && $0.name.lowercased() == service.name.lowercased() }
     }
     private func invalidate() {
         if !service.key.isEmpty { service.key = ""; cleared = true }
@@ -223,24 +224,22 @@ private struct ServiceEditor: View {
 
 struct ServiceList: View {
     let bridge: Bridge
-    let accent: Color
-    let hasLegacyKey: Bool
     @Binding var settings: AISettings
+    let addModel: (String) -> Void
     @State private var editing: AIService?
     @State private var deleting: AIService?
 
     var body: some View {
         HStack {
-            Label("API 服务", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
+            Label("服务", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
             Spacer()
-            Button { editing = AIService() } label: { Label("添加服务", systemImage: "plus") }
+            Button { editing = AIService() } label: { Label("添加 API 服务", systemImage: "plus") }
         }
         .sheet(item: $editing) { item in
             ServiceEditor(bridge: bridge, service: item, existing: settings.services) { service in
                 if let index = settings.services.firstIndex(where: { $0.id == service.id }) {
                     settings.services[index] = service
                 } else {
-                    if settings.services.isEmpty && !hasLegacyKey && bridge.personal { settings.primary = service.id }
                     settings.services.append(service)
                 }
             }
@@ -249,6 +248,8 @@ struct ServiceList: View {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { if let deleting { settings.remove(deleting) } }
         } message: { Text("使用该服务的任务将跟随默认服务。请检查分配后保存。") }
+        serviceRow(NamedModel.agent, "本机 agy")
+        Divider()
         serviceRow(AISettings.official, "官方接口")
         ForEach(settings.services) { service in
             Divider()
@@ -258,22 +259,16 @@ struct ServiceList: View {
 
     private func serviceRow(_ id: String, _ detail: String) -> some View {
         HStack(spacing: 11) {
-            Button { settings.primary = id } label: {
-                HStack(spacing: 11) {
-                    Image(systemName: settings.primary == id ? "checkmark.circle.fill" : "circle")
-                        .font(.title3).foregroundStyle(settings.primary == id ? accent : Color.secondary)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(settings.title(id)).fontWeight(.medium)
-                        Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer()
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help("设为默认服务")
-            if settings.primary == id { Text("默认").font(.caption).foregroundStyle(.secondary) }
+            Image(systemName: id == NamedModel.agent ? "terminal" : "network").foregroundStyle(.tint)
+            Text(settings.title(id)).fontWeight(.medium)
+            Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            Spacer()
+            Button("选择模型…") { addModel(id) }.buttonStyle(.link)
             if let service = settings.services.first(where: { $0.id == id }) {
                 Menu {
                     Button("编辑…") { editing = service }
                     Button("移除…", role: .destructive) { deleting = service }
+                        .disabled(settings.library?.entries.contains { $0.service == id } == true)
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理" + service.name)
             }
@@ -281,82 +276,11 @@ struct ServiceList: View {
     }
 }
 
-struct TaskAssignments: View {
-    let provider: SummaryProvider
-    let catalog: AgyCatalog
-    @Binding var options: RecognitionOptions
-    private var customized: Bool {
-        provider == .gemini ? !options.handoutVariant.isEmpty : !settings.assignments.isEmpty || !settings.models.isEmpty
-    }
-
-    @ViewBuilder private var agyRows: some View {
-        Text(AITask.summary.title).font(.headline)
-        AgyModelPicker(store: catalog, bridge: bridge, variant: $options.variant)
-        Divider()
-        HStack {
-            Text(AITask.handout.title).font(.headline)
-            Spacer()
-            Toggle("跟随课程摘要", isOn: Binding(get: { options.handoutVariant.isEmpty }, set: {
-                options.handoutVariant = $0 ? "" : options.variant
-            }))
-        }
-        if !options.handoutVariant.isEmpty {
-            AgyModelPicker(store: catalog, bridge: bridge, variant: $options.handoutVariant)
-        }
-        Text("本机 agy 负责生成摘要。讲义润色可单独选择模型，也可在润色时临时更改。")
-            .font(.callout).foregroundStyle(.secondary)
-    }
-
-    let bridge: Bridge
-    let officialKey: String?
-    @Binding var settings: AISettings
-    @State private var expanded = true
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 12) {
-                if provider == .gemini { agyRows } else { apiRows }
-            }.padding(.top, 12)
-        } label: {
-            HStack {
-                Text("按任务分配模型").font(.headline)
-                Spacer()
-                Text(customized ? "已自定义" : "全部跟随默认").foregroundStyle(.secondary).font(.callout)
-            }
-        }
-    }
-
-    @ViewBuilder private var apiRows: some View {
-        ForEach(AITask.allCases) { task in
-            HStack {
-                Text(task.title).frame(width: 96, alignment: .leading)
-                Picker(task.title, selection: Binding(get: { settings.assignments[task.id] ?? "" }, set: { id in
-                    settings.assignments[task.id] = id.isEmpty ? nil : id
-                    settings.models[task.id] = nil
-                })) {
-                    Text("跟随默认").tag("")
-                    Text("DeepSeek").tag(AISettings.official)
-                    ForEach(settings.services) { Text($0.name).tag($0.id) }
-                }.labelsHidden().frame(width: 144)
-                let value = Binding(get: { settings.models[task.id] ?? "" }, set: {
-                    settings.models[task.id] = $0.isEmpty ? nil : $0
-                })
-                APIModelField(bridge: bridge, value: value, placeholder: "默认模型") {
-                    var config = settings
-                    config.models[task.id] = nil
-                    return try config.service(for: task, key: officialKey)
-                }.id(settings.assignments[task.id] ?? settings.primary)
-            }
-        }
-        Text("读图需支持图片输入。语音识别在本机完成，转录疑点复核仅在启用语音复核的任务中使用。")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        Button("全部跟随默认") { settings.assignments = [:]; settings.models = [:] }.buttonStyle(.link)
-    }
-}
-
 struct APIModelField: View {
     let bridge: Bridge
     @Binding var value: String
     let placeholder: String
+    var refreshOnOpen = false
     let service: () throws -> AIService
     @State private var fetching = false
     @State private var fetched: [String] = []
@@ -377,13 +301,13 @@ struct APIModelField: View {
                 }.disabled(fetching).help("从 API 服务获取模型列表，也可以手动输入 ID")
             }
             if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
-        }
+        }.onAppear { if refreshOnOpen { fetchModels() } }
     }
 
     private func fetchModels() {
+        guard !fetching else { return }
         fetching = true
         notice = ""
-        fetched = []
         Task {
             defer { fetching = false }
             do {
@@ -401,7 +325,9 @@ struct APIModelField: View {
 extension Bridge {
     func handoutService() throws -> AIService {
         let saved = try DesktopCredentials(root: projectRoot).read()
-        return try AISettings.read(saved).service(for: .handout, key: saved[DesktopCredentials.api])
+        let settings = try AISettings.read(saved)
+        if settings.library?.choice(.handout)?.isAgent == true { throw BridgeError(message: "讲义润色服务已切换，请重新打开。") }
+        return try settings.service(for: .handout, key: saved[DesktopCredentials.api])
     }
 }
 

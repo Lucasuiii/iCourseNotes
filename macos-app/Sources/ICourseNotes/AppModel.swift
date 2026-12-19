@@ -25,6 +25,7 @@ struct Toast: Identifiable, Equatable {
 @MainActor @Observable
 final class AppModel {
     let agy = AgyCatalog()
+    var activeLibrary: ModelLibrary?
     let recognitionStore = RecognitionStore()
     let notesStore = NotesLibraryStore()
     let syncStore = SyncCloudStore()
@@ -241,6 +242,7 @@ final class AppModel {
 
     func startup() {
         guard let bridge else { return }
+        activeLibrary = try? AISettings.read(DesktopCredentials(root: bridge.projectRoot).read()).library
         if bridge.personal {
             Task {
                 do {

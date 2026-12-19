@@ -9,10 +9,10 @@ final class UpdateTests: XCTestCase {
         var options = RecognitionOptions(defaults: defaults)
         XCTAssertFalse(options.lowMemory)
         options.lowMemory = true
-        options.gemini = .carbon
-        options.effort = .xhigh
-        options.normalize()
-        XCTAssertEqual(options.effort, .medium)
+        defaults.set("carbon", forKey: "recognitionGeminiModel")
+        defaults.set("xhigh", forKey: "recognitionGeminiEffort")
+        XCTAssertEqual(AgyModel.selection(defaults), "gemini-4-carbon-medium")
+        options.variant = "gemini-helium-xhigh"
         options.save(defaults: defaults)
         XCTAssertEqual(RecognitionOptions(defaults: defaults), options)
     }

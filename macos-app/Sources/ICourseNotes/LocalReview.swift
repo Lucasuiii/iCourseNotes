@@ -93,8 +93,7 @@ struct BatchReviewSheet: View {
 struct ReprocessMenu: View {
     @Environment(AppModel.self) private var model
     @AppStorage("recognitionProvider") private var provider = SummaryProvider.deepSeek
-    @AppStorage("recognitionGeminiModel") private var gemini = GeminiModel.hydrogen
-    @AppStorage("recognitionGeminiEffort") private var effort = GeminiEffort.medium
+    @AppStorage(AgyModel.key) private var agyVariant = AgyModel.selection()
     let control: String
     let version: String
     @State private var stage: Stage?
@@ -123,11 +122,12 @@ struct ReprocessMenu: View {
             }
         }.fixedSize().disabled(model.reprocessing != nil)
         .alert(item: $stage) { choice in
-            let name = provider == .gemini ? "Gemini " + gemini.title : "设置中的 API 服务"
+            let legacy = model.activeLibrary == nil && provider == .gemini
+            let name = legacy ? model.agy.label(agyVariant) : "按任务分配的模型"
             return Alert(title: Text(choice.label + "？"),
                 message: Text(choice.detail + "\n使用" + name + "，可能产生费用。成功后替换本机版本，仍需人工审核。"),
                 primaryButton: .default(Text("开始处理")) {
-                    let variant = provider == .gemini ? gemini.variant(effort) : nil
+                    let variant = legacy ? agyVariant : nil
                     Task { await model.reprocess(control, version: version, variant: variant, stage: choice.rawValue) }
                 }, secondaryButton: .cancel(Text("取消")))
         }

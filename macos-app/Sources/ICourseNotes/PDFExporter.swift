@@ -14,7 +14,7 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
     private var printContinuation: CheckedContinuation<Void, Never>?
     private var isReady = false
 
-    override init() {
+    init(readerDirectory: URL? = Bundle.main.resourceURL?.appending(path: "web")) {
         super.init()
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "ics")
@@ -25,7 +25,7 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
         window.contentView = web
         window.appearance = NSAppearance(named: .aqua)
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
-        if let dir = Bundle.main.resourceURL?.appending(path: "web") {
+        if let dir = readerDirectory {
             web.loadFileURL(dir.appending(path: "reader.html"), allowingReadAccessTo: dir)
         }
     }

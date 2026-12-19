@@ -18,7 +18,7 @@ enum MarkdownExporter {
         case term, course, all
     }
 
-    private static let figureRefRegex = try! NSRegularExpression(
+    static let figureRefRegex = try! NSRegularExpression(
         pattern: #"!\[([^\n\]]*)\]\(#icourse-figure-([0-9a-f]{64})\)"#
     )
     private static let hex64Regex = try! NSRegularExpression(pattern: #"^[0-9a-f]{64}$"#)
@@ -145,8 +145,15 @@ enum MarkdownExporter {
         lines.append("> 共 **\(items.count)** 条标记 · 待复习**\(unresolved)** 条 · 重点（含核心）**\(keyCount)** 条")
         lines.append("")
 
-        let grouped = Dictionary(grouping: items) { ($0.courseTitle?.isEmpty == false ? $0.courseTitle! : ($0.courseId ?? "未命名课程")) }
-        for course in grouped.keys.sorted() {
+        func courseName(_ item: NoteAnnotation) -> String {
+            if let title = item.courseTitle, !title.isEmpty { return title }
+            return item.courseId ?? "未命名课程"
+        }
+        let grouped = Dictionary(grouping: items, by: courseName)
+        var seen = Set<String>()
+        for item in items {
+            let course = courseName(item)
+            guard seen.insert(course).inserted else { continue }
             let courseItems = (grouped[course] ?? []).sorted {
                 (($0.date ?? ""), $0.lectureKey, ($0.createdAt ?? 0)) < (($1.date ?? ""), $1.lectureKey, ($1.createdAt ?? 0))
             }
@@ -185,6 +192,18 @@ enum MarkdownExporter {
         return lines.joined(separator: "\n")
     }
 
+    // A previous export may contain images or annotations excluded this time.
+    private static func newFolder(_ name: String, in parent: URL) throws -> URL {
+        var index = 1
+        while true {
+            let folder = parent.appending(path: index == 1 ? name : "\(name) (\(index))", directoryHint: .isDirectory)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                return folder
+            } catch CocoaError.fileWriteFileExists { index += 1 }
+        }
+    }
+
     /// Exports one note into `<parentFolder>/<course date session>/` with optional `figures/`.
     static func exportSingle(_ row: NoteRow, payload: Data,
                              annotations: [NoteAnnotation] = [], includeAnnotations: Bool = true,
@@ -193,8 +212,7 @@ enum MarkdownExporter {
         let rendered = renderDocument(row: row, summary: summary, assets: assets)
         let finalMarkdown = includeAnnotations ? appendAnnotations(rendered.markdown, annotations: annotations) : rendered.markdown
         let name = baseName(row)
-        let noteFolder = parentFolder.appending(path: name, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: noteFolder, withIntermediateDirectories: true)
+        let noteFolder = try newFolder(name, in: parentFolder)
 
         let mdURL = noteFolder.appending(path: "\(name).md")
         try Data(finalMarkdown.utf8).write(to: mdURL, options: .atomic)
@@ -219,8 +237,7 @@ enum MarkdownExporter {
                             into parentFolder: URL,
                             progress: (Int) -> Void) throws -> ExportResult {
         let fm = FileManager.default
-        let exportRoot = parentFolder.appending(path: sanitizePathComponent(title), directoryHint: .isDirectory)
-        try fm.createDirectory(at: exportRoot, withIntermediateDirectories: true)
+        let exportRoot = try newFolder(sanitizePathComponent(title), in: parentFolder)
 
         var writtenFiles: [URL] = []
         var usedPaths: Set<String> = []

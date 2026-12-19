@@ -15,9 +15,7 @@ struct NotesSidebarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let profile: GitHubProfile?
-    let positionKey: String
     @Binding var chosenTerm: String
-    @Binding var courseOrderRaw: String
     @Binding var expansionRaw: String
     @Binding var expandedMap: [String: Bool]
     @Binding var expansionLoaded: Bool
@@ -46,7 +44,7 @@ struct NotesSidebarView: View {
             VStack(spacing: 0) {
                 sidebarHeader
                 list.clipped()
-                SidebarAccount(profile: profile, personal: model.personal)
+                SidebarAccount(profile: profile)
             }
             .frame(width: width)
             .background(AppTheme.sidebarBackground)
@@ -58,7 +56,6 @@ struct NotesSidebarView: View {
     private var termLabels: [String] { model.termLabels }
     /// The chosen term, defaulting to the newest (current) one.
     private var activeTerm: String { termLabels.contains(chosenTerm) ? chosenTerm : (termLabels.first ?? "") }
-    private var courseOrderScope: String { positionKey + "|" + activeTerm }
 
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -124,7 +121,7 @@ struct NotesSidebarView: View {
     }
 
     @ViewBuilder private var courseList: some View {
-        let local = model.noteRows.filter(\.isLocal)
+        let local = model.courseSequence.sorted(model.noteRows.filter(\.isLocal)) { ($0.termLabel, $0.courseId, $0.courseTitle) }
         if !local.isEmpty {
             Text(model.personal ? "个人笔记" : "本机新结果")
                 .font(.caption.weight(.semibold))
@@ -142,23 +139,27 @@ struct NotesSidebarView: View {
         let groups = courseGroups
         ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
             VStack(alignment: .leading, spacing: 2) {
-                SidebarCourseHeading(title: group.title, courseID: group.courseID,
-                                     count: group.count, expanded: group.expanded, key: group.key) {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { setCourseExpanded(!group.expanded, key: group.key) }
-                } insert: { source, before in
-                    guard let order = CourseOrder.moving(source, to: group.key, before: before,
-                                                         in: groups.map(\.key)) else { return false }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { saveCourseOrder(order) }
-                    return true
-                }
-                .help("单击展开或收起，按住拖到课程上半部或下半部排序")
-                .contextMenu {
-                    Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
-                    Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
-                    Divider()
-                    Button("恢复本学期默认顺序") { saveCourseOrder([]) }
+                HStack(spacing: 2) {
+                    SidebarCourseHeading(title: group.title, courseID: group.courseID,
+                                         count: group.count, expanded: group.expanded, key: group.key) {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { setCourseExpanded(!group.expanded, key: group.key) }
+                    } insert: { source, before in
+                        guard let order = CourseOrder.moving(source, to: group.key, before: before,
+                                                             in: groups.map(\.key)) else { return false }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { saveCourseOrder(order) }
+                        return true
+                    }
+                    .help("单击展开或收起，按住拖到课程上半部或下半部排序")
+                    .contextMenu {
+                        Button("课程资料…") { model.showMaterials(for: group.courseID) }
+                        Divider()
+                        Button("上移") { moveCourse(groups, index, -1) }.disabled(index == 0)
+                        Button("下移") { moveCourse(groups, index, 1) }.disabled(index + 1 == groups.count)
+                        Divider()
+                        Button("恢复本学期默认顺序") { saveCourseOrder([]) }
+                    }
                 }
                 if group.expanded {
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -183,8 +184,7 @@ struct NotesSidebarView: View {
     }
 
     private func saveCourseOrder(_ ids: [String]) {
-        var order = CourseOrder(courseOrderRaw)
-        courseOrderRaw = order.save(ids, scope: courseOrderScope)
+        model.notesStore.saveOrder(ids, term: activeTerm, defaults: model.account.defaults)
     }
 
     private func moveCourse(_ groups: [CourseGroup], _ index: Int, _ offset: Int) {
@@ -228,7 +228,7 @@ struct NotesSidebarView: View {
             return CourseGroup(key: key, title: course, courseID: first.courseId,
                                count: items.count, expanded: expanded, notes: items)
         }
-        return CourseOrder(courseOrderRaw).sorted(groups, scope: courseOrderScope, id: \.key)
+        return model.courseSequence.sorted(groups) { (term, "", $0.title) }
     }
 
     private var sidebarDivider: some View {

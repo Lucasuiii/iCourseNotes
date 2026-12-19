@@ -3,11 +3,18 @@ import Foundation
 /// Runs `bridge/app_bridge.py` with the shared Python environment. Each call is
 /// one short-lived process that prints a single JSON object.
 struct Bridge: Sendable {
+    let account: LocalAccount
     let engineRoot: URL
     let personal: Bool
-    var projectRoot: URL { personal ? PersonalWorkspace.root : engineRoot }
+    var projectRoot: URL { personal ? account.root : engineRoot }
+    var credentials: DesktopCredentials {
+        DesktopCredentials(root: projectRoot, engine: runtimeRoot,
+                           campusPeer: hasProjectSettings ? (personal ? engineRoot : account.root) : nil,
+                           personal: personal)
+    }
 
-    init(projectRoot: URL, personal: Bool = false) {
+    init(projectRoot: URL, personal: Bool = false, account: LocalAccount = .current) {
+        self.account = account
         self.engineRoot = projectRoot
         self.personal = personal
     }
@@ -52,7 +59,7 @@ struct Bridge: Sendable {
     static func configured(_ root: URL) -> Bridge {
         let engine = Bridge(projectRoot: root)
         return Bridge(projectRoot: root, personal: !engine.hasProjectSettings ||
-                      UserDefaults.standard.bool(forKey: PersonalWorkspace.preference))
+                      engine.account.defaults.bool(forKey: PersonalWorkspace.preference))
     }
 
     var hasProjectSettings: Bool {
@@ -68,12 +75,30 @@ struct Bridge: Sendable {
         FileManager.default.fileExists(atPath: url.appending(path: "work/local-runtime/active-source.json").path)
     }
 
-    /// Saved choice first, then the folder that contains the app (and its parents).
-    static func locateProject() -> URL? {
-        if let saved = UserDefaults.standard.string(forKey: "projectRoot") {
-            let url = URL(fileURLWithPath: saved)
-            if isProject(url) { return url }
+    static func availableProject(_ url: URL, for account: LocalAccount) -> Bool {
+        func locations(_ root: URL) -> Set<String> {
+            let work = root.appending(path: "work")
+            var paths = [root, work, work.appending(path: "local-runtime")]
+            if let data = try? Data(contentsOf: work.appending(path: "local-runtime/active-source.json")),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let source = object["path"] as? String { paths.append(URL(fileURLWithPath: source)) }
+            return Set(paths.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
         }
+        let requested = locations(url)
+        return LocalAccount.all.filter { $0 != account }.allSatisfy { other in
+            let root = other == .original ? locateProject(for: .original) :
+                other.defaults.string(forKey: "projectRoot").map { URL(fileURLWithPath: $0) }
+            return root.map { requested.isDisjoint(with: locations($0)) } ?? true
+        }
+    }
+
+    /// Saved choice first, then the folder that contains the app (and its parents).
+    static func locateProject(for account: LocalAccount = .current) -> URL? {
+        if let saved = account.defaults.string(forKey: "projectRoot") {
+            let url = URL(fileURLWithPath: saved)
+            if isProject(url), account == .original || availableProject(url, for: account) { return url }
+        }
+        guard account == .original else { return bundledEngine }
         var url = Bundle.main.bundleURL.deletingLastPathComponent()
         for _ in 0..<4 {
             if isProject(url) { return url }
@@ -84,8 +109,8 @@ struct Bridge: Sendable {
         return bundledEngine
     }
 
-    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120) async throws -> T {
-        let data = try await raw(args, input: input, timeout: timeout)
+    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120, handoutAPI: Bool = false) async throws -> T {
+        let data = try await raw(args, input: input, timeout: timeout, handoutAPI: handoutAPI)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         do {
@@ -103,7 +128,7 @@ struct Bridge: Sendable {
     }
 
     var courseKey: String {
-        personal ? PersonalWorkspace.courses : "localCourses." + projectRoot.path + "." + RepositoryPicker.current(self)
+        personal ? account.courseKey : "localCourses." + projectRoot.path + "." + RepositoryPicker.current(self)
     }
 
     var executablePath: String {
@@ -116,7 +141,8 @@ struct Bridge: Sendable {
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = python
         process.currentDirectoryURL = root
-        let helper = try helper(name)
+        let helper = try name == "model_catalog.py"
+            ? script.deletingLastPathComponent().appending(path: name) : helper(name)
         var environment = ["PATH": executablePath, "HOME": URL.homeDirectory.path]
         if name == "mac_credentials.py" { environment["ICOURSE_MAC_OTP_HELPER"] = otpHelper }
         process.environment = environment
@@ -138,7 +164,7 @@ struct Bridge: Sendable {
         return try JSONDecoder().decode(T.self, from: result)
     }
 
-    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval) async throws -> Data {
+    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval, handoutAPI: Bool = false) async throws -> Data {
         let python = python, script = script, root = projectRoot
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -147,10 +173,11 @@ struct Bridge: Sendable {
                 p.arguments = [script.path] + args
                 p.currentDirectoryURL = root
                 var env = ProcessInfo.processInfo.environment
-                env["ICOURSE_LOCAL_COURSES"] = UserDefaults.standard.string(forKey: courseKey)
+                env["ICOURSE_LOCAL_COURSES"] = account.defaults.string(forKey: courseKey)
                 env["ICOURSE_PERSONAL"] = nil
                 env["ICOURSE_MAC_CREDENTIALS"] = nil
                 env[AISettings.routes] = nil
+                env["ICOURSE_HANDOUT_API"] = nil
                 if personal {
                     let allowed = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"]
                     env = env.filter { allowed.contains($0.key) }
@@ -158,10 +185,10 @@ struct Bridge: Sendable {
                     env["ICOURSE_ENGINE_ROOT"] = runtimeRoot.path
                     env["PYTHONNOUSERSITE"] = "1"
                     env["ICOURSE_MAC_MODEL"] = ModelInstaller.location.path
-                    env["COURSE_IDS"] = UserDefaults.standard.string(forKey: PersonalWorkspace.courses) ?? ""
+                    env["COURSE_IDS"] = account.defaults.string(forKey: courseKey) ?? ""
                 }
                 env["ICOURSE_MAC_OTP_HELPER"] = ["scan", "start", "resume", "reprocess"].contains(args.first ?? "") ? otpHelper : nil
-                env["ICOURSE_QWEN_LOW_MEMORY"] = UserDefaults.standard.bool(forKey: "qwenLowMemory") ? "1" : "0"
+                env["ICOURSE_QWEN_LOW_MEMORY"] = account.defaults.bool(forKey: "qwenLowMemory") ? "1" : "0"
                 env["PATH"] = executablePath
                 if !bundled {
                     env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
@@ -175,7 +202,12 @@ struct Bridge: Sendable {
                         }
                         env["DB_ENCRYPTION_KEY"] = key
                     }
-                    try DesktopCredentials.apply(to: &env, command: args.first, root: root)
+                    if handoutAPI {
+                        let (service, profile) = try self.handoutService()
+                        guard profile.api != nil else { throw BridgeError(message: "讲义润色模型已更改，请重新确认。") }
+                        env["ICOURSE_HANDOUT_API"] = String(decoding: try JSONEncoder().encode(service), as: UTF8.self)
+                    }
+                    try self.credentials.apply(to: &env, command: args.first)
                     if args.contains("--agy-model") { env[AISettings.routes] = nil }
                     if personal && ["scan", "start", "resume", "reprocess"].contains(args.first ?? "") {
                         guard env["STUID"] != nil else { throw BridgeError(message: "请先在设置中保存校园账号。") }

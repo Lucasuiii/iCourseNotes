@@ -1,10 +1,5 @@
 import Foundation
 
-struct BridgeError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
 struct StatusResponse: Decodable {
     let ok: Bool
     let time: Double?
@@ -90,6 +85,8 @@ struct LectureRun: Decodable, Identifiable, Hashable {
     let agyModel: String?
     let summaryVersion: String?
     let summaryError: String?
+    let handoutStatus: String?
+    let handoutError: String?
     let phase: String?
     let errorType: String?
     let dataCommit: String?
@@ -214,29 +211,22 @@ enum GeminiEffort: String, CaseIterable, Identifiable {
     case low, medium, high, xhigh
 
     var id: Self { self }
-    var title: String { self == .xhigh ? "Extra" : rawValue.capitalized }
 }
 
 struct RecognitionOptions: Equatable {
     var lowMemory: Bool
-    var gemini: GeminiModel
-    var effort: GeminiEffort
+    var variant: String
+    let legacyHandoutVariant: String
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = LocalAccount.current.defaults) {
         lowMemory = defaults.bool(forKey: "qwenLowMemory")
-        gemini = defaults.string(forKey: "recognitionGeminiModel").flatMap(GeminiModel.init(rawValue:)) ?? .hydrogen
-        effort = defaults.string(forKey: "recognitionGeminiEffort").flatMap(GeminiEffort.init(rawValue:)) ?? .medium
-        normalize()
+        variant = AgyModel.selection(defaults)
+        legacyHandoutVariant = defaults.string(forKey: "agyHandoutVariant") ?? ""
     }
 
-    mutating func normalize() {
-        if !gemini.efforts.contains(effort) { effort = .medium }
-    }
-
-    func save(defaults: UserDefaults = .standard) {
+    func save(defaults: UserDefaults = LocalAccount.current.defaults) {
         defaults.set(lowMemory, forKey: "qwenLowMemory")
-        defaults.set(gemini.rawValue, forKey: "recognitionGeminiModel")
-        defaults.set(effort.rawValue, forKey: "recognitionGeminiEffort")
+        defaults.set(variant, forKey: AgyModel.key)
     }
 }
 

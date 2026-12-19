@@ -908,6 +908,23 @@ mark {
   max-width: min(460px, calc(100vw - 32px));
   text-align: center;
 }
+.shell-update {
+  position: fixed; z-index: 32; inset-inline: 0; margin: auto;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  display: flex; align-items: center; gap: 8px;
+  width: min(316px, calc(100vw - 24px)); padding: 6px 8px 6px 16px;
+  background: var(--surface); color: var(--text); font-size: 14px;
+  border: 1px solid var(--rule-strong); border-radius: 16px;
+  box-shadow: 0 3px 12px rgba(40, 30, 10, .08);
+}
+.shell-update svg { color: var(--accent); }
+.shell-update span { flex: 1; font-weight: 500; }
+.shell-update .ed-btn { min-height: 44px; min-width: 44px; }
+.shell-update .ed-btn:first-of-type { color: var(--muted); }
+.shell-update .ed-btn-primary { padding-inline: 13px; border-radius: 10px; }
+@media (max-width: 767px) {
+  .shell-update.above-tabs { bottom: calc(76px + env(safe-area-inset-bottom)); }
+}
 .toast-success {
   background: #2c2a26;
   color: #fbf9f4;
@@ -1025,6 +1042,7 @@ mark {
   .app-bottom-nav,
   #reader-sidebar,
   .sidebar-backdrop,
+  .shell-update,
   .toast {
     display: none !important;
   }

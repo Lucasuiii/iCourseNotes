@@ -4,7 +4,7 @@ import SwiftUI
 /// One thing that needs the user, gathered from every source the app already reads.
 struct AttentionItem: Identifiable, Hashable {
     enum Kind: Int { case cloud, failed, review, push, statusRead }
-    enum Target: Hashable { case note(control: String), section(AppSection), url(String) }
+    enum Target: Hashable { case note(control: String), section(WorkbenchTab), url(String) }
     let id: String
     let kind: Kind
     let title: String
@@ -95,10 +95,10 @@ extension AppModel {
 
     func open(_ item: AttentionItem) {
         switch item.target {
-        case .section(let s): section = s
+        case .section(let tab): showWorkbench(tab)
         case .url(let u): if let url = URL(string: u) { NSWorkspace.shared.open(url) }
         case .note(let control):
-            section = .notes
+            showReader()
             selectedNote = noteRows.first { $0.control == control }
         }
     }

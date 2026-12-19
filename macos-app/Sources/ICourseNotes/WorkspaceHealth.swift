@@ -72,7 +72,8 @@ struct WorkspaceHealth: View {
                         }
                         if let courses = r.courses, !courses.isEmpty {
                             DisclosureGroup("各课程任务占用") {
-                                ForEach(courses.keys.sorted(), id: \.self) { id in
+                                let ids = model.courseSequence.sorted(courses.keys.sorted()) { ("", $0, courses[$0]?.title ?? "") }
+                                ForEach(ids, id: \.self) { id in
                                     if let item = courses[id] {
                                         LabeledContent(item.title + " · " + id, value: WorkspaceReport.size(item.size))
                                     }

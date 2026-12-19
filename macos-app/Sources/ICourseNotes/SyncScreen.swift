@@ -15,18 +15,18 @@ struct SyncScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("同步").font(.system(size: 24, weight: .semibold))
                 pullBlock
                 pushBlock
                 historyBlock
                 mcpBlock
             }
             .padding(.horizontal, 32).padding(.vertical, 24)
-            .frame(maxWidth: 720)
+            .frame(maxWidth: 880)
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .navigationTitle("")
         .task { await model.refreshPublication(); await model.checkRemote(); await model.refreshMCPStatus() }
         .onChange(of: selectable.map(\.control)) { _, controls in selection.formIntersection(controls) }
         .sheet(isPresented: $showReview) { BatchReviewSheet() }
@@ -131,7 +131,10 @@ struct SyncScreen: View {
 
     // MARK: push
 
-    private var local: [LocalNoteIndex] { model.publication?.local ?? model.remote?.local ?? model.notes?.local ?? [] }
+    private var local: [LocalNoteIndex] {
+        let rows = model.publication?.local ?? model.remote?.local ?? model.notes?.local ?? []
+        return model.courseSequence.sorted(rows) { ($0.termLabel ?? "", $0.courseId, $0.courseTitle) }
+    }
 
     private var selectable: [LocalNoteIndex] {
         local.filter { $0.approved == true && ($0.publicationStatus == nil || $0.publicationRetryable == true) }
@@ -205,7 +208,7 @@ struct SyncScreen: View {
             }
             ForEach(reviewing) { item in
                 row(item, accessory: AnyView(Button("去审核") {
-                    model.section = .notes
+                    model.showReader()
                     model.selectedNote = model.noteRows.first { $0.control == item.control }
                 }))
             }
@@ -642,7 +645,7 @@ struct PushSheet: View {
             }
             Button {
                 close()
-                model.section = .notes
+                model.showReader()
                 model.selectedNote = model.noteRows.first { !$0.isLocal && $0.subId == item.subId }
             } label: { Label("先在笔记里对照阅读两份", systemImage: "book.pages") }
             .buttonStyle(.link)

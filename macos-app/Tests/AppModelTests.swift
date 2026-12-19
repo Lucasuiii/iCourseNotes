@@ -9,6 +9,28 @@ final class AppModelTests: XCTestCase {
         return try decoder.decode(T.self, from: Data(json.utf8))
     }
 
+    func testReaderOrderReloadsPerWorkspace() throws {
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = NotesLibraryStore()
+        let root = URL.temporaryDirectory.appending(path: domain)
+        store.loadOrder(root: root, defaults: defaults)
+        store.notes = try decodeJSON(NotesList.self, #"""
+        {"ok": true, "lectures": [
+            {"sub_id":"1","course_id":"a","course_title":"A","term_label":"秋","date":"2026-10-03"},
+            {"sub_id":"2","course_id":"b","course_title":"B","term_label":"秋","date":"2026-10-02"}
+        ]}
+        """#)
+        XCTAssertEqual(store.sequence.titles, ["A", "B"])
+        store.saveOrder(["秋|B", "秋|A"], term: "秋", defaults: defaults)
+        XCTAssertEqual(store.sequence.titles, ["B", "A"])
+        store.loadOrder(root: URL.temporaryDirectory, defaults: defaults)
+        XCTAssertEqual(store.sequence.titles, ["A", "B"])
+        store.loadOrder(root: root, defaults: defaults)
+        XCTAssertEqual(store.sequence.titles, ["B", "A"])
+    }
+
     func testNoteCachesAndAnnotationLookup() throws {
         let model = AppModel()
         let notes = try decodeJSON(NotesList.self, #"""
@@ -34,6 +56,39 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.findRowForAnnotation(lectureKey: "101", noteId: "")?.id, "d101")
         XCTAssertEqual(model.findRowForAnnotation(lectureKey: "102", noteId: "l102")?.id, "l102")
         XCTAssertEqual(model.findRowForAnnotation(lectureKey: "102", noteId: "unknown")?.id, "l102")
+    }
+
+    func testWorkbenchRoutesPreserveReadingAndRespectPersonalMode() throws {
+        let model = AppModel()
+        let root = FileManager.default.temporaryDirectory
+        model.bridge = Bridge(projectRoot: root)
+        model.notes = try decodeJSON(NotesList.self, #"""
+        {"ok":true,"lectures":[{"sub_id":"101","course_id":"10","course_title":"概率论","date":"2026-12-01","title":"第一讲","source":"data"}]}
+        """#)
+        model.selectedNote = try XCTUnwrap(model.noteRows.first)
+        XCTAssertEqual(model.section, .notes)
+        model.showWorkbench(.recognize)
+        XCTAssertTrue(model.isRecognizeActive)
+        model.showWorkbench(.sync)
+        XCTAssertEqual(model.section, .workbench)
+        XCTAssertFalse(model.isRecognizeActive)
+        model.showReader()
+        XCTAssertEqual(model.section, .notes)
+        model.showWorkbench()
+        XCTAssertEqual(model.section, .workbench)
+        XCTAssertEqual(model.workbenchTab, .sync)
+        XCTAssertEqual(model.selectedNote?.subId, "101")
+        model.showWorkbench(.settings)
+        XCTAssertEqual(model.workbenchTab, .settings)
+        XCTAssertFalse(model.isRecognizeActive)
+        model.bridge = Bridge(projectRoot: root, personal: true)
+        model.showReader()
+        model.showWorkbench(.settings)
+        XCTAssertEqual(model.section, .workbench)
+        XCTAssertEqual(model.workbenchTab, .settings)
+        XCTAssertFalse(model.isRecognizeActive)
+        model.showWorkbench(.sync)
+        XCTAssertEqual(model.workbenchTab, .recognize)
     }
 
     func testQueueSelectionAndPublicationBusyState() throws {

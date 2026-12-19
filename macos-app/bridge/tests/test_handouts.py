@@ -1,0 +1,141 @@
+import base64
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+import bridge_handouts as h
+from scripts.local_history.storage import Store
+
+
+class HandoutTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.b = SimpleNamespace(WORK=self.root, STATE=self.root, require_repository=lambda p: None,
+                                 store=lambda p: Store(p, 'x'*64), out=lambda v: None)
+        self.note = dict(course_id='42', sub_id='123', date='2026-12-04', summary_model='base',
+                         summary='### 作业\n\nP12\n\n### 公式\n\n$X$\n\n### 结论\n\n原文',
+                         figures={'figures': [{'id': 'abcd'}]})
+        self.plan = dict(course='42', model='gemini-4-hydrogen-medium', instructions='', pages=[
+            dict(number=n, digest='a'*64, id='12345678-1234-1234-1234-123456789abc', text=False,
+                 data=base64.b64encode(b'image').decode()) for n in [125, 127]])
+        self.block = dict(after=2, pages=[1, 2], body='**推导**\n\n$$X+1$$')
+        self.args = SimpleNamespace(action='generate', control=None, sub_id='123', external=False)
+        self.store = self.b.store(self.root/'note-editions')
+
+    def test_deepseek_effort_uses_bundled_adapter(self):
+        from agy_worker import adapter_kinds
+        service = dict(id='deepseek', kind='deepseek', base='https://api.deepseek.com/v1', model='deepseek-flash')
+        self.assertFalse(adapter_kinds(json.dumps(dict(summary=service))))
+        service['effort'] = 'low'
+        self.assertEqual(adapter_kinds(json.dumps(dict(summary=service))), {'deepseek'})
+        self.b.handout_api = dict(service, key='fixture', maxTokens=8192)
+        plan = dict(self.plan, model=service['model'], api=service)
+        reply = dict(choices=[dict(message=dict(content='ok'), finish_reason='stop')])
+        with patch('agy_worker.prepare_routes') as prepare, patch('src.ai.desktop_api.request', return_value=reply) as request:
+            h._api_turn(self.b, plan, 'test', {}, 30)
+            prepare.assert_called_once()
+            self.assertEqual(request.call_args.kwargs['body']['reasoning_effort'], 'low')
+            self.b.handout_api['effort'] = 'off'
+            with self.assertRaises(h.Refused):
+                h._api_turn(self.b, plan, 'test', {}, 30)
+            request.assert_called_once()
+
+    def test_api_override_and_approved_destination(self):
+        api = dict(id='demo', kind='anthropic', base='https://example.org/v1', model='default')
+        self.b.handout_api = dict(api, key='fixture-only', maxTokens=4096)
+        plan = dict(self.plan, model='course/custom', api=api)
+        reply = dict(content=[dict(type='text', text=json.dumps([self.block]))], stop_reason='end_turn')
+        with patch('src.ai.desktop_api.request', return_value=reply) as request:
+            edition = h.generate(self.b, self.note, plan)
+            self.assertIn('anthropic/course/custom', edition['summary_model'])
+            body = request.call_args.kwargs['body']
+            self.assertEqual(body['model'], 'course/custom')
+            self.assertEqual(sum(part['type']=='image' for part in body['messages'][0]['content']), 2)
+            self.b.handout_api['base'] = 'https://changed.invalid'
+            with self.assertRaises(h.Refused):
+                h.generate(self.b, self.note, plan)
+            self.assertEqual(request.call_count, 1)
+
+    def test_find_then_polish(self):
+        plan = dict(self.plan, pages=[], search=dict(scope='a'*64, sources=[dict(id=self.plan['pages'][0]['id'])]))
+        candidates = [dict(id=p['id'], number=p['number'], text='讲义摘录') for p in self.plan['pages']]
+        with patch.object(h, '_pages', side_effect=[candidates, self.plan['pages']]) as extract, \
+                patch.object(h, '_turn', side_effect=['[2,1,2]', json.dumps([self.block])]) as turn:
+            edition = h.generate(self.b, self.note, plan)
+            self.assertIn('125、127', edition['summary'])
+            self.assertEqual([x['number'] for x in extract.call_args.args[1]], [127, 125])
+            self.assertIsNone(turn.call_args_list[0].args[3])
+            self.assertEqual(set(turn.call_args.args[3]), {'page-1.jpg', 'page-2.jpg'})
+        for reply in ('[]', '[true]', '[0]', '[3]', 'bad'):
+            with patch.object(h, '_pages', return_value=candidates) as extract, \
+                    patch.object(h, '_turn', return_value=reply) as turn:
+                with self.assertRaises(h.Refused):
+                    h.generate(self.b, self.note, plan)
+                self.assertEqual(turn.call_count, 1)
+                self.assertEqual(extract.call_count, 1)
+
+    def test_supplements_are_additive_and_reversible(self):
+        with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
+            cli.return_value._run_agy_turn.return_value = (json.dumps([self.block]), self.plan['model'], {},
+                                                            {'page-1.jpg', 'page-2.jpg'})
+            for _ in range(2):
+                with patch('sys.stdin', io.StringIO(json.dumps(self.plan))):
+                    h.cmd_handout(self.b, self.args)
+                effective = h.bridge_notes.note_with_local_edition(self.note, self.store.read(h.INDEX)['notes'])
+                self.assertEqual(effective['summary'].count('handout-supplement'), 1)
+                self.assertIn('125、127', effective['summary'])
+                self.assertIn('</div>\n\n### 结论', effective['summary'])
+                self.assertEqual(effective['figures'], self.note['figures'])
+            self.args.action = 'undo'
+            h.cmd_handout(self.b, self.args)
+            self.assertEqual(self.store.read(h.INDEX)['notes']['123']['summary'], effective['summary'])
+            h.cmd_handout(self.b, self.args)
+            self.assertEqual(self.store.read(h.INDEX)['notes'], {})
+
+    def test_preserves_local_corrections_after_repeated_polishing(self):
+        corrected = dict(**h.identity(self.note), summary='### 公式\n校订正文', summary_model='local',
+                         review_status='reviewed_locally')
+        self.store.save(h.INDEX, {'schema': 1, 'notes': {'123': corrected}})
+        with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
+            cli.return_value._run_agy_turn.return_value = (json.dumps([dict(self.block, after=1)]), self.plan['model'],
+                                                            {}, {'page-1.jpg', 'page-2.jpg'})
+            for _ in range(2):
+                with patch('sys.stdin', io.StringIO(json.dumps(self.plan))):
+                    h.cmd_handout(self.b, self.args)
+                self.assertTrue(self.store.read(h.INDEX)['notes']['123']['summary'].startswith(corrected['summary']))
+            self.args.action = 'undo'
+            h.cmd_handout(self.b, self.args)
+            h.cmd_handout(self.b, self.args)
+            self.assertEqual(self.store.read(h.INDEX)['notes']['123'], corrected)
+
+    def test_invalid_edits_never_enter_original(self):
+        for fields in [dict(after=1), dict(after=100), dict(pages=[0]), dict(pages=[3]),
+                       dict(body='<script>alert(0)</script>'), dict(body='![图](url)'), dict(body='$x')]:
+            with self.subTest(fields=fields), self.assertRaises(h.Refused):
+                h.assemble(self.note, self.plan, [dict(self.block, **fields)])
+        with self.assertRaises(h.Refused):
+            h.validate(self.plan, 'different-course')
+
+    def test_automatic_request_consumed_even_when_not_all_pages_read(self):
+        self.args.action = 'automatic'
+        self.args.control = str(self.root/'lesson')
+        staged = self.b.store(self.root/'lesson/handouts')
+        staged.save(h.REQUEST, self.plan)
+        with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
+            cli.return_value._run_agy_turn.return_value = ('[]', self.plan['model'], {}, {'page-1.jpg'})
+            with self.assertRaises(h.Refused):
+                h.cmd_handout(self.b, self.args)
+            self.assertFalse(staged.exists(h.REQUEST))
+            self.assertFalse(self.store.exists(h.INDEX))
+            with self.assertRaises(FileNotFoundError):
+                h.cmd_handout(self.b, self.args)
+            cli.return_value._run_agy_turn.assert_called_once()

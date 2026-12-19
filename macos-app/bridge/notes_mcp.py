@@ -165,6 +165,9 @@ class NotesRepository:
         st = self._file_stamp(path)
         return f'{st[0]}:{st[1]}'
 
+    def _with_editions(self, stamp):
+        return stamp[0], stamp[1], stamp[2] + ':' + self._editions_stamp()
+
     def catalog(self) -> tuple[list[dict], list[str]]:
         """Return (sorted note descriptors without markdown/images, ordered term_labels)."""
         from local_library import read_index
@@ -401,6 +404,7 @@ class NotesRepository:
 
             archive = self.bridge.library_store()
             col_stamp = self._file_stamp(self.bridge.STATE / 'imported-notes' / 'index.enc')
+            col_stamp = self._with_editions(col_stamp)
             if nid in self._note_cache and self._note_cache[nid][0] == col_stamp:
                 self._note_cache.move_to_end(nid)
                 return self._note_cache[nid][1]
@@ -412,7 +416,7 @@ class NotesRepository:
             if not row:
                 raise self.bridge.Refused(f'未找到外部成稿 {sid}')
             path = self.bridge.STATE / 'external-summaries' / row['artifact']
-            stamp = self._file_stamp(path)
+            stamp = self._with_editions(self._file_stamp(path))
             if nid in self._note_cache and self._note_cache[nid][0] == stamp:
                 self._note_cache.move_to_end(nid)
                 return self._note_cache[nid][1]
@@ -420,7 +424,7 @@ class NotesRepository:
         elif source == 'local':
             control = Path(item['_control']).resolve()
             control.relative_to(self.bridge.WORK.resolve())
-            stamp = self._local_stamp(control)
+            stamp = self._with_editions(self._local_stamp(control))
             if nid in self._note_cache and self._note_cache[nid][0] == stamp:
                 self._note_cache.move_to_end(nid)
                 return self._note_cache[nid][1]
@@ -430,6 +434,8 @@ class NotesRepository:
         else:
             raise self.bridge.Refused(f'未知笔记来源：{source}')
 
+        if source not in ('data', 'local_edition'):
+            note = bridge_notes.note_with_local_edition(note, bridge_notes.local_note_editions(self.bridge))
         self._note_cache[nid] = (stamp, note)
         self._note_cache.move_to_end(nid)
         while len(self._note_cache) > self.max_notes_cache:
@@ -452,6 +458,8 @@ class NotesRepository:
             st = self._local_stamp(Path(item['_control']))
             stamp = (st[0], st[1], ('T:' if include_transcript else 'S:') + st[2])
 
+        if source not in ('data', 'local_edition'):
+            stamp = self._with_editions(stamp)
         cached = self._search_cache.get(nid)
         if cached and cached[0] == stamp:
             self._search_cache.move_to_end(nid)

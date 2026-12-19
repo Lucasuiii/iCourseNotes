@@ -38,12 +38,35 @@ struct NoteReaderPane: View {
     let onOpenRelatedTarget: (String, String?, String?, ReaderPosition?) -> Void
     let onReloadNote: (NoteRow) -> Void
 
+    @State private var undo = false
+    @AppStorage("hideHandouts") private var hidden = false
+    private func refresh(_ row: NoteRow) {
+        onReloadNote(row)
+        Task { await model.loadNotes(syncIfEmpty: false) }
+    }
+
+    private func handoutDialogs(_ row: NoteRow, _ bridge: Bridge) -> some View {
+        Color.clear.frame(height: 0)
+        .onChange(of: toolbarBridge.undoSignal) { undo = true }
+        .confirmationDialog("恢复上一版？没有上一版时将显示原摘要。", isPresented: $undo) {
+            Button("撤销本次润色", role: .destructive) {
+                Task {
+                    do { try await bridge.handout(row, request: nil); refresh(row) }
+                    catch { model.show(error.localizedDescription, error: true) }
+                }
+            }
+        }
+    }
+
     private var meta: NoteMeta { loadedDocument?.meta ?? NoteMeta() }
 
     var body: some View {
         let visible = hasCurrentDocument || summaryViewOpen
         let annsJSON = NoteAnnotation.encodeSnakeCase(model.annotations)
         return VStack(spacing: 0) {
+            if let row = model.selectedNote, let bridge = model.bridge, hasCurrentDocument, !summaryViewOpen {
+                handoutDialogs(row, bridge)
+            }
             if !model.personal, meta.isLocal, meta.control != nil, canExportCurrent, !summaryViewOpen { reviewBanner }
             ZStack {
                 AppTheme.paperBackground
@@ -55,6 +78,23 @@ struct NoteReaderPane: View {
                             tocToggleSignal: tocToggleSignal,
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,
+                            hideHandouts: hidden,
+                            openHandout: { index, page in
+                                guard let row = model.selectedNote, let bridge = model.bridge else { return }
+                                let shelf = MaterialShelf(bridge: bridge, course: row.courseId)
+                                do {
+                                    guard meta.citations.indices.contains(index) else {
+                                        model.showMaterials(for: row.courseId)
+                                        return
+                                    }
+                                    let citation = meta.citations[index]
+                                    guard let item = try shelf.load().first(where: { $0.digest == citation.digest }) else {
+                                        throw BridgeError(message: "引用的原资料已移除。")
+                                    }
+                                    shelf.openDocument(item) { model.show($0, error: true) }
+                                    if page > 0 { model.show("引用页 · 第 \(page) 页") }
+                                } catch { model.show(error.localizedDescription, error: true) }
+                            },
                             annotationsJSON: annsJSON,
                             annotationsVersion: model.annotationsVersion,
                             relatedLookupResponse: relatedLookupResponse,
@@ -154,7 +194,7 @@ struct NoteReaderPane: View {
                         onReloadNote(row)
                     }
                 }
-                Button("去同步") { model.section = .sync }.buttonStyle(.borderedProminent)
+                Button("前往工作台同步") { model.showWorkbench(.sync) }.buttonStyle(.borderedProminent)
             } else if meta.publishable {
                 if meta.canReprocess, let control = meta.control, let version = meta.reviewVersion {
                     if model.reprocessing == control {

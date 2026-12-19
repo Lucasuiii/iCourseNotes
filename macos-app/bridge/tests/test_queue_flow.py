@@ -23,6 +23,11 @@ key = os.environ.get('DB_ENCRYPTION_KEY') if os.environ.get('ICOURSE_PERSONAL') 
 s = Store(Path(a.run_dir), key); tag = os.environ['FAKE_TAG']
 assert a.campus_mode == ('webvpn' if tag == '2-22' else 'auto')
 assert a.mlx_batch_size == ('2' if tag == '2-22' else '8')
+assert 'ICOURSE_HANDOUT_API' not in os.environ
+if Path(a.env_file).is_file() and 'AGY_ENABLED=true' in Path(a.env_file).read_text():
+    from src.ai.agy_provider import normalize_agy_model
+    chosen = next(line.split('=', 1)[1] for line in Path(a.env_file).read_text().splitlines() if line.startswith('AGY_MODEL='))
+    assert normalize_agy_model(chosen) == chosen
 if a.command == 'plan':
     s.save('manifest.enc', {'mlx_batch_size': int(a.mlx_batch_size), 'campus_access': a.campus_mode})
 Path(a.env_file).read_text()
@@ -45,8 +50,8 @@ except KeyboardInterrupt:
     progress['lectures'][tag] = {'status': 'paused'}; progress['status'] = 'paused'; s.save('progress.enc', progress)
 '''
 
-def bridge(root, *args):
-    out = subprocess.run([str(PY), str(root/'local-app/bridge/app_bridge.py'), *args], capture_output=True, text=True, cwd=root, env=dict(os.environ, ICOURSE_PROJECT_ROOT=str(root)))
+def bridge(root, *args, payload=None):
+    out = subprocess.run([str(PY), str(root/'local-app/bridge/app_bridge.py'), *args], input=json.dumps(payload) if payload else None, capture_output=True, text=True, cwd=root, env=dict(os.environ, ICOURSE_PROJECT_ROOT=str(root)))
     return json.loads(out.stdout)
 
 
@@ -69,8 +74,14 @@ def main():
         (work/'qwen-local-asr-test-env/bin').mkdir(parents=True)
         (work/'qwen-local-asr-test-env/bin/python').symlink_to(PY)
         shutil.copytree(APP/'bridge', root/'local-app/bridge')
+        personal = '--personal' in sys.argv
+        if personal:
+            bundled = root/'local-app/engine/source/src/ai'
+            bundled.mkdir(parents=True)
+            shutil.copy(APP.parent/'src/ai/agy_provider.py', bundled)
         src = rt/'fake-source'; (src/'scripts/local_history').mkdir(parents=True); (src/'.git').mkdir()
-        shutil.copy(SOURCE/'scripts/local_history/storage.py', src/'scripts/local_history/storage.py')
+        for module in ('storage.py', 'note_cache.py'):
+            shutil.copy(SOURCE/'scripts/local_history'/module, src/'scripts/local_history'/module)
         (src/'scripts/__init__.py').write_text(''); (src/'scripts/local_history/__init__.py').write_text('')
         (src/'scripts/local_history_refresh.py').write_text(FAKE_REFRESH)
         (src/'scripts/local_history/providers.py').touch()
@@ -79,7 +90,6 @@ def main():
         (src/'.local-history-refresh/settings.json').write_text(json.dumps({'key_file': str(root/'key'), 'env_files': []}))
         (rt/'active-source.json').write_text(json.dumps({'path': str(src), 'sha': 'test'}))
         os.environ['ICOURSE_QUEUE_POLL'] = '0.25'
-        personal = '--personal' in sys.argv
         if personal:
             os.environ.update(ICOURSE_PERSONAL='1', ICOURSE_ENGINE_ROOT=str(root),
                               DB_ENCRYPTION_KEY='test-key-not-secret-'+'0'*32, COURSE_IDS='3')
@@ -137,7 +147,19 @@ def main():
         fake_bin = root/'bin'
         fake_bin.mkdir()
         fake_agy = fake_bin/'agy'
-        fake_agy.write_text('#!/bin/sh\nexit 0\n')
+        os.environ['HOME'] = str(root)
+        expected = 'gemini-helium-medium' if personal else 'gemini-4-hydrogen-medium'
+        fake_agy.write_text(f"#!{Path(sys.executable).resolve()}\nexpected = {expected!r}\n" + """
+import json, sys
+from pathlib import Path
+assert sys.argv[sys.argv.index('--model') + 1] == expected
+assert '原始摘要' in sys.stdin.read()
+assert Path('page-1.txt').read_text() == 'abc'
+print(json.dumps(dict(event='step_update', step_update=dict(step_type='tool',tool_name='read_file',
+    state='DONE',tool_info=dict(parameters=dict(path='page-1.txt'))))))
+print(json.dumps(dict(event='result',result=dict(status='SUCCESS',
+    response=json.dumps([dict(after=1, pages=[1], body='模拟补充')])))))
+""")
         fake_agy.chmod(0o700)
         os.environ['PATH'] = str(fake_bin) + os.pathsep + os.environ['PATH']
         os.environ['ICOURSE_QUEUE_POLL'] = '0.2'
@@ -164,13 +186,43 @@ def main():
         lecture = {'course_id': '3', 'sub_id': '33', 'date': '2026-12-05', 'course_title': '模拟课程'}
         (q/'inventory.json').write_text(json.dumps({'status': 'complete', 'source_sha': sha, 'mode': 'direct',
                                                    'courses': [{'course_id':'3'}], 'unrecognized_available': [lecture]}))
-        r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33',
-                   '--agy-model', 'gemini-4-hydrogen-high')
+        plan = dict(course='3', model=expected, instructions='', pages=[
+            dict(number=1, digest='a'*64, id='12345678-1234-1234-1234-123456789abc', text=True, data='YWJj')])
+        if '--api-handout' in sys.argv:
+            import threading
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    assert self.path == '/v1/chat/completions'
+                    assert self.headers['Authorization'] == 'Bearer fixture-secret'
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    assert body['model'] == 'fixture/custom'
+                    text = body['messages'][0]['content']
+                    assert 'abc' in text and '原始摘要' in text and 'read_file' not in text
+                    reply = json.dumps([dict(after=1, pages=[1], body='模拟补充')])
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(dict(choices=[dict(finish_reason='stop', message=dict(content=reply))])).encode())
+
+                def log_message(self, *_):
+                    pass
+
+            server = HTTPServer(('127.0.0.1', 0), Handler)
+            threading.Thread(target=server.handle_request, daemon=True).start()
+            api = dict(kind='openai', id='fixture', base=f'http://127.0.0.1:{server.server_port}/v1', model='fixture/custom')
+            plan.update(api=api, model=api['model'], textOnly=True)
+            os.environ['ICOURSE_HANDOUT_API'] = json.dumps(dict(api, key='fixture-secret', maxTokens=4096))
+        r = bridge(root, 'start', '--control', str(q), '--sub-ids', '33', '--handouts',
+                   '--agy-model', expected, payload={'33': plan})
         assert r['ok'] and r['claim'] is not None, r
         target = json.loads((q/'targets.json').read_text())[0]
         control = Path(target['control'])
+        (Path(target['output'])/'summary.md').write_text('### 知识点\n原始摘要')
         env = (control/'queue.env').read_text()
-        assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=gemini-4-hydrogen-high' in env
+        assert 'AGY_ENABLED=true' in env and 'AGY_MODEL=' + expected in env
+        if '--api-handout' in sys.argv:
+            assert 'fixture-secret' not in env + (q/'handout-routing.json').read_text()
         assert 'SUMMARY_FIGURES=true' in env
         if personal:
             assert r['claim']['status'] == 'skipped'
@@ -184,7 +236,12 @@ def main():
         ready = wait(lambda: (lambda x: x if x['status'] == finished else None)(snap()))
         row = ready['lectures'][0]
         assert row['status'] == finished and row['phase'] == ('complete' if personal else 'independent_review'), row
-        print('Gemini pipeline reached', finished)
+        assert row['handout_status'] == 'complete', json.loads((control/'execution-status.json').read_text())
+        assert not (control/'handouts/handout-request.enc').exists()
+        result = bridge(root, 'note', '--control', str(control))
+        assert '模拟补充' in result['note']['summary'], result
+        assert '模拟补充' not in (Path(target['output'])/'summary.md').read_text()
+        print('Gemini pipeline reached', finished, 'with a local handout overlay')
 
     finally:
         if os.environ.get("KEEP"): print("kept", root)

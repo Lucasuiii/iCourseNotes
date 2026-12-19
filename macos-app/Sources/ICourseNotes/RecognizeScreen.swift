@@ -5,6 +5,8 @@ import SwiftUI
 struct RecognizeScreen: View {
     @Environment(AppModel.self) private var model
     @State private var range: TrendRange = .fifteen
+    @State private var choosingNote = false
+    @State private var configuring: InventoryLecture?
     @State private var confirmStart = false
     @State private var pauseConfirm: (queue: QueueInfo, message: String)?
     @State private var reviewRetryConfirm: (queue: QueueInfo, only: String?, message: String)?
@@ -12,14 +14,17 @@ struct RecognizeScreen: View {
     @State private var showOverview = false
     @AppStorage("qwenLowMemory") private var qwenLowMemory = false
     @AppStorage("recognitionProvider") private var summaryProvider = SummaryProvider.deepSeek
-    @AppStorage("recognitionGeminiModel") private var geminiModel = GeminiModel.hydrogen
-    @AppStorage("recognitionGeminiEffort") private var geminiEffort = GeminiEffort.medium
-
+    @AppStorage(AgyModel.key) private var variant = AgyModel.selection()
+    private var legacyAgent: Bool { model.activeLibrary == nil && summaryProvider == .gemini }
+    private var modelLabel: String {
+        model.activeLibrary?.choice(.summary)?.name ?? (legacyAgent ? model.agy.label(variant) : "课程摘要")
+    }
     private var selectedCount: Int { model.recognitionSelection.count }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("识别").font(.system(size: 24, weight: .semibold))
                 if let bridge = model.bridge, bridge.personal, !model.installer.ready {
                     ModelSetup(installer: model.installer, bridge: bridge)
                         .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
@@ -41,21 +46,34 @@ struct RecognizeScreen: View {
                 }
             }
             .padding(.horizontal, 32).padding(.vertical, 24)
-            // Hardware tiles need room only while recognising.
-            .frame(maxWidth: model.currentQueue?.coordinatorAlive == true ? 880 : 720)
+            .frame(maxWidth: 880)
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .navigationTitle("")
-        .confirmationDialog("用 \(summaryProvider == .gemini ? "Gemini" : "API 服务") 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
+        .sheet(isPresented: $choosingNote) { PolishNoteChooser() }
+        .sheet(item: $configuring) { lecture in
+            if let bridge = model.bridge {
+                MaterialPanel(bridge: bridge, course: lecture.courseId, title: lecture.courseTitle + " · " + lecture.date,
+                              automatic: { model.recognitionStore.handouts[lecture.subId] = $0 },
+                              existing: model.recognitionStore.handouts[lecture.subId])
+            }
+        }
+        .confirmationDialog("用 \(modelLabel) 处理 \(selectedCount) 堂？", isPresented: $confirmStart) {
             Button("开始识别") {
-                let variant = summaryProvider == .gemini ? geminiModel.variant(geminiEffort) : nil
-                Task { await model.startRecognition(agyModel: variant) }
+                let selectedModel = legacyAgent ? variant : nil
+                Task { await model.startRecognition(agyModel: selectedModel) }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            if summaryProvider == .gemini {
-                Text(model.personal ? "由 Antigravity Gemini 生成笔记，完成后保存在个人工作区。" : "由 Antigravity Gemini 4 \(geminiModel.title) 写初稿，完成配图和理论复核后进入待审核。")
+            let plans = model.recognitionSelection.compactMap { model.recognitionStore.handouts[$0] }
+            if !plans.isEmpty {
+                let names = Set(plans.map { plan in plan.api.map { "\($0.name) · \(plan.model)" } ?? model.agy.label(plan.model) })
+                Text("其中 \(plans.count) 讲将额外发送摘要和所选资料给 \(names.sorted().joined(separator: "、")) 润色，补充仅存本机。")
+            }
+            if let library = model.activeLibrary {
+                Text("将按任务使用 " + Set(AITask.allCases.filter { $0 != .handout }.compactMap { library.choice($0)?.name }).sorted().joined(separator: "、"))
+            } else if legacyAgent {
+                Text(model.personal ? "由 \(modelLabel) 生成笔记，完成后保存在个人工作区。" : "由 \(modelLabel) 写初稿，完成配图和理论复核后进入待审核。")
             } else {
                 Text(model.personal ? "识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。" : "按最新优先依次处理：获取音频 → 本机 Qwen 识别 → 课件 OCR、作业视觉、精选配图 → 摘要与理论复核。完成后停在待审核，不会自动推送或发邮件。")
             }
@@ -78,7 +96,7 @@ struct RecognizeScreen: View {
     // MARK: scan
 
     private var scanBlock: some View {
-        let ready = model.inventory?.ready ?? []
+        let ready = model.courseSequence.sorted(model.inventory?.ready ?? []) { ("", $0.courseId, $0.courseTitle) }
         let selectable = ready.filter { $0.selectable == true }
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -101,6 +119,7 @@ struct RecognizeScreen: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("润色已有摘要…") { choosingNote = true }.disabled(model.bridge == nil)
                 Button("本学期选课") { choosingCourses = true }
                     .disabled(model.scanning)
                     .sheet(isPresented: $choosingCourses) { TermCourseSheet() }
@@ -119,7 +138,22 @@ struct RecognizeScreen: View {
                         ForEach(Array(ready.enumerated()), id: \.element.id) { i, l in
                             if i > 0 { Divider().padding(.leading, 64) }
                             ReadyRow(lecture: l, checked: model.selection.contains(l.subId), started: model.inventory?.started == true) { on in
-                                if on { model.selection.insert(l.subId) } else { model.selection.remove(l.subId) }
+                                if on { model.selection.insert(l.subId) } else {
+                                    model.selection.remove(l.subId)
+                                    model.recognitionStore.handouts[l.subId] = nil
+                                }
+                            }
+                            if model.selection.contains(l.subId), l.selectable == true, model.inventory?.started != true {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        configuring = l
+                                    } label: {
+                                        if let plan = model.recognitionStore.handouts[l.subId] {
+                                            Label(plan.search == nil ? "已选 \(plan.pages.count) 页 · 识别后润色" : "AI 找页 · 识别后润色", systemImage: "checkmark.circle.fill")
+                                        } else { Label("识别后润色…", systemImage: "book.pages") }
+                                    }.buttonStyle(.borderless).disabled(model.starting)
+                                }.padding(.trailing, 16).padding(.bottom, 8)
                             }
                         }
                     }
@@ -142,7 +176,7 @@ struct RecognizeScreen: View {
             HStack(spacing: 10) {
                 Label(qwenLowMemory || model.inventory?.supportsEightLanes != true ? "Qwen · 双路" : "Qwen · 八路", systemImage: "waveform")
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                Text(summaryProvider == .gemini ? "Gemini · \(geminiModel.title) · \(geminiEffort.title)" : "API 服务")
+                Text(modelLabel)
                 Spacer()
                 startButton
             }
@@ -152,8 +186,8 @@ struct RecognizeScreen: View {
                     .fill(AppTheme.accent(for: model.accent))
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
-                Text(model.personal ? "识别完成后保存在个人工作区" : summaryProvider == .gemini
-                     ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。Gemini 4 \(geminiModel.title) 写初稿，完成后进入待审核"
+                Text(model.personal ? "识别完成后保存在个人工作区" : legacyAgent
+                     ? "执行转录、课件 OCR、作业读图、精选配图和理论复核。\(modelLabel) 写初稿，完成后进入待审核"
                      : "本机 Qwen BF16 识别 · 含课件 OCR、作业视觉、精选配图与理论复核 · 完成后停在待审核")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -179,8 +213,8 @@ struct RecognizeScreen: View {
     }
 
     @ViewBuilder private var otherLectures: some View {
-        let deferred = model.inventory?.deferred ?? []
-        let courses = model.inventory?.courses ?? []
+        let deferred = model.courseSequence.sorted(model.inventory?.deferred ?? []) { ("", $0.courseId, $0.courseTitle) }
+        let courses = model.courseSequence.sorted(model.inventory?.courses ?? []) { ("", $0.courseId, $0.courseTitle) }
         if !deferred.isEmpty || !courses.isEmpty {
             DisclosureGroup(isExpanded: $showOverview) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -363,5 +397,133 @@ struct RecognizeScreen: View {
         }
         .padding(16)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct PolishNoteChooser: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let rows: [NoteRow]
+    }
+    @State private var selected: Selection?
+    @State private var batching = false
+    @State private var checked: Set<String> = []
+    @State private var loading = true
+
+    @State private var term = CampusCourse.currentTermLabel()
+    @State private var course = ""
+
+    var body: some View {
+        let terms = model.termLabels
+        let active = terms.contains(term) ? term : (terms.first ?? "")
+        let rows = model.courseSequence.sorted(model.noteRows.filter { $0.termLabel == active }) { (active, $0.courseId, $0.courseTitle) }
+        let groups = Dictionary(grouping: rows, by: \.courseId)
+        var seen = Set<String>()
+        let ids = rows.map(\.courseId).filter { seen.insert($0).inserted }
+        let matches = rows.filter { row in
+            (course.isEmpty || course == row.courseId) &&
+            (query.isEmpty || "\(row.courseTitle) \(row.date) \(row.title)".localizedCaseInsensitiveContains(query))
+        }
+        let sections = Dictionary(grouping: matches, by: \.courseId)
+        VStack(spacing: 0) {
+            HStack {
+                Text("润色已有摘要").font(.title2.bold())
+                Spacer()
+                if batching {
+                    Button("取消多选") { batching = false; checked = [] }
+                    Button("批量润色（\(checked.count)）…") {
+                        selected = Selection(rows: rows.filter { checked.contains($0.id) })
+                    }.disabled(checked.isEmpty).buttonStyle(.borderedProminent)
+                } else {
+                    Button("批量润色…") { batching = true }
+                }
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding(18)
+            Divider()
+            HStack(spacing: 0) {
+                VStack {
+                    Picker("学期", selection: Binding(get: { active }, set: { term = $0; course = ""; query = ""; checked = [] })) {
+                        if terms.isEmpty { Text("暂无学期").tag("") }
+                        ForEach(terms, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().padding([.top, .horizontal], 12)
+                    List {
+                        courseButton("全部课程", "", rows.count)
+                        ForEach(ids, id: \.self) { id in
+                            courseButton(groups[id]?.first?.courseTitle ?? id, id, groups[id]?.count ?? 0)
+                        }
+                    }.listStyle(.sidebar)
+                }.frame(width: 216).background(AppTheme.sidebarBackground)
+                Divider()
+                VStack(spacing: 0) {
+                    HStack {
+                        TextField("搜索课程、日期或标题", text: $query).textFieldStyle(.roundedBorder)
+                        if batching {
+                            Button("全选本课") { checked = Set(matches.map(\.id)) }
+                                .disabled(course.isEmpty || matches.isEmpty)
+                            Button("清空") { checked = [] }
+                        }
+                    }.padding(14)
+                    if batching {
+                        Text("每批限同一门课程。切换课程会清空勾选。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    List {
+                        ForEach(ids, id: \.self) { id in
+                            if let notes = sections[id], let first = notes.first {
+                                Section(first.courseTitle) {
+                                    ForEach(notes) { row in
+                                        Button {
+                                            if !batching { selected = Selection(rows: [row]); return }
+                                            if course.isEmpty { course = row.courseId }
+                                            if !checked.insert(row.id).inserted { checked.remove(row.id) }
+                                        } label: {
+                                            HStack {
+                                                if batching {
+                                                    Image(systemName: checked.contains(row.id) ? "checkmark.square.fill" : "square")
+                                                        .foregroundStyle(Color.accentColor)
+                                                }
+                                                Text(row.date).monospacedDigit().foregroundStyle(.secondary)
+                                                Text(row.title.isEmpty ? row.courseTitle : row.title).lineLimit(2)
+                                                Spacer()
+                                                if !batching { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
+                                            }.padding(.vertical, 5).contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }.overlay {
+                        if matches.isEmpty {
+                            if loading { ProgressView() } else { Text("没有匹配的摘要").foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+        }.frame(width: 780, height: 530)
+        .task { await model.loadNotes(syncIfEmpty: false); loading = false }
+        .sheet(item: $selected) { selection in
+            if let bridge = model.bridge, let row = selection.rows.first {
+                let detail = selection.rows.count == 1 ? row.date : "\(selection.rows.count) 讲"
+                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(detail)", rows: selection.rows, completed: {
+                    checked = []
+                    batching = false
+                    model.handoutRevision += 1
+                    model.show("已保存讲义补充，可在笔记中查看。")
+                    Task { await model.loadNotes(syncIfEmpty: false) }
+                })
+            }
+        }
+    }
+    private func courseButton(_ title: String, _ id: String, _ count: Int) -> some View {
+        Button { if course != id { checked = [] }; course = id; query = "" } label: {
+            HStack {
+                Text(title).lineLimit(2)
+                Spacer()
+                Text(String(count)).foregroundStyle(.secondary)
+            }.padding(7).background(course == id ? Color.accentColor.opacity(0.15) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }

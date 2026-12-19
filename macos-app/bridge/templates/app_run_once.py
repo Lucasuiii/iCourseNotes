@@ -7,6 +7,7 @@ frozen plan with the identical command line the backend requires.
 import os,sys,json,subprocess,time,threading,sqlite3,contextlib,shutil
 from pathlib import Path
 os.umask(0o077);ROOT=Path(__file__).resolve().parent;REPO=ROOT/'repo';BASE=ROOT.parents[1]
+handout_api=os.environ.pop('ICOURSE_HANDOUT_API',None)
 personal=os.environ.get('ICOURSE_PERSONAL')=='1'
 PY=Path(sys.executable) if personal else ROOT.parent/'qwen-local-asr-test-env/bin/python'
 sys.path.insert(0,str(REPO))
@@ -66,6 +67,8 @@ with marker.open('x') as f:json.dump({'initial_blocks':initial_blocks,'pid':os.g
 env=dict(os.environ,DYLD_FALLBACK_LIBRARY_PATH='/opt/homebrew/lib',PYTHONUNBUFFERED='1',OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='4')
 manifest=STORE.read('manifest.enc')
 cmd=[str(PY),'-m','scripts.local_history_refresh','--env-file',str(ROOT/'queue.env'),'--run-dir',str(STORE.root),'--campus-mode',manifest.get('campus_access','auto'),'--automatic-terms','--mlx-batch-size',str(manifest['mlx_batch_size']),'--review-scope','theory']
+if selection.get('agy_summary_model') or selection.get('agent_routes'):
+ cmd[1:1]=[str(Path(os.environ['ICOURSE_APP_BRIDGE']).with_name('agy_worker.py')),selection.get('agy_summary_model') or '--routes']
 if TRANSCRIPT_ONLY:cmd.append('--transcript-only')
 stop=threading.Event()
 os.environ.pop('ICOURSE_AI_ROUTES',None)
@@ -135,6 +138,18 @@ try:
  else:
   save(phase='content_validation')
   if invoke(cmd+['review'],'review-private.log'):raise RuntimeError('LocalReviewExportFailed')
+  if (ROOT/'handouts/handout-request.enc').exists():
+   save(handout_status='running')
+   try:
+    result=subprocess.run([str(PY),os.environ['ICOURSE_APP_BRIDGE'],'handout','automatic','--control',str(ROOT)],
+                          env=dict(os.environ,ICOURSE_HANDOUT_API=handout_api) if handout_api else os.environ,
+                          cwd=BASE,capture_output=True,check=True,timeout=2040)
+    response=json.loads(result.stdout)
+    ok=response.get('ok')
+    if not ok:save(handout_error=response.get('error_type') or response.get('message'))
+   except (OSError,KeyError,ValueError,subprocess.SubprocessError):
+    ok=False
+   save(handout_status='complete' if ok else 'failed')
   save(status='completed' if personal else 'awaiting_content_review',phase='complete' if personal else 'independent_review',error_type=None,saved_blocks=len(checkpoint.get('rows',[])),planned_blocks=len(checkpoint['spec']['plan']['blocks']))
 except SystemExit:raise
 except BaseException as e:

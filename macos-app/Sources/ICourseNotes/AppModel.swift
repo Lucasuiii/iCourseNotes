@@ -3,21 +3,15 @@ import Foundation
 import Observation
 import SwiftUI
 
-enum AppSection: String, CaseIterable, Identifiable {
-    case recognize, notes, sync
-    var id: String { rawValue }
-    var title: String {
+enum AppSection { case notes, workbench }
+
+enum WorkbenchTab: String {
+    case recognize, sync, materials, api, courses, prompts, settings, campus, resources, ready, health, updates
+
+    var isConfiguration: Bool {
         switch self {
-        case .recognize: return "识别"
-        case .notes: return "笔记"
-        case .sync: return "同步"
-        }
-    }
-    var icon: String {
-        switch self {
-        case .recognize: return "waveform"
-        case .notes: return "book.pages"
-        case .sync: return "arrow.triangle.2.circlepath"
+        case .recognize, .sync, .materials: false
+        default: true
         }
     }
 }
@@ -30,19 +24,49 @@ struct Toast: Identifiable, Equatable {
 
 @MainActor @Observable
 final class AppModel {
+    let account = LocalAccount.current
+    var canSwitchWorkspace: Bool {
+        !scanning && !starting && !syncing && !publicationBusy && !installer.running &&
+        !startingPush && busyAction == nil && exporting == nil && status?.workerActive != true &&
+        !(status?.queues ?? []).contains { $0.coordinatorAlive }
+    }
+    let agy = AgyCatalog()
+    var activeLibrary: ModelLibrary?
     let recognitionStore = RecognitionStore()
     let notesStore = NotesLibraryStore()
     let syncStore = SyncCloudStore()
     let mcpStore = MCPStore()
 
     var section: AppSection = .notes {
-        didSet {
-            if section == .notes && oldValue != .notes && notes == nil { Task { await loadNotes() } }
-            macmon.setPublishing(section == .recognize)
-        }
+        didSet { macmon.setPublishing(isRecognizeActive) }
     }
-    var accent: AppAccent = AppAccent(rawValue: UserDefaults.standard.string(forKey: "appAccent") ?? "") ?? .clay {
-        didSet { UserDefaults.standard.set(accent.rawValue, forKey: "appAccent") }
+    private(set) var workbenchTab: WorkbenchTab = .recognize {
+        didSet { macmon.setPublishing(isRecognizeActive) }
+    }
+    var isRecognizeActive: Bool {
+        section == .workbench && workbenchTab == .recognize
+    }
+
+    func showReader() {
+        section = .notes
+    }
+
+    var materialCourseID: String?
+
+    func showMaterials(for course: String) {
+        materialCourseID = course
+        showWorkbench(.materials)
+    }
+
+    func showWorkbench(_ tab: WorkbenchTab? = nil) {
+        guard bridge != nil else { return }
+        let target = tab ?? workbenchTab
+        workbenchTab = personal && target == .sync ? .recognize : target
+        section = .workbench
+    }
+
+    var accent: AppAccent = AppAccent(rawValue: LocalAccount.current.defaults.string(forKey: "appAccent") ?? "") ?? .clay {
+        didSet { account.defaults.set(accent.rawValue, forKey: "appAccent") }
     }
     var bridge: Bridge?
     var macmon: Macmon { recognitionStore.macmon }
@@ -93,8 +117,10 @@ final class AppModel {
         get { notesStore.notes }
         set { notesStore.notes = newValue }
     }
+    var handoutRevision = 0
     var noteRows: [NoteRow] { notesStore.noteRows }
-    var courses: [String] { notesStore.courses }
+    var courseSequence: CourseSequence { notesStore.sequence }
+    var courses: [String] { courseSequence.titles }
     var termLabels: [String] { notesStore.termLabels }
     var noteSearchRevision: Int { notesStore.noteSearchRevision }
     var syncing: Bool {
@@ -170,16 +196,16 @@ final class AppModel {
     }
 
     // ticked-off attention items (persisted; see Attention.swift)
-    var acknowledged: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "acknowledgedAttention") ?? []) {
-        didSet { UserDefaults.standard.set(Array(acknowledged), forKey: "acknowledgedAttention") }
+    var acknowledged: Set<String> = Set(LocalAccount.current.defaults.stringArray(forKey: "acknowledgedAttention") ?? []) {
+        didSet { account.defaults.set(Array(acknowledged), forKey: "acknowledgedAttention") }
     }
 
     var toast: Toast?
     var exporting: (done: Int, total: Int, label: String)?
     var showBatchExport = false
-    var showBatchMarkdownExport = false
-    var exportIncludeAnnotations: Bool = (UserDefaults.standard.object(forKey: "exportIncludeAnnotations") as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(exportIncludeAnnotations, forKey: "exportIncludeAnnotations") }
+    var showCurrentExport = false
+    var exportIncludeAnnotations: Bool = (LocalAccount.current.defaults.object(forKey: "exportIncludeAnnotations") as? Bool) ?? true {
+        didSet { account.defaults.set(exportIncludeAnnotations, forKey: "exportIncludeAnnotations") }
     }
     @ObservationIgnored private var pdfExporter: PDFExporter?
     var exporter: PDFExporter {
@@ -195,9 +221,12 @@ final class AppModel {
     var personal: Bool { bridge?.personal == true }
 
     init() {
-        if let root = Bridge.locateProject() {
-            bridge = Bridge.configured(root)
-        }
+        configureBridge()
+    }
+
+    private func configureBridge() {
+        bridge = Bridge.locateProject().map(Bridge.configured)
+        notesStore.loadOrder(root: bridge?.projectRoot, defaults: account.defaults)
     }
 
     private func isCurrentProject(_ root: URL) -> Bool {
@@ -214,7 +243,7 @@ final class AppModel {
     }
 
     private func cleanAudio(_ bridge: Bridge) {
-        guard bridge.personal, let days = UserDefaults.standard.object(forKey: "audioRetention") as? Int, days >= 0 else { return }
+        guard bridge.personal, let days = LocalAccount.current.defaults.object(forKey: "audioRetention") as? Int, days >= 0 else { return }
         Task.detached(priority: .utility) {
             let _: WorkspaceReport? = try? bridge.exchange("mac_health.py", in: bridge.projectRoot,
                 request: ["personal": true, "model": ModelInstaller.location.path, "audioDays": days], timeout: 90)
@@ -223,12 +252,13 @@ final class AppModel {
 
     func startup() {
         guard let bridge else { return }
+        activeLibrary = try? AISettings.read(DesktopCredentials(root: bridge.projectRoot).read()).library
         if bridge.personal {
             Task {
                 do {
-                    _ = try await Task.detached { try PersonalWorkspace.prepare() }.value
+                    _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.projectRoot) }.value
                     guard self.bridge?.projectRoot == bridge.projectRoot else { return }
-                    showSetup = !UserDefaults.standard.bool(forKey: "personalSetupComplete")
+                    showSetup = !LocalAccount.current.defaults.bool(forKey: "personalSetupComplete")
                     cleanAudio(bridge)
                     installer.inspect(bridge)
                     startPolling()
@@ -244,7 +274,10 @@ final class AppModel {
         startCloudPolling()
         // Launch arguments (e.g. `--args -section notes -noteSub 695615`) open a view directly.
         let d = UserDefaults.standard
-        if let s = d.string(forKey: "section").flatMap(AppSection.init(rawValue:)) { section = s }
+        if let target = d.string(forKey: "section") {
+            if target == "workbench" { showWorkbench() }
+            else if let tab = WorkbenchTab(rawValue: target) { showWorkbench(tab) }
+        }
         Task {
             await loadNotes(); await loadInventory()
             if let sub = d.string(forKey: "noteSub") { selectedNote = noteRows.first { $0.subId == sub } }
@@ -254,12 +287,16 @@ final class AppModel {
     }
 
     func setProject(_ url: URL) {
+        guard Bridge.availableProject(url, for: account) else {
+            show("此项目已关联其他本机账号", error: true)
+            return
+        }
         pollTask?.cancel()
         pollRefresh?.task.cancel()
         pollRefresh = nil
         lastPollAt = 0
-        UserDefaults.standard.set(url.path, forKey: "projectRoot")
-        bridge = Bridge.locateProject().map(Bridge.configured)
+        account.defaults.set(url.path, forKey: "projectRoot")
+        configureBridge()
         recognitionStore.resetWorkspaceState()
         notesStore.resetForWorkspaceChange()
         mcpStore.reset()
@@ -332,7 +369,6 @@ final class AppModel {
         await recognitionStore.refreshStatus(
             bridge: bridge,
             personal: personal,
-            isRecognizeActive: section == .recognize,
             getNoteRows: { noteRows },
             getSelectedNote: { selectedNote },
             selectNote: { selectedNote = $0 },
@@ -398,10 +434,9 @@ final class AppModel {
             bridge: bridge,
             personal: personal,
             installerReady: installer.ready,
-            onNeedSetup: { showSetup = true },
+            onNeedSetup: { showReader(); showSetup = true },
             onStarted: {
                 await refreshStatus()
-                section = .recognize
             },
             showToast: { msg, err in show(msg, error: err) }
         )
@@ -413,7 +448,7 @@ final class AppModel {
         await loadNotes(syncIfEmpty: false)
         guard let row = noteRows.first(where: { $0.isExternal && $0.subId == subId }) else { return }
         selectedNote = row
-        section = .notes
+        showReader()
     }
 
     func clearNoteCache(_ id: NoteRow.ID? = nil) {
@@ -490,7 +525,7 @@ final class AppModel {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try await exporter.export(try await fetchNote(first), to: dir.appending(path: "single.pdf"), transcript: true)
-            let termRows = rows.filter { $0.term == term }.sorted { ($0.courseTitle, $0.date) < ($1.courseTitle, $1.date) }
+            let termRows = courseSequence.exportRows(rows.filter { $0.term == term })
             var items: [PDFExporter.Item] = []
             for r in termRows { items.append(.init(row: r, payload: try await fetchNote(r))) }
             _ = try await exporter.exportBatch(items, folder: nil, merged: dir.appending(path: "merged.pdf"), transcript: false) { _ in }

@@ -85,6 +85,8 @@ def lecture_status(b: Workspace, item, crypto, queue_entry=None):
            'transcript_only': item.get('transcript_only') is True,
            'agy_model': b.safe_code(item.get('agy_summary_model') or item.get('agy_model')),
            'summary_version': b.safe_code(status.get('summary_version')),
+           'handout_status': status.get('handout_status'),
+           'handout_error': str(status.get('handout_error') or '')[:240] if status.get('handout_status') == 'failed' else None,
            'summary_error': status.get('summary_error') if status.get('phase') == 'agy_summary' else None,
            'error_type': b.safe_code(status.get('error_type')), 'data_commit': b.safe_code(status.get('data_commit')),
            'email_status': b.safe_code(status.get('email_status')), 'cleanup_complete': status.get('cleanup_complete') is True,
@@ -535,9 +537,21 @@ def route_stamp(env):
     return hashlib.sha256(json.dumps(routes, sort_keys=True).encode()).hexdigest()
 
 
+def handout_stamp(b):
+    service = getattr(b, 'handout_api', None)
+    if not service:
+        return None
+    public = {k: service[k] for k in ('id', 'kind', 'base', 'model', 'effort') if k in service}
+    return hashlib.sha256(json.dumps(public, sort_keys=True).encode()).hexdigest()
+
+
 def cmd_start(b: Workspace, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
+    from agy_worker import adapter_kinds
+    adapters = set() if agy_model else adapter_kinds(b.ENV.get('ICOURSE_AI_ROUTES'))
+    if 'antigravity' in adapters:
+        bridge_external.agy_executable(b)
     if agy_model:
         if not b.AGY_MODEL.fullmatch(agy_model):
             raise b.Refused('请选择支持的 Antigravity 模型和推理档位')
@@ -581,6 +595,10 @@ def cmd_start(b: Workspace, args):
     personal = b.PERSONAL
     width = qwen_decode_width(source, b.ENV)
     prepared = []
+    plans = {}
+    if getattr(args, 'handouts', False):
+        import bridge_handouts
+        plans = bridge_handouts.queue_plans(b, selected)
     for row in selected:
         cid, sid, day = row['course_id'], row['sub_id'], row['date']
         r = b.WORK / f'local-latest-{cid}-{sid}-{stamp}'
@@ -608,12 +626,16 @@ def cmd_start(b: Workspace, args):
         if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
         (r / 'queue.env').write_text(queue_env)
+        if adapters:
+            row['agent_routes'] = True
         if agy_model:
             row['agy_summary_model'] = agy_model
         b.write_json(r / 'selection.json', row)
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
                '--campus-mode', 'auto', '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
+        if agy_model or adapters:
+            cmd[1:1] = [str(b.HERE / 'agy_worker.py'), agy_model or '--routes']
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
         for suffix, name in preparation:
             with (r / name).open('wb') as log:
@@ -630,14 +652,18 @@ def cmd_start(b: Workspace, args):
         b.write_json(r / 'control-files.json', files)
         for old in retired.get(sid, []):
             supersede_failed(b, old, r)
+        if sid in plans:
+            b.store(r/'handouts').save(bridge_handouts.REQUEST, plans[sid])
         row.update(control=str(r), output=str(output))
         prepared.append(row)
         start_description = '完整识别包含转录、课件 OCR、作业读图、配图、摘要与理论复核，完成后进入待审核。'
         if seeded:
             start_description += '\n已找到完整转录，核对音频与识别配置后沿用。'
         if agy_model:
-            start_description += '\nAntigravity Gemini 负责生成初稿。'
+            start_description += '\nAntigravity ' + agy_model + ' 负责生成初稿。'
         (output / 'start-report.md').write_text('# 本机识别启动\n\n' + day + '《' + row['course_title'] + '》（' + cid + '/' + sid + '）。\n\n' + start_description + '\n')
+    if any(plan.get('api') for plan in plans.values()):
+        b.write_json(control / 'handout-routing.json', {'digest': handout_stamp(b)})
     if digest := route_stamp(b.ENV):
         b.write_json(control / 'ai-routing.json', {'digest': digest})
     b.write_json(control / 'targets.json', prepared)
@@ -653,9 +679,16 @@ def cmd_start(b: Workspace, args):
 
 
 def launch_queue(b: Workspace, control, extra):
+    env = dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'), ICOURSE_PROJECT_ROOT=str(b.BASE))
+    routing = control / 'handout-routing.json'
+    if routing.exists():
+        digest = handout_stamp(b)
+        if not digest or digest != (b.read_json(routing) or {}).get('digest'):
+            raise b.Refused('请恢复原有的润色 API 服务和模型后再续跑。')
+        env['ICOURSE_HANDOUT_API'] = json.dumps(b.handout_api)
     with (control / 'coordinator-private.log').open('ab') as log:
         child = subprocess.Popen([str(b.PY), str(control / 'app_queue.py')] + extra, cwd=b.BASE,
-                                 env=dict(b.ENV, ICOURSE_APP_BRIDGE=str(b.HERE / 'app_bridge.py'), ICOURSE_PROJECT_ROOT=str(b.BASE)),
+                                 env=env,
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     b.write_json(control / ('launch-result.json' if not extra else 'app-resume-launch.json'),
                  {'pid': child.pid, 'started': time.time(), 'single_model': True, 'checkpoint_blocks': 2, 'args': extra,

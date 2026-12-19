@@ -39,7 +39,12 @@ struct ICourseLocalApp: App {
 
     var body: some Scene {
         Window("iCourseNotes", id: "main") {
-            RootView(appearance: $appearance)
+            RootView(appearance: $appearance) { personal in
+                model.stopWorkspace()
+                LocalAccount.current.defaults.set(personal, forKey: PersonalWorkspace.preference)
+                model = AppModel()
+            }
+                .defaultAppStorage(model.account.defaults)
                 .environment(model)
                 .tint(AppTheme.accent(for: model.accent))
                 .frame(minWidth: 1040, minHeight: 680)
@@ -55,29 +60,27 @@ struct ICourseLocalApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { model.showWorkbench(.settings) }
+                    .keyboardShortcut(",")
+                    .disabled(model.bridge == nil || model.showSetup)
+            }
             NoteSearchCommands()
-            CommandMenu("识别") {
-                Button("检查新回放") { model.section = .recognize; Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
+            CommandMenu("工作台") {
+                Button("笔记") { model.showReader() }.keyboardShortcut("1")
+                Button("工作台") { model.showWorkbench() }.keyboardShortcut("2")
+                    .disabled(model.bridge == nil)
+                Divider()
+                Button("检查新回放") { model.showWorkbench(.recognize); Task { await model.scan() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 if !model.personal {
                     Button("同步笔记与批注") { Task { await model.syncNotes(includeAnnotations: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 }
                 Divider()
-                Menu("批量导出") {
-                    Button("PDF…") { model.section = .notes; model.showBatchExport = true }
-                        .keyboardShortcut("e", modifiers: [.command, .shift])
-                    Button("Markdown…") { model.section = .notes; model.showBatchMarkdownExport = true }
-                }
+                Button("当前笔记导出…") { model.showCurrentExport = true }
+                    .disabled(model.section != .notes || model.selectedNote == nil || model.exporting != nil)
+                Button("批量导出…") { model.showReader(); model.showBatchExport = true }
+                    .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(model.exporting != nil)
             }
-        }
-        Settings {
-            AccountSettings(model: model) { personal in
-                model.stopWorkspace()
-                UserDefaults.standard.set(personal, forKey: PersonalWorkspace.preference)
-                model = AppModel()
-            }
-                .environment(updates)
-                .id(ObjectIdentifier(model))
-                .tint(AppTheme.accent(for: model.accent))
         }
     }
 }
@@ -101,14 +104,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor @Observable
 final class NotesToolbarBridge {
+    var undoSignal = 0
+    var canUndoHandout = false
     var canExportCurrent = false
     var canReturnToReading = false
     var showTocButton = false
     var tocOpen = false
     var summaryOpen = false
     var annotationsHidden = false
-    @ObservationIgnored var onExportPDF: ((Bool) -> Void)?
-    @ObservationIgnored var onExportMarkdown: (() -> Void)?
     @ObservationIgnored var onReturnToReading: (() -> Void)?
     @ObservationIgnored var onToggleToc: (() -> Void)?
     @ObservationIgnored var onToggleSummary: (() -> Void)?
@@ -118,8 +121,11 @@ final class NotesToolbarBridge {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Binding var appearance: AppAppearance
+    let switchWorkspace: (Bool) -> Void
+    @State private var retainSettings = false
     @AppStorage("notesSidebarVisible") private var notesSidebarVisible = true
     @AppStorage("readerScale") private var readerScale = 1.0
+    @AppStorage("hideHandouts") private var hideHandouts = false
     @State private var notesToolbar = NotesToolbarBridge()
 
     var body: some View {
@@ -134,16 +140,18 @@ struct RootView: View {
                         .opacity(model.section == .notes ? 1 : 0)
                         .allowsHitTesting(model.section == .notes)
                         .accessibilityHidden(model.section != .notes)
-                    if model.section == .recognize {
-                        RecognizeScreen()
-                    } else if model.section == .sync {
-                        SyncScreen()
+                    if model.section == .workbench || retainSettings {
+                        WorkbenchScreen(retainSettings: $retainSettings, switchWorkspace: switchWorkspace)
+                            .opacity(model.section == .workbench ? 1 : 0)
+                            .disabled(model.section != .workbench)
+                            .allowsHitTesting(model.section == .workbench)
+                            .accessibilityHidden(model.section != .workbench)
                     }
                 }
             }
         }
         .sheet(isPresented: $model.showSetup) {
-            AccountSettings(model: model, onboarding: true, switchWorkspace: { _ in })
+            AccountSettings(model: model, onboarding: true, retainDraft: .constant(false), switchWorkspace: { _ in })
                 .tint(AppTheme.accent(for: model.accent))
                 .interactiveDismissDisabled()
         }
@@ -168,24 +176,20 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItem(placement: .principal) {
-                Picker("", selection: $model.section) {
-                    ForEach(AppSection.allCases.filter { !model.personal || $0 != .sync }) { s in
-                        Text(title(for: s)).tag(s)
+                if model.bridge != nil {
+                    Picker("页面", selection: $model.section) {
+                        Text(notesTitle).tag(AppSection.notes)
+                        Text("工作台").tag(AppSection.workbench)
                     }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 178)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 216)
             }
             if #available(macOS 26.0, *) {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if model.section == .notes && !notesSidebarVisible {
-                    SettingsLink { Label("设置", systemImage: "gearshape") }
-                        .help("设置（⌘,）")
-                }
-                if model.installer.running && model.section != .recognize {
-                    Button { model.section = .recognize } label: {
+                if model.installer.running && !model.isRecognizeActive {
+                    Button { model.showWorkbench(.recognize) } label: {
                         if model.installer.downloading {
                             HStack {
                                 ProgressView(value: model.installer.progress).frame(width: 74)
@@ -194,8 +198,10 @@ struct RootView: View {
                         } else { Text(model.installer.status) }
                     }.help("查看语音模型准备进度")
                 }
-                if model.currentQueue?.coordinatorAlive == true { RunningChip() }
-                if model.bridge != nil, model.section == .recognize,
+                if model.currentQueue?.coordinatorAlive == true && !model.isRecognizeActive {
+                    RunningChip()
+                }
+                if model.bridge != nil, model.isRecognizeActive,
                    let qs = model.status?.queues, qs.count > 1 {
                     Menu {
                         ForEach(qs) { q in
@@ -225,26 +231,9 @@ struct RootView: View {
                     }
                     .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
                     Menu {
-                        Toggle("导出时包含个人批注", isOn: $model.exportIncludeAnnotations)
-                        Divider()
-                        Button("当前笔记导出为 PDF…") { notesToolbar.onExportPDF?(false) }
+                        Button("当前笔记导出…") { model.showCurrentExport = true }
                             .disabled(!notesToolbar.canExportCurrent)
-                        Button("当前笔记导出为 PDF（含整理转录）…") { notesToolbar.onExportPDF?(true) }
-                            .disabled(!notesToolbar.canExportCurrent)
-                        Button("当前笔记导出为 Markdown…") { notesToolbar.onExportMarkdown?() }
-                            .disabled(!notesToolbar.canExportCurrent)
-                        Divider()
-                        Button("批量导出 PDF…") { model.showBatchExport = true }
-                        Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
-                        Divider()
-                        Button("导出个人标记汇总（PDF）…") {
-                            Task { await model.exportAnnotationsChecklist(format: "pdf") }
-                        }
-                        .disabled(model.annotations.isEmpty)
-                        Button("导出个人标记汇总（Markdown）…") {
-                            Task { await model.exportAnnotationsChecklist(format: "markdown") }
-                        }
-                        .disabled(model.annotations.isEmpty)
+                        Button("批量导出…") { model.showBatchExport = true }
                     } label: { Label("导出", systemImage: "square.and.arrow.up") }
                     .help("导出 PDF 或 Markdown")
                     .disabled(model.exporting != nil)
@@ -275,6 +264,10 @@ struct RootView: View {
                     .pickerStyle(.inline)
                     if model.section == .notes {
                         Divider()
+                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
+                        if notesToolbar.canUndoHandout {
+                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        }
                         Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
                             notesToolbar.onToggleAnnotationsVisible?()
                         }
@@ -305,22 +298,18 @@ struct RootView: View {
         }
     }
 
-    private func title(for s: AppSection) -> String {
-        let n: Int
-        switch s {
-        case .recognize: n = model.inventory?.ready?.filter { $0.selectable == true }.count ?? 0
-        case .notes: n = model.personal ? 0 : model.notes?.local?.filter { $0.status == "awaiting_content_review" && $0.approved != true }.count ?? 0
-        case .sync: n = model.notes?.local?.filter { $0.approved == true && $0.publicationStatus == nil }.count ?? 0
-        }
-        return n > 0 ? "\(s.title) \(n)" : s.title
+    private var notesTitle: String {
+        let count = model.personal ? 0 : model.notes?.local?.filter {
+            $0.status == "awaiting_content_review" && $0.approved != true
+        }.count ?? 0
+        return count > 0 ? "笔记 \(count)" : "笔记"
     }
 }
 
-/// Compact toolbar status while a queue is recognising; click to open 识别.
 struct RunningChip: View {
     @Environment(AppModel.self) private var model
     var body: some View {
-        Button { model.section = .recognize } label: {
+        Button { model.showWorkbench(.recognize) } label: {
             HStack(spacing: 6) {
                 Circle().fill(AppTheme.accent(for: model.accent)).frame(width: 6, height: 6)
                 if let l = model.activeLecture {

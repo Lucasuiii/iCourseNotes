@@ -787,6 +787,13 @@
       if (handleArrow(event.key, event.repeat)) event.preventDefault();
     });
     content.addEventListener('click', function (event) {
+      var label = event.target.closest('.handout-supplement > p:first-child > strong');
+      if (label && window.webkit && opts.readerID) {
+        var page = label.textContent.match(/第\s*(\d+)/);
+        var index = Array.from(content.querySelectorAll('.handout-supplement')).indexOf(label.closest('.handout-supplement'));
+        if (page && index >= 0) post({ type: 'handout', readerID: opts.readerID, index: index, page: Number(page[1]) });
+        return;
+      }
       var button = event.target.closest('.note-neighbors button');
       if (button && !button.disabled) navigate(button.dataset.direction);
     });

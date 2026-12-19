@@ -1,7 +1,41 @@
 import XCTest
+import PDFKit
 @testable import ICourseNotes
 
 final class SettingsTests: XCTestCase {
+    func testLocalAccountIsolation() {
+        let first = LocalAccount(id: UUID()), second = LocalAccount(id: UUID())
+        let key = "displayUsername"
+        defer { first.defaults.removeObject(forKey: key) }
+        first.defaults.set("Account A", forKey: key)
+        XCTAssertEqual(first.name, "Account A")
+        XCTAssertNil(second.defaults.string(forKey: key))
+        XCTAssertNotEqual(first.courseKey, second.courseKey)
+        XCTAssertEqual(LocalAccount.original.root, PersonalWorkspace.root)
+        XCTAssertNotEqual(first.root, LocalAccount.original.root)
+        let bridge = Bridge(projectRoot: URL.temporaryDirectory, personal: true, account: second)
+        XCTAssertEqual(bridge.projectRoot, second.root)
+        XCTAssertNotEqual(bridge.projectRoot, first.root)
+    }
+
+    func testMaterialsByTerm() throws {
+        let note = NoteRow(subId: "1", courseId: "old", courseTitle: "数学", date: "", title: "",
+                           source: .data, status: nil, figures: nil, emailed: false, termLabel: "2025–2026 春季学期")
+        let data = Data("""
+        [{"courseId":"new","courseTitle":"数学","subId":"2","date":"2027-01-12"},
+         {"courseId":"old","courseTitle":"数学","subId":"3","date":"2026-09-02"},
+         {"courseId":"unknown","courseTitle":"其他课","subId":"4","date":""}]
+        """.utf8)
+        let rows = try JSONDecoder().decode([InventoryLecture].self, from: data)
+        let entries = MaterialCourse.index(notes: [note], ready: rows)
+        XCTAssertEqual(entries.map(\.id), ["new", "old", "unknown"])
+        XCTAssertEqual(entries.first?.term, "2026–2027 秋季学期")
+        XCTAssertEqual(MaterialCourse.selected(in: entries, target: nil, term: note.termLabel)?.id, "old")
+        XCTAssertEqual(MaterialCourse.selected(in: entries, target: "new", term: note.termLabel)?.id, "new")
+        XCTAssertEqual(MaterialCourse.selected(in: entries, target: nil, term: "missing")?.id, "new")
+        XCTAssertNil(MaterialCourse.selected(in: [], target: nil))
+    }
+
     func testScope() throws {
         let values = ["STUID":"1", "UISPSW":"pass", "DEEPSEEK_API_KEY":"test", "GH_TOKEN":"ignored"]
         XCTAssertEqual(DesktopCredentials.fields(values, for: "scan"), ["STUID":"1", "UISPSW":"pass", "UIS_OTP_SECRET":""])
@@ -77,6 +111,8 @@ extension SettingsTests {
         try Data(fixture.utf8).write(to: env)
         for file in [settings, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
         let store = DesktopCredentials(root: root, engine: engine)
+        XCTAssertEqual(try store.projectCampus(at: root),
+                       ["STUID": "00123", "UISPSW": "fake", "UIS_OTP_SECRET": "JBSWY3DPEHPK3PXP"])
         func lookup(_ student: String, reveal: Bool) throws -> DesktopCredentials.Values {
             try store.projectOTP(at: root, student: student, reveal: reveal)
         }
@@ -232,6 +268,19 @@ extension SettingsTests {
         XCTAssertNil(try AISettings().resolved("legacy"))
     }
 
+    func testHandoutRouteIsSeparateFromRecognition() throws {
+        let service = AIService(name: "Lectures", key: "fixture-secret", model: "default")
+        var settings = AISettings(services: [service], primary: service.id)
+        settings.models["handout"] = "test/vision"
+        let selected = try settings.service(for: .handout, key: nil)
+        XCTAssertEqual(selected.model, "test/vision")
+        let raw = try XCTUnwrap(settings.resolved(nil))
+        XCTAssertFalse(raw.contains("handout"))
+        XCTAssertFalse(raw.contains("test/vision"))
+        let plan = HandoutRequest(course: "42", model: selected.model, instructions: "", pages: [], api: selected.handout)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(plan), as: UTF8.self).contains(service.key))
+    }
+
     func testAIBaseURLRules() {
         for invalid in ["http://remote.test/v1","https://key@host/v1","https://host/v1?key=value","https://host/v1/messages"] {
             XCTAssertFalse(AIService(base: invalid).validEndpoint)
@@ -347,5 +396,210 @@ extension SettingsTests {
         XCTAssertEqual(resp.annotations?.ok, true)
         XCTAssertEqual(resp.titles?.ok, false)
         XCTAssertEqual(resp.titles?.status, "failed")
+    }
+}
+
+extension SettingsTests {
+    func testHandoutUsesLibraryAndRejectsStalePlans() throws {
+        let agent = NamedModel(name: "日常", service: NamedModel.agent, model: "gemini-new-high")
+        let api = NamedModel(name: "讲义", service: AISettings.official, model: "deepseek-flash", effort: "low")
+        var settings = AISettings(library: .init(entries: [agent, api], primary: agent.id, tasks: [:]))
+        let fallback = try settings.handoutService(key: nil).profile
+        XCTAssertNil(fallback.api)
+        XCTAssertEqual(fallback.model, agent.model)
+        settings.library?.tasks["handout"] = api.id
+        XCTAssertThrowsError(try settings.handoutService(key: nil))
+        let assigned = try settings.handoutService(key: "fixture").profile
+        XCTAssertEqual(assigned.name, api.name)
+        XCTAssertEqual(assigned.api?.effort, "low")
+        var plan = HandoutRequest(course: "42", model: api.model, instructions: "", pages: [], api: assigned.api)
+        XCTAssertTrue(assigned.matches(plan))
+        XCTAssertFalse(fallback.matches(plan))
+        plan.api?.effort = "high"
+        XCTAssertFalse(assigned.matches(plan))
+        settings.library?.tasks["handout"] = "missing"
+        XCTAssertThrowsError(try settings.handoutService(key: "fixture"))
+    }
+
+    func testLegacyHandoutMigratesOnlyBeforeLibraryExists() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("model-b", forKey: "agyHandoutVariant")
+        var options = RecognitionOptions(defaults: defaults)
+        options.variant = "model-a"
+        var library = ModelLibrary.initial(AISettings(), provider: .gemini, options: options)
+        XCTAssertEqual(library.choice(.handout)?.model, "model-b")
+        library.tasks["handout"] = nil
+        let saved = ModelLibrary.initial(AISettings(library: library), provider: .gemini, options: options)
+        XCTAssertEqual(saved.choice(.handout)?.model, "model-a")
+    }
+
+    func testPolishingTermUsesCampusCalendar() throws {
+        let parser = ISO8601DateFormatter()
+        let winter = try XCTUnwrap(parser.date(from: "2027-01-03T04:00:00Z"))
+        let spring = try XCTUnwrap(parser.date(from: "2027-02-10T04:00:00Z"))
+        XCTAssertEqual(CampusCourse.currentTermLabel(now: winter), "2026–2027 秋季学期")
+        XCTAssertEqual(CampusCourse.currentTermLabel(now: spring), "2026–2027 春季学期")
+    }
+}
+
+extension SettingsTests {
+    func testDeepSeekEffortFollowsProfileAcrossTasks() throws {
+        let standard = NamedModel(name: "常规", service: AISettings.official, model: "deepseek-flash")
+        let fast = NamedModel(name: "快速", service: standard.service, model: standard.model, effort: "off")
+        let deep = NamedModel(name: "深入", service: standard.service, model: standard.model, effort: "max")
+        let library = ModelLibrary(entries: [standard, fast, deep], primary: standard.id,
+                                   tasks: ["revision": fast.id, "review": deep.id, "handout": deep.id])
+        let settings = AISettings(library: library)
+        let raw = try XCTUnwrap(settings.resolved("fixture"))
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(raw.utf8))
+        XCTAssertNil(routes["summary"]?.effort)
+        XCTAssertEqual(routes["revision"]?.effort, "off")
+        XCTAssertEqual(routes["review"]?.effort, "max")
+        XCTAssertEqual(try settings.service(for: .handout, key: "fixture").handout.effort, "max")
+    }
+
+    func testNamedModelsFollowStableIDsAndSeparateAgentKeys() throws {
+        let agent = NamedModel(name: "日常", service: NamedModel.agent, model: "gemini-new-high")
+        let ds = NamedModel(name: "复核", service: AISettings.official, model: "deepseek-new")
+        var library = ModelLibrary(entries: [agent, ds], primary: agent.id, tasks: ["review": ds.id])
+        library.entries[1].name = "精校"
+        XCTAssertEqual(library.choice(.review)?.name, "精校")
+        let settings = AISettings(library: library)
+        let copy = try AISettings.read([AISettings.storage: try XCTUnwrap(settings.encoded())])
+        XCTAssertEqual(copy, settings)
+        XCTAssertThrowsError(try copy.resolved(nil))
+        let raw = try XCTUnwrap(copy.resolved("fixture"))
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(raw.utf8))
+        XCTAssertEqual(routes.count, 5)
+        XCTAssertEqual(routes["summary"]?.model, "gemini-new-high")
+        XCTAssertEqual(routes["summary"]?.key, "")
+        XCTAssertEqual(routes["review"]?.model, "deepseek-new")
+        XCTAssertEqual(routes["review"]?.key, "fixture")
+        XCTAssertEqual(copy.library?.choice(.handout), agent)
+        library.remove(ds.id)
+        XCTAssertEqual(library.choice(.review), agent)
+        library.remove(agent.id)
+        XCTAssertEqual(library.entries, [agent])
+    }
+}
+
+extension SettingsTests {
+    func testCLIProfilesDoNotReceiveAPIKeys() throws {
+        let claude = NamedModel(name: "讲义", service: "claude", model: "claude-fable-5-2[1m]", effort: "max")
+        let codex = NamedModel(name: "校对", service: "codex", model: "gpt-new", effort: "high")
+        let library = ModelLibrary(entries: [claude, codex], primary: claude.id, tasks: ["review": codex.id])
+        let ai = AISettings(library: library)
+        XCTAssertEqual(ai.defaultModel(AISettings.official, .summary), "deepseek-flash")
+        let raw = try XCTUnwrap(ai.resolved("never-forward"))
+        XCTAssertFalse(raw.contains("never-forward"))
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(raw.utf8))
+        XCTAssertEqual(routes["review"]?.effort, "high")
+        XCTAssertEqual(routes["summary"]?.effort, "max")
+        XCTAssertEqual(try ai.service(for: .handout, key: nil).handout.effort, "max")
+        XCTAssertEqual(routes["review"]?.kind, "codex")
+        XCTAssertEqual(routes["summary"]?.model, claude.model)
+        XCTAssertEqual(try ai.service(for: .handout, key: nil).kind, "claude")
+        XCTAssertFalse(NamedModel.validCLIModel("--invalid"))
+    }
+}
+
+extension SettingsTests {
+    func testBatchRequiresDistinctLecturesOfOneCourseAndAutomaticSearch() throws {
+        func note(_ course: String, _ id: String) -> NoteRow {
+            NoteRow(subId: id, courseId: course, courseTitle: "课", date: "", title: "",
+                    source: .data, status: nil, figures: nil, emailed: false)
+        }
+        var plan = HandoutRequest(course: "A", model: "test", instructions: "", pages: [])
+        let rows = [note("A", "1"), note("A", "2")]
+        XCTAssertThrowsError(try plan.validateBatch(rows))
+        plan.search = HandoutSearch(scope: "test", sources: [])
+        XCTAssertNoThrow(try plan.validateBatch(rows))
+        XCTAssertThrowsError(try plan.validateBatch(rows + [note("B", "3")]))
+        XCTAssertThrowsError(try plan.validateBatch(rows + [rows[0]]))
+        XCTAssertThrowsError(try plan.validateBatch([]))
+    }
+}
+
+extension SettingsTests {
+    func testSharedLoginKeepsAPIAndOTPScoped() throws {
+        let project = ["STUID": "1", "UISPSW": "demo", DesktopCredentials.api: "project"]
+        let personal = ["STUID": "2", "UISPSW": "other", "UIS_OTP_SECRET": "stale", DesktopCredentials.api: "private"]
+        let shared = DesktopCredentials.combined(local: personal, peer: project, personal: true)
+        XCTAssertEqual(shared, ["STUID": "1", "UISPSW": "demo", DesktopCredentials.api: "private"])
+        XCTAssertEqual(DesktopCredentials.combined(local: project, peer: personal, personal: false), project)
+        XCTAssertNil(DesktopCredentials.combined(local: [:], peer: personal, personal: false)[DesktopCredentials.api])
+    }
+
+    func testSharedLoginSavesBothDirections() throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else { throw XCTSkip("Temporary Keychain test") }
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let personalRoot = base.appending(path: "personal")
+        let project = DesktopCredentials(root: base, campusPeer: personalRoot)
+        let personal = DesktopCredentials(root: personalRoot, campusPeer: base, personal: true)
+        defer { try? project.write([:]); try? personal.write([:]) }
+        try project.write(["STUID":"1", "UISPSW":"fixture", DesktopCredentials.api:"project"])
+        XCTAssertEqual(try personal.read(), ["STUID":"1", "UISPSW":"fixture"])
+        try personal.write(["STUID":"2", "UISPSW":"new", DesktopCredentials.api:"private"])
+        XCTAssertEqual(try project.read(), ["STUID":"2", "UISPSW":"new", DesktopCredentials.api:"project"])
+        try project.write([:])
+        XCTAssertEqual(try personal.read(), [DesktopCredentials.api:"private"])
+    }
+
+    func testExportChoicesAndNoStaleImages() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let row = NoteRow(subId: "1", courseId: "2", courseTitle: "数学", date: "2026-09-11",
+                          title: "例题", source: .data, status: nil, figures: nil, emailed: false)
+        let id = String(repeating: "a", count: 64)
+        let text = "正文\n\n<div class=\"handout-supplement\">\n\n补充内容\n\n</div>\n\n![图](#icourse-figure-\(id))\n结尾"
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "summary": text, "figures": ["figures": [["id": id, "mime":"image/jpeg", "data":"/9j/2Q=="]]]
+        ])
+        let annotation = try JSONDecoder().decode(NoteAnnotation.self, from: Data(#"{"id":"1","lectureKey":"2","kind":"text","quote":"批注摘录"}"#.utf8))
+        for images in [true, false] {
+            for handouts in [true, false] {
+                for annotations in [true, false] {
+                    let config = ExportOptions(annotations: annotations, handouts: handouts, images: images)
+                    let data = try config.payload(payload)
+                    let result = try MarkdownExporter.exportSingle(row, payload: data, annotations: [annotation],
+                                                                   includeAnnotations: annotations, into: dir)
+                    let md = try String(contentsOf: XCTUnwrap(result.files.first), encoding: .utf8)
+                    XCTAssertTrue(md.contains("正文") && md.contains("结尾"))
+                    XCTAssertEqual(md.contains("补充内容"), handouts)
+                    XCTAssertEqual(md.contains("批注摘录"), annotations)
+                    XCTAssertEqual(md.contains("figures/"), images)
+                    XCTAssertEqual(FileManager.default.fileExists(atPath: result.folder.appending(path: "figures").path), images)
+                    XCTAssertFalse(md.contains("配图不可用"))
+                }
+            }
+        }
+    }
+}
+
+extension SettingsTests {
+    @MainActor
+    func testPDFHandoutSwitch() async throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_WEBKIT"] == "1" else {
+            throw XCTSkip("Requires a macOS window session")
+        }
+        _ = NSApplication.shared
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let exporter = PDFExporter(readerDirectory: repo.appending(path: "frontend/reader"))
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try JSONSerialization.data(withJSONObject: [
+            "course_title": "Fixture", "date": "2026-10-12", "title": "Lecture",
+            "summary": "OriginalText\n\n<div class=\"handout-supplement\">\n\nExtraText\n\n</div>\n\nLastLine"
+        ])
+        for enabled in [true, false] {
+            let payload = try ExportOptions(handouts: enabled, images: false).payload(source)
+            try await exporter.export(payload, to: url, transcript: false)
+            let text = try XCTUnwrap(PDFDocument(url: url)?.string)
+            XCTAssertTrue(text.contains("OriginalText") && text.contains("LastLine"))
+            XCTAssertEqual(text.contains("ExtraText"), enabled)
+        }
     }
 }

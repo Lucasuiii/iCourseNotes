@@ -6,17 +6,28 @@ struct CampusCourse: Codable, Identifiable {
     let teacher: String
     let count: Int
 
-    static func termLabel(_ offset: Int, now: Date = Date()) -> String {
+    private static func semester(_ offset: Int, now: Date) -> Int {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let month = calendar.component(.month, from: now)
         let year = calendar.component(.year, from: now) - (month == 1 ? 1 : 0)
-        let term = year * 2 + (month >= 8 || month == 1 ? 1 : 0) - offset
+        return year * 2 + (month >= 8 || month == 1 ? 1 : 0) - offset
+    }
+
+    static func currentTermLabel(now: Date = Date(), offset: Int = 0) -> String {
+        let term = semester(offset, now: now)
+        let start = (term - 1) / 2
+        return "\(start)–\(start + 1) " + (term % 2 == 1 ? "秋季学期" : "春季学期")
+    }
+
+    static func termLabel(_ offset: Int, now: Date = Date()) -> String {
+        let term = semester(offset, now: now)
         return String(term / 2) + (term % 2 == 1 ? " 秋" : " 春")
     }
 }
 
 struct CourseChooser: View {
+    let sequence: CourseSequence
     @Binding var ids: String
     @Binding var term: Int
     let courses: [CampusCourse]?
@@ -35,7 +46,8 @@ struct CourseChooser: View {
         ((try? PersonalWorkspace.normalize(ids)) ?? "").split(separator: ",").map(String.init)
     }
     private var visible: [CampusCourse] {
-        (courses ?? []).filter { query.isEmpty || ($0.title + $0.teacher + $0.id).localizedCaseInsensitiveContains(query) }
+        let label = CampusCourse.currentTermLabel(offset: term)
+        return sequence.sorted(courses ?? []) { (label, $0.id, $0.title) }.filter { query.isEmpty || ($0.title + $0.teacher + $0.id).localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -114,7 +126,7 @@ struct CourseChooser: View {
                 .disabled(list.isEmpty || sending || RepositoryPicker.slug(repo) != repo)
             if !notice.isEmpty { Text(notice).font(.callout) }
         }
-        .onAppear { cloud = UserDefaults.standard.string(forKey: key) ?? "" }
+        .onAppear { cloud = LocalAccount.current.defaults.string(forKey: key) ?? "" }
         .alert("替换云端全部课程？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
             Button("替换", role: .destructive) {
@@ -137,7 +149,7 @@ struct CourseChooser: View {
                             return p.terminationStatus == 0
                         } catch { return false }
                     }.value
-                    if ok { UserDefaults.standard.set(list, forKey: key) }
+                    if ok { LocalAccount.current.defaults.set(list, forKey: key) }
                     notice = ok ? "已更新云端，下次运行生效。" : "更新失败，请检查 GitHub CLI 登录和仓库密钥权限。"
                 }
             }
@@ -161,7 +173,7 @@ struct TermCourseSheet: View {
             if loading { ProgressView("正在读取课表…") }
             if !error.isEmpty { Text(error).foregroundStyle(.secondary) }
             ScrollView {
-                CourseChooser(ids: $ids, term: .constant(0), courses: rows,
+                CourseChooser(sequence: model.courseSequence, ids: $ids, term: .constant(0), courses: rows,
                               fetch: { Task { await load() } }, canFetch: !loading, temporary: true)
             }
             HStack {
@@ -185,7 +197,7 @@ struct TermCourseSheet: View {
         defer { loading = false }
         do {
             let result = try await Task.detached {
-                let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
+                let store = bridge.credentials
                 let saved = try store.read().filter { DesktopCredentials.campus.contains($0.key) }
                 return try store.validated(saved, importing: !bridge.personal && saved["STUID"] == nil, check: "courses")
             }.value

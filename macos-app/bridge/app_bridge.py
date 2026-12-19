@@ -7,6 +7,7 @@ shared Python environment, wrapper templates, encrypted Store) and never edits
 existing control files except the app-owned markers it creates.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
@@ -19,7 +20,6 @@ if here not in sys.path:
 # Load the shared engine from the active source before command modules import
 # stage/progress contracts.  Installed projects keep their source elsewhere.
 def _add_engine_source():
-    import json
     candidates = [Path(os.environ.get('ICOURSE_PROJECT_ROOT') or Path(here).parents[2])]
     if os.environ.get('ICOURSE_ENGINE_ROOT'):
         candidates.append(Path(os.environ['ICOURSE_ENGINE_ROOT']))
@@ -48,6 +48,7 @@ import bridge_prompts
 import bridge_publish
 import bridge_review
 import bridge_queue
+import bridge_handouts
 
 
 def apply_summary_formatting(*args):
@@ -59,6 +60,8 @@ def apply_editorial_revision(*args):
 
 
 COMMANDS = {
+    'agy-models': bridge_handouts.cmd_models,
+    'handout': bridge_handouts.cmd_handout,
     'status': bridge_queue.cmd_status,
     'scan': bridge_queue.cmd_scan,
     'inventory': bridge_queue.cmd_inventory,
@@ -106,6 +109,7 @@ def main():
     s = sub.add_parser('scan'); s.add_argument('--course-ids'); s.add_argument('--timeout', type=int, default=900)
     s = sub.add_parser('inventory'); s.add_argument('--control')
     s = sub.add_parser('start'); s.add_argument('--control', required=True); s.add_argument('--sub-ids', required=True)
+    s.add_argument('--handouts', action='store_true')
     provider = s.add_mutually_exclusive_group()
     provider.add_argument('--deepseek', action='store_true')
     provider.add_argument('--agy-model')
@@ -155,17 +159,26 @@ def main():
     s = sub.add_parser('annotations-delete'); s.add_argument('--id', required=True)
     sub.add_parser('summary-prompts-get')
     sub.add_parser('summary-prompts-save')
+    sub.add_parser('agy-models')
+    s = sub.add_parser('handout')
+    s.add_argument('action', choices=['generate', 'automatic', 'undo'])
+    s.add_argument('--control')
+    s.add_argument('--sub-id')
+    s.add_argument('--external', action='store_true')
     args = p.parse_args()
     routes = os.environ.pop('ICOURSE_AI_ROUTES', None)
     try:
+        handout_api = os.environ.pop('ICOURSE_HANDOUT_API', None)
         workspace = Workspace()
+        if handout_api and args.command in ('handout', 'start', 'resume'):
+            workspace.handout_api = json.loads(handout_api)
         if routes and args.command in ('start', 'resume', 'reprocess'):
             workspace.ENV['ICOURSE_AI_ROUTES'] = routes
         if workspace.PERSONAL and args.command not in {
             'status', 'scan', 'inventory', 'start', 'pause', 'resume', 'edit-queue', 'notes-list', 'note',
             'notes-import', 'notes-search-corpus', 'import-external-summary', 'generate-agy-summary',
             'annotations-list', 'annotations-upsert', 'annotations-delete',
-            'summary-prompts-get', 'summary-prompts-save',
+            'summary-prompts-get', 'summary-prompts-save', 'handout', 'agy-models',
         }:
             raise Refused('个人工作区不连接 GitHub，也不发布笔记。')
         COMMANDS[args.command](workspace, args)

@@ -9,11 +9,17 @@ struct NoteMeta: Sendable {
     var blockReason: String?
     var status: String?
     var approved = false
+    var canUndoHandout = false
+    var citations: [HandoutCitation] = []
     var isLocal = false
     var control: String?
 
     init() {}
     init(_ o: [String: Any]) {
+        canUndoHandout = o["handout_undo"] as? Bool == true
+        if let raw = o["handout_citations"], let bytes = try? JSONSerialization.data(withJSONObject: raw) {
+            citations = (try? JSONDecoder().decode([HandoutCitation].self, from: bytes)) ?? []
+        }
         canReprocess = o["can_reprocess"] as? Bool == true
         reviewVersion = o["review_version"] as? String
         summarySha = o["summary_sha256"] as? String
@@ -45,8 +51,26 @@ final class NotesLibraryStore {
         }
     }
     private(set) var noteRows: [NoteRow] = []
-    private(set) var courses: [String] = []
-    private(set) var termLabels: [String] = []
+    private(set) var sequence = CourseSequence()
+    private var workspace = ""
+    private var manual = CourseOrder("")
+
+    func loadOrder(root: URL?, defaults: UserDefaults) {
+        workspace = ReaderPosition.storageKey(root)
+        manual = CourseOrder(defaults.string(forKey: CourseSequence.preference) ?? "")
+        rebuildOrder()
+    }
+
+    func saveOrder(_ ids: [String], term: String, defaults: UserDefaults) {
+        defaults.set(manual.save(ids, scope: workspace + "|" + term), forKey: CourseSequence.preference)
+        rebuildOrder()
+    }
+
+    private func rebuildOrder() {
+        sequence = CourseSequence(rows: noteRows, order: manual, workspace: workspace)
+    }
+
+    var termLabels: [String] { sequence.termLabels }
     private(set) var noteSearchRevision = 0
     var syncing = false
     var lastSyncReport: ActionResponse?
@@ -99,17 +123,7 @@ final class NotesLibraryStore {
             return $0.date == $1.date ? $0.isLocal && !$1.isLocal : $0.date > $1.date
         }
         noteRows = rows
-        var seen: [String] = []
-        var seenSet: Set<String> = []
-        for r in rows where seenSet.insert(r.courseTitle).inserted { seen.append(r.courseTitle) }
-        courses = seen
-
-        var terms: [String] = []
-        var seenTerms: Set<String> = []
-        for r in rows.sorted(by: { $0.term > $1.term }) where seenTerms.insert(r.termLabel).inserted {
-            terms.append(r.termLabel)
-        }
-        termLabels = terms
+        rebuildOrder()
     }
 
     func clearNoteCache(_ id: NoteRow.ID? = nil) {

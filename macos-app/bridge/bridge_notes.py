@@ -218,6 +218,9 @@ def note_with_local_edition(note, editions):
             or edition['figure_ids'] != sorted(f['id'] for f in note['figures']['figures'])):
         return note
     return dict(note, summary=edition['summary'], summary_model=edition['summary_model'],
+                handout_citations=edition.get('citations', []),
+                handout_edition=edition['review_status'] == 'handout_enhanced',
+                handout_undo='original' in edition,
                 review={'status': edition['review_status']}, source='local')
 
 
@@ -288,7 +291,7 @@ def cmd_notes_search_corpus(b: Workspace, args):
     external = bridge_external.external_summary_store(b)
     for sid, row in bridge_external.external_summary_index(external).items():
         try:
-            append('g' + sid, external.read(row['artifact']))
+            append('g' + sid, note_with_local_edition(external.read(row['artifact']), editions))
         except Exception:
             omitted += 1
     archive = b.library_store()
@@ -297,7 +300,7 @@ def cmd_notes_search_corpus(b: Workspace, args):
             try:
                 notes = archive.read(collection['bundle'])['notes']
                 for row in collection['lectures']:
-                    append('a' + row['sub_id'], notes[row['sub_id']])
+                    append('a' + row['sub_id'], note_with_local_edition(notes[row['sub_id']], editions))
             except Exception:
                 omitted += 1
     for row in local_lectures(b):
@@ -305,7 +308,7 @@ def cmd_notes_search_corpus(b: Workspace, args):
         if sid in published and row['status'] in ('completed', 'delivered'):
             continue
         try:
-            append('l' + sid, local_note(b, row['control']))
+            append('l' + sid, note_with_local_edition(local_note(b, row['control']), editions))
         except Exception:
             omitted += 1
     b.out({'ok': True, 'entries': entries, 'omitted': omitted})
@@ -430,11 +433,13 @@ def local_note(b: Workspace, control):
 
 
 def cmd_note(b: Workspace, args):
+    def enhanced(note):
+        return note_with_local_edition(note, local_note_editions(b))
     if args.control:
-        b.out({'ok': True, 'note': local_note(b, args.control)})
+        b.out({'ok': True, 'note': enhanced(local_note(b, args.control))})
         return
     if (args.sub_id or '').startswith('archive-'):
-        b.out({'ok': True, 'note': with_local_title(local_library.note(b.library_store(), args.sub_id), local_titles(b))})
+        b.out({'ok': True, 'note': with_local_title(enhanced(local_library.note(b.library_store(), args.sub_id)), local_titles(b))})
         return
     if not b.ID.match(args.sub_id or ''):
         raise b.Refused('课次编号无效')
@@ -443,7 +448,7 @@ def cmd_note(b: Workspace, args):
         row = bridge_external.external_summary_index(storage).get(args.sub_id)
         if row is None:
             raise b.Refused('本机还没有导入这堂课的外部成稿')
-        b.out({'ok': True, 'note': storage.read(row['artifact'])})
+        b.out({'ok': True, 'note': enhanced(storage.read(row['artifact']))})
         return
     try:
         payload = b.note_cache_module().read_remote(b.notes_store(), args.sub_id)

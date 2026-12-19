@@ -9,11 +9,13 @@ struct DesktopCredentials: Sendable {
     let root: URL
     var database = false
     var engine: URL?
+    var campusPeer: URL?
+    var personal = false
 
     enum Failure: Error { case keychain, invalid, unavailable }
 
-    // One atomic record per project. Moving to a different project never
-    // silently transfers a campus login or a paid API key.
+    // Keep API keys and database keys in their original workspace records.
+    // For a paired installation, the project record owns the shared campus fields.
     private var query: [String: Any] {
         let path = root.resolvingSymlinksInPath().standardizedFileURL.path
         let account = Data(SHA256.hash(data: Data(path.utf8))).base64EncodedString()
@@ -22,7 +24,51 @@ struct DesktopCredentials: Sendable {
                 kSecAttrAccount as String: account]
     }
 
+    static func combined(local: Values, peer: Values, personal: Bool) -> Values {
+        let project = personal ? peer : local
+        let source = project["STUID"] == nil ? (personal ? local : peer) : project
+        var result = local
+        for key in campus { result[key] = source[key] }
+        return result
+    }
+
     func read() throws -> Values {
+        let local = try readRecord()
+        guard !database, let campusPeer else { return local }
+        var merged = Self.combined(local: local, peer: try DesktopCredentials(root: campusPeer).readRecord(), personal: personal)
+        if personal, merged["STUID"] == nil, let inherited = try? projectCampus(at: campusPeer) {
+            merged.merge(inherited) { current, _ in current }
+        }
+        return merged
+    }
+
+    func write(_ values: Values) throws {
+        guard !database, let campusPeer else { return try writeRecord(values) }
+        let peer = DesktopCredentials(root: campusPeer)
+        let old = try peer.readRecord()
+        let previous = try readRecord()
+        let effective = Self.combined(local: previous, peer: old, personal: personal)
+        // Saving unrelated settings must not erase a different legacy login.
+        if !values.isEmpty && Self.campus.allSatisfy({ values[$0] == effective[$0] }) {
+            var preserved = values
+            for key in Self.campus { preserved[key] = previous[key] }
+            return try writeRecord(preserved)
+        }
+        var local = values
+        var other = old
+        for key in Self.campus {
+            if personal { local[key] = nil }
+            other[key] = personal ? values[key] : nil
+        }
+        if other != old { try peer.writeRecord(other) }
+        do { try writeRecord(local) }
+        catch {
+            if other != old { try peer.writeRecord(old) }
+            throw error
+        }
+    }
+
+    private func readRecord() throws -> Values {
         var lookup = query
         lookup[kSecReturnData as String] = true
         var item: CFTypeRef?
@@ -32,7 +78,7 @@ struct DesktopCredentials: Sendable {
         return try JSONDecoder().decode(Values.self, from: data)
     }
 
-    func write(_ values: Values) throws {
+    private func writeRecord(_ values: Values) throws {
         if values.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.keychain }
@@ -48,10 +94,15 @@ struct DesktopCredentials: Sendable {
 
     static func apply(to env: inout Values, command: String?, root: URL) throws {
         guard let command, ["scan", "start", "resume", "reprocess"].contains(command) else { return }
-        let saved = try DesktopCredentials(root: root).read()
-        let fields = fields(saved, for: command)
+        try DesktopCredentials(root: root).apply(to: &env, command: command)
+    }
+
+    func apply(to env: inout Values, command: String?) throws {
+        guard let command, ["scan", "start", "resume", "reprocess"].contains(command) else { return }
+        let saved = try read()
+        let fields = Self.fields(saved, for: command)
         if command != "scan" {
-            env[AISettings.routes] = try AISettings.read(saved).resolved(saved[api])
+            env[AISettings.routes] = try AISettings.read(saved).resolved(saved[Self.api])
         }
         if !fields.isEmpty {
             env["ICOURSE_MAC_CREDENTIALS"] = fields.keys.sorted().joined(separator: ",")
@@ -67,6 +118,12 @@ struct DesktopCredentials: Sendable {
     }
 
     // Only the bundled helper runs during personal setup. The old project is data, never code.
+    func projectCampus(at project: URL) throws -> Values {
+        guard let engine, Bridge(projectRoot: engine).bundled, Bridge.isProject(project) else { return [:] }
+        let values = try exchange(["projectCampus": project.path], timeout: 8)
+        return values.filter { Self.campus.contains($0.key) }
+    }
+
     func projectOTP(at project: URL, student: String, reveal: Bool) throws -> Values {
         guard let engine, Bridge(projectRoot: engine).bundled, Bridge.isProject(project) else { return [:] }
         return try exchange(["projectOTP": reveal ? "import" : "detect", "engine": project.path,

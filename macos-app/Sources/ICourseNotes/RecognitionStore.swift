@@ -11,7 +11,12 @@ final class RecognitionStore {
     var selectedQueue: String?
     var busyAction: String?
 
-    var inventory: InventoryResponse?
+    var handouts: [String: HandoutRequest] = [:]
+    var inventory: InventoryResponse? {
+        didSet {
+            if inventory?.control != oldValue?.control || inventory?.started == true { handouts.removeAll() }
+        }
+    }
     var scanning = false
     var scanStarted: Date?
     var selection: Set<String> = []
@@ -40,6 +45,7 @@ final class RecognitionStore {
     }
 
     func resetWorkspaceState() {
+        handouts.removeAll()
         externalImportAttempts = [:]
         observedGeminiSummaries = [:]
     }
@@ -47,7 +53,6 @@ final class RecognitionStore {
     func refreshStatus(
         bridge: Bridge?,
         personal: Bool,
-        isRecognizeActive: Bool,
         getNoteRows: () -> [NoteRow],
         getSelectedNote: () -> NoteRow?,
         selectNote: (NoteRow) -> Void,
@@ -85,7 +90,6 @@ final class RecognitionStore {
             let alive = fresh.queues?.first(where: { $0.control == (selectedQueue ?? fresh.latestControl) })?.coordinatorAlive
                 ?? fresh.queues?.first?.coordinatorAlive ?? false
             if alive {
-                macmon.setPublishing(isRecognizeActive)
                 macmon.start()
             } else {
                 macmon.stop()
@@ -227,7 +231,8 @@ final class RecognitionStore {
         if retryFailed { args.append("--retry-failed") }
         if confirmReviewRetry { args.append("--confirm-review-retry") }
         do {
-            let r = try await bridge.run(args, as: ActionResponse.self)
+            let api = FileManager.default.fileExists(atPath: URL(fileURLWithPath: queue.control).appending(path: "handout-routing.json").path)
+            let r = try await bridge.run(args, as: ActionResponse.self, handoutAPI: api)
             if !r.ok && r.needsConfirmation == true { return r }
             r.ok ? showToast(retryFailed ? "已重新启动失败课次（复用已保存的块）" : "已从断点续跑", false)
                  : showToast(r.message ?? r.errorType ?? "续跑失败", true)
@@ -288,9 +293,20 @@ final class RecognitionStore {
             let timeout = max(900.0, TimeInterval(selected.count) * 480.0)
             var args = ["start", "--control", control, "--sub-ids", selected.joined(separator: ",")]
             if let agyModel { args += ["--agy-model", agyModel] } else { args.append("--deepseek") }
-            let r = try await bridge.run(args, as: ActionResponse.self, timeout: timeout)
+            let plans = handouts.filter { selected.contains($0.key) }
+            if !plans.isEmpty {
+                let profile = try bridge.handoutService().profile
+                guard plans.values.allSatisfy(profile.matches) else {
+                    throw BridgeError(message: "讲义润色模型已更改，请重新确认所选课次的润色设置。")
+                }
+                args.append("--handouts")
+            }
+            let input = plans.isEmpty ? nil : try await Task.detached { try JSONEncoder().encode(plans) }.value
+            let r = try await bridge.run(args, input: input, as: ActionResponse.self, timeout: timeout,
+                                         handoutAPI: plans.values.contains { $0.api != nil })
             if r.ok {
-                showToast(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Gemini 流程", false)
+                handouts.removeAll()
+                showToast(agyModel == nil ? "已按 AI 服务设置启动识别" : "已启动 Antigravity 流程", false)
                 selectedQueue = nil
                 await loadInventory(bridge: bridge, personal: personal)
                 await onStarted()

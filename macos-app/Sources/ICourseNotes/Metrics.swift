@@ -258,11 +258,7 @@ struct LectureRunCard: View {
 
     private var geminiDisplayName: String? {
         guard let raw = lecture.agyModel else { return nil }
-        let parts = raw.split(separator: "-")
-        if parts.count >= 3, parts[0] == "gemini" {
-            return "Gemini \(parts[1]) \(parts[2].capitalized)"
-        }
-        return raw
+        return model.agy.label(raw)
     }
 
     private var subtitleText: String {
@@ -361,6 +357,14 @@ struct LectureRunCard: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(lecture.courseTitle ?? lecture.courseId).font(.headline)
+                        if let state = lecture.handoutStatus {
+                            Text(state == "failed" ? "自动润色未完成，原摘要已保留。可在「润色已有摘要」重试。" :
+                                 state == "complete" ? "已添加讲义补充" : "正在润色讲义…")
+                                .font(.caption).foregroundStyle(state == "failed" ? Color.orange : Color.secondary)
+                            if state == "failed", let reason = lecture.handoutError, !reason.isEmpty {
+                                Text(reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
                         Text(subtitleText)
                             .font(.callout).foregroundStyle(.secondary)
                     }
@@ -368,7 +372,7 @@ struct LectureRunCard: View {
                     if let e = lecture.errorType ?? lecture.runtimeErrorType, ["failed", "publication_failed", "paused"].contains(lecture.status) {
                         Text(e).font(.caption.monospaced()).foregroundStyle(.secondary).padding(.trailing, 4)
                     }
-                    StatusPill(status: lecture.status, label: lecture.phase == "agy_summary" && lecture.status == "running" ? "Gemini 成稿中" : nil)
+                    StatusPill(status: lecture.status, label: lecture.phase == "agy_summary" && lecture.status == "running" ? "Antigravity 成稿中" : nil)
                     if expanded {
                         Button { withAnimation(.snappy) { expanded = false } } label: { Image(systemName: "chevron.up") }
                             .buttonStyle(.borderless).help("收起")

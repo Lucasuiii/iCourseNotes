@@ -140,8 +140,9 @@ def _service(b, plan):
     # The plan identifies the approved destination. Only Keychain provides the
     # actual endpoint and credentials, including when a queue is resumed.
     service = getattr(b, 'handout_api', None)
-    if not service or any(plan['api'].get(k) != service[k] for k in ('id', 'base', 'kind', 'model')):
-        raise Refused('润色服务或默认模型已更改，请重新确认。')
+    if (not service or any(plan['api'].get(k) != service[k] for k in ('id', 'base', 'kind', 'model'))
+            or plan['api'].get('effort') != service.get('effort')):
+        raise Refused('润色服务、模型或推理强度已更改，请重新确认。')
     return service
 
 

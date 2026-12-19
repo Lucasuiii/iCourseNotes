@@ -18,8 +18,9 @@ assert not {'ICOURSE_AI_ROUTES','DEEPSEEK_API_KEY','STUID','UISPSW','DB_ENCRYPTI
 assert not any('练习' in a for a in args)
 if args[0]=='app-server':
     assert [json.loads(input())['method'] for _ in range(3)] == ['initialize','initialized','model/list']
-    print(json.dumps(dict(id=2,result=dict(data=[dict(model='test-2',displayName='Test Model')]))),flush=True)
+    print(json.dumps(dict(id=2,result=dict(data=[dict(model='test-2',displayName='Test Model', supportedReasoningEfforts=[dict(reasoningEffort='high'), dict(reasoningEffort='ultra')])]))),flush=True)
 elif args[0]=='exec':
+    assert args[args.index('model_reasoning_effort="high"')-1] == '-c'
     assert '--ephemeral' in args and '--ignore-user-config' in args and value('--sandbox')=='read-only'
     assert 'shell_tool' in args and 'apps' in args and '--no-subagents' in args
     assert Path(value('--image')).read_bytes()==b'picture'
@@ -31,8 +32,9 @@ else:
     item=json.loads(input())
     if item['type']=='control_request':
         print(json.dumps(dict(type='control_response',response=dict(response=dict(models=[
-            dict(value='test-3[1m]',displayName='Claude Example')])))),flush=True)
+            dict(value='test-3[1m]',displayName='Claude Example', supportedEffortLevels=['max'])])))),flush=True)
     else:
+        assert value('--effort') == 'max'
         assert value('--model')=='test-3[1m]'
         content=item['message']['content']
         assert content[0]['text']=='练习' and content[1]['source']['data']=='cGljdHVyZQ=='
@@ -59,21 +61,33 @@ class AgentTests(unittest.TestCase):
         for task in api.TASKS:
             kind = 'codex' if task == 'summary' else 'claude'
             routes[task] = dict(kind=kind, model='test-2' if kind=='codex' else 'test-3[1m]',
-                                base='', key='', maxTokens=4096)
+                                base='', key='', maxTokens=4096, effort='high' if kind == 'codex' else 'max')
         api.configure(json.dumps(routes))
         with patch.dict(os.environ, {'STUID':'secret', 'DEEPSEEK_API_KEY':'secret', 'ICOURSE_AI_ROUTES':'private'}):
             for task in ['summary','review']:
                 client, model = api.route(task)
-                self.assertIn(model, cli.catalog(client.protocol))
+                catalog = cli.catalog(client.protocol)
+                self.assertIn(model, catalog['models'])
+                self.assertEqual(catalog['efforts'][model], [routes[task]['effort']])
+                self.assertEqual(api.route_snapshot(task)['effort'], routes[task]['effort'])
                 response = client.create(model=model, messages=[dict(role='user', content=[
                     dict(type='text', text='练习'),
                     dict(type='image_url', image_url=dict(url='data:image/jpeg;base64,cGljdHVyZQ=='))])])
                 self.assertEqual(json.loads(response.choices[0].message.content), {'ok':True})
                 with self.assertRaises(ValueError):
                     client.create(model='other', messages=[])
-        for bad in [dict(key='private'),dict(base='https://example.org'),dict(model='--model')]:
+        for bad in [dict(effort='--bad'), dict(key='private'),dict(base='https://example.org'),dict(model='--model')]:
             with self.assertRaises(ValueError):
                 api.configure(json.dumps(dict(routes, summary=dict(routes['summary'], **bad))))
+
+    def test_default_omits_effort(self):
+        for kind in cli.KINDS:
+            with patch.object(cli, 'launch', side_effect=RuntimeError('stop')) as launch:
+                with self.assertRaisesRegex(RuntimeError, 'stop'):
+                    api.Client(dict(kind=kind, model='example')).create(
+                        model='example', messages=[], reasoning_effort='high')
+                args = launch.call_args.args[1]
+                self.assertFalse(any('effort' in arg for arg in args))
 
     def test_deepseek_metadata_preserves_service_id(self):
         result = dict(data=[dict(id='deepseek-flash', name='DeepSeek-V4.1-Flash', context_window=1048576),

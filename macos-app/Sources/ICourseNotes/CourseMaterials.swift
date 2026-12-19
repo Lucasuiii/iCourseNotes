@@ -55,6 +55,7 @@ struct HandoutAPI: Codable, Equatable, Sendable {
     let base: String
     let model: String
     let name: String
+    var effort: String?
 }
 
 struct HandoutRequest: Encodable, Sendable {

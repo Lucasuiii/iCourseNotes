@@ -540,7 +540,7 @@ def handout_stamp(b):
     service = getattr(b, 'handout_api', None)
     if not service:
         return None
-    public = {k: service[k] for k in ('id', 'kind', 'base', 'model')}
+    public = {k: service[k] for k in ('id', 'kind', 'base', 'model', 'effort') if k in service}
     return hashlib.sha256(json.dumps(public, sort_keys=True).encode()).hexdigest()
 
 

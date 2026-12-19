@@ -79,7 +79,8 @@ def configure(raw):
         raise ValueError('Incomplete AI routes')
     for service in routes.values():
         if service.get('kind') in ('codex', 'claude'):
-            from src.ai.cli_provider import MODEL
+            from src.ai.cli_provider import MODEL, validate_effort
+            validate_effort(service['kind'], service.get('effort'))
             if service.get('key') or service.get('base') or not MODEL.fullmatch(service['model']):
                 raise ValueError('Invalid CLI route')
         elif service.get('kind') == 'antigravity':
@@ -106,7 +107,7 @@ def route_snapshot(task):
     service = _routes.get(task)
     if not isinstance(service, dict):
         return None
-    keep = ('kind', 'base', 'model', 'maxTokens', 'completionTokens', 'jsonMode')
+    keep = ('kind', 'base', 'model', 'effort', 'maxTokens', 'completionTokens', 'jsonMode')
     return {key: service[key] for key in keep if key in service}
 
 
@@ -145,7 +146,7 @@ class Client:
             from src.ai.cli_provider import complete
             if self.service.get('key') or self.service.get('base') or model != self.service['model']:
                 raise ValueError('CLI service mismatch')
-            return complete(self.protocol, model, messages, timeout, response_format)
+            return complete(self.protocol, model, messages, timeout, response_format, self.service.get('effort'))
         if self.protocol == 'antigravity':
             from src.ai.agy_provider import AgyVisionClient, normalize_agy_model
             if model != self.service['model'] or normalize_agy_model(model) != model:

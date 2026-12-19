@@ -11,6 +11,7 @@ struct NamedModel: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var service: String
     var model: String
+    var effort: String?
     var isAgy: Bool { service == Self.agent }
 
     static func draft(service: String, settings: AISettings) -> Self {
@@ -109,7 +110,7 @@ struct ModelLibraryEditor: View {
                     }.buttonStyle(.plain).help("设为默认模型")
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.name).fontWeight(.medium)
-                        Text(settings.title(entry.service) + " · " + entry.model).font(.callout)
+                        Text(settings.title(entry.service) + " · " + entry.model + (entry.effort.map { " · " + $0 } ?? "")).font(.callout)
                             .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
@@ -185,13 +186,15 @@ private struct NamedModelEditor: View {
                 Text("DeepSeek").tag(AISettings.official)
                 ForEach(settings.services) { Text($0.name).tag($0.id) }
             }.onChange(of: entry.service) { _, id in
+                entry.effort = nil
                 entry.model = entry.isAgy ? AgyModel.selection() : settings.defaultModel(id, .summary)
             }
             if entry.isAgy {
                 AgyModelPicker(store: catalog, bridge: bridge, variant: $entry.model, refreshOnOpen: true)
                 Text(entry.model).font(.caption.monospaced()).foregroundStyle(.secondary)
             } else {
-                ModelChoiceField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true) {
+                ModelChoiceField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true,
+                                 effort: NamedModel.cliNames[entry.service] == nil ? nil : $entry.effort) {
                     try settings.connection(entry.service, key: officialKey)
                 }.id(entry.service)
             }

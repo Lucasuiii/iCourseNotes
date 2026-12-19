@@ -61,6 +61,25 @@ def stop(proc):
     proc.stdout.close()
 
 
+# Ultra permits automatic delegation, incompatible with ICN's single-agent runs.
+EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
+           'codex': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
+
+
+def validate_effort(kind, effort):
+    if effort is not None and effort not in EFFORTS[kind]:
+        raise ValueError('Invalid CLI effort')
+
+
+def supported_efforts(kind, row):
+    if kind == 'claude':
+        levels = row.get('supportedEffortLevels') if row.get('supportsEffort', True) else []
+    else:
+        levels = [item.get('reasoningEffort') for item in row.get('supportedReasoningEfforts') or []
+                  if isinstance(item, dict)]
+    return [level for level in EFFORTS[kind] if isinstance(levels, list) and level in levels]
+
+
 def catalog(kind):
     claude = kind == 'claude'
     args = CLAUDE if claude else [
@@ -79,7 +98,7 @@ def catalog(kind):
                 send(dict(method='model/list', id=2, params={}))
             selector.register(proc.stdout, selectors.EVENT_READ)
             deadline = time.monotonic() + 20
-            results, buf = {}, b''
+            results, efforts, buf = {}, {}, b''
             while selector.select(max(0, deadline - time.monotonic())):
                 part = os.read(proc.stdout.fileno(), 65536)
                 if not part or time.monotonic() > deadline:
@@ -98,11 +117,12 @@ def catalog(kind):
                         model = row.get('value' if claude else 'model', '')
                         if MODEL.fullmatch(model) and not row.get('hidden'):
                             results[model] = row.get('displayName') or model
+                            efforts[model] = supported_efforts(kind, row)
                     cursor = event.get('result', {}).get('nextCursor')
                     if cursor and not claude:
                         send(dict(method='model/list', id=2, params=dict(cursor=cursor)))
                     elif results:
-                        return results
+                        return dict(models=results, efforts=efforts)
                     else:
                         raise RuntimeError('模型目录为空，请检查本机登录。')
         finally:
@@ -128,7 +148,8 @@ def parts(messages):
                 raise ValueError('Unsupported input')
 
 
-def complete(kind, model, messages, timeout, response_format=None):
+def complete(kind, model, messages, timeout, response_format=None, effort=None):
+    validate_effort(kind, effort)
     if not MODEL.fullmatch(model):
         raise ValueError('Invalid agent model')
     with tempfile.TemporaryDirectory(prefix='icn-turn-') as folder:
@@ -147,6 +168,8 @@ def complete(kind, model, messages, timeout, response_format=None):
             content.append(dict(type='text', text='请只输出符合要求的 JSON 对象，不加代码围栏。'))
         if kind == 'claude':
             args = CLAUDE.copy()
+            if effort:
+                args += ['--effort', effort]
             if model != 'default':
                 args += ['--model', model]
             payload = json.dumps(dict(type='user', message=dict(role='user', content=content)), ensure_ascii=False) + '\n'
@@ -156,6 +179,8 @@ def complete(kind, model, messages, timeout, response_format=None):
                     '--no-subagents', '--sandbox', 'read-only', '-c', 'web_search="disabled"',
                     '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'apps',
                     '--disable', 'plugins', '--model', model, '--output-last-message', str(out)]
+            if effort:
+                args += ['-c', f'model_reasoning_effort="{effort}"']
             for image in images:
                 args += ['--image', image]
             args.append('-')

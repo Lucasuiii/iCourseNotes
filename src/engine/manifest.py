@@ -132,7 +132,7 @@ def provider_configuration(*, routes=None, agy_enabled=False, agy_model=None, pr
     def clean_service(service):
         if not isinstance(service, dict):
             return None
-        keep = ('kind', 'base', 'model', 'maxTokens', 'completionTokens', 'jsonMode')
+        keep = ('kind', 'base', 'model', 'effort', 'maxTokens', 'completionTokens', 'jsonMode')
         return {key: service[key] for key in keep if key in service}
 
     cleaned_routes = None

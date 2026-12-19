@@ -12,10 +12,8 @@ def main():
     try:
         kind = service['kind']
         if kind in cli_provider.KINDS:
-            models = cli_provider.catalog(kind)
-        else:
-            models = desktop_api.model_catalog(service)
-        return dict(models=models)
+            return cli_provider.catalog(kind)
+        return dict(models=desktop_api.model_catalog(service))
     except RuntimeError as exc:
         if str(exc) in ('HTTP 401', 'HTTP 403'):
             return dict(message='密钥被拒绝，请检查服务与密钥。')

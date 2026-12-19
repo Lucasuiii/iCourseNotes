@@ -22,6 +22,7 @@ struct AIService: Codable, Identifiable, Equatable, Sendable {
     var base = "https://api.openai.com/v1"
     var key = ""
     var model = ""
+    var effort: String?
     var maxTokens = 16384
     var jsonMode = true
     var completionTokens = false
@@ -48,17 +49,17 @@ struct AIService: Codable, Identifiable, Equatable, Sendable {
 
     var usesCLI: Bool { NamedModel.cliNames[kind] != nil }
 
-    func fetchModels(_ bridge: Bridge) throws -> [String: String] {
+    func fetchModels(_ bridge: Bridge) throws -> (models: [String: String], efforts: [String: [String]]) {
         if !usesCLI && (!validEndpoint || !validKey) {
             throw BridgeError(message: "请先填写服务地址和密钥。")
         }
-        struct Response: Decodable { let models: [String: String]?; let message: String? }
+        struct Response: Decodable { let models: [String: String]?; let efforts: [String: [String]]?; let message: String? }
         let request = usesCLI ? ["kind": kind] : ["kind": kind, "key": key, "base": base]
         let result: Response = try bridge.exchange("model_catalog.py", in: bridge.projectRoot, request: request, timeout: 35)
         guard let models = result.models, !models.isEmpty else {
             throw BridgeError(message: result.message ?? "未能读取模型列表。")
         }
-        return models
+        return (models, result.efforts ?? [:])
     }
 }
 
@@ -109,6 +110,7 @@ struct AISettings: Codable, Equatable, Sendable {
         var service = try connection(id, key: legacyKey)
         service.model = preset?.model ?? models[task.id] ?? defaultModel(id, task)
         if service.usesCLI {
+            service.effort = preset?.effort
             guard NamedModel.validCLIModel(service.model) else { throw BridgeError(message: "请重新选择本地模型。") }
             return service
         }
@@ -193,7 +195,7 @@ private struct ServiceEditor: View {
                             Task {
                                 defer { fetching = false }
                                 do {
-                                    models = try await Task.detached { try current.fetchModels(bridge).keys.sorted() }.value
+                                    models = try await Task.detached { try current.fetchModels(bridge).models.keys.sorted() }.value
                                     feedback = "已读取 \(models.count) 个模型，请选择或手填。"
                                 } catch { feedback = (error as? BridgeError)?.message ?? "无法获取列表，可手填模型 ID。" }
                             }
@@ -295,6 +297,8 @@ struct ModelChoiceField: View {
     @Binding var value: String
     let placeholder: String
     var refreshOnOpen = false
+    var effort: Binding<String?>?
+    @State private var efforts: [String: [String]] = [:]
     let service: () throws -> AIService
     @State private var fetching = false
     @State private var fetched: [String: String] = [:]
@@ -337,6 +341,25 @@ struct ModelChoiceField: View {
                     Text("当前 ID 未列在目录中，已保留原选择。").font(.caption).foregroundStyle(.orange)
                 }
             }
+            if let effort {
+                let levels = efforts[selectedID] ?? []
+                let saved = effort.wrappedValue
+                Picker("推理强度", selection: effort) {
+                    Text("默认").tag(String?.none)
+                    ForEach(levels, id: \.self) { level in
+                        Text(level).tag(Optional(level))
+                    }
+                    if let saved, !levels.contains(saved) {
+                        Text(saved + "（未确认）").tag(Optional(saved))
+                    }
+                }
+                .disabled(levels.isEmpty && saved == nil)
+                .padding(.top, 8)
+                .onChange(of: value) { _, _ in effort.wrappedValue = nil }
+                if !fetching, let saved, let supported = efforts[selectedID], !supported.contains(saved) {
+                    Text("目录中没有这个强度，请重新选择或使用默认。").font(.caption).foregroundStyle(.orange)
+                }
+            }
             if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }.onAppear { if refreshOnOpen { fetchModels() } }
     }
@@ -352,12 +375,15 @@ struct ModelChoiceField: View {
                 let bridge = bridge
                 let cacheKey = "ICN.modelCatalog." + selected.id
                 if (selected.usesCLI || selected.kind == "deepseek"), fetched.isEmpty {
+                    efforts = UserDefaults.standard.dictionary(forKey: cacheKey + ".efforts") as? [String: [String]] ?? [:]
                     fetched = UserDefaults.standard.dictionary(forKey: cacheKey) as? [String: String] ?? [:]
                 }
                 let names = try await Task.detached { try selected.fetchModels(bridge) }.value
                 guard selected == (try service()) else { return }
-                fetched = names.filter { AIService.validModel($0.key) }
+                efforts = names.efforts
+                fetched = names.models.filter { AIService.validModel($0.key) }
                 if selected.usesCLI || selected.kind == "deepseek" {
+                    UserDefaults.standard.set(efforts, forKey: cacheKey + ".efforts")
                     UserDefaults.standard.set(fetched, forKey: cacheKey)
                 }
                 notice = "已刷新 · \(fetched.count) 个选项"
@@ -378,5 +404,5 @@ extension Bridge {
 }
 
 extension AIService {
-    var handout: HandoutAPI { .init(id: id, kind: kind, base: base, model: model, name: name) }
+    var handout: HandoutAPI { .init(id: id, kind: kind, base: base, model: model, name: name, effort: effort) }
 }

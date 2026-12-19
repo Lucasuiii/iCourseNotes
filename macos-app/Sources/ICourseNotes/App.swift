@@ -75,11 +75,10 @@ struct ICourseLocalApp: App {
                     Button("同步笔记与批注") { Task { await model.syncNotes(includeAnnotations: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 }
                 Divider()
-                Menu("批量导出") {
-                    Button("PDF…") { model.showReader(); model.showBatchExport = true }
-                        .keyboardShortcut("e", modifiers: [.command, .shift])
-                    Button("Markdown…") { model.showReader(); model.showBatchMarkdownExport = true }
-                }
+                Button("当前笔记导出…") { model.showCurrentExport = true }
+                    .disabled(model.section != .notes || model.selectedNote == nil || model.exporting != nil)
+                Button("批量导出…") { model.showReader(); model.showBatchExport = true }
+                    .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(model.exporting != nil)
             }
         }
     }
@@ -105,7 +104,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor @Observable
 final class NotesToolbarBridge {
     var undoSignal = 0
-    var hasHandouts = false
     var canUndoHandout = false
     var canExportCurrent = false
     var canReturnToReading = false
@@ -113,8 +111,6 @@ final class NotesToolbarBridge {
     var tocOpen = false
     var summaryOpen = false
     var annotationsHidden = false
-    @ObservationIgnored var onExportPDF: ((Bool) -> Void)?
-    @ObservationIgnored var onExportMarkdown: (() -> Void)?
     @ObservationIgnored var onReturnToReading: (() -> Void)?
     @ObservationIgnored var onToggleToc: (() -> Void)?
     @ObservationIgnored var onToggleSummary: (() -> Void)?
@@ -191,10 +187,6 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if model.bridge != nil && model.section == .notes && !notesSidebarVisible {
-                    Button { model.showWorkbench(.settings) } label: { Label("设置", systemImage: "gearshape") }
-                        .help("设置（⌘,）")
-                }
                 if model.installer.running && !model.isRecognizeActive {
                     Button { model.showWorkbench(.recognize) } label: {
                         if model.installer.downloading {
@@ -238,31 +230,9 @@ struct RootView: View {
                     }
                     .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
                     Menu {
-                        if notesToolbar.hasHandouts { Toggle("隐藏讲义补充", isOn: $hideHandouts) }
-                        if notesToolbar.canUndoHandout {
-                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
-                        }
-                        if notesToolbar.hasHandouts || notesToolbar.canUndoHandout { Divider() }
-                        Toggle("导出时包含个人批注", isOn: $model.exportIncludeAnnotations)
-                        Divider()
-                        Button("当前笔记导出为 PDF…") { notesToolbar.onExportPDF?(false) }
+                        Button("当前笔记导出…") { model.showCurrentExport = true }
                             .disabled(!notesToolbar.canExportCurrent)
-                        Button("当前笔记导出为 PDF（含整理转录）…") { notesToolbar.onExportPDF?(true) }
-                            .disabled(!notesToolbar.canExportCurrent)
-                        Button("当前笔记导出为 Markdown…") { notesToolbar.onExportMarkdown?() }
-                            .disabled(!notesToolbar.canExportCurrent)
-                        Divider()
-                        Button("批量导出 PDF…") { model.showBatchExport = true }
-                        Button("批量导出 Markdown…") { model.showBatchMarkdownExport = true }
-                        Divider()
-                        Button("导出个人标记汇总（PDF）…") {
-                            Task { await model.exportAnnotationsChecklist(format: "pdf") }
-                        }
-                        .disabled(model.annotations.isEmpty)
-                        Button("导出个人标记汇总（Markdown）…") {
-                            Task { await model.exportAnnotationsChecklist(format: "markdown") }
-                        }
-                        .disabled(model.annotations.isEmpty)
+                        Button("批量导出…") { model.showBatchExport = true }
                     } label: { Label("导出", systemImage: "square.and.arrow.up") }
                     .help("导出 PDF 或 Markdown")
                     .disabled(model.exporting != nil)
@@ -293,6 +263,10 @@ struct RootView: View {
                     .pickerStyle(.inline)
                     if model.section == .notes {
                         Divider()
+                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
+                        if notesToolbar.canUndoHandout {
+                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        }
                         Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
                             notesToolbar.onToggleAnnotationsVisible?()
                         }

@@ -46,7 +46,7 @@ struct NotesSidebarView: View {
             VStack(spacing: 0) {
                 sidebarHeader
                 list.clipped()
-                SidebarAccount(profile: profile, personal: model.personal)
+                SidebarAccount(profile: profile)
             }
             .frame(width: width)
             .background(AppTheme.sidebarBackground)

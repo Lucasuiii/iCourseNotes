@@ -6,12 +6,12 @@ import SwiftUI
 enum AppSection { case notes, workbench }
 
 enum WorkbenchTab: String {
-    case recognize, sync, materials, api, courses, prompts, settings
+    case recognize, sync, materials, api, courses, prompts, settings, profile, campus, resources, ready, health, updates
 
     var isConfiguration: Bool {
         switch self {
-        case .api, .courses, .prompts, .settings: true
-        default: false
+        case .recognize, .sync, .materials: false
+        default: true
         }
     }
 }
@@ -196,7 +196,7 @@ final class AppModel {
     var toast: Toast?
     var exporting: (done: Int, total: Int, label: String)?
     var showBatchExport = false
-    var showBatchMarkdownExport = false
+    var showCurrentExport = false
     var exportIncludeAnnotations: Bool = (UserDefaults.standard.object(forKey: "exportIncludeAnnotations") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(exportIncludeAnnotations, forKey: "exportIncludeAnnotations") }
     }

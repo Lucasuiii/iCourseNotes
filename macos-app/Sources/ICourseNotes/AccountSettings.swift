@@ -10,9 +10,10 @@ struct AccountSettings: View {
     @Binding var retainDraft: Bool
     let switchWorkspace: (Bool) -> Void
     private enum Page: String, CaseIterable {
-        case welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
+        case profile = "个人账号", welcome = "欢迎", ready = "就绪检查", workspace = "工作区", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
         var icon: String {
             switch self {
+            case .profile: "person.crop.circle"
             case .welcome: "sun.horizon"
             case .ready: "checkmark.seal"
             case .workspace: "folder"
@@ -27,11 +28,12 @@ struct AccountSettings: View {
         }
         var hint: String {
             switch self {
+            case .profile: "在这台 Mac 上自定义笔记侧栏的显示名称和头像。留空时沿用 GitHub 资料。"
             case .welcome: ""
             case .ready: "查看各项准备情况，点击任意一项返回调整。"
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
             case .workspace: "选择笔记的保存位置和同步方式。"
-            case .campus: "使用复旦统一身份认证访问 iCourse 回放。"
+            case .campus: "个人与项目工作区共用校园账号。修改后将在两个工作区生效。"
             case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "添加并命名模型，选择默认模型，再为需要的任务单独指定。"
@@ -122,7 +124,13 @@ struct AccountSettings: View {
         case .api: page = .api
         case .courses: page = .courses
         case .prompts: page = .prompts
-        case .settings: if !pages.contains(page) { page = .workspace }
+        case .settings: page = .workspace
+        case .profile: page = .profile
+        case .campus: page = .campus
+        case .health: page = .health
+        case .updates: page = .updates
+        case .resources: page = .resources
+        case .ready: page = .ready
         default: return
         }
         message = ""
@@ -181,11 +189,6 @@ struct AccountSettings: View {
                 Divider()
             }
             VStack(spacing: 0) {
-                if !onboarding && model.workbenchTab == .settings {
-                    Picker("设置", selection: $page) {
-                        ForEach(pages, id: \.self) { item in Text(item.rawValue).tag(item) }
-                    }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 26).padding(.top, 22)
-                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -201,6 +204,7 @@ struct AccountSettings: View {
                             case .welcome: welcome
                             case .ready: readiness
                             case .workspace: workspace(bridge)
+                            case .profile: card { ProfileEditor() }
                             case .updates: EmptyView()
                             case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
@@ -252,8 +256,8 @@ struct AccountSettings: View {
                         if step > 0 { Button("上一步") { page = pages[step-1]; message = "" } }
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
-                    } else if page == .updates {
-                        Text("更新偏好自动保存").foregroundStyle(.secondary)
+                    } else if page == .profile || page == .updates {
+                        Text("更改自动保存").foregroundStyle(.secondary)
                     } else if loaded {
                         Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; options = savedOptions; promptDraft = savedPromptDraft; catalog = [:]; checks = [:]; message = "" }
                             .disabled(!changed)
@@ -275,6 +279,12 @@ struct AccountSettings: View {
             case .api: target = .api
             case .courses: target = .courses
             case .prompts: target = .prompts
+            case .profile: target = .profile
+            case .campus: target = .campus
+            case .health: target = .health
+            case .updates: target = .updates
+            case .resources: target = .resources
+            case .ready: target = .ready
             default: target = .settings
             }
             if target != model.workbenchTab { model.showWorkbench(target) }
@@ -290,15 +300,15 @@ struct AccountSettings: View {
             savedOptions.variant = id
         }
         .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
-        .confirmationDialog("删除当前工作区的登录凭据和 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
+        .confirmationDialog("清除共用校园账号和当前工作区的 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
-        } message: { Text("笔记库密钥和原项目文件均保留。") }
+        } message: { Text("笔记库密钥和原项目文件均保留。若项目文件配置了校园账号，两个工作区将继续沿用。") }
         .confirmationDialog("从项目重新填入校园账号？", isPresented: $confirmCampusReload, titleVisibility: .visible) {
             Button("重新填入") { perform(.reloadCampus) }
         } message: { Text("替换表单中的学号、密码和双重验证密钥。AI 密钥保持不变，点击保存后才会写入钥匙串。") }
         .confirmationDialog("切换工作区？", isPresented: $confirmSwitch, titleVisibility: .visible) {
             Button("切换工作区") { perform(.changeWorkspace) }
-        } message: { Text("两个工作区的账号、密钥和笔记独立保存。切换不会复制或删除已有数据。") }
+        } message: { Text("两个工作区共用校园账号，API 密钥、模型配置和笔记各自保存。") }
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -428,7 +438,7 @@ struct AccountSettings: View {
                         Spacer()
                         Button("导入密钥") { perform(.importOTP(student)) }
                     }
-                    Text("仅填入验证器密钥，保存后写入个人钥匙串。")
+                    Text("仅填入验证器密钥，保存后两个工作区共用。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Label("学校要求双重验证时，输入验证器中的六位动态码。", systemImage: "lock.shield")
@@ -454,7 +464,7 @@ struct AccountSettings: View {
             guard let student = otpCandidate, let bridge = model.bridge else { return }
             do {
                 try await Task.sleep(for: .milliseconds(400))
-                let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
+                let store = bridge.credentials
                 let result = try await Task.detached {
                     try store.projectOTP(at: bridge.engineRoot, student: student, reveal: false)
                 }.value
@@ -503,13 +513,13 @@ struct AccountSettings: View {
                     Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。").foregroundStyle(.secondary)
                 }
             }
-            Label("密钥按工作区存入本机钥匙串。请保存配置后再开始识别。", systemImage: "lock.shield")
+            Label("API 密钥按工作区存入本机钥匙串。请保存配置后再开始识别。", systemImage: "lock.shield")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
 
     private var privacy: some View {
-        Label(personal ? "凭据按工作区保存在本机钥匙串。验证使用当前输入，保存后生效。" :
+        Label(personal ? "校园账号共用，API 密钥按工作区保存在本机钥匙串。验证使用当前输入，保存后生效。" :
                 "留空的账号组或密钥沿用项目文件。可先在工作区导入，再验证当前输入。", systemImage: "lock.shield")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
@@ -601,7 +611,7 @@ struct AccountSettings: View {
             }
             finishAfterSave = true
             perform(.save)
-        case .workspace, .prompts, .health, .updates: break
+        case .profile, .workspace, .prompts, .health, .updates: break
         }
         failed = false
     }
@@ -662,7 +672,7 @@ struct AccountSettings: View {
             message = "已保存，下次启动任务时生效。"
             return
         }
-        let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
+        let store = bridge.credentials
         let settings = settingsToSave
         let values = draft
         let requestedTerm = term

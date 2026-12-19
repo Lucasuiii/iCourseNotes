@@ -195,7 +195,7 @@ struct TermCourseSheet: View {
         defer { loading = false }
         do {
             let result = try await Task.detached {
-                let store = DesktopCredentials(root: bridge.projectRoot, engine: bridge.runtimeRoot)
+                let store = bridge.credentials
                 let saved = try store.read().filter { DesktopCredentials.campus.contains($0.key) }
                 return try store.validated(saved, importing: !bridge.personal && saved["STUID"] == nil, check: "courses")
             }.value

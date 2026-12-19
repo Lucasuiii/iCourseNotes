@@ -6,6 +6,11 @@ struct Bridge: Sendable {
     let engineRoot: URL
     let personal: Bool
     var projectRoot: URL { personal ? PersonalWorkspace.root : engineRoot }
+    var credentials: DesktopCredentials {
+        DesktopCredentials(root: projectRoot, engine: runtimeRoot,
+                           campusPeer: hasProjectSettings ? (personal ? engineRoot : PersonalWorkspace.root) : nil,
+                           personal: personal)
+    }
 
     init(projectRoot: URL, personal: Bool = false) {
         self.engineRoot = projectRoot
@@ -182,7 +187,7 @@ struct Bridge: Sendable {
                         guard profile.api != nil else { throw BridgeError(message: "讲义润色模型已更改，请重新确认。") }
                         env["ICOURSE_HANDOUT_API"] = String(decoding: try JSONEncoder().encode(service), as: UTF8.self)
                     }
-                    try DesktopCredentials.apply(to: &env, command: args.first, root: root)
+                    try self.credentials.apply(to: &env, command: args.first)
                     if args.contains("--agy-model") { env[AISettings.routes] = nil }
                     if personal && ["scan", "start", "resume", "reprocess"].contains(args.first ?? "") {
                         guard env["STUID"] != nil else { throw BridgeError(message: "请先在设置中保存校园账号。") }

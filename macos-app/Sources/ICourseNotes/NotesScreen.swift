@@ -189,13 +189,20 @@ struct NotesScreen: View {
             toolbarBridge.canReturnToReading = false
             toolbarBridge.showTocButton = false
             toolbarBridge.tocOpen = false
-            toolbarBridge.onExportPDF = nil
-            toolbarBridge.onExportMarkdown = nil
             toolbarBridge.onReturnToReading = nil
             toolbarBridge.onToggleToc = nil
         }
-        .sheet(isPresented: $model.showBatchExport) { BatchExportSheet() }
-        .sheet(isPresented: $model.showBatchMarkdownExport) { BatchMarkdownExportSheet() }
+        .sheet(isPresented: $model.showBatchExport) { ExportSheet() }
+        .sheet(isPresented: $model.showCurrentExport) {
+            if canExportCurrent, let row = model.selectedNote, let payload = loadedDocument?.payload {
+                ExportSheet(current: .init(row: row, payload: payload))
+            } else {
+                VStack {
+                    Text("请等待笔记加载完成后再导出。")
+                    Button("关闭") { model.showCurrentExport = false }
+                }.padding()
+            }
+        }
         .onChange(of: model.reviewRevision) { _, _ in
             if let row = model.selectedNote, row.isLocal { reloadNote(row) }
         }
@@ -234,7 +241,6 @@ struct NotesScreen: View {
     }
 
     private func syncToolbarBridge() {
-        toolbarBridge.hasHandouts = meta.hasHandouts
         toolbarBridge.canUndoHandout = meta.canUndoHandout
         let canExport = canExportCurrent
         let canReturn = searchReturn != nil
@@ -242,8 +248,6 @@ struct NotesScreen: View {
         if toolbarBridge.canReturnToReading != canReturn { toolbarBridge.canReturnToReading = canReturn }
         if toolbarBridge.summaryOpen != summaryViewOpen { toolbarBridge.summaryOpen = summaryViewOpen }
         if toolbarBridge.annotationsHidden != annotationsHidden { toolbarBridge.annotationsHidden = annotationsHidden }
-        toolbarBridge.onExportPDF = { transcript in exportCurrent(transcript: transcript) }
-        toolbarBridge.onExportMarkdown = { exportCurrentMarkdown() }
         toolbarBridge.onReturnToReading = { returnToReading() }
         toolbarBridge.onToggleToc = { tocToggleSignal += 1 }
         toolbarBridge.onToggleSummary = { summaryToggleSignal += 1 }
@@ -419,16 +423,6 @@ struct NotesScreen: View {
         guard expandedMap[key] != expanded else { return }
         expandedMap[key] = expanded
         expansionRaw = (try? String(data: JSONEncoder().encode(expandedMap), encoding: .utf8)) ?? "{}"
-    }
-
-    private func exportCurrent(transcript: Bool) {
-        guard canExportCurrent, let row = model.selectedNote, let payload = loadedDocument?.payload else { return }
-        Task { await model.exportCurrent(row, payload: payload, transcript: transcript) }
-    }
-
-    private func exportCurrentMarkdown() {
-        guard canExportCurrent, let row = model.selectedNote, let payload = loadedDocument?.payload else { return }
-        Task { await model.exportCurrentMarkdown(row, payload: payload) }
     }
 
     private func reloadNote(_ row: NoteRow) {

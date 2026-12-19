@@ -1,6 +1,8 @@
 import SwiftUI
+import ImageIO
+import UniformTypeIdentifiers
 
-struct GitHubProfile: Decodable {
+struct GitHubProfile: Codable {
     let id: Int
     let login: String
     let name: String?
@@ -10,43 +12,88 @@ struct GitHubProfile: Decodable {
         return trimmed.isEmpty ? login : trimmed
     }
 
-    var avatar: URL? { URL(string: "https://avatars.githubusercontent.com/u/\(id)?s=64") }
+    var avatar: URL? { URL(string: "https://avatars.githubusercontent.com/u/\(id)?s=128") }
+}
+
+private struct AccountIdentity: View {
+    let profile: GitHubProfile?
+    var size: CGFloat = 26
+    @AppStorage("displayUsername") private var username = ""
+    @AppStorage("displayAvatar") private var avatar = Data()
+    @AppStorage("cachedGitHubProfile") private var cached = Data()
+    @AppStorage("cachedGitHubAvatar") private var githubImage = Data()
+
+    var body: some View {
+        let account = profile ?? (try? JSONDecoder().decode(GitHubProfile.self, from: cached))
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack(spacing: 10) {
+            Group {
+                if let image = NSImage(data: avatar.isEmpty ? githubImage : avatar) {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                }
+            }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
+            Text(name.isEmpty ? account?.displayName ?? "本机用户" : name)
+                .font(.callout.weight(.medium)).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct ProfileEditor: View {
+    @AppStorage("displayUsername") private var username = ""
+    @AppStorage("displayAvatar") private var avatar = Data()
+    @State private var error = ""
+
+    var body: some View {
+        HStack {
+            AccountIdentity(profile: nil, size: 58)
+            Button("选择头像…") { choose() }
+            Button("恢复头像") { avatar = Data(); error = "" }.disabled(avatar.isEmpty)
+        }
+        Divider()
+        HStack {
+            Text("用户名")
+            TextField("使用 GitHub 名称", text: $username).textFieldStyle(.roundedBorder)
+            Button("恢复名称") { username = "" }.disabled(username.isEmpty)
+        }
+        if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        Text("仅更改本机显示。个人工作区使用上次缓存的 GitHub 资料。")
+            .font(.callout).foregroundStyle(.secondary)
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 256
+              ] as CFDictionary),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        else { error = "无法读取图片，请选择其他图片。"; return }
+        avatar = data
+        error = ""
+    }
 }
 
 struct SidebarAccount: View {
-    @Environment(AppModel.self) private var model
     let profile: GitHubProfile?
-    let personal: Bool
+    @AppStorage("cachedGitHubProfile") private var cached = Data()
+    @AppStorage("cachedGitHubAvatar") private var githubImage = Data()
 
     var body: some View {
-        HStack(spacing: 9) {
-            AsyncImage(url: profile?.avatar) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Image(systemName: "person.crop.circle.fill")
-                    .resizable().foregroundStyle(.secondary)
+        AccountIdentity(profile: profile)
+            .task(id: profile?.id) {
+                guard let profile, let url = profile.avatar else { return }
+                if (try? JSONDecoder().decode(GitHubProfile.self, from: cached))?.id != profile.id { githubImage = Data() }
+                cached = (try? JSONEncoder().encode(profile)) ?? Data()
+                if let (data, _) = try? await URLSession.shared.data(from: url), !Task.isCancelled,
+                   data.count < 512000, NSImage(data: data) != nil { githubImage = data }
             }
-            .frame(width: 26, height: 26)
-            .clipShape(Circle())
-            .accessibilityHidden(true)
-
-            Text(profile?.displayName ?? (personal ? "个人工作区" : "项目工作区"))
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(profile.map { "GitHub · @\($0.login)" } ?? "本机工作区")
-            Spacer(minLength: 0)
-            Button { model.showWorkbench(.settings) } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 14))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("设置")
-            .help("设置（⌘,）")
-        }
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
         .overlay(alignment: .top) { Divider().padding(.horizontal, 12) }

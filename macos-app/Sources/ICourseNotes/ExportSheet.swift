@@ -1,8 +1,36 @@
 import AppKit
 import SwiftUI
 
+struct ExportOptions {
+    var markdown = false
+    var annotations = true
+    var handouts = true
+    var images = true
+    var transcript = false
+
+    func payload(_ source: Data) throws -> Data {
+        guard !handouts || !images else { return source }
+        guard var note = try JSONSerialization.jsonObject(with: source) as? [String: Any],
+              var summary = note["summary"] as? String else { throw BridgeError(message: "笔记数据无效") }
+        if !handouts {
+            summary = summary.replacingOccurrences(of: #"<div class="handout-supplement">[\s\S]*?</div>"#,
+                                                   with: "", options: .regularExpression)
+            note["handout_citations"] = nil
+            note["handout_edition"] = nil
+        }
+        if !images {
+            summary = MarkdownExporter.figureRefRegex.stringByReplacingMatches(
+                in: summary, range: NSRange(summary.startIndex..., in: summary), withTemplate: "")
+            note["figures"] = nil
+            note["summary_figures"] = nil
+        }
+        note["summary"] = summary
+        return try JSONSerialization.data(withJSONObject: note)
+    }
+}
+
 extension AppModel {
-    func exportCurrent(_ row: NoteRow, payload: Data, transcript: Bool) async {
+    func exportCurrent(_ row: NoteRow, payload: Data, options: ExportOptions) async {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = PDFExporter.fileName(row)
@@ -10,17 +38,15 @@ extension AppModel {
         exporting = (0, 1, "PDF")
         defer { exporting = nil }
         do {
-            try await exporter.export(payload, to: url, transcript: transcript,
+            try await exporter.export(options.payload(payload), to: url, transcript: options.transcript,
                                       annotations: annotations(for: row),
-                                      includeAnnotations: exportIncludeAnnotations)
+                                      includeAnnotations: options.annotations)
             show("已导出 \(url.lastPathComponent)")
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func exportBatch(_ rows: [NoteRow], title: String, merged: Bool, transcript: Bool,
-                     includeAnnotations: Bool? = nil) async {
-        let withAnns = includeAnnotations ?? exportIncludeAnnotations
+    func exportBatch(_ rows: [NoteRow], title: String, merged: Bool, options: ExportOptions) async {
         var folder: URL?, mergedURL: URL?
         if merged {
             let panel = NSSavePanel()
@@ -40,9 +66,9 @@ extension AppModel {
         let groupedAnns = Dictionary(grouping: annotations, by: \.lectureKey)
         do {
             var items: [PDFExporter.Item] = []
-            for row in rows { items.append(.init(row: row, payload: try await fetchNote(row))) }
+            for row in rows { items.append(.init(row: row, payload: try options.payload(await fetchNote(row)))) }
             let files = try await exporter.exportBatch(items, folder: folder, merged: mergedURL,
-                                                       transcript: transcript, includeAnnotations: withAnns,
+                                                       transcript: options.transcript, includeAnnotations: options.annotations,
                                                        annotationsByLecture: groupedAnns) { done in
                 self.exporting = (done, rows.count, "PDF")
             }
@@ -51,18 +77,18 @@ extension AppModel {
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func exportCurrentMarkdown(_ row: NoteRow, payload: Data) async {
+    func exportCurrentMarkdown(_ row: NoteRow, payload: Data, options: ExportOptions) async {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.prompt = "导出到这里"
-        panel.message = "将创建以该堂课命名的文件夹，内含 Markdown 文档与配图"
+        panel.message = "将创建以该堂课命名的文件夹，内含 Markdown 文档及所选内容"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         exporting = (0, 1, "Markdown")
         defer { exporting = nil }
         do {
-            let result = try MarkdownExporter.exportSingle(row, payload: payload,
+            let result = try MarkdownExporter.exportSingle(row, payload: options.payload(payload),
                                                            annotations: annotations(for: row),
-                                                           includeAnnotations: exportIncludeAnnotations,
+                                                           includeAnnotations: options.annotations,
                                                            into: folder)
             let figSuffix = result.figures > 0 ? "（含 \(result.figures) 张配图）" : ""
             show("已导出 \(result.folder.lastPathComponent)\(figSuffix)")
@@ -70,9 +96,7 @@ extension AppModel {
         } catch { show(error.localizedDescription, error: true) }
     }
 
-    func exportBatchMarkdown(_ rows: [NoteRow], title: String, scope: MarkdownExporter.Scope,
-                             includeAnnotations: Bool? = nil) async {
-        let withAnns = includeAnnotations ?? exportIncludeAnnotations
+    func exportBatchMarkdown(_ rows: [NoteRow], title: String, scope: MarkdownExporter.Scope, options: ExportOptions) async {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.prompt = "导出到这里"
@@ -85,10 +109,10 @@ extension AppModel {
             var items: [MarkdownExporter.Item] = []
             for (i, row) in rows.enumerated() {
                 self.exporting = (i, rows.count, "Markdown")
-                items.append(.init(row: row, payload: try await fetchNote(row)))
+                items.append(.init(row: row, payload: try options.payload(await fetchNote(row))))
             }
             let result = try MarkdownExporter.exportBatch(items, title: title, scope: scope,
-                                                          includeAnnotations: withAnns,
+                                                          includeAnnotations: options.annotations,
                                                           annotationsByLecture: groupedAnns,
                                                           into: folder) { done in
                 self.exporting = (done, rows.count, "Markdown")
@@ -128,107 +152,17 @@ extension AppModel {
     }
 }
 
-struct BatchExportSheet: View {
+struct ExportSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var scope = "term"
-    @State private var term = ""
-    @State private var course = ""
+    var current: MarkdownExporter.Item?
     @State private var merged = true
-    @State private var transcript = false
-    @State private var includeAnnotations = true
-
-    private var published: [NoteRow] { model.noteRows.filter { !$0.isLocal } }
-    private var termLabels: [String] {
-        var seen: [String] = []
-        for r in published.sorted(by: { $0.term > $1.term }) where !seen.contains(r.termLabel) { seen.append(r.termLabel) }
-        return seen
-    }
-    private var courseTitles: [String] {
-        var seen: [String] = []
-        for r in published where (term.isEmpty || r.termLabel == term) && !seen.contains(r.courseTitle) { seen.append(r.courseTitle) }
-        return seen
-    }
-
-    /// Chronological within each course, courses grouped by term, so bookmarks read naturally.
-    private var selection: [NoteRow] {
-        let rows = published.filter { r in
-            switch scope {
-            case "term": return r.termLabel == term
-            case "course": return r.termLabel == term && r.courseTitle == course
-            default: return true
-            }
-        }
-        return rows.sorted {
-            if $0.term != $1.term { return $0.term > $1.term }
-            if $0.courseId == $1.courseId, let a = $0.archiveOrder, let b = $1.archiveOrder { return a < b }
-            return ($0.courseTitle, $0.date) < ($1.courseTitle, $1.date)
-        }
-    }
-
-    private var title: String {
-        switch scope {
-        case "term": return "\(term) 课程笔记"
-        case "course": return "\(course) \(term)"
-        default: return "全部课程笔记"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("批量导出 PDF").font(.title2.weight(.semibold))
-            Form {
-                Picker("范围", selection: $scope) {
-                    Text("一个学期").tag("term")
-                    Text("一门课程").tag("course")
-                    Text("全部").tag("all")
-                }
-                .pickerStyle(.segmented)
-                if scope != "all" {
-                    Picker("学期", selection: $term) { ForEach(termLabels, id: \.self) { Text($0).tag($0) } }
-                }
-                if scope == "course" {
-                    Picker("课程", selection: $course) { ForEach(courseTitles, id: \.self) { Text($0).tag($0) } }
-                }
-                Toggle("合并为一个 PDF（按学期、课程、课次生成书签）", isOn: $merged)
-                Toggle("包含个人高亮与批注", isOn: $includeAnnotations)
-                Toggle("每堂附上整理转录", isOn: $transcript)
-            }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            HStack {
-                Text("共 \(selection.count) 堂 · A4 · 浅色排版").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("导出…") {
-                    let rows = selection, name = title, m = merged, t = transcript, a = includeAnnotations
-                    dismiss()
-                    Task { await model.exportBatch(rows, title: name, merged: m, transcript: t, includeAnnotations: a) }
-                }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(selection.isEmpty)
-            }
-        }
-        .padding(22)
-        .frame(width: 500)
-        .onAppear {
-            term = model.selectedNote?.termLabel ?? termLabels.first ?? ""
-            course = model.selectedNote?.courseTitle ?? courseTitles.first ?? ""
-            includeAnnotations = model.exportIncludeAnnotations
-        }
-        .onChange(of: term) { _, _ in if !courseTitles.contains(course) { course = courseTitles.first ?? "" } }
-    }
-}
-
-struct BatchMarkdownExportSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    @State private var options = ExportOptions()
     @State private var scope: MarkdownExporter.Scope = .term
     @State private var term = ""
     @State private var course = ""
-    @State private var includeAnnotations = true
 
-    private var published: [NoteRow] { model.noteRows.filter { !$0.isLocal } }
+    private var published: [NoteRow] { model.noteRows.filter { model.personal || !$0.isLocal } }
     private var termLabels: [String] {
         var seen: [String] = []
         for r in published.sorted(by: { $0.term > $1.term }) where !seen.contains(r.termLabel) { seen.append(r.termLabel) }
@@ -241,6 +175,7 @@ struct BatchMarkdownExportSheet: View {
     }
 
     private var selection: [NoteRow] {
+        if let current { return [current.row] }
         let rows = published.filter { r in
             switch scope {
             case .term: return r.termLabel == term
@@ -263,55 +198,71 @@ struct BatchMarkdownExportSheet: View {
         }
     }
 
-    private var layoutHint: String {
-        switch scope {
-        case .all: return "按「学期 / 课程」建子目录，附 figures 配图"
-        case .term: return "按「课程」建子目录，附 figures 配图"
-        case .course: return "按课次分文件，附 figures 配图"
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("批量导出 Markdown").font(.title2.weight(.semibold))
-            Form {
-                Picker("范围", selection: $scope) {
-                    Text("一个学期").tag(MarkdownExporter.Scope.term)
-                    Text("一门课程").tag(MarkdownExporter.Scope.course)
-                    Text("全部").tag(MarkdownExporter.Scope.all)
-                }
-                .pickerStyle(.segmented)
-                if scope != .all {
-                    Picker("学期", selection: $term) { ForEach(termLabels, id: \.self) { Text($0).tag($0) } }
-                }
-                if scope == .course {
-                    Picker("课程", selection: $course) { ForEach(courseTitles, id: \.self) { Text($0).tag($0) } }
-                }
-                Toggle("附带个人批注与重点标记章节", isOn: $includeAnnotations)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(current == nil ? "批量导出" : "当前笔记导出").font(.title2.bold())
+            if let current {
+                Text(current.row.courseTitle + " · " + current.row.date).foregroundStyle(.secondary)
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
+            Form {
+                if current == nil {
+                    Picker("范围", selection: $scope) {
+                        Text("一门课程").tag(MarkdownExporter.Scope.course)
+                        Text("一个学期").tag(MarkdownExporter.Scope.term)
+                        Text("全部").tag(MarkdownExporter.Scope.all)
+                    }.pickerStyle(.segmented)
+                    if scope != .all {
+                        Picker("学期", selection: $term) { ForEach(termLabels, id: \.self) { Text($0).tag($0) } }
+                    }
+                    if scope == .course {
+                        Picker("课程", selection: $course) { ForEach(courseTitles, id: \.self) { Text($0).tag($0) } }
+                    }
+                }
+                Picker("格式", selection: $options.markdown) {
+                    Text("PDF").tag(false)
+                    Text("Markdown").tag(true)
+                }.pickerStyle(.segmented)
+                Toggle("包含个人高亮与批注", isOn: $options.annotations)
+                Toggle("包含讲义补充", isOn: $options.handouts)
+                Toggle("包含课堂配图", isOn: $options.images)
+                if !options.markdown {
+                    Toggle("附上整理转录", isOn: $options.transcript)
+                    if current == nil { Toggle("合并为一个 PDF 并生成书签", isOn: $merged) }
+                }
+            }.formStyle(.grouped).frame(height: current == nil ? 414 : 248)
             HStack {
-                Text("共 \(selection.count) 堂 · \(layoutHint)").font(.callout).foregroundStyle(.secondary)
+                Text("共 \(selection.count) 堂").foregroundStyle(.secondary)
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("导出…") {
-                    let rows = selection, name = title, s = scope, a = includeAnnotations
-                    dismiss()
-                    Task { await model.exportBatchMarkdown(rows, title: name, scope: s, includeAnnotations: a) }
-                }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(selection.isEmpty)
+                Button("导出…") { start() }.keyboardShortcut(.defaultAction).disabled(selection.isEmpty)
             }
-        }
-        .padding(22)
-        .frame(width: 520)
+        }.padding(22).frame(width: 480)
         .onAppear {
-            term = model.selectedNote?.termLabel ?? termLabels.first ?? ""
-            course = model.selectedNote?.courseTitle ?? courseTitles.first ?? ""
-            includeAnnotations = model.exportIncludeAnnotations
+            let selected = model.selectedNote
+            term = selected.map(\.termLabel).flatMap { termLabels.contains($0) ? $0 : nil } ?? termLabels.first ?? ""
+            course = selected.map(\.courseTitle).flatMap { courseTitles.contains($0) ? $0 : nil } ?? courseTitles.first ?? ""
+            options.annotations = model.exportIncludeAnnotations
         }
         .onChange(of: term) { _, _ in if !courseTitles.contains(course) { course = courseTitles.first ?? "" } }
+    }
+
+    private func start() {
+        let rows = selection, name = title, mode = scope, merge = merged, config = options
+        model.exportIncludeAnnotations = config.annotations
+        dismiss()
+        Task {
+            if let current {
+                if config.markdown {
+                    await model.exportCurrentMarkdown(current.row, payload: current.payload, options: config)
+                } else {
+                    await model.exportCurrent(current.row, payload: current.payload, options: config)
+                }
+            } else if config.markdown {
+                await model.exportBatchMarkdown(rows, title: name, scope: mode, options: config)
+            } else {
+                await model.exportBatch(rows, title: name, merged: merge, options: config)
+            }
+        }
     }
 }
 

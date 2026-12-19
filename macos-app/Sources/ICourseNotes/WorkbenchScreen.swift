@@ -26,26 +26,34 @@ struct WorkbenchScreen: View {
     }
 
     private var navigation: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("工作台").font(.system(size: 18, weight: .bold)).padding(.leading, 10).padding(.bottom, 16)
-            link(.recognize, "识别", "waveform", count: model.inventory?.ready?.filter { $0.selectable == true }.count ?? 0)
-            if !model.personal {
-                link(.sync, "同步", "arrow.triangle.2.circlepath",
-                     count: model.notes?.local?.filter { $0.approved == true && $0.publicationStatus == nil }.count ?? 0)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("工作台").font(.system(size: 18, weight: .bold)).padding(.leading, 10).padding(.bottom, 16)
+                link(.recognize, "识别", "waveform", count: model.inventory?.ready?.filter { $0.selectable == true }.count ?? 0)
+                if !model.personal {
+                    link(.sync, "同步", "arrow.triangle.2.circlepath",
+                         count: model.notes?.local?.filter { $0.approved == true && $0.publicationStatus == nil }.count ?? 0)
+                }
+                link(.materials, "课程资料", "folder")
+                Text("配置").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.leading, 10).padding(.top, 24).padding(.bottom, 4)
+                link(.api, "AI 服务", "sparkles")
+                link(.courses, "课程订阅", "books.vertical")
+                link(.prompts, "摘要风格", "text.alignleft")
+                Text("设置").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.leading, 10).padding(.top, 20).padding(.bottom, 4)
+                link(.profile, "个人账号", "person.crop.circle")
+                link(.settings, "工作区", "folder")
+                link(.campus, "校园账号", "graduationcap")
+                if model.personal {
+                    link(.resources, "本地识别", "waveform")
+                    link(.ready, "就绪检查", "checkmark.seal")
+                }
+                link(.health, "存储与诊断", "internaldrive")
+                link(.updates, "软件更新", "arrow.triangle.2.circlepath")
             }
-            link(.materials, "课程资料", "folder")
-            Text("配置").font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                .padding(.leading, 10).padding(.top, 24).padding(.bottom, 4)
-            link(.api, "AI 服务", "sparkles")
-            link(.courses, "课程订阅", "books.vertical")
-            link(.prompts, "摘要风格", "text.alignleft")
-            Spacer()
-            link(.settings, "设置", "gearshape")
-            Divider().padding(.vertical, 8)
-            Label(model.personal ? "个人工作区" : "项目工作区", systemImage: model.personal ? "internaldrive" : "folder.badge.gearshape")
-                .foregroundStyle(.secondary).padding(.leading, 10)
+            .padding(.horizontal, 12).padding(.vertical, 18)
         }
-        .padding(.horizontal, 12).padding(.vertical, 18)
         .frame(width: min(280, max(200, sidebarWidth)))
         .background(AppTheme.sidebarBackground)
     }

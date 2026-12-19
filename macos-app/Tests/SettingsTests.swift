@@ -1,4 +1,5 @@
 import XCTest
+import PDFKit
 @testable import ICourseNotes
 
 final class SettingsTests: XCTestCase {
@@ -95,6 +96,8 @@ extension SettingsTests {
         try Data(fixture.utf8).write(to: env)
         for file in [settings, env] { try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
         let store = DesktopCredentials(root: root, engine: engine)
+        XCTAssertEqual(try store.projectCampus(at: root),
+                       ["STUID": "00123", "UISPSW": "fake", "UIS_OTP_SECRET": "JBSWY3DPEHPK3PXP"])
         func lookup(_ student: String, reveal: Bool) throws -> DesktopCredentials.Values {
             try store.projectOTP(at: root, student: student, reveal: reveal)
         }
@@ -501,5 +504,87 @@ extension SettingsTests {
         XCTAssertThrowsError(try plan.validateBatch(rows + [note("B", "3")]))
         XCTAssertThrowsError(try plan.validateBatch(rows + [rows[0]]))
         XCTAssertThrowsError(try plan.validateBatch([]))
+    }
+}
+
+extension SettingsTests {
+    func testSharedLoginKeepsAPIAndOTPScoped() throws {
+        let project = ["STUID": "1", "UISPSW": "demo", DesktopCredentials.api: "project"]
+        let personal = ["STUID": "2", "UISPSW": "other", "UIS_OTP_SECRET": "stale", DesktopCredentials.api: "private"]
+        let shared = DesktopCredentials.combined(local: personal, peer: project, personal: true)
+        XCTAssertEqual(shared, ["STUID": "1", "UISPSW": "demo", DesktopCredentials.api: "private"])
+        XCTAssertEqual(DesktopCredentials.combined(local: project, peer: personal, personal: false), project)
+        XCTAssertNil(DesktopCredentials.combined(local: [:], peer: personal, personal: false)[DesktopCredentials.api])
+    }
+
+    func testSharedLoginSavesBothDirections() throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_KEYCHAIN"] == "1" else { throw XCTSkip("Temporary Keychain test") }
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let personalRoot = base.appending(path: "personal")
+        let project = DesktopCredentials(root: base, campusPeer: personalRoot)
+        let personal = DesktopCredentials(root: personalRoot, campusPeer: base, personal: true)
+        defer { try? project.write([:]); try? personal.write([:]) }
+        try project.write(["STUID":"1", "UISPSW":"fixture", DesktopCredentials.api:"project"])
+        XCTAssertEqual(try personal.read(), ["STUID":"1", "UISPSW":"fixture"])
+        try personal.write(["STUID":"2", "UISPSW":"new", DesktopCredentials.api:"private"])
+        XCTAssertEqual(try project.read(), ["STUID":"2", "UISPSW":"new", DesktopCredentials.api:"project"])
+        try project.write([:])
+        XCTAssertEqual(try personal.read(), [DesktopCredentials.api:"private"])
+    }
+
+    func testExportChoicesAndNoStaleImages() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let row = NoteRow(subId: "1", courseId: "2", courseTitle: "数学", date: "2026-09-11",
+                          title: "例题", source: .data, status: nil, figures: nil, emailed: false)
+        let id = String(repeating: "a", count: 64)
+        let text = "正文\n\n<div class=\"handout-supplement\">\n\n补充内容\n\n</div>\n\n![图](#icourse-figure-\(id))\n结尾"
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "summary": text, "figures": ["figures": [["id": id, "mime":"image/jpeg", "data":"/9j/2Q=="]]]
+        ])
+        let annotation = try JSONDecoder().decode(NoteAnnotation.self, from: Data(#"{"id":"1","lectureKey":"2","kind":"text","quote":"批注摘录"}"#.utf8))
+        for images in [true, false] {
+            for handouts in [true, false] {
+                for annotations in [true, false] {
+                    let config = ExportOptions(annotations: annotations, handouts: handouts, images: images)
+                    let data = try config.payload(payload)
+                    let result = try MarkdownExporter.exportSingle(row, payload: data, annotations: [annotation],
+                                                                   includeAnnotations: annotations, into: dir)
+                    let md = try String(contentsOf: XCTUnwrap(result.files.first), encoding: .utf8)
+                    XCTAssertTrue(md.contains("正文") && md.contains("结尾"))
+                    XCTAssertEqual(md.contains("补充内容"), handouts)
+                    XCTAssertEqual(md.contains("批注摘录"), annotations)
+                    XCTAssertEqual(md.contains("figures/"), images)
+                    XCTAssertEqual(FileManager.default.fileExists(atPath: result.folder.appending(path: "figures").path), images)
+                    XCTAssertFalse(md.contains("配图不可用"))
+                }
+            }
+        }
+    }
+}
+
+extension SettingsTests {
+    @MainActor
+    func testPDFHandoutSwitch() async throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_WEBKIT"] == "1" else {
+            throw XCTSkip("Requires a macOS window session")
+        }
+        _ = NSApplication.shared
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let exporter = PDFExporter(readerDirectory: repo.appending(path: "frontend/reader"))
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try JSONSerialization.data(withJSONObject: [
+            "course_title": "Fixture", "date": "2026-10-12", "title": "Lecture",
+            "summary": "OriginalText\n\n<div class=\"handout-supplement\">\n\nExtraText\n\n</div>\n\nLastLine"
+        ])
+        for enabled in [true, false] {
+            let payload = try ExportOptions(handouts: enabled, images: false).payload(source)
+            try await exporter.export(payload, to: url, transcript: false)
+            let text = try XCTUnwrap(PDFDocument(url: url)?.string)
+            XCTAssertTrue(text.contains("OriginalText") && text.contains("LastLine"))
+            XCTAssertEqual(text.contains("ExtraText"), enabled)
+        }
     }
 }

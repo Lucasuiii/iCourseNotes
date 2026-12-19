@@ -19,15 +19,19 @@ def project_env(project):
     return env
 
 
-def project_otp(engine, student, *, reveal):
-    """Return only availability until the user chooses import. Recheck on every call."""
-    if not student or not student.isascii() or not student.isdigit():
-        return {}
+def active_project(engine):
     runtime = (engine/'work/local-runtime').resolve(strict=True)
     active = json.loads((runtime/'active-source.json').read_text())
     project = Path(active['path']).resolve(strict=True)
     project.relative_to(runtime)
-    env = project_env(project)
+    return project
+
+
+def project_otp(engine, student, *, reveal):
+    """Return only availability until the user chooses import. Recheck on every call."""
+    if not student or not student.isascii() or not student.isdigit():
+        return {}
+    env = project_env(active_project(engine))
     ids = {env[key].strip() for key in ('STUID', 'StuId') if env.get(key)}
     if ids != {student}:
         return {}
@@ -37,13 +41,16 @@ def project_otp(engine, student, *, reveal):
     return otp if reveal else {'status': 'available'}
 
 
+def campus_fields(env):
+    return {'STUID': env.get('STUID', env.get('StuId', '')),
+            'UISPSW': env.get('UISPSW', env.get('UISPsw', '')),
+            'UIS_OTP_SECRET': env.get('UIS_OTP_SECRET', '')}
+
+
 def credentials(draft, project=None):
     if project is not None:
         env = project_env(project)
-        draft = {'STUID': env.get('STUID', env.get('StuId', '')),
-                 'UISPSW': env.get('UISPSW', env.get('UISPsw', '')),
-                 'UIS_OTP_SECRET': env.get('UIS_OTP_SECRET', ''),
-                 'DEEPSEEK_API_KEY': env.get('DEEPSEEK_API_KEY', '')}
+        draft = dict(campus_fields(env), DEEPSEEK_API_KEY=env.get('DEEPSEEK_API_KEY', ''))
     if draft.keys() - {'STUID', 'UISPSW', 'UIS_OTP_SECRET', 'DEEPSEEK_API_KEY'}:
         raise ValueError('invalid_fields')
     result = validate_input(draft)
@@ -69,6 +76,9 @@ if __name__ == '__main__':
                     result = {'status': 'rejected' if str(error) in ('HTTP 401', 'HTTP 403') else 'unavailable'}
                 except Exception:
                     result = {'status': 'unavailable'}
+            elif request.get('projectCampus'):
+                env = project_env(active_project(Path(request['projectCampus'])))
+                result = credentials(campus_fields(env))
             elif request.get('projectOTP') in ('detect', 'import'):
                 result = project_otp(Path(request['engine']), request['student'],
                                      reveal=request['projectOTP'] == 'import')

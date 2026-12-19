@@ -9,7 +9,6 @@ struct NoteMeta: Sendable {
     var blockReason: String?
     var status: String?
     var approved = false
-    var hasHandouts = false
     var canUndoHandout = false
     var citations: [HandoutCitation] = []
     var isLocal = false
@@ -17,7 +16,6 @@ struct NoteMeta: Sendable {
 
     init() {}
     init(_ o: [String: Any]) {
-        hasHandouts = (o["summary"] as? String)?.contains("handout-supplement") == true
         canUndoHandout = o["handout_undo"] as? Bool == true
         if let raw = o["handout_citations"], let bytes = try? JSONSerialization.data(withJSONObject: raw) {
             citations = (try? JSONDecoder().decode([HandoutCitation].self, from: bytes)) ?? []

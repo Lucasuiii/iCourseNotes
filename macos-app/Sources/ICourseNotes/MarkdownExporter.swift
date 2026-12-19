@@ -18,7 +18,7 @@ enum MarkdownExporter {
         case term, course, all
     }
 
-    private static let figureRefRegex = try! NSRegularExpression(
+    static let figureRefRegex = try! NSRegularExpression(
         pattern: #"!\[([^\n\]]*)\]\(#icourse-figure-([0-9a-f]{64})\)"#
     )
     private static let hex64Regex = try! NSRegularExpression(pattern: #"^[0-9a-f]{64}$"#)
@@ -185,6 +185,18 @@ enum MarkdownExporter {
         return lines.joined(separator: "\n")
     }
 
+    // A previous export may contain images or annotations excluded this time.
+    private static func newFolder(_ name: String, in parent: URL) throws -> URL {
+        var index = 1
+        while true {
+            let folder = parent.appending(path: index == 1 ? name : "\(name) (\(index))", directoryHint: .isDirectory)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                return folder
+            } catch CocoaError.fileWriteFileExists { index += 1 }
+        }
+    }
+
     /// Exports one note into `<parentFolder>/<course date session>/` with optional `figures/`.
     static func exportSingle(_ row: NoteRow, payload: Data,
                              annotations: [NoteAnnotation] = [], includeAnnotations: Bool = true,
@@ -193,8 +205,7 @@ enum MarkdownExporter {
         let rendered = renderDocument(row: row, summary: summary, assets: assets)
         let finalMarkdown = includeAnnotations ? appendAnnotations(rendered.markdown, annotations: annotations) : rendered.markdown
         let name = baseName(row)
-        let noteFolder = parentFolder.appending(path: name, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: noteFolder, withIntermediateDirectories: true)
+        let noteFolder = try newFolder(name, in: parentFolder)
 
         let mdURL = noteFolder.appending(path: "\(name).md")
         try Data(finalMarkdown.utf8).write(to: mdURL, options: .atomic)
@@ -219,8 +230,7 @@ enum MarkdownExporter {
                             into parentFolder: URL,
                             progress: (Int) -> Void) throws -> ExportResult {
         let fm = FileManager.default
-        let exportRoot = parentFolder.appending(path: sanitizePathComponent(title), directoryHint: .isDirectory)
-        try fm.createDirectory(at: exportRoot, withIntermediateDirectories: true)
+        let exportRoot = try newFolder(sanitizePathComponent(title), in: parentFolder)
 
         var writtenFiles: [URL] = []
         var usedPaths: Set<String> = []

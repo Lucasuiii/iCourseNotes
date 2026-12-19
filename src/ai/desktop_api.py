@@ -14,6 +14,8 @@ def endpoint(service):
     kind = service['kind']
     if kind not in ('openai', 'anthropic', 'deepseek'):
         raise ValueError('Unknown API protocol')
+    if kind == 'deepseek' and service.get('effort') not in (None, 'off', 'low', 'high', 'max'):
+        raise ValueError('Invalid DeepSeek effort')
     base = service['base'].strip().rstrip('/')
     url = urlsplit(base)
     local = url.hostname in ('localhost', '127.0.0.1', '::1')
@@ -183,6 +185,14 @@ class Client:
                 body.update(extra_body or {})
                 if temperature is not None:
                     body['temperature'] = temperature
+                # A named profile overrides both fields together, including tasks
+                # that normally disable thinking. Absent effort preserves task defaults.
+                effort = self.service.get('effort')
+                if effort is not None:
+                    enabled = effort != 'off'
+                    body['thinking'] = {'type': 'enabled' if enabled else 'disabled'}
+                    body.pop('reasoning_effort', None)
+                    reasoning_effort = effort if enabled else None
                 if reasoning_effort:
                     body['reasoning_effort'] = reasoning_effort
             data = request(self.service, '/chat/completions', body=body, timeout=timeout)

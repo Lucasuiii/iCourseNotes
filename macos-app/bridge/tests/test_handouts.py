@@ -31,6 +31,24 @@ class HandoutTests(unittest.TestCase):
         self.args = SimpleNamespace(action='generate', control=None, sub_id='123', external=False)
         self.store = self.b.store(self.root/'note-editions')
 
+    def test_deepseek_effort_uses_bundled_adapter(self):
+        from agy_worker import adapter_kinds
+        service = dict(id='deepseek', kind='deepseek', base='https://api.deepseek.com/v1', model='deepseek-flash')
+        self.assertFalse(adapter_kinds(json.dumps(dict(summary=service))))
+        service['effort'] = 'low'
+        self.assertEqual(adapter_kinds(json.dumps(dict(summary=service))), {'deepseek'})
+        self.b.handout_api = dict(service, key='fixture', maxTokens=8192)
+        plan = dict(self.plan, model=service['model'], api=service)
+        reply = dict(choices=[dict(message=dict(content='ok'), finish_reason='stop')])
+        with patch('agy_worker.prepare_routes') as prepare, patch('src.ai.desktop_api.request', return_value=reply) as request:
+            h._api_turn(self.b, plan, 'test', {}, 30)
+            prepare.assert_called_once()
+            self.assertEqual(request.call_args.kwargs['body']['reasoning_effort'], 'low')
+            self.b.handout_api['effort'] = 'off'
+            with self.assertRaises(h.Refused):
+                h._api_turn(self.b, plan, 'test', {}, 30)
+            request.assert_called_once()
+
     def test_api_override_and_approved_destination(self):
         api = dict(id='demo', kind='anthropic', base='https://example.org/v1', model='default')
         self.b.handout_api = dict(api, key='fixture-only', maxTokens=4096)

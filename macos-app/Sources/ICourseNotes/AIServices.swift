@@ -109,8 +109,8 @@ struct AISettings: Codable, Equatable, Sendable {
         }
         var service = try connection(id, key: legacyKey)
         service.model = preset?.model ?? models[task.id] ?? defaultModel(id, task)
+        if service.usesCLI || service.kind == "deepseek" { service.effort = preset?.effort }
         if service.usesCLI {
-            service.effort = preset?.effort
             guard NamedModel.validCLIModel(service.model) else { throw BridgeError(message: "请重新选择本地模型。") }
             return service
         }

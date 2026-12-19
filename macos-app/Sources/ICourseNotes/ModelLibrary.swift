@@ -206,6 +206,14 @@ private struct NamedModelEditor: View {
                     try settings.connection(entry.service, key: officialKey)
                 }.id(entry.service)
             }
+            if entry.service == AISettings.official {
+                ModelEffortPicker(levels: ["off", "low", "high", "max"], selection: $entry.effort)
+                Text(entry.effort == nil
+                     ? "默认按任务决定是否思考。手动选择会覆盖所有使用此配置的任务。"
+                     : entry.effort == "off" ? "使用此配置的任务将关闭思考，包括摘要和复核。"
+                     : "使用此配置的任务都将开启思考。强度越高，耗时和费用可能越高，留给正文的输出额度也可能减少。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if NamedModel.cliNames[entry.service] != nil {
                 Text("使用本机 CLI 的登录状态。模型目录可能含账号尚未开通的选项。")
                     .font(.caption).foregroundStyle(.secondary)

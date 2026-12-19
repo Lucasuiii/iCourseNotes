@@ -148,8 +148,8 @@ def _service(b, plan):
 
 def _api_turn(b, plan, prompt, files, timeout):
     service = _service(b, plan)
-    if service['kind'] in ('claude', 'codex'):
-        from agy_worker import prepare_routes
+    from agy_worker import needs_adapter, prepare_routes
+    if needs_adapter(service):
         prepare_routes()
     from src.ai.desktop_api import Client
     content = [{'type': 'text', 'text': prompt}]

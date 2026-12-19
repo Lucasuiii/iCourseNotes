@@ -22,12 +22,13 @@ def require_model(provider, model):
         raise ValueError('Incompatible Antigravity engine')
 
 
-def agent_kinds(routes):
-    return {s.get('kind') for s in json.loads(routes or '{}').values()} & {'antigravity', 'claude', 'codex'}
+def needs_adapter(service):
+    kind = service.get('kind')
+    return kind in ('antigravity', 'claude', 'codex') or (kind == 'deepseek' and service.get('effort') is not None)
 
 
-def uses_agent(routes):
-    return bool(agent_kinds(routes))
+def adapter_kinds(routes):
+    return {s['kind'] for s in json.loads(routes or '{}').values() if needs_adapter(s)}
 
 
 def prepare_routes():
@@ -50,7 +51,7 @@ if __name__ == '__main__':
         raise SystemExit(2)
     sys.path[0] = str(Path.cwd())
     if model == '--routes':
-        if not uses_agent(os.environ.get('ICOURSE_AI_ROUTES')):
+        if not adapter_kinds(os.environ.get('ICOURSE_AI_ROUTES')):
             raise SystemExit('Missing task model assignments')
         prepare_routes()
     else:

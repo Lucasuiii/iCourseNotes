@@ -81,7 +81,8 @@ struct ModelEffortPicker: View {
     var showsDefault = true
 
     static func title(_ level: String) -> String {
-        level == "xhigh" ? "XHigh" : level.capitalized
+        if level == "off" { return "关闭" }
+        return level == "xhigh" ? "XHigh" : level.capitalized
     }
 
     var body: some View {

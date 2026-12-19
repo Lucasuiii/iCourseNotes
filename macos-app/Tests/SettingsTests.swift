@@ -409,6 +409,21 @@ extension SettingsTests {
 }
 
 extension SettingsTests {
+    func testDeepSeekEffortFollowsProfileAcrossTasks() throws {
+        let standard = NamedModel(name: "常规", service: AISettings.official, model: "deepseek-flash")
+        let fast = NamedModel(name: "快速", service: standard.service, model: standard.model, effort: "off")
+        let deep = NamedModel(name: "深入", service: standard.service, model: standard.model, effort: "max")
+        let library = ModelLibrary(entries: [standard, fast, deep], primary: standard.id,
+                                   tasks: ["revision": fast.id, "review": deep.id, "handout": deep.id])
+        let settings = AISettings(library: library)
+        let raw = try XCTUnwrap(settings.resolved("fixture"))
+        let routes = try JSONDecoder().decode([String: AIService].self, from: Data(raw.utf8))
+        XCTAssertNil(routes["summary"]?.effort)
+        XCTAssertEqual(routes["revision"]?.effort, "off")
+        XCTAssertEqual(routes["review"]?.effort, "max")
+        XCTAssertEqual(try settings.service(for: .handout, key: "fixture").handout.effort, "max")
+    }
+
     func testNamedModelsFollowStableIDsAndSeparateAgentKeys() throws {
         let agent = NamedModel(name: "日常", service: NamedModel.agent, model: "gemini-new-high")
         let ds = NamedModel(name: "复核", service: AISettings.official, model: "deepseek-new")

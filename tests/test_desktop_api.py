@@ -54,6 +54,30 @@ class ProtocolTests(unittest.TestCase):
         routes.update(vision=self.claude, review=dict(self.claude, model='critic'))
         api.configure(json.dumps(routes))
 
+    def test_deepseek_effort_overrides_task_as_a_pair(self):
+        service = dict(self.oai, kind='deepseek', base='https://api.deepseek.com/v1')
+        reply = dict(choices=[dict(message=dict(content='ok'), finish_reason='stop')])
+        for effort in (None, 'off', 'low', 'high', 'max'):
+            profile = dict(service, effort=effort) if effort else service
+            api.configure(json.dumps(dict.fromkeys(api.TASKS, profile)))
+            self.assertEqual(api.route_snapshot('summary').get('effort'), effort)
+            for mode, level in [('enabled', 'high'), ('disabled', None), (None, None)]:
+                with self.subTest(effort=effort, task=mode), patch.object(api, 'request', return_value=reply) as request:
+                    client, model = api.route('summary')
+                    client.create(model=model, messages=[], max_tokens=2048,
+                                  extra_body={'thinking': {'type': mode}} if mode else None,
+                                  reasoning_effort=level)
+                    body = request.call_args.kwargs['body']
+                    self.assertEqual(body['max_tokens'], 2048)
+                    expected_mode = mode if effort is None else 'disabled' if effort == 'off' else 'enabled'
+                    self.assertEqual(body.get('thinking', {}).get('type'), expected_mode)
+                    if effort == 'off':
+                        self.assertNotIn('reasoning_effort', body)
+                    else:
+                        self.assertEqual(body.get('reasoning_effort'), effort or level)
+        with self.assertRaises(ValueError):
+            api.configure(json.dumps(dict.fromkeys(api.TASKS, dict(service, effort='invalid'))))
+
     def test_models_and_redirect(self):
         self.assertEqual(api.models(self.oai), ['example'])
         self.assertEqual(api.models(dict(self.claude, base=self.base+'/v1')), ['example'])

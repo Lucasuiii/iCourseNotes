@@ -547,9 +547,9 @@ def handout_stamp(b):
 def cmd_start(b: Workspace, args):
     agy_model = getattr(args, 'agy_model', None)
     deepseek = getattr(args, 'deepseek', False)
-    from agy_worker import agent_kinds
-    agent_routes = set() if agy_model else agent_kinds(b.ENV.get('ICOURSE_AI_ROUTES'))
-    if 'antigravity' in agent_routes:
+    from agy_worker import adapter_kinds
+    adapters = set() if agy_model else adapter_kinds(b.ENV.get('ICOURSE_AI_ROUTES'))
+    if 'antigravity' in adapters:
         bridge_external.agy_executable(b)
     if agy_model:
         if not b.AGY_MODEL.fullmatch(agy_model):
@@ -625,7 +625,7 @@ def cmd_start(b: Workspace, args):
         if deepseek or agy_model:
             queue_env += 'GEMINI_API_KEY=\nDASHSCOPE_API_KEY=\n'
         (r / 'queue.env').write_text(queue_env)
-        if agent_routes:
+        if adapters:
             row['agent_routes'] = True
         if agy_model:
             row['agy_summary_model'] = agy_model
@@ -633,7 +633,7 @@ def cmd_start(b: Workspace, args):
         shutil.copyfile(control / 'source.json', r / 'source.json')
         cmd = [str(b.PY), '-m', 'scripts.local_history_refresh', '--env-file', str(r / 'queue.env'), '--run-dir', str(r / ('lecture-' + sid)),
                '--campus-mode', 'auto', '--automatic-terms', '--mlx-batch-size', str(width), '--review-scope', 'theory']
-        if agy_model or agent_routes:
+        if agy_model or adapters:
             cmd[1:1] = [str(b.HERE / 'agy_worker.py'), agy_model or '--routes']
         preparation = [(['doctor'], 'doctor-private.log'), (['plan', '--new-lecture', sid, '--course-id', cid, '--date', day], 'plan-private.log')]
         for suffix, name in preparation:

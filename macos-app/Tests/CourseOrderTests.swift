@@ -2,6 +2,25 @@ import XCTest
 @testable import ICourseNotes
 
 final class CourseOrderTests: XCTestCase {
+    func testSharedSequenceAndExport() {
+        func row(_ title: String, _ date: String, term: String = "2") -> NoteRow {
+            NoteRow(subId: date, courseId: term + title, courseTitle: title, date: date, title: "",
+                    source: .data, status: nil, figures: nil, emailed: false, term: term, termLabel: term)
+        }
+        let rows = [row("A", "10"), row("B", "12"), row("B", "11"), row("A", "01", term: "1")]
+        var manual = CourseOrder("")
+        _ = manual.save(["2|A", "2|B"], scope: "project|2")
+        let sequence = CourseSequence(rows: rows, order: manual, workspace: "project")
+        XCTAssertEqual(sequence.titles, ["A", "B"])
+        XCTAssertEqual(sequence.exportRows(rows).map(\.date), ["10", "11", "12", "01"])
+        XCTAssertEqual(sequence.sorted(["1A", "new2", "2B", "new1", "2A"]) {
+            ($0 == "1A" ? "1" : "2", $0, "renamed")
+        }, ["2A", "2B", "new2", "new1", "1A"])
+        XCTAssertEqual(CourseSequence(rows: rows, order: manual, workspace: "other").titles, ["B", "A"])
+        _ = manual.save([], scope: "project|2")
+        XCTAssertEqual(CourseSequence(rows: rows, order: manual, workspace: "project").titles, ["B", "A"])
+    }
+
     func testReorderAndRestore() throws {
         let ids = ["a", "b", "c"]
         var order = CourseOrder("bad")

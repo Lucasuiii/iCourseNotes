@@ -222,7 +222,7 @@ struct AccountSettings: View {
                                         Text("勾选课程后，保存设置即可改用独立清单。关闭沿用并清空本地勾选，可仅使用云端。")
                                             .font(.callout).foregroundStyle(.secondary)
                                     }
-                                    CourseChooser(ids: $courses, term: $term, courses: catalog[term],
+                                    CourseChooser(sequence: model.courseSequence, ids: $courses, term: $term, courses: catalog[term],
                                                   fetch: { perform(.check(.courses)) }, canFetch: loginFilled || (!personal && draft["STUID"] == nil),
                                                   project: personal ? nil : bridge, onCourseEdit: { followCloud = false })
                                         .id(bridge.courseKey)

@@ -145,8 +145,15 @@ enum MarkdownExporter {
         lines.append("> 共 **\(items.count)** 条标记 · 待复习**\(unresolved)** 条 · 重点（含核心）**\(keyCount)** 条")
         lines.append("")
 
-        let grouped = Dictionary(grouping: items) { ($0.courseTitle?.isEmpty == false ? $0.courseTitle! : ($0.courseId ?? "未命名课程")) }
-        for course in grouped.keys.sorted() {
+        func courseName(_ item: NoteAnnotation) -> String {
+            if let title = item.courseTitle, !title.isEmpty { return title }
+            return item.courseId ?? "未命名课程"
+        }
+        let grouped = Dictionary(grouping: items, by: courseName)
+        var seen = Set<String>()
+        for item in items {
+            let course = courseName(item)
+            guard seen.insert(course).inserted else { continue }
             let courseItems = (grouped[course] ?? []).sorted {
                 (($0.date ?? ""), $0.lectureKey, ($0.createdAt ?? 0)) < (($1.date ?? ""), $1.lectureKey, ($1.createdAt ?? 0))
             }

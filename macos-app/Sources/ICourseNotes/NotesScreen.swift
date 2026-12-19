@@ -39,7 +39,6 @@ struct NotesScreen: View {
     @State private var loadError: String?
     @State private var report = RenderReport()
     @State private var showApproval = false
-    @AppStorage("readerCourseOrder") private var courseOrderRaw = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("noteTerm") private var chosenTerm = ""
     /// Courses the reader opened or closed by hand ("term|course" → open?), remembered across launches.
@@ -88,9 +87,7 @@ struct NotesScreen: View {
         HStack(spacing: 0) {
             NotesSidebarView(
                 profile: profile,
-                positionKey: positionKey,
                 chosenTerm: $chosenTerm,
-                courseOrderRaw: $courseOrderRaw,
                 expansionRaw: $expansionRaw,
                 expandedMap: $expandedMap,
                 expansionLoaded: $expansionLoaded,

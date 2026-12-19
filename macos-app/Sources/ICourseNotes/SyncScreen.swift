@@ -131,7 +131,10 @@ struct SyncScreen: View {
 
     // MARK: push
 
-    private var local: [LocalNoteIndex] { model.publication?.local ?? model.remote?.local ?? model.notes?.local ?? [] }
+    private var local: [LocalNoteIndex] {
+        let rows = model.publication?.local ?? model.remote?.local ?? model.notes?.local ?? []
+        return model.courseSequence.sorted(rows) { ($0.termLabel ?? "", $0.courseId, $0.courseTitle) }
+    }
 
     private var selectable: [LocalNoteIndex] {
         local.filter { $0.approved == true && ($0.publicationStatus == nil || $0.publicationRetryable == true) }

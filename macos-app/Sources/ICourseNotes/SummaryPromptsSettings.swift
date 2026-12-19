@@ -134,8 +134,9 @@ struct SummaryPromptsSettings: View {
                 map[courseId] = (title, term)
             }
         }
-        return map.map { CourseOption(id: $0.key, title: $0.value.title, termLabel: $0.value.term) }
+        let options = map.map { CourseOption(id: $0.key, title: $0.value.title, termLabel: $0.value.term) }
             .sorted { ($0.title, $0.termLabel, $0.id) < ($1.title, $1.termLabel, $1.id) }
+        return model.courseSequence.sorted(options) { ($0.termLabel, $0.id, $0.title) }
     }
 
     private var termOptions: [String] {

@@ -126,7 +126,8 @@ private struct MaterialsLibrary: View {
     @State private var allTerms = false
 
     var body: some View {
-        let entries = MaterialCourse.index(notes: model.noteRows, ready: model.inventory?.ready ?? [])
+        let index = MaterialCourse.index(notes: model.noteRows, ready: model.inventory?.ready ?? [])
+        let entries = model.courseSequence.sorted(index) { ($0.term, $0.id, $0.title) }
         if let current = MaterialCourse.selected(in: entries, target: model.materialCourseID), let bridge = model.bridge {
             let terms = entries.reduce(into: [String]()) { if $0.last != $1.term { $0.append($1.term) } }
             let courses = allTerms ? entries : entries.filter { $0.term == current.term }

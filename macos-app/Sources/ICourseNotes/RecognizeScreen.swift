@@ -96,7 +96,7 @@ struct RecognizeScreen: View {
     // MARK: scan
 
     private var scanBlock: some View {
-        let ready = model.inventory?.ready ?? []
+        let ready = model.courseSequence.sorted(model.inventory?.ready ?? []) { ("", $0.courseId, $0.courseTitle) }
         let selectable = ready.filter { $0.selectable == true }
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -213,8 +213,8 @@ struct RecognizeScreen: View {
     }
 
     @ViewBuilder private var otherLectures: some View {
-        let deferred = model.inventory?.deferred ?? []
-        let courses = model.inventory?.courses ?? []
+        let deferred = model.courseSequence.sorted(model.inventory?.deferred ?? []) { ("", $0.courseId, $0.courseTitle) }
+        let courses = model.courseSequence.sorted(model.inventory?.courses ?? []) { ("", $0.courseId, $0.courseTitle) }
         if !deferred.isEmpty || !courses.isEmpty {
             DisclosureGroup(isExpanded: $showOverview) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -419,9 +419,10 @@ private struct PolishNoteChooser: View {
     var body: some View {
         let terms = model.termLabels
         let active = terms.contains(term) ? term : (terms.first ?? "")
-        let rows = model.noteRows.filter { $0.termLabel == active }
+        let rows = model.courseSequence.sorted(model.noteRows.filter { $0.termLabel == active }) { (active, $0.courseId, $0.courseTitle) }
         let groups = Dictionary(grouping: rows, by: \.courseId)
-        let ids = groups.keys.sorted { (groups[$0]?.first?.courseTitle ?? "") < (groups[$1]?.first?.courseTitle ?? "") }
+        var seen = Set<String>()
+        let ids = rows.map(\.courseId).filter { seen.insert($0).inserted }
         let matches = rows.filter { row in
             (course.isEmpty || course == row.courseId) &&
             (query.isEmpty || "\(row.courseTitle) \(row.date) \(row.title)".localizedCaseInsensitiveContains(query))

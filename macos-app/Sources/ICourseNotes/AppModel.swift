@@ -119,7 +119,8 @@ final class AppModel {
     }
     var handoutRevision = 0
     var noteRows: [NoteRow] { notesStore.noteRows }
-    var courses: [String] { notesStore.courses }
+    var courseSequence: CourseSequence { notesStore.sequence }
+    var courses: [String] { courseSequence.titles }
     var termLabels: [String] { notesStore.termLabels }
     var noteSearchRevision: Int { notesStore.noteSearchRevision }
     var syncing: Bool {
@@ -220,9 +221,12 @@ final class AppModel {
     var personal: Bool { bridge?.personal == true }
 
     init() {
-        if let root = Bridge.locateProject() {
-            bridge = Bridge.configured(root)
-        }
+        configureBridge()
+    }
+
+    private func configureBridge() {
+        bridge = Bridge.locateProject().map(Bridge.configured)
+        notesStore.loadOrder(root: bridge?.projectRoot, defaults: account.defaults)
     }
 
     private func isCurrentProject(_ root: URL) -> Bool {
@@ -292,7 +296,7 @@ final class AppModel {
         pollRefresh = nil
         lastPollAt = 0
         account.defaults.set(url.path, forKey: "projectRoot")
-        bridge = Bridge.locateProject().map(Bridge.configured)
+        configureBridge()
         recognitionStore.resetWorkspaceState()
         notesStore.resetForWorkspaceChange()
         mcpStore.reset()
@@ -521,7 +525,7 @@ final class AppModel {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try await exporter.export(try await fetchNote(first), to: dir.appending(path: "single.pdf"), transcript: true)
-            let termRows = rows.filter { $0.term == term }.sorted { ($0.courseTitle, $0.date) < ($1.courseTitle, $1.date) }
+            let termRows = courseSequence.exportRows(rows.filter { $0.term == term })
             var items: [PDFExporter.Item] = []
             for r in termRows { items.append(.init(row: r, payload: try await fetchNote(r))) }
             _ = try await exporter.exportBatch(items, folder: nil, merged: dir.appending(path: "merged.pdf"), transcript: false) { _ in }

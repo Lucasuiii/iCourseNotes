@@ -125,7 +125,7 @@ extension AppModel {
 
     func exportAnnotationsChecklist(format: String, title: String = "课程标记与疑点汇总",
                                     subset: [NoteAnnotation]? = nil, rawItemsJSON: String? = nil) async {
-        let targetItems = subset ?? annotations
+        let targetItems = courseSequence.sorted(subset ?? annotations) { ("", $0.courseId ?? "", $0.courseTitle ?? "") }
         guard !targetItems.isEmpty || rawItemsJSON != nil else {
             show("暂无可导出的个人标记")
             return
@@ -171,7 +171,7 @@ struct ExportSheet: View {
     private var courseTitles: [String] {
         var seen: [String] = []
         for r in published where (term.isEmpty || r.termLabel == term) && !seen.contains(r.courseTitle) { seen.append(r.courseTitle) }
-        return seen
+        return model.courseSequence.sorted(seen) { (term, "", $0) }
     }
 
     private var selection: [NoteRow] {
@@ -183,11 +183,7 @@ struct ExportSheet: View {
             case .all: return true
             }
         }
-        return rows.sorted {
-            if $0.term != $1.term { return $0.term > $1.term }
-            if $0.courseId == $1.courseId, let a = $0.archiveOrder, let b = $1.archiveOrder { return a < b }
-            return ($0.courseTitle, $0.date) < ($1.courseTitle, $1.date)
-        }
+        return model.courseSequence.exportRows(rows)
     }
 
     private var title: String {

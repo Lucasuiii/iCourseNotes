@@ -14,8 +14,8 @@ struct CampusCourse: Codable, Identifiable {
         return year * 2 + (month >= 8 || month == 1 ? 1 : 0) - offset
     }
 
-    static func currentTermLabel(now: Date = Date()) -> String {
-        let term = semester(0, now: now)
+    static func currentTermLabel(now: Date = Date(), offset: Int = 0) -> String {
+        let term = semester(offset, now: now)
         let start = (term - 1) / 2
         return "\(start)–\(start + 1) " + (term % 2 == 1 ? "秋季学期" : "春季学期")
     }
@@ -27,6 +27,7 @@ struct CampusCourse: Codable, Identifiable {
 }
 
 struct CourseChooser: View {
+    let sequence: CourseSequence
     @Binding var ids: String
     @Binding var term: Int
     let courses: [CampusCourse]?
@@ -45,7 +46,8 @@ struct CourseChooser: View {
         ((try? PersonalWorkspace.normalize(ids)) ?? "").split(separator: ",").map(String.init)
     }
     private var visible: [CampusCourse] {
-        (courses ?? []).filter { query.isEmpty || ($0.title + $0.teacher + $0.id).localizedCaseInsensitiveContains(query) }
+        let label = CampusCourse.currentTermLabel(offset: term)
+        return sequence.sorted(courses ?? []) { (label, $0.id, $0.title) }.filter { query.isEmpty || ($0.title + $0.teacher + $0.id).localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -171,7 +173,7 @@ struct TermCourseSheet: View {
             if loading { ProgressView("正在读取课表…") }
             if !error.isEmpty { Text(error).foregroundStyle(.secondary) }
             ScrollView {
-                CourseChooser(ids: $ids, term: .constant(0), courses: rows,
+                CourseChooser(sequence: model.courseSequence, ids: $ids, term: .constant(0), courses: rows,
                               fetch: { Task { await load() } }, canFetch: !loading, temporary: true)
             }
             HStack {

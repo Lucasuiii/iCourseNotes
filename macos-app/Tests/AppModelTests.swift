@@ -9,6 +9,28 @@ final class AppModelTests: XCTestCase {
         return try decoder.decode(T.self, from: Data(json.utf8))
     }
 
+    func testReaderOrderReloadsPerWorkspace() throws {
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = NotesLibraryStore()
+        let root = URL.temporaryDirectory.appending(path: domain)
+        store.loadOrder(root: root, defaults: defaults)
+        store.notes = try decodeJSON(NotesList.self, #"""
+        {"ok": true, "lectures": [
+            {"sub_id":"1","course_id":"a","course_title":"A","term_label":"秋","date":"2026-10-03"},
+            {"sub_id":"2","course_id":"b","course_title":"B","term_label":"秋","date":"2026-10-02"}
+        ]}
+        """#)
+        XCTAssertEqual(store.sequence.titles, ["A", "B"])
+        store.saveOrder(["秋|B", "秋|A"], term: "秋", defaults: defaults)
+        XCTAssertEqual(store.sequence.titles, ["B", "A"])
+        store.loadOrder(root: URL.temporaryDirectory, defaults: defaults)
+        XCTAssertEqual(store.sequence.titles, ["A", "B"])
+        store.loadOrder(root: root, defaults: defaults)
+        XCTAssertEqual(store.sequence.titles, ["B", "A"])
+    }
+
     func testNoteCachesAndAnnotationLookup() throws {
         let model = AppModel()
         let notes = try decodeJSON(NotesList.self, #"""

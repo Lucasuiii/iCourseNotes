@@ -58,7 +58,7 @@ struct MaterialPanel: View {
     private var polishing: Bool { row != nil || automatic != nil }
 
     private var destination: String {
-        if useAPI { return api.map { "\($0.name) · \(apiModel)" } ?? "未配置 API" }
+        if useAPI { return api.map { "\($0.name) · \(apiModel)" + ($0.effort.map { " · " + ModelEffortPicker.title($0) } ?? "") } ?? "未配置 API" }
         return "Antigravity · " + app.agy.label(variant)
     }
 

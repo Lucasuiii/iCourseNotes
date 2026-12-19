@@ -2,6 +2,24 @@ import XCTest
 @testable import ICourseNotes
 
 final class SettingsTests: XCTestCase {
+    func testMaterialsByTerm() throws {
+        let note = NoteRow(subId: "1", courseId: "old", courseTitle: "数学", date: "", title: "",
+                           source: .data, status: nil, figures: nil, emailed: false, termLabel: "2025–2026 春季学期")
+        let data = Data("""
+        [{"courseId":"new","courseTitle":"数学","subId":"2","date":"2027-01-12"},
+         {"courseId":"old","courseTitle":"数学","subId":"3","date":"2026-09-02"},
+         {"courseId":"unknown","courseTitle":"其他课","subId":"4","date":""}]
+        """.utf8)
+        let rows = try JSONDecoder().decode([InventoryLecture].self, from: data)
+        let entries = MaterialCourse.index(notes: [note], ready: rows)
+        XCTAssertEqual(entries.map(\.id), ["new", "old", "unknown"])
+        XCTAssertEqual(entries.first?.term, "2026–2027 秋季学期")
+        XCTAssertEqual(MaterialCourse.selected(in: entries, target: nil, term: note.termLabel)?.id, "old")
+        XCTAssertEqual(MaterialCourse.selected(in: entries, target: "new", term: note.termLabel)?.id, "new")
+        XCTAssertEqual(MaterialCourse.selected(in: entries, target: nil, term: "missing")?.id, "new")
+        XCTAssertNil(MaterialCourse.selected(in: [], target: nil))
+    }
+
     func testScope() throws {
         let values = ["STUID":"1", "UISPSW":"pass", "DEEPSEEK_API_KEY":"test", "GH_TOKEN":"ignored"]
         XCTAssertEqual(DesktopCredentials.fields(values, for: "scan"), ["STUID":"1", "UISPSW":"pass", "UIS_OTP_SECRET":""])

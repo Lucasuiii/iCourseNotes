@@ -81,40 +81,62 @@ struct WorkbenchScreen: View {
     }
 }
 
+struct MaterialCourse: Identifiable {
+    let id: String
+    let title: String
+    let term: String
+
+    static func index(notes: [NoteRow], ready: [InventoryLecture]) -> [Self] {
+        var seen = Set<String>()
+        var entries: [Self] = []
+        for row in notes where !row.courseId.isEmpty && seen.insert(row.courseId).inserted {
+            entries.append(Self(id: row.courseId, title: row.courseTitle, term: row.termLabel))
+        }
+        for row in ready where !row.courseId.isEmpty && seen.insert(row.courseId).inserted {
+            let date = try? Date(String(row.date.prefix(10)), strategy: .iso8601.year().month().day())
+            entries.append(Self(id: row.courseId, title: row.courseTitle,
+                                term: date.map { CampusCourse.currentTermLabel(now: $0) } ?? "其他"))
+        }
+        return entries.sorted {
+            if $0.term == $1.term { return $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            if $0.term == "其他" || $1.term == "其他" { return $1.term == "其他" }
+            return $0.term > $1.term
+        }
+    }
+
+    static func selected(in entries: [Self], target: String?, term: String = CampusCourse.currentTermLabel()) -> Self? {
+        entries.first { $0.id == target } ?? entries.first { $0.term == term } ?? entries.first
+    }
+}
+
 private struct MaterialsLibrary: View {
     @Environment(AppModel.self) private var model
-
-    private struct Course: Identifiable {
-        let id: String
-        let title: String
-        let term: String
-    }
-
-    private var courses: [Course] {
-        var seen = Set<String>()
-        var result: [Course] = []
-        for row in model.noteRows where !row.courseId.isEmpty && seen.insert(row.courseId).inserted {
-            result.append(Course(id: row.courseId, title: row.courseTitle, term: row.termLabel))
-        }
-        for row in model.inventory?.ready ?? [] where !row.courseId.isEmpty && seen.insert(row.courseId).inserted {
-            result.append(Course(id: row.courseId, title: row.courseTitle, term: "新回放"))
-        }
-        return result
-    }
+    @State private var allTerms = false
 
     var body: some View {
-        let entries = courses
-        let target = model.materialCourseID ?? model.selectedNote?.courseId
-        if let current = entries.first(where: { $0.id == target }) ?? entries.first, let bridge = model.bridge {
+        let entries = MaterialCourse.index(notes: model.noteRows, ready: model.inventory?.ready ?? [])
+        if let current = MaterialCourse.selected(in: entries, target: model.materialCourseID), let bridge = model.bridge {
+            let terms = entries.reduce(into: [String]()) { if $0.last != $1.term { $0.append($1.term) } }
+            let courses = allTerms ? entries : entries.filter { $0.term == current.term }
             VStack(spacing: 0) {
-                HStack {
-                    Text("课程资料").font(.system(size: 24, weight: .semibold))
+                HStack(spacing: 12) {
+                    Text("课程资料").font(.system(size: 24, weight: .semibold)).fixedSize()
                     Spacer()
-                    Picker("课程", selection: Binding(get: { current.id }, set: { model.materialCourseID = $0 })) {
-                        ForEach(entries) { entry in
-                            Text(entry.term + " · " + entry.title).tag(entry.id)
+                    Picker("学期", selection: Binding(get: { allTerms ? "" : current.term }, set: { term in
+                        allTerms = term.isEmpty
+                        if !allTerms && current.term != term {
+                            model.materialCourseID = entries.first { $0.term == term }?.id
                         }
-                    }.labelsHidden().frame(maxWidth: 340)
+                    })) {
+                        Text("全部学期").tag("")
+                        Divider()
+                        ForEach(terms, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().fixedSize().help("选择学期")
+                    Picker("课程", selection: Binding(get: { current.id }, set: { model.materialCourseID = $0 })) {
+                        ForEach(courses) { entry in
+                            Text(allTerms ? entry.term + " · " + entry.title : entry.title).tag(entry.id)
+                        }
+                    }.labelsHidden().frame(maxWidth: 290).help("选择课程")
                 }.padding(.horizontal, 18).padding(.top, 24)
                 MaterialPanel(bridge: bridge, course: current.id, title: current.title, embedded: true)
                     .id(current.id)

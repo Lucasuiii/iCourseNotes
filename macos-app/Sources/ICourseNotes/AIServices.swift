@@ -260,11 +260,11 @@ struct ServiceList: View {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { if let deleting { settings.remove(deleting) } }
         } message: { Text("使用该服务的任务将跟随默认服务。请检查分配后保存。") }
-        serviceRow(NamedModel.agent, "本机 agy")
+        serviceRow(NamedModel.agent, "本机 CLI")
         Divider()
-        serviceRow("claude", "本机 claude")
+        serviceRow("claude", "本机 CLI")
         Divider()
-        serviceRow("codex", "本机 codex")
+        serviceRow("codex", "本机 CLI")
         Divider()
         serviceRow(AISettings.official, "官方接口")
         ForEach(settings.services) { service in
@@ -310,8 +310,9 @@ struct ModelChoiceField: View {
     @State private var notice = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
+                Text("模型")
                 if fetched.isEmpty {
                     TextField(placeholder, text: $value).textFieldStyle(.roundedBorder)
                 } else {
@@ -327,10 +328,16 @@ struct ModelChoiceField: View {
                             .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                Button { fetchModels() } label: {
-                    if fetching { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "arrow.clockwise") }
-                }.disabled(fetching).help("刷新模型目录")
+                ModelRefreshButton(refreshing: fetching, refresh: fetchModels)
+            }
+            if let effort {
+                let levels = efforts[selectedID] ?? []
+                let saved = effort.wrappedValue
+                ModelEffortPicker(levels: levels, selection: effort)
+                    .onChange(of: value) { _, _ in effort.wrappedValue = nil }
+                if !fetching, let saved, let supported = efforts[selectedID], !supported.contains(saved) {
+                    Text("目录中没有这个强度，请重新选择或使用默认。").font(.caption).foregroundStyle(.orange)
+                }
             }
             if !fetched.isEmpty {
                 HStack {
@@ -339,25 +346,6 @@ struct ModelChoiceField: View {
                 }
                 if !selectedID.isEmpty && fetched[selectedID] == nil {
                     Text("当前 ID 未列在目录中，已保留原选择。").font(.caption).foregroundStyle(.orange)
-                }
-            }
-            if let effort {
-                let levels = efforts[selectedID] ?? []
-                let saved = effort.wrappedValue
-                Picker("推理强度", selection: effort) {
-                    Text("默认").tag(String?.none)
-                    ForEach(levels, id: \.self) { level in
-                        Text(level).tag(Optional(level))
-                    }
-                    if let saved, !levels.contains(saved) {
-                        Text(saved + "（未确认）").tag(Optional(saved))
-                    }
-                }
-                .disabled(levels.isEmpty && saved == nil)
-                .padding(.top, 8)
-                .onChange(of: value) { _, _ in effort.wrappedValue = nil }
-                if !fetching, let saved, let supported = efforts[selectedID], !supported.contains(saved) {
-                    Text("目录中没有这个强度，请重新选择或使用默认。").font(.caption).foregroundStyle(.orange)
                 }
             }
             if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary) }
@@ -386,7 +374,7 @@ struct ModelChoiceField: View {
                     UserDefaults.standard.set(efforts, forKey: cacheKey + ".efforts")
                     UserDefaults.standard.set(fetched, forKey: cacheKey)
                 }
-                notice = "已刷新 · \(fetched.count) 个选项"
+                notice = ""
             } catch {
                 notice = (fetched.isEmpty ? "" : "沿用缓存。") + ((error as? BridgeError)?.message ?? "无法读取模型列表。")
             }

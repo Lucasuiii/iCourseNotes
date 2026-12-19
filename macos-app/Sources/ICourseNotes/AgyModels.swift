@@ -63,6 +63,40 @@ final class AgyCatalog {
     }
 }
 
+struct ModelRefreshButton: View {
+    let refreshing: Bool
+    let refresh: () -> Void
+
+    var body: some View {
+        Button(action: refresh) {
+            if refreshing { ProgressView().controlSize(.small) }
+            else { Image(systemName: "arrow.clockwise") }
+        }.disabled(refreshing).help("刷新模型目录").accessibilityLabel("刷新模型目录")
+    }
+}
+
+struct ModelEffortPicker: View {
+    let levels: [String]
+    @Binding var selection: String?
+    var showsDefault = true
+
+    static func title(_ level: String) -> String {
+        level == "xhigh" ? "XHigh" : level.capitalized
+    }
+
+    var body: some View {
+        Picker("推理强度", selection: $selection) {
+            if showsDefault { Text("默认").tag(String?.none) }
+            ForEach(levels, id: \.self) { level in
+                Text(Self.title(level)).tag(Optional(level))
+            }
+            if let selection, !levels.contains(selection) {
+                Text(Self.title(selection) + " (?)").tag(Optional(selection))
+            }
+        }.pickerStyle(.segmented).disabled(levels.isEmpty && selection == nil)
+    }
+}
+
 struct AgyModelPicker: View {
     let store: AgyCatalog
     let bridge: Bridge
@@ -86,21 +120,18 @@ struct AgyModelPicker: View {
                     Text(groups[family]?.first?.title ?? family).tag(family)
                 }
             }
-            Button { Task { await store.refresh(bridge, force: true) } } label: {
-                if store.refreshing { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.clockwise") }
-            }.disabled(store.refreshing).help("从 agy 更新模型列表")
+            ModelRefreshButton(refreshing: store.refreshing) {
+                Task { await store.refresh(bridge, force: true) }
+            }
         }
         .task { await store.refresh(bridge, force: refreshOnOpen) }
         if current.effort != nil && !choices.isEmpty {
-            Picker("强度", selection: $variant) {
-                ForEach(GeminiEffort.allCases) { level in
-                    if let item = choices.first(where: { $0.effort == level }) {
-                        Text(level.title).tag(item.id)
-                    }
-                }
-                if catalog[variant] == nil { Text("不可用").tag(variant) }
-            }.pickerStyle(.segmented)
+            let levels = GeminiEffort.allCases.filter { level in choices.contains { $0.effort == level } }
+            ModelEffortPicker(levels: levels.map(\.rawValue), selection: Binding(
+                get: { current.effort?.rawValue },
+                set: { level in
+                    if let item = choices.first(where: { $0.effort?.rawValue == level }) { variant = item.id }
+                }), showsDefault: false)
         }
         if catalog[variant] == nil {
             Text("此模型或强度已不可用，请重新选择。").font(.caption).foregroundStyle(.orange)

@@ -369,7 +369,7 @@ struct AccountSettings: View {
                     Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent.opacity(0.8))
                     Text(item.rawValue).fontWeight(.medium).frame(width: 70, alignment: .leading)
                     Text(item == .campus ? "使用复旦统一身份认证" : item == .courses ? "按学期勾选，随时调整" :
-                         item == .api ? "选择 API 服务或本机 Antigravity" : "下载 4.08 GB 模型，或复用已有文件")
+                         item == .api ? "选择本机模型或 API 服务" : "下载 4.08 GB 模型，或复用已有文件")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -468,27 +468,17 @@ struct AccountSettings: View {
 
     private var api: some View {
         Group {
-            card {
-                Label("本机语音识别", systemImage: "waveform").font(.headline)
-                if let bridge = model.bridge, let helper = try? bridge.helper("local_history/providers.py"),
-                   FileManager.default.fileExists(atPath: helper.path) {
-                    Picker("Qwen BF16", selection: $options.lowMemory) {
-                        Text("八路 · 默认").tag(false)
-                        Text("双路 · 省内存").tag(true)
-                    }.pickerStyle(.segmented)
-                    Text("最多并行解码八个片段。暂停的任务继续沿用原模式。").font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。").foregroundStyle(.secondary)
-                }
-            }
             if let bridge = model.bridge {
+                card {
+                    ModelLibraryEditor(bridge: bridge, catalog: model.agy,
+                                       officialKey: draft[DesktopCredentials.api], settings: $ai, accent: accent, editing: $editingModel)
+                }
                 card {
                     ServiceList(bridge: bridge, settings: $ai) { id in
                         editingModel = .draft(service: id, settings: ai)
                     }
-                }
-                DisclosureGroup("DeepSeek 密钥与连接") {
-                    card {
+                    Divider()
+                    DisclosureGroup("DeepSeek 密钥与连接") {
                         HStack {
                             Text("DeepSeek").font(.headline)
                             Spacer()
@@ -500,10 +490,17 @@ struct AccountSettings: View {
                     }
                 }
             }
-            if let bridge = model.bridge {
-                card {
-                    ModelLibraryEditor(bridge: bridge, catalog: model.agy,
-                                       officialKey: draft[DesktopCredentials.api], settings: $ai, accent: accent, editing: $editingModel)
+            card {
+                Label("本机语音识别", systemImage: "waveform").font(.headline)
+                if let bridge = model.bridge, let helper = try? bridge.helper("local_history/providers.py"),
+                   FileManager.default.fileExists(atPath: helper.path) {
+                    Picker("Qwen BF16", selection: $options.lowMemory) {
+                        Text("八路 · 默认").tag(false)
+                        Text("双路 · 省内存").tag(true)
+                    }.pickerStyle(.segmented)
+                    Text("最多并行解码八个片段。暂停的任务继续沿用原模式。").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。").foregroundStyle(.secondary)
                 }
             }
             Label("密钥按工作区存入本机钥匙串。请保存配置后再开始识别。", systemImage: "lock.shield")

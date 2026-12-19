@@ -14,6 +14,13 @@ struct NamedModel: Identifiable, Codable, Equatable, Sendable {
     var effort: String?
     var isAgy: Bool { service == Self.agent }
 
+    @MainActor func detail(_ settings: AISettings, catalog: AgyCatalog) -> String {
+        let variant = AgyModel(id: model, label: catalog.label(model))
+        let level = isAgy ? variant.effort?.rawValue : effort
+        let title = isAgy ? variant.title : model
+        return settings.title(service) + " · " + title + (level.map { " · " + ModelEffortPicker.title($0) } ?? "")
+    }
+
     static func draft(service: String, settings: AISettings) -> Self {
         let used = Set(settings.library?.entries.map(\.name) ?? [])
         var index = 1
@@ -103,6 +110,7 @@ struct ModelLibraryEditor: View {
                 } label: { Label("添加模型", systemImage: "plus") }
             }
             ForEach(library.entries) { entry in
+                if entry.id != library.entries.first?.id { Divider() }
                 HStack {
                     Button { settings.library?.primary = entry.id } label: {
                         Image(systemName: library.primary == entry.id ? "checkmark.circle.fill" : "circle")
@@ -110,19 +118,19 @@ struct ModelLibraryEditor: View {
                     }.buttonStyle(.plain).help("设为默认模型")
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.name).fontWeight(.medium)
-                        Text(settings.title(entry.service) + " · " + entry.model + (entry.effort.map { " · " + $0 } ?? "")).font(.callout)
+                        Text(entry.detail(settings, catalog: catalog)).font(.callout)
                             .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
                     if library.primary == entry.id { Text("默认").font(.caption).foregroundStyle(.secondary) }
-                    Button("编辑") { editing = entry }
+                    Button("编辑…") { editing = entry }.buttonStyle(.link)
                     Button { removing = entry } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.plain).disabled(library.primary == entry.id).help("移除模型")
                 }
             }
             Divider()
             HStack {
-                Text("按任务分配模型").font(.headline)
+                Label("按任务分配模型", systemImage: "list.bullet").font(.headline)
                 Spacer()
                 Button("全部跟随默认") { settings.library?.tasks = [:] }.buttonStyle(.link)
             }
@@ -136,7 +144,7 @@ struct ModelLibraryEditor: View {
                         ForEach(library.entries) { Text($0.name).tag($0.id) }
                     }.labelsHidden().frame(width: 182)
                     if let choice = library.choice(task) {
-                        Text(settings.title(choice.service) + " · " + choice.model)
+                        Text(choice.detail(settings, catalog: catalog))
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                 }
@@ -178,7 +186,7 @@ private struct NamedModelEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             Text("模型配置").font(.title2.bold())
-            TextField("名称，例如「日常摘要」", text: $entry.name)
+            LabeledContent("名称") { TextField("例如「日常摘要」", text: $entry.name).labelsHidden() }
             Picker("服务", selection: $entry.service) {
                 Text("Antigravity · agy").tag(NamedModel.agent)
                 Text("Claude Code").tag("claude")
@@ -191,7 +199,7 @@ private struct NamedModelEditor: View {
             }
             if entry.isAgy {
                 AgyModelPicker(store: catalog, bridge: bridge, variant: $entry.model, refreshOnOpen: true)
-                Text(entry.model).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("调用 ID  " + entry.model).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             } else {
                 ModelChoiceField(bridge: bridge, value: $entry.model, placeholder: "模型 ID", refreshOnOpen: true,
                                  effort: NamedModel.cliNames[entry.service] == nil ? nil : $entry.effort) {
@@ -210,6 +218,6 @@ private struct NamedModelEditor: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(duplicate || name.isEmpty || !validModel)
             }
-        }.padding(24).frame(width: 490).background(AppTheme.paperBackground)
+        }.padding(24).frame(width: 550).background(AppTheme.paperBackground)
     }
 }

@@ -210,7 +210,6 @@ enum GeminiEffort: String, CaseIterable, Identifiable {
     case low, medium, high, xhigh
 
     var id: Self { self }
-    var title: String { self == .xhigh ? "Extra" : rawValue.capitalized }
 }
 
 struct RecognitionOptions: Equatable {

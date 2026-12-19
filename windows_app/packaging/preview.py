@@ -6,7 +6,7 @@ import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QPushButton, QLineEdit
 
-from windows_app.note_features import write_markdown
+from windows_app.note_features import export_payload, write_markdown
 from windows_app.setup_ui import SetupDialog
 from windows_app.ui import MainWindow
 
@@ -81,12 +81,13 @@ $$G_{X_1+\cdots+X_n}(s)=(1-p+ps)^n$$
         self._annotations = [x for x in items if x['id'] != ann_id]
         return True
 
-    def export_markdown(self, key, path, *, include_annotations=True):
+    def export_markdown(self, key, path, *, include_annotations=True, **options):
         from scripts.local_history.annotations import canonical_lecture_key
-        note = self.read_note(key)
+        note = export_payload(self, key, **options)
         lkey = canonical_lecture_key(sub_id=note.get('sub_id'), note_id=key)
         anns = [x for x in self.list_annotations() if x.get('lecture_key') == lkey] if include_annotations else []
-        write_markdown(note, path, annotations=anns, include_annotations=include_annotations)
+        write_markdown(note, path, annotations=anns, include_annotations=include_annotations,
+                       include_transcript=options.get('transcript', False))
 
 
 class Preview(MainWindow):

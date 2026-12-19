@@ -34,7 +34,11 @@ class EnrollmentDialog(QDialog):
         self.update_stage({})
 
     def reject(self):
-        if not self.busy and self.flow.stage != 'confirmed':
+        if self.flow.stage == 'confirmed' and not self.busy:
+            if QMessageBox.question(self, '尚未保存', '关闭将丢失新密钥，可能需要重新绑定。仍要关闭？',
+                                    defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+        if not self.busy:
             super().reject()
 
     def advance(self):

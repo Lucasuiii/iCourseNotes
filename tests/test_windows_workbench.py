@@ -26,6 +26,20 @@ class WorkbenchTests(unittest.TestCase):
         with self.assertRaises(ClientError):
             profiles(dict(primary='a', services=[dict(local, effort='invalid')]), {})
 
+    def test_export_options_leave_source_alone(self):
+        from windows_app.note_features import export_payload, write_markdown
+        original = dict(summary='![page](#icourse-figure-'+'a'*64+')', transcript='sample', figures={})
+        controller = SimpleNamespace(read_note=lambda _: original, display_note=lambda _: dict(original, summary='extra'))
+        payload = export_payload(controller, '1', handouts=False, images=False, transcript=True)
+        self.assertNotIn('figures', payload)
+        self.assertFalse(payload['summary'])
+        self.assertTrue(original['summary'])
+        self.assertEqual(export_payload(controller, '1')['summary'], 'extra')
+        with TemporaryDirectory() as root:
+            path = Path(root)/'sample.md'
+            write_markdown(payload, path, include_transcript=True)
+            self.assertIn('sample', path.read_text(encoding='utf-8'))
+
     def test_ranges(self):
         self.assertEqual(page_numbers('2-4, 3，7'), [2, 3, 4, 7])
         for text in ['1-25', '4-2', '0', '3x', '1-24,26']:
@@ -35,17 +49,26 @@ class WorkbenchTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt desktop required')
     def test_pdf_to_reversible_edition(self):
         from PySide6.QtWidgets import QApplication
-        from PySide6.QtGui import QPainter, QPdfWriter
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp:
             path = Path(tmp)/'sample.pdf'
-            writer = QPdfWriter(str(path))
-            painter = QPainter(writer)
-            painter.drawText(500, 500, 'first')
-            writer.newPage()
-            painter.drawText(500, 500, 'second')
-            painter.end()
-            del painter, writer
+            from windows_app.note_features import merge_pdf
+            # Explicit text operators keep the fixture independent of the runner's fonts.
+            with PdfWriter() as writer:
+                font = DictionaryObject({NameObject(k): NameObject(v) for k, v in
+                    [('/Type', '/Font'), ('/Subtype', '/Type1'), ('/BaseFont', '/Helvetica')]})
+                for word in ('first', 'second'):
+                    page = writer.add_blank_page(300, 300)
+                    page['/Resources'][NameObject('/Font')] = DictionaryObject({NameObject('/F1'): font})
+                    stream = DecodedStreamObject()
+                    stream.set_data(f'BT /F1 14 Tf 30 200 Td ({word}) Tj ET'.encode())
+                    page.replace_contents(stream)
+                writer.write(str(path))
+            merged = Path(tmp)/'merged.pdf'
+            merge_pdf([({'title': name}, str(path)) for name in ('a', 'b')], merged)
+            self.assertEqual(len(PdfReader(str(merged)).pages), 4)
             library = Materials(Path(tmp), 'x'*64)
             ref = reference(path)
             library.save('7', [ref])

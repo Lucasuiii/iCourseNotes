@@ -16,7 +16,7 @@ from scripts.local_history import annotations as annotations_mod
 from scripts.local_history.storage import Store
 from windows_app.materials import Materials
 from windows_app.library import list_remote, read_remote, remote_summaries
-from windows_app.note_features import write_markdown
+from windows_app.note_features import export_payload, write_markdown
 from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
 from windows_app.telemetry import HardwareSampler
 
@@ -657,10 +657,11 @@ class Controller:
         lkey = annotations_mod.canonical_lecture_key(sub_id=sub_id, note_id=note_id)
         return self.list_annotations(lecture_key=lkey)
 
-    def export_markdown(self, note_id, path, *, include_annotations=True):
-        note = self.display_note(note_id)
+    def export_markdown(self, note_id, path, *, include_annotations=True, **options):
+        note = export_payload(self, note_id, **options)
         anns = self.annotations_for_note(note_id, note) if include_annotations else []
-        write_markdown(note, path, annotations=anns, include_annotations=include_annotations)
+        write_markdown(note, path, annotations=anns, include_annotations=include_annotations,
+                       include_transcript=options.get('transcript', False))
 
     def export_annotations_markdown(self, path, *, items=None, title='课程标记与疑点汇总'):
         records = self.list_annotations() if items is None else items

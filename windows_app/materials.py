@@ -41,53 +41,71 @@ def reference(path):
 
 
 def extract(note, plan, turn):
-    from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize
-    from PySide6.QtPdf import QPdfDocument
-
+    from pypdf import PdfReader
     ref = plan['file']
     path = ref['path']
     if digest(path) != ref['digest']:
         raise ClientError('资料已变化，请重新添加。')
-    pdf = QPdfDocument(None)
-    if pdf.load(path) != QPdfDocument.Error.None_:
-        raise ClientError('无法打开 PDF，请检查文件或密码保护。')
+    with open(path, 'rb') as stream:
+        reader = PdfReader(stream)
+        if reader.is_encrypted:
+            raise ClientError('请选择未加密的 PDF。')
+        pages, files = _extract_pages(reader, note, plan, turn)
+    if digest(path) != ref['digest']:
+        raise ClientError('文件在读取期间发生变化。')
+    return pages, files
+
+
+def _extract_pages(reader, note, plan, turn):
+    ref = plan['file']
     numbers = plan['numbers']
     if not numbers:
-        if pdf.pageCount() > 2000:
+        if len(reader.pages) > 2000:
             raise ClientError('超过 2000 页，请手动选页。')
         candidates = []
-        for i in range(pdf.pageCount()):
-            text = pdf.getAllText(i).text().strip()
+        for i in range(len(reader.pages)):
+            text = reader.pages[i].extract_text().strip()
             if text:
                 candidates.append(dict(id=ref['id'], number=i+1, text=' '.join(text.split())[:320]))
         numbers = [p['number'] for p in select_pages(note, candidates, turn)]
     files, pages = {}, []
     for i, number in enumerate(numbers, 1):
-        if number > pdf.pageCount():
+        if number > len(reader.pages):
             raise ClientError('页码超过 PDF 总页数。')
         if plan['textOnly']:
-            data = pdf.getAllText(number-1).text().strip().encode()
+            data = reader.pages[number-1].extract_text().strip().encode()
             if not data:
                 raise ClientError('未提取到文字，请手动选页并关闭纯文字模式。')
             files[f'page-{i}.txt'] = data
         else:
-            size = pdf.pagePointSize(number-1)
-            if size.isEmpty():
-                raise ClientError('PDF 页面尺寸无效。')
-            scale = 1800 / max(size.width(), size.height())
-            image = pdf.render(number-1, QSize(round(size.width()*scale), round(size.height()*scale)))
-            data = QByteArray()
-            buffer = QBuffer(data)
-            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not image.save(buffer, 'JPEG', 85):
-                raise ClientError('无法渲染讲义页。')
-            files[f'page-{i}.jpg'] = bytes(data)
+            files[f'page-{i}.jpg'] = render_page(ref['path'], number)
         if sum(map(len, files.values())) > 32*1024*1024:
             raise ClientError('选取内容超过 32 MB。')
         pages.append(dict(id=ref['id'], number=number, digest=ref['digest']))
-    if digest(path) != ref['digest']:
-        raise ClientError('文件在读取期间发生变化。')
     return pages, files
+
+
+def render_page(path, number):
+    from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize
+    from PySide6.QtPdf import QPdfDocument
+
+    pdf = QPdfDocument(None)
+    try:
+        if pdf.load(path) != QPdfDocument.Error.None_:
+            raise ClientError('无法打开 PDF。')
+        size = pdf.pagePointSize(number-1)
+        if size.isEmpty():
+            raise ClientError('PDF 页面尺寸无效。')
+        scale = 1800 / max(size.width(), size.height())
+        image = pdf.render(number-1, QSize(round(size.width()*scale), round(size.height()*scale)))
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not image.save(buffer, 'JPEG', 85):
+            raise ClientError('无法渲染讲义页。')
+        return bytes(data)
+    finally:
+        pdf.close()
 
 
 def destination(service):

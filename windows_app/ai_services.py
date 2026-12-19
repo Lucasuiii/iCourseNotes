@@ -73,15 +73,15 @@ def routes(config):
 
 
 def available_models(draft, previous):
-    from src.ai.desktop_api import models
+    from src.ai.desktop_api import model_catalog
     service = resolve_service(draft, previous)
     try:
         if service['kind'] in KINDS:
             from src.ai.cli_provider import catalog
-            return list(catalog(service['kind'])['models'])
+            return catalog(service['kind'])['models']
         if service['kind'] == 'antigravity':
             from src.ai.agy_provider import available_models
-            return list(available_models())
-        return models(service)
+            return available_models()
+        return model_catalog(service)
     except Exception:
         raise ClientError('未能获取模型，请检查地址和密钥，或手动输入模型 ID。') from None

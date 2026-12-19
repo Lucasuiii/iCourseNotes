@@ -113,8 +113,12 @@ class ServiceEditor(QDialog):
             self.notice.setText(error or f'已获取 {len(models)} 个模型')
             if models:
                 self.model.clear()
-                self.model.addItems(models)
-                self.model.setCurrentText(service['model'] or models[0])
+                self.model.addItems(list(models))
+                if isinstance(models, dict):
+                    from PySide6.QtCore import Qt
+                    for index, title in enumerate(models.values()):
+                        self.model.setItemData(index, title, Qt.ItemDataRole.ToolTipRole)
+                self.model.setCurrentText(service['model'] or self.model.itemText(0))
 
         self.setup.call(request, done, error=False, on_error=lambda: done(([], '获取失败，请手动填写。')))
 

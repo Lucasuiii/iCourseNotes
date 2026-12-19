@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from PySide6.QtCore import QMarginsF, Qt, QTimer, QUrl
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from windows_app.note_features import unique_path
+from windows_app.note_features import export_payload, merge_pdf, unique_path
 from windows_app.theme import apply_window_chrome, reader_theme_script
 from windows_app.ui_widgets import _button, _label
 
@@ -160,17 +161,18 @@ class ReaderPane:
         row.addWidget(self.reprocess_button)
         self.approve_button = _button('审核通过', self.approve)
         row.addWidget(self.approve_button)
-        self.export_ann_check = QCheckBox('含批注')
+        self.batch_button = QPushButton('导出')
+        export_menu = QMenu(self.batch_button)
+        self.pdf_button = export_menu.addAction('本讲 PDF…', self.export_pdf)
+        self.export_button = export_menu.addAction('本讲 Markdown…', self.export_note)
+        export_menu.addAction('选择课次与导出内容…', self.batch_export)
+        export_menu.addSeparator()
+        self.export_ann_check = export_menu.addAction('含批注')
+        self.export_ann_check.setCheckable(True)
         self.export_ann_check.setChecked(self._get_include_annotations_export())
-        self.export_ann_check.setToolTip('导出 PDF 或 Markdown 时附带个人高亮与批注')
         self.export_ann_check.toggled.connect(self._set_include_annotations_export)
-        row.addWidget(self.export_ann_check)
-        self.batch_button = _button('批量导出…', self.batch_export)
+        self.batch_button.setMenu(export_menu)
         row.addWidget(self.batch_button)
-        self.pdf_button = _button('导出 PDF…', self.export_pdf)
-        row.addWidget(self.pdf_button)
-        self.export_button = _button('导出 Markdown…', self.export_note)
-        row.addWidget(self.export_button)
         body.addWidget(reader_bar)
 
         self.reader = QWebEngineView()
@@ -494,10 +496,11 @@ class ReaderPane:
                 self.pdf_button.setEnabled(True)
                 self.update_review_actions()
 
-        self._call(lambda: self.controller.read_note(note_id), loaded)
+        self._call(lambda: getattr(self.controller, 'display_note', self.controller.read_note)(note_id), loaded)
 
     def update_review_actions(self):
         payload = self.note_payload or {}
+        self.approve_button.setText('审核原文' if payload.get('handout_edition') else '审核通过')
         self.set_approve_state(payload.get('status') == 'awaiting_content_review' and bool(payload.get('publishable')))
         self.reprocess_button.setVisible(bool(payload.get('can_reprocess')))
         self.reprocess_button.setEnabled(not self._reprocessing)
@@ -535,6 +538,15 @@ class ReaderPane:
         )
 
     def approve(self):
+        if (self.note_payload or {}).get('handout_edition'):
+            def original(note):
+                self.note_payload = note
+                self.render_note()
+                self.update_review_actions()
+            note_id = self.selected_note
+            self._call(lambda: self.controller.read_note(note_id),
+                       lambda note: original(note) if self.selected_note == note_id else None)
+            return
         note_id = self.selected_note
         version = (self.note_payload or {}).get('review_version')
         if note_id and QMessageBox.question(self._parent, '审核通过', '确认已阅读并审核这份笔记？') == QMessageBox.StandardButton.Yes:
@@ -587,8 +599,14 @@ class ReaderPane:
         course = QComboBox()
         kind = QComboBox()
         term.addItems(['全部学期'] + sorted({str(n.get('term_label')) for n in notes if n.get('term_label')}, reverse=True))
-        course.addItems(['全部课程'] + sorted({str(n.get('course_title')) for n in notes if n.get('course_title')}))
-        kind.addItems(['Markdown', 'PDF'])
+        def update_courses():
+            selected_term = term.currentText() if term.currentIndex() else ''
+            titles = {n['course_title'] for n in notes if n.get('course_title')
+                      and (not selected_term or selected_term == n.get('term_label'))}
+            course.clear()
+            course.addItems(['全部课程'] + sorted(titles, key=lambda t: (self._parent.course_rank(selected_term, t), t)))
+        update_courses()
+        kind.addItems(['Markdown', 'PDF', '合并 PDF'])
         filters.addWidget(term, 1)
         filters.addWidget(course, 1)
         filters.addWidget(kind)
@@ -606,7 +624,9 @@ class ReaderPane:
 
         def fill():
             listing.clear()
-            for note in notes:
+            ordered = sorted(notes, key=lambda n: self._parent.course_rank(
+                term.currentText(), n.get('course_title'))) if term.currentIndex() else notes
+            for note in ordered:
                 if term.currentIndex() and note.get('term_label') != term.currentText():
                     continue
                 if course.currentIndex() and note.get('course_title') != course.currentText():
@@ -617,6 +637,7 @@ class ReaderPane:
                 item.setCheckState(Qt.CheckState.Checked)
                 listing.addItem(item)
 
+        term.currentIndexChanged.connect(update_courses)
         term.currentIndexChanged.connect(fill)
         course.currentIndexChanged.connect(fill)
         fill()
@@ -625,7 +646,14 @@ class ReaderPane:
         select_row.setSpacing(8)
         select_row.addWidget(_button('全选', lambda: [listing.item(i).setCheckState(Qt.CheckState.Checked) for i in range(listing.count())]))
         select_row.addWidget(_button('取消全选', lambda: [listing.item(i).setCheckState(Qt.CheckState.Unchecked) for i in range(listing.count())]))
-        include_ann = QCheckBox('包含个人高亮与批注')
+        include_ann = QCheckBox('批注')
+        handouts = QCheckBox('讲义补充')
+        images = QCheckBox('配图')
+        transcript = QCheckBox('课堂转录')
+        handouts.setChecked(True)
+        images.setChecked(True)
+        for option in (handouts, images, transcript):
+            select_row.addWidget(option)
         include_ann.setChecked(self._get_include_annotations_export())
         select_row.addSpacing(12)
         select_row.addWidget(include_ann)
@@ -640,7 +668,7 @@ class ReaderPane:
         actions.setSpacing(8)
         actions.addStretch()
         cancel_btn = _button('取消', dialog.reject)
-        save_btn = _button('选择目录并导出', dialog.accept, primary=True)
+        save_btn = _button('导出…', dialog.accept, primary=True)
         actions.addWidget(cancel_btn)
         actions.addWidget(save_btn)
         outer.addWidget(footer)
@@ -654,18 +682,31 @@ class ReaderPane:
         ]
         if not rows:
             return
-        directory = QFileDialog.getExistingDirectory(self._parent, '选择导出目录')
-        if not directory:
-            return
         if self.batch is not None:
             QMessageBox.information(self._parent, '批量导出', '已有导出正在进行。')
             return
+        merge = None
+        if kind.currentIndex() == 2:
+            path, _ = QFileDialog.getSaveFileName(self._parent, '合并 PDF', '课程笔记.pdf', 'PDF (*.pdf)')
+            if not path:
+                return
+            temp = TemporaryDirectory(prefix='icn-pdf-')
+            merge = (temp, path)
+            directory = temp.name
+        else:
+            directory = QFileDialog.getExistingDirectory(self._parent, '选择导出目录')
+            if not directory:
+                return
         used = set()
         suffix = '.md' if kind.currentIndex() == 0 else '.pdf'
         entries = [(n, str(unique_path(directory, n, suffix, used))) for n in rows]
-        self.start_export(entries, kind.currentText(), include_annotations=include_ann.isChecked())
+        options = dict(handouts=handouts.isChecked(), images=images.isChecked(), transcript=transcript.isChecked())
+        self.start_export(entries, 'PDF' if merge else kind.currentText(), include_annotations=include_ann.isChecked(),
+                          options=options, merge=merge)
 
-    def start_export(self, entries, kind, *, include_annotations=None, summary_print=None):
+    def start_export(self, entries, kind, *, include_annotations=None, summary_print=None, options=None, merge=None):
+        if self.batch is not None:
+            return
         inc = self._get_include_annotations_export() if include_annotations is None else bool(include_annotations)
         self.batch = {
             'entries': entries,
@@ -675,6 +716,8 @@ class ReaderPane:
             'view': None,
             'include_annotations': inc,
             'summary_print': summary_print,
+            'options': options or {},
+            'merge': merge,
         }
         if kind in ('PDF', 'SummaryPDF'):
             self.pdf_button.setEnabled(False)
@@ -726,10 +769,7 @@ class ReaderPane:
             inc = batch['include_annotations']
 
             def run_md():
-                try:
-                    return self.controller.export_markdown(note['id'], path, include_annotations=inc)
-                except TypeError:
-                    return self.controller.export_markdown(note['id'], path)
+                return self.controller.export_markdown(note['id'], path, include_annotations=inc, **batch['options'])
 
             self._call(run_md, done, error=False, on_error=failed)
         elif batch['kind'] == 'SummaryPDF':
@@ -749,7 +789,7 @@ class ReaderPane:
                 lkey = canonical_lecture_key(sub_id=(payload or {}).get('sub_id'), note_id=note['id'])
                 anns = [a for a in self.annotations if a.get('lecture_key') == lkey] if inc else []
                 data = json.dumps(payload, ensure_ascii=True)
-                opts = json.dumps({'print': True, 'includeAnnotations': inc, 'annotations': anns}, ensure_ascii=True)
+                opts = json.dumps({'print': True, 'transcript': batch['options'].get('transcript', False), 'includeAnnotations': inc, 'annotations': anns}, ensure_ascii=True)
                 batch['view'].page().runJavaScript(f'window._printReady=false; ICSApp.load({data}, {opts})')
                 self.wait_batch_print(batch, path, 0)
 
@@ -758,7 +798,7 @@ class ReaderPane:
                 batch['index'] += 1
                 self._batch_next()
 
-            self._call(lambda: self.controller.read_note(note['id']), loaded, error=False, on_error=failed)
+            self._call(lambda: export_payload(self.controller, note['id'], **batch['options']), loaded, error=False, on_error=failed)
 
     def wait_batch_print(self, batch, path, attempt):
         if self.batch is not batch:
@@ -800,6 +840,20 @@ class ReaderPane:
         self.pdf_button.setEnabled(self.note_payload is not None)
         count = len(batch['entries'])
         errors = batch['errors']
+        if batch['merge']:
+            temp, path = batch['merge']
+            if errors:
+                temp.cleanup()
+                QMessageBox.warning(self._parent, '合并失败', '部分课次导出失败，未生成合并文件。')
+                return
+
+            def merge():
+                try:
+                    merge_pdf(batch['entries'], path)
+                finally:
+                    temp.cleanup()
+            self._call(merge, lambda _: self._status_message(f'已合并 {count} 讲。', 5000))
+            return
         QMessageBox.information(
             self._parent,
             '批量导出',

@@ -34,7 +34,7 @@ def search_notes(controller, rows, query):
     for row in rows:
         metadata = lecture_label(row) + ' ' + ' '.join(str(row.get(k) or '') for k in ('title', 'course_title', 'date', 'term_label'))
         try:
-            note = controller.read_note(row['id'])
+            note = getattr(controller, 'display_note', controller.read_note)(row['id'])
             candidates = [('摘要', note.get('summary', '')), ('转录', note.get('transcript', ''))]
             if needle in normalize(metadata):
                 found.append((row['id'], '')); continue
@@ -64,7 +64,7 @@ def unique_path(directory, note, suffix, used):
     return Path(directory) / name
 
 
-def write_markdown(note, path, *, annotations=None, include_annotations=True):
+def write_markdown(note, path, *, annotations=None, include_annotations=True, include_transcript=False):
     from scripts.local_history.annotations import append_markdown_annotations
     from src.pipeline.summary_figures import FIGURE_REF
 
@@ -90,6 +90,36 @@ def write_markdown(note, path, *, annotations=None, include_annotations=True):
 
     summary = FIGURE_REF.sub(replace, note['summary'])
     output = summary + '\n'
+    if include_transcript and note.get('transcript'):
+        output += '\n## 课堂整理转录\n\n' + note['transcript'] + '\n'
     if include_annotations and annotations:
         output = append_markdown_annotations(output, annotations)
     path.write_text(output, encoding='utf-8')
+
+def export_payload(controller, note_id, *, handouts=True, images=True, transcript=False):
+    read = getattr(controller, 'display_note', controller.read_note) if handouts else controller.read_note
+    note = dict(read(note_id))
+    if not images:
+        from src.pipeline.summary_figures import FIGURE_REF
+        note['summary'] = FIGURE_REF.sub('', note['summary'])
+        note.pop('figures', None)
+        note.pop('summary_figures', None)
+    if not transcript:
+        note.pop('transcript', None)
+    return note
+
+
+def merge_pdf(entries, destination):
+    from pypdf import PdfWriter
+    import tempfile
+    target = Path(destination)
+    with PdfWriter() as writer:
+        for note, path in entries:
+            writer.append(path, outline_item=lecture_label(note))
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+            staged = Path(temp.name)
+        try:
+            writer.write(str(staged))
+            staged.replace(target)
+        finally:
+            staged.unlink(missing_ok=True)

@@ -1,4 +1,5 @@
 import argparse
+import os
 import json
 from pathlib import Path
 
@@ -10,6 +11,8 @@ def main():
     parser.add_argument('--workspace', type=Path, default=default_workspace())
     parser.add_argument('--doctor', action='store_true', help='检查本机依赖与 CUDA，输出 JSON')
     args = parser.parse_args()
+    if args.workspace.resolve().parent == (default_workspace()/'Accounts').resolve():
+        os.environ['ICOURSE_SUMMARY_PROMPTS_FILE'] = str(args.workspace/'summary-prompts.json')
     if args.doctor:
         settings = Settings(args.workspace).load()
         print(json.dumps(diagnostic(settings['values'], ai=settings.get('ai')), ensure_ascii=True))

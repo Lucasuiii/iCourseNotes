@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget
 
 from windows_app.controller import blocked_reviews
 from windows_app.course_picker import CoursePicker
@@ -108,6 +108,9 @@ class RecognizePane:
         self.select_info = _label('', 'muted')
         action_row.addWidget(self.select_info)
         action_row.addStretch()
+        self.polish = QCheckBox('识别后润色')
+        self.polish.setToolTip('使用课程资料页当前选择的文件和页码，仅适用于同一课程。')
+        action_row.addWidget(self.polish)
         action_row.addWidget(_button('导入音频…', self.import_audio))
         self.start_button = _button('开始识别', self.start, True)
         action_row.addWidget(self.start_button)
@@ -243,10 +246,26 @@ class RecognizePane:
             for i in range(self.lecture_list.count())
             if self.lecture_list.item(i).checkState() == Qt.CheckState.Checked
         ]
+        plans = {}
+        if ids and self.polish.isChecked():
+            from windows_app.settings import ClientError
+            page = self._parent.materials_page
+            courses = {str(r['course_id']) for r in self.lectures if r['id'] in ids}
+            if courses != {page.course.currentData()}:
+                QMessageBox.warning(self._parent, '课程资料', '请在课程资料页选定同一门课程及 PDF，再启动识别。')
+                return
+            try:
+                plan = page.plan(len(ids))
+            except ClientError as exc:
+                QMessageBox.warning(self._parent, '课程资料', str(exc))
+                return
+            if not plan:
+                return
+            plans[plan['course']] = plan
         if ids and QMessageBox.question(
             self._parent, '开始识别', f'开始识别选中的 {len(ids)} 堂课？完成后需审核。'
         ) == QMessageBox.StandardButton.Yes:
-            self.call_status_change(lambda: self.controller.enqueue(ids))
+            self.call_status_change(lambda: self.controller.enqueue(ids, plans=plans) if plans else self.controller.enqueue(ids))
 
     def import_audio(self):
         path, _ = QFileDialog.getOpenFileName(

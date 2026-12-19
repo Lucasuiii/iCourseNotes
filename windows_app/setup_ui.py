@@ -75,7 +75,7 @@ class SetupDialog(QDialog):
         content.setSpacing(0)
         outer.addLayout(content, 1)
 
-        sidebar = QWidget()
+        self.sidebar = sidebar = QWidget()
         sidebar.setObjectName('sidebar')
         sidebar.setFixedWidth(196)
         navigation = QVBoxLayout(sidebar)
@@ -195,6 +195,8 @@ class SetupDialog(QDialog):
 
     def _workspace(self, box):
         form = self._form(box, '项目目录')
+        from windows_app.accounts import choose
+        form.addRow('本机账号', button('新建或打开独立账号…', lambda: choose(self)))
         form.addRow('本机工作区', label(str(self.controller.workspace), 'muted'))
         self.import_hint = label('', 'muted')
         form.addRow(self.import_hint)
@@ -246,6 +248,7 @@ class SetupDialog(QDialog):
         self._field(form, 'UISPSW', 'UIS 密码', secret=True)
         self._field(form, 'UIS_OTP_SECRET', '二次验证密钥（TOTP）', secret=True)
         form.addRow(label('UIS 要求验证器时，填写绑定时的 Base32 密钥。手机上不断变化的六位验证码只用于当次验证。', 'muted'))
+        form.addRow('', button('绑定校园动态口令…', self._enroll))
         form.addRow('', button('打开复旦 UIS', lambda: open_url(UIS_GUIDE)))
         course = self._form(box, '订阅课程')
         self.follow = QCheckBox('本地沿用云端笔记库订阅')
@@ -257,6 +260,15 @@ class SetupDialog(QDialog):
         course.addRow('', button('从本学期课表选择…', self._choose_courses))
         course.addRow('', button('更新云端订阅…', self._update_cloud))
         course.addRow(label('保存设置只修改本地。云端显示本机上次提交的清单，无法读回 GitHub 密钥。', 'muted'))
+
+    def _enroll(self):
+        if not self.edits['STUID'].text().strip() or not self.edits['UISPSW'].text():
+            self.feedback.setText('绑定前请重新填写学号与 UIS 密码。')
+            return
+        from windows_app.enrollment import EnrollmentDialog
+        dialog = EnrollmentDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _services(self, box):
         agy_card = self._form(box, '本机 Antigravity（免 API 密钥）')
@@ -274,8 +286,8 @@ class SetupDialog(QDialog):
         self.agy.toggled.connect(self.agy_model.setEnabled)
 
         from windows_app.ai_ui import RoutingPanel
-        compatible = self._form(box, '兼容 API · OpenAI / Anthropic')
-        compatible.addRow(label('添加服务后可分别选择模型。启用 Antigravity 时优先使用本机。', 'muted'))
+        compatible = self._form(box, 'AI 服务 · API 与本机命令行')
+        compatible.addRow(label('添加服务后可分别选择模型。上方全局 Antigravity 开关优先用于识别。润色使用下方指定服务。', 'muted'))
         self.routing = RoutingPanel(self)
         compatible.addRow(self.routing)
         form = self._form(box, '内置服务')

@@ -41,6 +41,7 @@ cp "$LICENSE_ROOT/docs/upstream-permission.md" "$APP/Contents/Resources/UPSTREAM
 cp -R "$READER" "$APP/Contents/Resources/web"
 cp "$HERE/web/excerpt.html" "$APP/Contents/Resources/web/excerpt.html"
 mkdir -p "$APP/Contents/Resources/bridge/templates" "$APP/Contents/Resources/scripts/local_history"
+cp "$ROOT/src/ai/handouts.py" "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/"*.py "$APP/Contents/Resources/bridge/"
 cp "$HERE/bridge/templates/"*.py "$APP/Contents/Resources/bridge/templates/"
 cp "$ROOT/scripts/local_history/"{annotations,annotation_sync,title_sync}.py "$APP/Contents/Resources/scripts/local_history/"

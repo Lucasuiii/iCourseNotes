@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import bridge_handouts as h
+from src.ai import handouts
 from scripts.local_history.storage import Store
 
 
@@ -120,8 +121,8 @@ class HandoutTests(unittest.TestCase):
     def test_invalid_edits_never_enter_original(self):
         for fields in [dict(after=1), dict(after=100), dict(pages=[0]), dict(pages=[3]),
                        dict(body='<script>alert(0)</script>'), dict(body='![图](url)'), dict(body='$x')]:
-            with self.subTest(fields=fields), self.assertRaises(h.Refused):
-                h.assemble(self.note, self.plan, [dict(self.block, **fields)])
+            with self.subTest(fields=fields), self.assertRaises(handouts.InvalidHandout):
+                handouts.assemble(self.note, self.plan, [dict(self.block, **fields)])
         with self.assertRaises(h.Refused):
             h.validate(self.plan, 'different-course')
 

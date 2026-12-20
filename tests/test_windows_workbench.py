@@ -26,6 +26,29 @@ class WorkbenchTests(unittest.TestCase):
         with self.assertRaises(ClientError):
             profiles(dict(primary='a', services=[dict(local, effort='invalid')]), {})
 
+    def test_draft_and_runtime_share_limits_without_activating_drafts(self):
+        from src.ai import desktop_api as api
+        from windows_app.ai_services import TASK_NAMES
+        self.assertEqual(set(TASK_NAMES), set(api.TASKS))
+        self.addCleanup(api.configure, None)
+        service = dict(id='a', name='sample', kind='openai', model='a'*256, maxTokens=256,
+                       base='https://example.org', key='fixture')
+        active = dict.fromkeys(api.TASKS, service)
+        api.configure(json.dumps(active))
+        for change in (dict(model='a'*257), dict(model='a\u200bb'), dict(maxTokens=512.5),
+                       dict(maxTokens=131073), dict(maxTokens=255)):
+            with self.subTest(change=change):
+                invalid = dict(service, **change)
+                with self.assertRaises(ClientError):
+                    profiles(dict(primary='a', services=[invalid]), {})
+                self.assertEqual(api.route('summary')[1], service['model'])
+                with self.assertRaises(ValueError):
+                    api.configure(json.dumps(dict(active, summary=invalid)))
+                self.assertIsNone(api.route('summary'))
+                api.configure(json.dumps(active))
+        with self.assertRaises(ClientError):
+            profiles(dict(primary='a', services=[service], tasks={'handout': dict(model='bad id')}), {})
+
     def test_export_options_leave_source_alone(self):
         from windows_app.note_features import export_payload, write_markdown
         original = dict(summary='![page](#icourse-figure-'+'a'*64+')', transcript='sample', figures={})
@@ -72,7 +95,7 @@ class WorkbenchTests(unittest.TestCase):
             library = Materials(Path(tmp), 'x'*64)
             ref = reference(path)
             library.save('7', [ref])
-            service = dict(id='a', kind='codex', base='', model='model-a')
+            service = dict(id='a', kind='codex', base='', model='model-a', maxTokens=8192)
             note = dict(id='data:7', course_id='7', date='2026-10-10', summary='## Formula\nbase',
                         figures={'figures': []})
             controller = SimpleNamespace(read_note=lambda nid: note,

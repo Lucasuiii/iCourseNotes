@@ -1,11 +1,13 @@
 """Explicit per-task desktop routes. Never retry or switch hosts implicitly."""
 import json
-import re
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import requests
 
+from src.ai.cli_provider import KINDS as CLI_KINDS
+
+LOCAL_KINDS = (*CLI_KINDS, 'antigravity')
 TASKS = ('summary', 'review', 'revision', 'vision', 'transcript')
 _routes = {}
 
@@ -48,13 +50,38 @@ def request(service, path, *, body=None, timeout=20):
         return response.json()
 
 
+def valid_model_id(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 256 and value.isprintable()
+            and not any(char.isspace() for char in value))
+
+
+def validate_model_options(service):
+    """Check a pending or active selection without credentials or routing side effects."""
+    model = service.get('model')
+    if not valid_model_id(model):
+        raise ValueError('Invalid model')
+    limit = service.get('maxTokens')
+    if type(limit) is not int or not 256 <= limit <= 131072:
+        raise ValueError('Invalid output limit')
+    kind = service.get('kind')
+    if kind in CLI_KINDS:
+        from src.ai.cli_provider import MODEL, validate_effort
+        validate_effort(kind, service.get('effort'))
+        if not MODEL.fullmatch(model):
+            raise ValueError('Invalid CLI model')
+    elif kind == 'antigravity':
+        from src.ai.agy_provider import AGY_MODEL_PATTERN
+        if not AGY_MODEL_PATTERN.fullmatch(model):
+            raise ValueError('Invalid Antigravity model')
+
+
 def model_catalog(service):
     result = {}
     for row in request(service, '/models').get('data', []):
         if not isinstance(row, dict):
             continue
         ident = row.get('id')
-        if not isinstance(ident, str) or not re.fullmatch(r'[^\s\x00-\x1f]{1,256}', ident):
+        if not valid_model_id(ident):
             continue
         name = row.get('name') or row.get('display_name')
         title = name if isinstance(name, str) and 0 < len(name) <= 160 and name.isprintable() else ident
@@ -80,20 +107,12 @@ def configure(raw):
     if not isinstance(routes, dict) or set(routes) != set(TASKS):
         raise ValueError('Incomplete AI routes')
     for service in routes.values():
-        if service.get('kind') in ('codex', 'claude'):
-            from src.ai.cli_provider import MODEL, validate_effort
-            validate_effort(service['kind'], service.get('effort'))
-            if service.get('key') or service.get('base') or not MODEL.fullmatch(service['model']):
-                raise ValueError('Invalid CLI route')
-        elif service.get('kind') == 'antigravity':
-            if service.get('key') or service.get('base') or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,95}', service['model']):
-                raise ValueError('Invalid local agent route')
+        validate_model_options(service)
+        if service.get('kind') in LOCAL_KINDS:
+            if service.get('key') or service.get('base'):
+                raise ValueError('Unexpected credentials on local route')
         else:
             endpoint(service)
-        if not re.fullmatch(r'[^\s\x00-\x1f]{1,256}', service['model']):
-            raise ValueError('Invalid model')
-        if type(service['maxTokens']) is not int or not 256 <= service['maxTokens'] <= 131072:
-            raise ValueError('Invalid output limit')
     _routes = routes
 
 
@@ -144,7 +163,7 @@ class Client:
 
     def create(self, *, model, messages, timeout=180, max_tokens=None, response_format=None,
                temperature=None, extra_body=None, reasoning_effort=None):
-        if self.protocol in ('codex', 'claude'):
+        if self.protocol in CLI_KINDS:
             from src.ai.cli_provider import complete
             if self.service.get('key') or self.service.get('base') or model != self.service['model']:
                 raise ValueError('CLI service mismatch')

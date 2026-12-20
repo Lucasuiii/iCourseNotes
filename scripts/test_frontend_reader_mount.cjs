@@ -195,6 +195,27 @@ const DOMPurify = require('dompurify');
   reader.load(note1, { readerID: 'd1' });
   assert(article.querySelector('#prose .katex'));
   assert(!article.hidden);
+  // A block-level annotation creates anonymous blocks around bare list text in WebKit.
+  reader.load({ ...note1, summary: '4. 取 $n$ 次方\n5. 极限 $x$ 正好是 **连续性定理** 的结论。' }, { readerID: 'd1' });
+  const [step, result] = article.querySelectorAll('#prose ol > li');
+  const margin = w.document.createElement('div');
+  margin.className = 'ics-margin-note';
+  margin.textContent = '关联 1';
+  result.append(margin);
+  const listRange = w.document.createRange();
+  listRange.setStart(step, 0);
+  listRange.setEndBefore(margin);
+  sel.removeAllRanges();
+  sel.addRange(listRange);
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  const runs = w.CSS.highlights.get('reader-selection').ranges;
+  assert(runs.every(run => run.startContainer.parentElement.tagName !== 'LI'));
+  assert.equal(runs.join(''), '取  次方极限  正好是 连续性定理 的结论。');
+  assert.equal(article.querySelectorAll('li .katex.selected').length, 2);
+  copiedText = '';
+  w.document.dispatchEvent(copyEvent);
+  assert(copiedText.includes('极限 $x$ 正好是 连续性定理 的结论。'));
+  assert(!copiedText.includes('关联 1'));
   dom.window.close();
   console.log('Mounted reader shell, selection highlight, LaTeX copy, appearance, and position restore passed');
 })().catch(e => {

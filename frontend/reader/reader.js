@@ -97,6 +97,20 @@
     return raw.replace(new RegExp('^\\s*' + String(date).replace(/-/g, '-0?') + '\\s*'), '').trim();
   }
 
+  // WebKit skips ::highlight on bare text in anonymous blocks. Display math
+  // creates these in paragraphs, and list items can gain a margin note later.
+  function wrapMixedBlockText(prose) {
+    prose.querySelectorAll('li, p').forEach(function (item) {
+      if (item.tagName === 'P' && !item.querySelector('.katex-display')) return;
+      Array.from(item.childNodes).forEach(function (node) {
+        if (node.nodeType !== Node.TEXT_NODE || !node.data.trim()) return;
+        var span = document.createElement('span');
+        node.replaceWith(span);
+        span.appendChild(node);
+      });
+    });
+  }
+
   function markLeadIns(root) {
     root.querySelectorAll('p > strong:first-child, li > strong:first-child').forEach(function (s) {
       var before = s.previousSibling;
@@ -716,6 +730,7 @@
       content.hidden = false;
       if (empty) empty.hidden = true;
       window.ICS.render.activateKaTeX(slots.prose);
+      if (!printing) wrapMixedBlockText(slots.prose);
       buildToc(slots.prose);
       if (window.ICSAnnotations) window.ICSAnnotations.onNoteRendered(note, opts);
       var images = Array.from(content.querySelectorAll('img'));

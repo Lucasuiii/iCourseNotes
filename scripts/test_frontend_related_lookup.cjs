@@ -382,10 +382,16 @@ const DOMPurify = require('dompurify');
     ].join('\n'),
   };
   w.ICSApp.load(mixedNote, { readerID: 'd_mixed', allAnnotations: [], relatedLookup: true });
+  function textContaining(block, phrase) {
+    const walker = w.document.createTreeWalker(block, w.NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode());) {
+      if (node.data.includes(phrase)) return node;
+    }
+  }
   const mixedP = w.document.querySelector('#prose p');
   const mixedDisp = mixedP.querySelector('.katex-display');
   assert(mixedDisp, 'mixed paragraph must contain inline display math');
-  const mixedTail = Array.from(mixedP.childNodes).find(n => n.nodeType === 3 && n.data.includes('该幂级数至少在单位圆'));
+  const mixedTail = textContaining(mixedP, '该幂级数至少在单位圆');
   assert(mixedTail, 'prose tail after display math must share the same paragraph');
   const rMixed = w.document.createRange();
   rMixed.setStart(mixedTail, mixedTail.data.indexOf('该幂级数至少在单位圆'));
@@ -415,7 +421,7 @@ const DOMPurify = require('dompurify');
 
   const mixedLi = w.document.querySelector('#prose li');
   assert(mixedLi.querySelector('.katex-display'), 'mixed list item must contain display math');
-  const liTail = Array.from(mixedLi.childNodes).find(n => n.nodeType === 3 && n.data.includes('由此直接算出均值'));
+  const liTail = textContaining(mixedLi, '由此直接算出均值');
   const rLi = w.document.createRange();
   rLi.setStart(liTail, liTail.data.indexOf('由此直接算出均值'));
   rLi.setEnd(liTail, liTail.data.indexOf('由此直接算出均值') + 8);

@@ -58,11 +58,10 @@ struct MaterialPanel: View {
     @State private var report = ""
     @State private var removing: CourseMaterial?
     @State private var confirm = false
-    @State private var profile: HandoutProfile?
+    @State private var overrideModel: HandoutProfile?
+    private var profile: HandoutProfile? { overrideModel ?? configured }
     @State private var choices: [HandoutProfile] = []
-    @State private var pickedModel = false
     @State private var configured: HandoutProfile?
-    @State private var vision: HandoutProfile?
     @State private var textOnly = true
     private var sendText: Bool { textOnly && (automatic == nil || profile?.api != nil) }
     @State private var editing: CourseMaterial?
@@ -339,24 +338,22 @@ struct MaterialPanel: View {
                             Text("仅文字").tag(true)
                             Text("原页图片").tag(false)
                         }.pickerStyle(.segmented).labelsHidden()
-                        .onChange(of: textOnly) { _, text in
-                            guard automatic == nil, !pickedModel, let vision, let configured else { return }
-                            profile = text ? configured : vision
-                        }
                     }
                 }
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(sendText ? "润色模型" : "读图与润色模型").font(.callout.weight(.medium))
+                    Text("讲义润色模型").font(.callout.weight(.medium))
                     if automatic == nil && !choices.isEmpty {
-                        Picker("本次模型", selection: Binding(get: { profile }, set: { profile = $0; pickedModel = true; error = "" })) {
-                            if profile == nil { Text("请选择模型").tag(nil as HandoutProfile?) }
-                            ForEach(choices, id: \.self) { choice in
-                                Text(choice.name + (choice == vision ? " · 读图" : "") + (choice == configured ? " · 默认润色" : ""))
-                                    .tag(Optional(choice))
+                        Picker("讲义润色模型", selection: $overrideModel) {
+                            Text(configured.map { "跟随 AI 服务 · " + $0.name } ?? "请选择本次模型")
+                                .tag(nil as HandoutProfile?)
+                            Divider()
+                            ForEach(choices.filter { $0 != configured }, id: \.self) { choice in
+                                Text(choice.name).tag(Optional(choice))
                             }
                         }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity, alignment: .leading)
+                        .onChange(of: overrideModel) { _, _ in error = "" }
                     } else if let profile {
-                        Text(profile.name).font(.headline)
+                        Text("跟随 AI 服务 · " + profile.name).font(.headline)
                     }
                     Text(destination).font(.callout).foregroundStyle(.secondary)
                         .lineLimit(3).truncationMode(.middle).help(destination)
@@ -375,7 +372,9 @@ struct MaterialPanel: View {
                     .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.cardBorder))
                 if automatic == nil {
-                    Text("仅本次生效。可在「AI 服务 → 我的模型」添加更多模型。")
+                    Text(overrideModel == nil
+                         ? "默认使用「AI 服务 → 按任务分配模型 → 讲义润色」的设置。"
+                         : "仅本次使用所选模型，不更改 AI 服务设置。")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
@@ -461,16 +460,10 @@ struct MaterialPanel: View {
                 let (settings, key) = try bridge.handoutSettings()
                 if automatic == nil {
                     choices = settings.handoutChoices(key: key)
-                    if settings.library?.tasks[AITask.vision.id] != nil, let choice = settings.library?.choice(.vision) {
-                        vision = choices.first { $0.name == choice.name && $0.model == choice.model }
-                    }
                 }
+                textOnly = automatic != nil
                 configured = try settings.handoutService(key: key).profile
-                profile = configured
-                if automatic == nil || configured?.api == nil {
-                    textOnly = false
-                    if let vision { profile = vision }
-                }
+                if configured?.api == nil { textOnly = false }
             } catch {
                 self.error = error.localizedDescription
             }
@@ -533,7 +526,7 @@ struct MaterialPanel: View {
         busy = true; error = ""
         defer { busy = false }
         do {
-            guard let profile, try bridge.handoutService(matching: automatic == nil ? profile : nil).profile == profile else {
+            guard let profile, try bridge.handoutService(matching: overrideModel).profile == profile else {
                 throw BridgeError(message: "讲义润色配置已更改，请重新打开。")
             }
             let library = shelf, selected = ranges, model = profile.model, extra = instructions

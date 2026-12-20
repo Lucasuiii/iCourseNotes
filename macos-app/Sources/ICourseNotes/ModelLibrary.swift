@@ -149,7 +149,7 @@ struct ModelLibraryEditor: View {
                     }
                 }
             }
-            Text("读图与配图需要支持图片的模型。改动保存后用于新任务。").font(.callout).foregroundStyle(.secondary)
+            Text("「讲义润色」同时用于找页和生成补充。发送原页图片时，请为该任务选择支持读图的模型。「读图与配图」单独设置。保存后用于新任务。").font(.callout).foregroundStyle(.secondary)
                 .sheet(item: $editing) { entry in
                     NamedModelEditor(bridge: bridge, catalog: catalog, settings: settings,
                                      officialKey: officialKey, entry: entry) { value in

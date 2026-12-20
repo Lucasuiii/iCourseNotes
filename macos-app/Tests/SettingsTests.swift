@@ -442,6 +442,27 @@ extension SettingsTests {
         XCTAssertThrowsError(try settings.resolveHandout(choices[3], key: "fixture"))
     }
 
+    func testHandoutAssignmentWinsOverVisionAndDefaultWithImageInput() throws {
+        let primary = NamedModel(name: "默认", service: AISettings.official, model: "deepseek-flash")
+        let vision = NamedModel(name: "配图", service: NamedModel.agent, model: "test-agy")
+        let polish = NamedModel(name: "润色", service: "codex", model: "test-model", effort: "high")
+        var settings = AISettings(library: .init(entries: [primary, vision, polish], primary: primary.id,
+                                                 tasks: ["vision": vision.id, "handout": polish.id]))
+        let profile = try settings.handoutService(key: "fixture").profile
+        XCTAssertEqual(profile.name, polish.name)
+        XCTAssertEqual(profile.api?.effort, "high")
+        var plan = HandoutRequest(course: "42", model: profile.model, instructions: "", pages: [], api: profile.api)
+        for text in [false, true] {
+            plan.textOnly = text
+            XCTAssertTrue(profile.matches(plan))
+        }
+        let override = try XCTUnwrap(settings.handoutChoices(key: "fixture").first { $0.name == vision.name })
+        XCTAssertEqual(try settings.resolveHandout(override, key: "fixture").profile.name, vision.name)
+        XCTAssertEqual(try settings.handoutService(key: "fixture").profile, profile)
+        settings.library?.tasks["handout"] = nil
+        XCTAssertEqual(try settings.handoutService(key: "fixture").profile.name, primary.name)
+    }
+
     func testLegacyHandoutMigratesOnlyBeforeLibraryExists() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

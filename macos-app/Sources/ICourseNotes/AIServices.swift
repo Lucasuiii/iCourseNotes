@@ -381,16 +381,54 @@ struct ModelChoiceField: View {
 }
 
 extension Bridge {
-    func handoutService() throws -> (service: AIService, profile: HandoutProfile) {
+    func handoutSettings() throws -> (settings: AISettings, key: String?) {
         let saved = try DesktopCredentials(root: projectRoot).read()
         var settings = try AISettings.read(saved)
-        let provider = LocalAccount.current.defaults.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
-        settings.library = ModelLibrary.initial(settings, provider: provider, options: RecognitionOptions())
-        return try settings.handoutService(key: saved[DesktopCredentials.api])
+        let defaults = account.defaults
+        let provider = defaults.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
+        settings.library = ModelLibrary.initial(settings, provider: provider, options: RecognitionOptions(defaults: defaults))
+        settings.includeHandoutAlternatives(agy: AgyModel.selection(defaults))
+        return (settings, saved[DesktopCredentials.api])
+    }
+
+    func handoutService(matching selection: HandoutProfile? = nil) throws -> (service: AIService, profile: HandoutProfile) {
+        let (settings, key) = try handoutSettings()
+        guard let selection else { return try settings.handoutService(key: key) }
+        return try settings.resolveHandout(selection, key: key)
     }
 }
 
 extension AISettings {
+    // Extend only the temporary copy read for the sheet, never the saved assignments.
+    mutating func includeHandoutAlternatives(agy: String) {
+        guard var choices = library else { return }
+        for id in [NamedModel.agent, Self.official] + services.map(\.id) {
+            guard !choices.entries.contains(where: { $0.service == id }) else { continue }
+            let model = id == NamedModel.agent ? agy : defaultModel(id, .handout)
+            choices.entries.append(NamedModel(name: title(id), service: id, model: model))
+        }
+        library = choices
+    }
+
+    private func handoutServices(key: String?) -> [(service: AIService, profile: HandoutProfile)] {
+        (library?.entries ?? []).compactMap { entry in
+            var copy = self
+            copy.library?.tasks[AITask.handout.id] = entry.id
+            return try? copy.handoutService(key: key)
+        }
+    }
+
+    func handoutChoices(key: String?) -> [HandoutProfile] {
+        handoutServices(key: key).map(\.profile)
+    }
+
+    func resolveHandout(_ selection: HandoutProfile, key: String?) throws -> (service: AIService, profile: HandoutProfile) {
+        guard let result = handoutServices(key: key).first(where: { $0.profile == selection }) else {
+            throw BridgeError(message: "已选模型或服务发生变化，请重新选择。")
+        }
+        return result
+    }
+
     func handoutService(key: String?) throws -> (service: AIService, profile: HandoutProfile) {
         guard let choice = library?.choice(.handout) else {
             throw BridgeError(message: "请在「我的模型」中选择讲义润色模型。")
@@ -401,7 +439,7 @@ extension AISettings {
     }
 }
 
-struct HandoutProfile: Equatable {
+struct HandoutProfile: Hashable, Sendable {
     let name: String
     let model: String
     let api: HandoutAPI?

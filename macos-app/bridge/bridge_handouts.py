@@ -96,7 +96,9 @@ def _service(b, plan):
 def _api_turn(b, plan, prompt, files, timeout):
     service = _service(b, plan)
     from agy_worker import needs_adapter, prepare_routes
-    if needs_adapter(service):
+    # Installed projects can pin an older API client than the app.
+    bundled = Path(__file__).resolve().parents[1] / 'engine/source/src/ai/desktop_api.py'
+    if needs_adapter(service) or bundled.is_file():
         prepare_routes()
     from src.ai.desktop_api import Client
     content = [{'type': 'text', 'text': prompt}]
@@ -111,12 +113,39 @@ def _api_turn(b, plan, prompt, files, timeout):
             content.append({'type': 'image_url', 'image_url': {'url': url}})
     if all(x['type'] == 'text' for x in content):
         content = '\n\n'.join(x['text'] for x in content)
+    # Page selection needs only an array of indices. Avoid spending its output
+    # budget on reasoning unless the user explicitly enabled it for this profile.
+    thinking = service['kind'] == 'deepseek' and service.get('effort') not in (None, 'off')
+    limit = service['maxTokens'] if thinking else (8192 if files else 2048)
+    stage = '生成补充' if files else '自动找页'
     try:
         result = Client(service).create(model=plan['model'], messages=[dict(role='user', content=content)],
-                                        timeout=timeout, max_tokens=8192 if files else 2048)
+                                        timeout=timeout, max_tokens=limit, extra_body={'thinking': {'type': 'disabled'}})
         return result.choices[0].message.content
-    except Exception:
-        raise Refused('润色服务请求失败或返回不完整。请核对模型、输入长度和图片支持，原文未改动。') from None
+    except Exception as exc:
+        # Never expose credentials, response bodies, local paths or prompts.
+        import requests
+        match = re.fullmatch(r'HTTP ([0-9]{3})', str(exc))
+        if match:
+            code = match[1]
+            hint = {'401': '请检查密钥。', '403': '请检查模型权限。', '402': '请检查余额。',
+                    '404': '请检查模型 ID 和接口地址。', '413': '请减少页数或使用提取文字。',
+                    '429': '请求受限，请稍后重试。'}.get(code)
+            if code in ('400', '422'):
+                hint = ('请确认模型支持图片，或改用提取文字。' if files and not plan.get('textOnly')
+                        else '请检查模型和参数，或缩小资料范围。')
+            reason = f'HTTP {code} · ' + (hint or '服务暂时无法处理请求。')
+        elif isinstance(exc, (requests.Timeout, TimeoutError)):
+            reason = '请求超时，请缩小资料范围。'
+        elif isinstance(exc, requests.RequestException):
+            reason = '无法连接模型服务，请检查网络和接口地址。'
+        elif str(exc) == 'AI output limit reached':
+            reason = '输出达到上限，请降低推理强度或减少页数。'
+        elif service['kind'] in ('claude', 'codex'):
+            reason = '请检查本机 CLI 安装、登录、模型权限和额度。'
+        else:
+            reason = '模型未返回完整内容，请检查输出上限或更换模型。'
+        raise Refused(f'{stage}失败（{service["kind"]}）：{reason}原文未改动。') from None
 
 
 def _turn(b, plan, prompt, files, timeout):

@@ -187,6 +187,8 @@ class Client:
             body['max_tokens'] = limit
             data = request(self.service, '/messages', body=body, timeout=timeout)
             content = ''.join(p['text'] for p in data['content'] if p['type'] == 'text')
+            if data.get('stop_reason') == 'max_tokens':
+                raise ValueError('AI output limit reached')
             finished = data.get('stop_reason') == 'end_turn'
             usage = data.get('usage') or {}
             counts = (usage.get('input_tokens'), usage.get('output_tokens'))
@@ -216,6 +218,8 @@ class Client:
                     body['reasoning_effort'] = reasoning_effort
             data = request(self.service, '/chat/completions', body=body, timeout=timeout)
             choice = data['choices'][0]
+            if choice.get('finish_reason') == 'length':
+                raise ValueError('AI output limit reached')
             content = choice['message']['content']
             finished = choice.get('finish_reason') == 'stop' and not choice['message'].get('refusal')
             usage = data.get('usage') or {}

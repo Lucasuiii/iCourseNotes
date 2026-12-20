@@ -109,8 +109,8 @@ struct Bridge: Sendable {
         return bundledEngine
     }
 
-    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120, handoutAPI: Bool = false) async throws -> T {
-        let data = try await raw(args, input: input, timeout: timeout, handoutAPI: handoutAPI)
+    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120, handoutAPI: Bool = false, selection: HandoutProfile? = nil) async throws -> T {
+        let data = try await raw(args, input: input, timeout: timeout, handoutAPI: handoutAPI, selection: selection)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         do {
@@ -164,7 +164,7 @@ struct Bridge: Sendable {
         return try JSONDecoder().decode(T.self, from: result)
     }
 
-    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval, handoutAPI: Bool = false) async throws -> Data {
+    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval, handoutAPI: Bool = false, selection: HandoutProfile? = nil) async throws -> Data {
         let python = python, script = script, root = projectRoot
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -203,7 +203,7 @@ struct Bridge: Sendable {
                         env["DB_ENCRYPTION_KEY"] = key
                     }
                     if handoutAPI {
-                        let (service, profile) = try self.handoutService()
+                        let (service, profile) = try self.handoutService(matching: selection)
                         guard profile.api != nil else { throw BridgeError(message: "讲义润色模型已更改，请重新确认。") }
                         env["ICOURSE_HANDOUT_API"] = String(decoding: try JSONEncoder().encode(service), as: UTF8.self)
                     }

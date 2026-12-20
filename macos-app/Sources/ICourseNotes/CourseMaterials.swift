@@ -49,7 +49,7 @@ struct HandoutSearch: Codable, Sendable {
     let sources: [Source]
 }
 
-struct HandoutAPI: Codable, Equatable, Sendable {
+struct HandoutAPI: Codable, Hashable, Sendable {
     let id: String
     let kind: String
     let base: String

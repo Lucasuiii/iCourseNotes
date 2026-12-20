@@ -54,8 +54,12 @@ struct MaterialPanel: View {
     @State private var removing: CourseMaterial?
     @State private var confirm = false
     @State private var profile: HandoutProfile?
+    @State private var choices: [HandoutProfile] = []
+    @State private var pickedModel = false
+    @State private var configured: HandoutProfile?
+    @State private var vision: HandoutProfile?
     @State private var textOnly = true
-    private var sendText: Bool { profile?.api != nil && textOnly }
+    private var sendText: Bool { textOnly && (automatic == nil || profile?.api != nil) }
     @State private var editing: CourseMaterial?
     @State private var sortOrder = [KeyPathComparator(\CourseMaterial.name, comparator: .localizedStandard)]
     @State private var filter = ""
@@ -286,8 +290,18 @@ struct MaterialPanel: View {
     @ViewBuilder private var options: some View {
         Divider()
         HStack {
-            if let profile {
+            if automatic == nil && !choices.isEmpty {
+                Picker("本次模型", selection: Binding(get: { profile }, set: { profile = $0; pickedModel = true; error = "" })) {
+                    if profile == nil { Text("请选择模型").tag(nil as HandoutProfile?) }
+                    ForEach(choices, id: \.self) { choice in
+                        Text(choice.name + (choice == vision ? " · 读图与配图" : "") + (choice == configured ? " · 讲义润色" : ""))
+                            .tag(Optional(choice))
+                    }
+                }.fixedSize().help("找页和润色都用本次选择，不改全局设置。")
+            } else if let profile {
                 Label(profile.name, systemImage: "sparkles").font(.headline)
+            }
+            if profile != nil {
                 Text(destination).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(destination)
             } else {
                 Text("请在工作台 → AI 服务 → 我的模型中配置讲义润色并保存。").foregroundStyle(.orange)
@@ -295,10 +309,17 @@ struct MaterialPanel: View {
             Spacer()
             if !findPages { Text("已选 \(ranges.count) 份").font(.caption).foregroundStyle(.secondary) }
         }
-        if profile?.api != nil {
+        if automatic == nil {
+            Text("本次模型用于找页和润色。更多模型请在「AI 服务 → 我的模型」添加并保存。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if automatic == nil || profile?.api != nil {
             Picker("PDF", selection: $textOnly) {
                 Text("提取文字").tag(true)
                 Text("原页图片（需视觉模型）").tag(false)
+            }.onChange(of: textOnly) { _, text in
+                guard automatic == nil, !pickedModel, let vision, let configured else { return }
+                profile = text ? configured : vision
             }
         }
         TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
@@ -377,7 +398,25 @@ struct MaterialPanel: View {
     }
 
     private func initialize() {
-        if polishing { profile = try? bridge.handoutService().profile }
+        if polishing {
+            do {
+                let (settings, key) = try bridge.handoutSettings()
+                if automatic == nil {
+                    choices = settings.handoutChoices(key: key)
+                    if settings.library?.tasks[AITask.vision.id] != nil, let choice = settings.library?.choice(.vision) {
+                        vision = choices.first { $0.name == choice.name && $0.model == choice.model }
+                    }
+                }
+                configured = try settings.handoutService(key: key).profile
+                profile = configured
+                if configured?.api == nil {
+                    textOnly = false
+                    if let vision { profile = vision }
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
         if let existing, existing.api != nil { textOnly = existing.textOnly }
         do {
             items = try shelf.load()
@@ -436,7 +475,7 @@ struct MaterialPanel: View {
         busy = true; error = ""
         defer { busy = false }
         do {
-            guard let profile, try bridge.handoutService().profile == profile else {
+            guard let profile, try bridge.handoutService(matching: automatic == nil ? profile : nil).profile == profile else {
                 throw BridgeError(message: "讲义润色配置已更改，请重新打开。")
             }
             let library = shelf, selected = ranges, model = profile.model, extra = instructions
@@ -467,11 +506,11 @@ struct MaterialPanel: View {
                     let label = "\(row.date) \(row.title)"
                     progress = "\(index + 1) / \(rows.count) · \(label)"
                     do {
-                        guard try bridge.handoutService().profile == profile else {
+                        guard try bridge.handoutService(matching: automatic == nil ? profile : nil).profile == profile else {
                             lines.append("模型配置已变更，剩余课次未发送。")
                             break
                         }
-                        try await bridge.handout(row, request: plan)
+                        try await bridge.handout(row, request: plan, selection: profile)
                         succeeded += 1
                         lines.append("已完成 · " + label)
                     } catch {
@@ -484,7 +523,7 @@ struct MaterialPanel: View {
                 return
             }
             if let row = rows.first {
-                try await bridge.handout(row, request: plan)
+                try await bridge.handout(row, request: plan, selection: profile)
                 completed()
             }
             dismiss()
@@ -493,12 +532,12 @@ struct MaterialPanel: View {
 }
 
 extension Bridge {
-    func handout(_ row: NoteRow, request: HandoutRequest?) async throws {
+    func handout(_ row: NoteRow, request: HandoutRequest?, selection: HandoutProfile? = nil) async throws {
         var args = ["handout", request == nil ? "undo" : "generate", "--sub-id", row.subId]
         if let control = row.control { args += ["--control", control] }
         if row.isExternal { args.append("--external") }
         let result = try await run(args, input: try request.map { try JSONEncoder().encode($0) },
-                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040, handoutAPI: request?.api != nil)
+                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040, handoutAPI: request?.api != nil, selection: selection)
         guard result.ok else { throw BridgeError(message: result.message ?? result.errorType ?? "未能更新讲义补充。") }
     }
 }

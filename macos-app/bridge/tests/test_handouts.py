@@ -50,6 +50,32 @@ class HandoutTests(unittest.TestCase):
                 h._api_turn(self.b, plan, 'test', {}, 30)
             request.assert_called_once()
 
+    def test_deepseek_page_search_and_supplement_respect_output_budget(self):
+        api = dict(id='deepseek', kind='deepseek', base='https://api.deepseek.com/v1', model='deepseek-flash')
+        self.b.handout_api = dict(api, key='fixture-only', maxTokens=16384)
+        plan = dict(self.plan, model=api['model'], api=api)
+        reply = dict(choices=[dict(message=dict(content='[1]'), finish_reason='stop')])
+        with patch('src.ai.desktop_api.request', return_value=reply) as request, patch('agy_worker.prepare_routes'):
+            h._api_turn(self.b, plan, 'test', None, 30)
+            body = request.call_args.kwargs['body']
+            self.assertEqual(body['thinking']['type'], 'disabled')
+            self.assertEqual(body['max_tokens'], 2048)
+            self.b.handout_api['effort'] = api['effort'] = 'high'
+            h._api_turn(self.b, plan, 'test', None, 30)
+            body = request.call_args.kwargs['body']
+            self.assertEqual(body['thinking']['type'], 'enabled')
+            self.assertEqual(body['max_tokens'], 16384)
+            request.return_value = dict(choices=[dict(finish_reason='length')])
+            with self.assertRaisesRegex(h.Refused, '自动找页.*上限'):
+                h._api_turn(self.b, plan, 'test', None, 30)
+            request.side_effect = RuntimeError('HTTP 400')
+            with self.assertRaisesRegex(h.Refused, '生成补充.*400.*图片'):
+                h._api_turn(self.b, plan, 'test', {'page-1.jpg': b'jpg'}, 30)
+            request.side_effect = RuntimeError('fixture-only')
+            with self.assertRaises(h.Refused) as failure:
+                h._api_turn(self.b, plan, 'test', None, 30)
+            self.assertNotIn('fixture-only', str(failure.exception))
+
     def test_api_override_and_approved_destination(self):
         api = dict(id='demo', kind='anthropic', base='https://example.org/v1', model='default')
         self.b.handout_api = dict(api, key='fixture-only', maxTokens=4096)

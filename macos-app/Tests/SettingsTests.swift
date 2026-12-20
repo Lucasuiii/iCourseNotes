@@ -421,6 +421,27 @@ extension SettingsTests {
         XCTAssertThrowsError(try settings.handoutService(key: "fixture"))
     }
 
+    func testHandoutPickerResolvesOnlyTheConfirmedService() throws {
+        let ds = NamedModel(name: "文字", service: AISettings.official, model: "deepseek-flash")
+        let vision = NamedModel(name: "图片", service: "codex", model: "test-model", effort: "high")
+        let custom = AIService(id: "other", name: "备用", base: "https://example.org/v1", key: "fixture", model: "other")
+        var settings = AISettings(library: .init(entries: [ds, vision], primary: ds.id, tasks: ["vision": vision.id]),
+                                  services: [custom])
+        settings.includeHandoutAlternatives(agy: "test-agy")
+        let choices = settings.handoutChoices(key: "fixture")
+        XCTAssertEqual(choices.map(\.name), ["文字", "图片", "Antigravity", "备用"])
+        XCTAssertFalse(settings.handoutChoices(key: nil).contains(choices[0]))
+        let selected = try settings.resolveHandout(choices[1], key: "fixture")
+        XCTAssertEqual(selected.service.kind, "codex")
+        XCTAssertEqual(selected.service.key, "")
+        XCTAssertEqual(selected.service.effort, "high")
+        XCTAssertEqual(try settings.handoutService(key: "fixture").profile, choices[0])
+        settings.services[0].base = "https://changed.example.org"
+        settings.library?.entries[1].effort = "low"
+        XCTAssertThrowsError(try settings.resolveHandout(choices[1], key: "fixture"))
+        XCTAssertThrowsError(try settings.resolveHandout(choices[3], key: "fixture"))
+    }
+
     func testLegacyHandoutMigratesOnlyBeforeLibraryExists() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

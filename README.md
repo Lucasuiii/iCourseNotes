@@ -4,7 +4,7 @@
 
 > 请遵守传播说明，仅用于本人有权访问的课程与个人学习，避免在树洞、班级群、大群或社交媒体等渠道发布、传播或推广。
 
-[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 应用 (v2.1.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.1.0) · [macOS 使用说明](macos-app/README.md) · [下载 Windows 应用 (v1.2.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.2.0) · [Windows 客户端](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
+[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 应用 (v2.2.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.0) · [macOS 使用说明](macos-app/README.md) · [下载 Windows 应用 (v1.2.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.2.0) · [Windows 客户端](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
 ---
 
@@ -67,7 +67,7 @@
 没有现成同步项目时，桌面端默认进入**个人工作区**（笔记加密保存在本机，无需配置 GitHub 仓库或 `DB_ENCRYPTION_KEY`）。安装后按首次引导依次完成 4 步即可：
 
 #### 第 1 步：安装并打开客户端
-- **macOS (Apple Silicon, macOS 14+)**：下载 [macOS Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.1.0) 的 DMG 或 ZIP，将 `iCourseNotes.app` 拖入「应用程序」打开（内置 Python、MLX 与 FFmpeg）。详见 [macOS 使用说明](macos-app/README.md)。
+- **macOS (Apple Silicon, macOS 14+)**：下载 [macOS Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.0) 的 DMG 或 ZIP，将 `iCourseNotes.app` 拖入「应用程序」打开（内置 Python、MLX 与 FFmpeg）。详见 [macOS 使用说明](macos-app/README.md)。
 - **Windows (x64 + NVIDIA GPU)**：下载 [Windows Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.2.0) 的 `iCourseNotes-Setup.exe` 及同目录下所有 `iCourseNotes-Setup-*.bin` 并运行安装（内置 Python、Qt 与 CUDA 版 PyTorch），或运行源码脚本 `.\windows_app\install.ps1`。使用识别功能前需自行准备 **NVIDIA 显卡驱动**与加入 `PATH` 的 **FFmpeg**（如需 GitHub 同步再备好 **Git** 与 **GitHub CLI**）。详见 [Windows 客户端说明](windows_app/README.md)。
 
 #### 第 2 步：登录校园账号并选课

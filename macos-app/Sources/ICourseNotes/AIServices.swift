@@ -386,8 +386,18 @@ extension Bridge {
         var settings = try AISettings.read(saved)
         let defaults = account.defaults
         let provider = defaults.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
-        settings.library = ModelLibrary.initial(settings, provider: provider, options: RecognitionOptions(defaults: defaults))
-        settings.includeHandoutAlternatives(agy: AgyModel.selection(defaults))
+        if settings.library == nil {
+            settings.library = ModelLibrary.initial(settings, provider: provider, options: RecognitionOptions(defaults: defaults))
+            settings.includeHandoutAlternatives(agy: AgyModel.selection(defaults))
+            // Migrated entries have fresh UUIDs on each read. Stabilize only this unsaved copy.
+            if var library = settings.library {
+                let ids = Dictionary(uniqueKeysWithValues: library.entries.enumerated().map { ($1.id, "legacy-\($0)") })
+                library.primary = ids[library.primary] ?? library.primary
+                library.tasks = library.tasks.mapValues { ids[$0] ?? $0 }
+                for index in library.entries.indices { library.entries[index].id = "legacy-\(index)" }
+                settings.library = library
+            }
+        }
         return (settings, saved[DesktopCredentials.api])
     }
 
@@ -410,23 +420,33 @@ extension AISettings {
         library = choices
     }
 
-    private func handoutServices(key: String?) -> [(service: AIService, profile: HandoutProfile)] {
-        (library?.entries ?? []).compactMap { entry in
+    // Keep the saved order and identity, even when a service needs attention.
+    // The UI retains neither the service keys nor the editable settings.
+    func handoutChoices(key: String?) -> [HandoutChoice] {
+        (library?.entries ?? []).map { entry in
             var copy = self
             copy.library?.tasks[AITask.handout.id] = entry.id
-            return try? copy.handoutService(key: key)
+            do {
+                let profile = try copy.handoutService(key: key).profile
+                return HandoutChoice(id: entry.id, name: entry.name, result: .success(profile))
+            } catch {
+                return HandoutChoice(id: entry.id, name: entry.name, result: .failure(
+                    (error as? BridgeError) ?? BridgeError(message: "请检查 AI 服务中的模型设置。")))
+            }
         }
-    }
-
-    func handoutChoices(key: String?) -> [HandoutProfile] {
-        handoutServices(key: key).map(\.profile)
     }
 
     func resolveHandout(_ selection: HandoutProfile, key: String?) throws -> (service: AIService, profile: HandoutProfile) {
-        guard let result = handoutServices(key: key).first(where: { $0.profile == selection }) else {
+        var copy = self
+        guard let entry = library?.entries.first(where: { $0.id == selection.id }) else {
+            throw BridgeError(message: "已选模型已移除或改名，请重新选择。")
+        }
+        copy.library?.tasks[AITask.handout.id] = entry.id
+        let resolved = try copy.handoutService(key: key)
+        guard resolved.profile == selection else {
             throw BridgeError(message: "已选模型或服务发生变化，请重新选择。")
         }
-        return result
+        return resolved
     }
 
     func handoutService(key: String?) throws -> (service: AIService, profile: HandoutProfile) {
@@ -434,12 +454,19 @@ extension AISettings {
             throw BridgeError(message: "请在「我的模型」中选择讲义润色模型。")
         }
         let service = try service(for: .handout, key: key)
-        let profile = HandoutProfile(name: choice.name, model: service.model, api: choice.isAgy ? nil : service.handout)
+        let profile = HandoutProfile(id: choice.id, name: choice.name, model: service.model, api: choice.isAgy ? nil : service.handout)
         return (service, profile)
     }
 }
 
+struct HandoutChoice: Identifiable {
+    let id: String
+    let name: String
+    let result: Result<HandoutProfile, BridgeError>
+}
+
 struct HandoutProfile: Hashable, Sendable {
+    let id: String
     let name: String
     let model: String
     let api: HandoutAPI?

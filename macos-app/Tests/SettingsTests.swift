@@ -430,16 +430,39 @@ extension SettingsTests {
         settings.includeHandoutAlternatives(agy: "test-agy")
         let choices = settings.handoutChoices(key: "fixture")
         XCTAssertEqual(choices.map(\.name), ["文字", "图片", "Antigravity", "备用"])
-        XCTAssertFalse(settings.handoutChoices(key: nil).contains(choices[0]))
-        let selected = try settings.resolveHandout(choices[1], key: "fixture")
+        XCTAssertThrowsError(try settings.handoutChoices(key: nil)[0].result.get())
+        let selected = try settings.resolveHandout(choices[1].result.get(), key: "fixture")
         XCTAssertEqual(selected.service.kind, "codex")
         XCTAssertEqual(selected.service.key, "")
         XCTAssertEqual(selected.service.effort, "high")
-        XCTAssertEqual(try settings.handoutService(key: "fixture").profile, choices[0])
+        XCTAssertEqual(try settings.handoutService(key: "fixture").profile, try choices[0].result.get())
         settings.services[0].base = "https://changed.example.org"
         settings.library?.entries[1].effort = "low"
-        XCTAssertThrowsError(try settings.resolveHandout(choices[1], key: "fixture"))
-        XCTAssertThrowsError(try settings.resolveHandout(choices[3], key: "fixture"))
+        XCTAssertThrowsError(try settings.resolveHandout(choices[1].result.get(), key: "fixture"))
+        XCTAssertThrowsError(try settings.resolveHandout(choices[3].result.get(), key: "fixture"))
+    }
+
+    func testSavedModelLibrarySurvivesHandoutSelection() throws {
+        let models = [
+            NamedModel(name: "DeepSeek", service: AISettings.official, model: "deepseek-flash"),
+            NamedModel(name: "Helium", service: NamedModel.agent, model: "gemini-4-helium-medium"),
+            NamedModel(name: "Sol", service: "codex", model: "gpt-6.2-sol"),
+            NamedModel(name: "Opus", service: "claude", model: "opus"),
+        ]
+        let saved = AISettings(library: .init(entries: models, primary: models[1].id,
+                                               tasks: ["handout": models[3].id]))
+        let settings = try AISettings.read([AISettings.storage: XCTUnwrap(saved.encoded())])
+        let choices = settings.handoutChoices(key: nil)
+        XCTAssertEqual(choices.map(\.id), models.map(\.id))
+        XCTAssertThrowsError(try choices[0].result.get())
+        for (entry, item) in zip(models, settings.handoutChoices(key: "fixture")) {
+            let resolved = try settings.resolveHandout(item.result.get(), key: "fixture")
+            XCTAssertEqual(resolved.service.kind, entry.service)
+            XCTAssertEqual(resolved.service.model, entry.model)
+            XCTAssertEqual(resolved.profile.name, entry.name)
+        }
+        XCTAssertEqual(settings, saved)
+        XCTAssertEqual(try settings.handoutService(key: nil).profile.id, models[3].id)
     }
 
     func testHandoutAssignmentWinsOverVisionAndDefaultWithImageInput() throws {
@@ -457,7 +480,7 @@ extension SettingsTests {
             XCTAssertTrue(profile.matches(plan))
         }
         let override = try XCTUnwrap(settings.handoutChoices(key: "fixture").first { $0.name == vision.name })
-        XCTAssertEqual(try settings.resolveHandout(override, key: "fixture").profile.name, vision.name)
+        XCTAssertEqual(try settings.resolveHandout(override.result.get(), key: "fixture").profile.name, vision.name)
         XCTAssertEqual(try settings.handoutService(key: "fixture").profile, profile)
         settings.library?.tasks["handout"] = nil
         XCTAssertEqual(try settings.handoutService(key: "fixture").profile.name, primary.name)

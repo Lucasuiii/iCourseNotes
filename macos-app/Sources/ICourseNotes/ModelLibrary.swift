@@ -220,6 +220,7 @@ private struct NamedModelEditor: View {
             }
             if duplicate { Text("这个名称已使用。").foregroundStyle(.orange) }
             HStack {
+                Text("完成后请在 AI 服务页保存").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("完成") { entry.name = name; save(entry); dismiss() }

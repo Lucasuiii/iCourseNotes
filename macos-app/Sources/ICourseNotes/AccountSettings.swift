@@ -285,6 +285,9 @@ struct AccountSettings: View {
             }
             if target != model.workbenchTab { model.showWorkbench(target) }
         }
+        .onChange(of: loaded && (ai != savedAI || draft[DesktopCredentials.api] != saved[DesktopCredentials.api])) { _, pending in
+            model.hasUnsavedAISettings = pending
+        }
         .onChange(of: busy || changed) { _, needed in retainDraft = needed }
         .tint(accent)
         .onAppear {
@@ -295,7 +298,7 @@ struct AccountSettings: View {
             if options.variant == savedOptions.variant { options.variant = id }
             savedOptions.variant = id
         }
-        .onDisappear { ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
+        .onDisappear { model.hasUnsavedAISettings = false; ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
         .confirmationDialog("清除共用校园账号和当前工作区的 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
         } message: { Text("笔记库密钥和原项目文件均保留。若项目文件配置了校园账号，两个工作区将继续沿用。") }

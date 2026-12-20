@@ -525,7 +525,7 @@ private struct PolishNoteChooser: View {
         .sheet(item: $selected) { selection in
             if let bridge = model.bridge, let row = selection.rows.first {
                 let detail = selection.rows.count == 1 ? row.date : "\(selection.rows.count) 讲"
-                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(detail)", rows: selection.rows, submitPlan: { plan, profile in
+                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(detail)", rows: selection.rows, hasUnsavedAISettings: model.hasUnsavedAISettings, submitPlan: { plan, profile in
                     try model.startHandout(selection.rows, plan: plan, profile: profile)
                     selected = nil
                     closeChooser()

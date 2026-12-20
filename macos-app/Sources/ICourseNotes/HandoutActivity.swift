@@ -168,7 +168,7 @@ struct HandoutActivityCard: View {
         .sheet(item: $manual) { row in
             if let bridge = model.bridge {
                 MaterialPanel(bridge: bridge, course: row.courseId, title: row.courseTitle + " · " + row.date,
-                              rows: [row], manualStart: true, submitPlan: { plan, profile in
+                              rows: [row], manualStart: true, hasUnsavedAISettings: model.hasUnsavedAISettings, submitPlan: { plan, profile in
                     try model.startHandout([row], plan: plan, profile: profile)
                     manual = nil
                 })

@@ -32,6 +32,7 @@ final class AppModel {
     }
     let agy = AgyCatalog()
     var activeLibrary: ModelLibrary?
+    var hasUnsavedAISettings = false
     let recognitionStore = RecognitionStore()
     let notesStore = NotesLibraryStore()
     let syncStore = SyncCloudStore()

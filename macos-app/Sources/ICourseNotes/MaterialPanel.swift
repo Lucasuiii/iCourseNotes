@@ -39,6 +39,7 @@ struct MaterialPanel: View {
     var automatic: ((HandoutRequest?) -> Void)?
     var existing: HandoutRequest?
     var manualStart = false
+    var hasUnsavedAISettings = false
     var submitPlan: ((HandoutRequest, HandoutProfile) throws -> Void)?
     @State private var items: [CourseMaterial] = []
     @State private var selected: UUID?
@@ -58,10 +59,11 @@ struct MaterialPanel: View {
     @State private var report = ""
     @State private var removing: CourseMaterial?
     @State private var confirm = false
-    @State private var overrideModel: HandoutProfile?
-    private var profile: HandoutProfile? { overrideModel ?? configured }
-    @State private var choices: [HandoutProfile] = []
-    @State private var configured: HandoutProfile?
+    @State private var choices: [HandoutChoice] = []
+    @State private var assignedID: String?
+    @State private var selectedID: String?
+    private var choice: HandoutChoice? { choices.first { $0.id == selectedID } }
+    private var profile: HandoutProfile? { try? choice?.result.get() }
     @State private var textOnly = true
     private var sendText: Bool { textOnly && (automatic == nil || profile?.api != nil) }
     @State private var editing: CourseMaterial?
@@ -341,22 +343,23 @@ struct MaterialPanel: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("讲义润色模型").font(.callout.weight(.medium))
-                    if automatic == nil && !choices.isEmpty {
-                        Picker("讲义润色模型", selection: $overrideModel) {
-                            Text(configured.map { "跟随 AI 服务 · " + $0.name } ?? "请选择本次模型")
-                                .tag(nil as HandoutProfile?)
-                            Divider()
-                            ForEach(choices.filter { $0 != configured }, id: \.self) { choice in
-                                Text(choice.name).tag(Optional(choice))
-                            }
-                        }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity, alignment: .leading)
-                        .onChange(of: overrideModel) { _, _ in error = "" }
-                    } else if let profile {
-                        Text("跟随 AI 服务 · " + profile.name).font(.headline)
+                    if automatic == nil {
+                        if hasUnsavedAISettings {
+                            Label("AI 服务有未保存的更改。这里只列出已保存的模型，请先回到 AI 服务点「保存」。", systemImage: "exclamationmark.triangle")
+                                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        }
+                        HandoutModelList(choices: choices, assignedID: assignedID, selection: $selectedID)
+                            .onChange(of: selectedID) { _, _ in error = "" }
+                    } else if let choice {
+                        Text("跟随 AI 服务 · " + choice.name).font(.headline)
                     }
-                    Text(destination).font(.callout).foregroundStyle(.secondary)
-                        .lineLimit(3).truncationMode(.middle).help(destination)
+                    if let choice, case .failure(let issue) = choice.result {
+                        Label(issue.localizedDescription, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange).font(.callout)
+                    } else if profile != nil {
+                        Text(destination).font(.callout).foregroundStyle(.secondary)
+                            .lineLimit(3).truncationMode(.middle).help(destination)
+                    }
                     if !sendText {
                         Label("用原页图片核对图表与公式，需支持读图", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
                     }
@@ -372,7 +375,7 @@ struct MaterialPanel: View {
                     .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.cardBorder))
                 if automatic == nil {
-                    Text(overrideModel == nil
+                    Text(selectedID == assignedID
                          ? "默认使用「AI 服务 → 按任务分配模型 → 讲义润色」的设置。"
                          : "仅本次使用所选模型，不更改 AI 服务设置。")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -458,12 +461,11 @@ struct MaterialPanel: View {
         if polishing {
             do {
                 let (settings, key) = try bridge.handoutSettings()
-                if automatic == nil {
-                    choices = settings.handoutChoices(key: key)
-                }
-                textOnly = automatic != nil
-                configured = try settings.handoutService(key: key).profile
-                if configured?.api == nil { textOnly = false }
+                choices = settings.handoutChoices(key: key)
+                assignedID = settings.library?.choice(.handout)?.id
+                selectedID = assignedID
+                textOnly = automatic != nil && profile?.api != nil
+                if choice == nil { error = "请在「AI 服务」中选择并保存讲义润色模型。" }
             } catch {
                 self.error = error.localizedDescription
             }
@@ -526,7 +528,7 @@ struct MaterialPanel: View {
         busy = true; error = ""
         defer { busy = false }
         do {
-            guard let profile, try bridge.handoutService(matching: overrideModel).profile == profile else {
+            guard let profile, try bridge.handoutService(matching: selectedID == assignedID ? nil : profile).profile == profile else {
                 throw BridgeError(message: "讲义润色配置已更改，请重新打开。")
             }
             let library = shelf, selected = ranges, model = profile.model, extra = instructions
@@ -578,5 +580,38 @@ extension MaterialShelf {
     init(bridge: Bridge, course: String) {
         self.init(root: URL.applicationSupportDirectory.appending(path: "iCourseNotes/CourseMaterials"),
                   scope: bridge.courseKey, course: course)
+    }
+}
+
+struct HandoutModelList: View {
+    let choices: [HandoutChoice]
+    let assignedID: String?
+    @Binding var selection: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("我的模型", systemImage: "square.stack.3d.up").font(.headline)
+                .padding(.bottom, 3)
+            ForEach(choices) { item in
+                let selected = selection == item.id
+                Button {
+                    selection = item.id
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        Text(item.name).fontWeight(selected ? .semibold : .regular).lineLimit(2)
+                        Spacer(minLength: 2)
+                        if item.id == assignedID {
+                            Text("跟随设置").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if case .failure = item.result {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }
+                    }.padding(7).contentShape(Rectangle())
+                        .background(selected ? Color.accentColor.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
     }
 }

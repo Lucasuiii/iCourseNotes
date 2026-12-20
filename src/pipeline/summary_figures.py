@@ -12,7 +12,7 @@ import json
 import math
 import re
 
-from src.ai.homework_visual_evidence import VISION_READERS
+from src.ai.homework_visual_evidence import VISION_READERS, candidate_key
 
 MAX_CANDIDATES = 12
 MAX_IMAGE_BYTES = 768 * 1024
@@ -84,8 +84,26 @@ class FigureSelectionError(ValueError):
         self.code, self.row_index = code, row_index
 
 
+# A list in free-form OCR helps locate pixels even when the page was misread.
+# Never turn these matches into verified references or assignment text.
+BOARD_LIST = re.compile(r'(?<!\d)\d{1,2}(?:[（(]\d+[）)])?(?:\s*[,，、;；]\s*\d{1,2}){2,}(?!\d)')
+
+
+def board_rank(frame):
+    visible = sum(1 for r in frame.get('references', []) if r.get('legible') is True or
+                  isinstance(r.get('confidence'), (int, float)) and r['confidence'] >= .85)
+    listing = bool(BOARD_LIST.search(frame.get('text') or ''))
+    return (bool(visible or listing), listing, visible, frame.get('writing_state') == 'stable', frame['seconds'])
+
+
+def board_history(group):
+    # Keep the two latest observations for completion checks and the best earlier view.
+    ordered = sorted(group, key=lambda x: x['seconds'])
+    return [max(ordered[:-2], key=board_rank)] + ordered[-2:] if len(ordered) > 3 else ordered
+
+
 def retain_homework_frame(frames, image, row):
-    """Keep the last three instants per cue, separately from the PPT budget."""
+    """Keep one evidence frame and two recent instants per cue, separately from the PPT budget."""
     if not image or not row.get('candidate_id'):
         return
     cid = row['candidate_id']
@@ -104,7 +122,7 @@ def retain_homework_frame(frames, image, row):
     for frame in frames:
         groups.setdefault(frame['candidate_id'], []).append(frame)
     frames[:] = [f for group in list(groups.values())[-4:]
-                 for f in sorted(group, key=lambda x: x['seconds'])[-3:]]
+                 for f in board_history(group)]
 
 
 def completed_homework_frames(frames):
@@ -147,12 +165,7 @@ def homework_figure_frames(frames):
         if cid in complete:
             output.append(complete[cid])
             continue
-        def rank(f):
-            visible = any(r.get('legible') is True or
-                          isinstance(r.get('confidence'), (int, float)) and r['confidence'] >= .85
-                          for r in f.get('references', []))
-            return visible, f.get('writing_state') == 'stable', f['seconds']
-        output.append(dict(max(group, key=rank), homework_complete=False))
+        output.append(dict(max(group, key=board_rank), homework_complete=False))
     return output
 
 
@@ -185,7 +198,14 @@ def cache_figure_frames(db, course, sub, frames):
     merged = {(row['sha256'], row.get('candidate_id'), row.get('seconds')): row for row in previous + cached}
     homework = [row for row in merged.values() if row.get('candidate_id')]
     ordinary = [row for row in merged.values() if not row.get('candidate_id')]
-    cached = homework[-12:] + spread(ordinary, max(0, 12-len(homework)))
+    if len(homework) > 12:
+        # Protect the best view of each cue across stage restarts too.
+        groups = {}
+        for row in homework:
+            groups.setdefault(row['candidate_id'], []).append(row)
+        protected = [max(group, key=board_rank) for group in list(groups.values())[-4:]]
+        homework = [r for r in homework if r not in protected][-(12-len(protected)):] + protected
+    cached = homework + spread(ordinary, max(0, 12-len(homework)))
     if cached:
         db.write_meta(key, json.dumps({'schema': 1, 'course_id': str(course), 'sub_id': str(sub),
             'status': 'frames_only', 'figures': [], 'homework_previews': cached}, ensure_ascii=False))
@@ -243,7 +263,7 @@ def spread(rows, count):
     return [rows[round(i*(len(rows)-1)/(count-1))] for i in range(count)]
 
 
-def collect(client, course, sub, pages, segments, duration, *, retained=(), windows=()):
+def collect(client, course, sub, pages, segments, duration, *, retained=(), windows=(), assignment=None):
     """Reuse OCR/homework frames first; at most 8 additional video seeks."""
     from src.api.icourse import fetch_ppt_image
     from src.pipeline.homework_visual import video_frame
@@ -273,7 +293,7 @@ def collect(client, course, sub, pages, segments, duration, *, retained=(), wind
         except Exception as error:
             errors.append(type(error).__name__)
 
-    def capture_at(seconds, metadata=None):
+    def capture_at(seconds, metadata=None, *, retry=False):
         nonlocal seeks, video_unavailable
         if video_unavailable or seeks >= 8 or len(candidates) >= MAX_CANDIDATES:
             return
@@ -284,7 +304,7 @@ def collect(client, course, sub, pages, segments, duration, *, retained=(), wind
             url = client.get_video_url(course, sub)
             if not url:
                 errors.append('no_video')
-                video_unavailable = True
+                video_unavailable = not retry
                 return
             capture = video_frame(client.get_stream_params(url), seconds, diagnostic=True)
             if capture.get('error_code'):
@@ -294,12 +314,29 @@ def collect(client, course, sub, pages, segments, duration, *, retained=(), wind
         except Exception as error:
             errors.append(type(error).__name__)
 
-    homework = homework_figure_frames(retained)
-    for frame in homework:
-        add(frame['image'], frame['seconds'], frame['source'],
-            {k: frame[k] for k in ('candidate_id', 'homework_complete', 'completion_evidence_seconds',
-                                   'references', 'writing_state') if k in frame})
-    # Keep homework separate so an entire PPT budget cannot crowd it out.
+    # Reserve room for the assignment before ordinary slides and diagrams.
+    for frame in homework_figure_frames(retained):
+        metadata = {k: frame[k] for k in ('candidate_id', 'homework_complete', 'completion_evidence_seconds',
+                                          'references', 'writing_state') if k in frame}
+        metadata['board_list'] = bool(BOARD_LIST.search(frame.get('text') or ''))
+        add(frame['image'], frame['seconds'], frame['source'], metadata)
+    if assignment:
+        cid, anchor = assignment
+        # Recover near the announcement, within the existing eight-seek budget.
+        matches = [c for c in candidates if c.get('candidate_id') == cid]
+        for c in matches:
+            c['announcement'] = True
+        if not any(c.get('board_list') or c.get('references') or abs(c['seconds']-anchor) <= 25
+                   for c in matches):
+            for offset in (-10, 10):
+                before = len(candidates)
+                capture_at(max(0, min(duration-1, anchor+offset)),
+                           {'candidate_id': cid, 'announcement': True}, retry=offset < 0)
+                if len(candidates) > before:
+                    # Prefer the new view to a distant frame with no readable text.
+                    for c in matches:
+                        c.pop('announcement', None)
+                    break
     ordinary = [f for f in retained if not f.get('candidate_id')]
     for window in windows:
         start, end = window['start'], window['end']
@@ -426,8 +463,28 @@ def placement_copy(image):
                 placement_copy_of=image['id'])
 
 
+def homework_section(section_rows):
+    for pattern in ('作业', '课程事项提醒|课程提醒|课务提醒'):
+        for section in section_rows:
+            if re.search(pattern, section['title']):
+                return section['id']
+    return None
+
+
+def announcement_target(homework, duration):
+    if not duration:
+        return None
+    late = [cue for cue in (homework or {}).get('candidates', [])
+            if cue.get('block_end') and 0 <= duration-cue['block_end'] <= 300
+            and re.search('作业|布置|页|第.{1,6}题', cue.get('quote', ''))]
+    if late:
+        cue = max(late, key=lambda c: c['block_end'])
+        return candidate_key(cue['id'], cue['quote']), cue['block_end']
+    return None
+
+
 def prefer_homework_selection(figures, candidates, section_rows, summary):
-    """Reserve one place in the homework section when clear references were read.
+    """Keep a board list or an explicitly marked announcement view for manual checking.
 
     If the chosen frame was already placed under another section, it stays there and a
     pixel-identical copy is added to the homework section, captioned with the legible
@@ -436,32 +493,44 @@ def prefer_homework_selection(figures, candidates, section_rows, summary):
     This only illustrates visible board text. It does not upgrade evidence,
     infer assignment status, or label the entire list as complete.
     """
-    section = next((s['id'] for s in section_rows if re.search('作业', s['title'])), None)
+    section = homework_section(section_rows)
     if section is None:
         return figures
     # A homework frame the model filed under a lecture section (e.g. the end-of-class
     # board that also shows the last topic) does not illustrate the reminder.
-    if any(f.get('section_id') == section for f in figures):
+    placed = [f for f in figures if f.get('section_id') == section]
+    if placed and (any(f.get('announcement') for f in placed)
+                   or not any(c.get('announcement') for c in candidates)):
         return figures
     heading = list(re.finditer(r'^#{1,6} .+$', summary, re.M))[section]
     end = next(s['end'] for s in section_rows if s['id'] == section)
     notice = summary[heading.end():end]
     pages = {int(a or b) for a, b in re.findall(r'(\d{1,3})\s*页|[Pp]\s*(\d{1,3})(?!\d)', notice)}
-    for candidate in sorted(candidates, key=lambda c: c['seconds'], reverse=True):
-        if not candidate.get('candidate_id'):
+
+    def priority(c):
+        return bool(c.get('announcement')), bool(c.get('board_list')), bool(c.get('references')), c['seconds']
+
+    for candidate in sorted(candidates, key=priority, reverse=True):
+        if not candidate.get('candidate_id') or (placed and not candidate.get('announcement')):
             continue
         visible_pages = {r.get('page') for r in candidate.get('references', []) if r.get('legible') is True}
-        if pages and not pages.intersection(visible_pages):
+        visible_pages.discard(None)
+        if pages and visible_pages and not pages.intersection(visible_pages) and not candidate.get('announcement'):
             continue  # A clear older assignment must not illustrate a different page.
         labels = [r['text'] for r in candidate.get('references', [])
                   if r.get('legible') is True and isinstance(r.get('text'), str)
                   and re.fullmatch(r'(?:\d{1,3}页|第\d{1,3}(?:\(\d{1,3}\))*题)', r['text'])]
-        if not labels:
+        if labels and (not pages or pages.intersection(visible_pages)):
+            caption = '作业板书（画面可见部分）：' + '、'.join(dict.fromkeys(labels))
+        elif candidate.get('announcement'):
+            caption = '作业时段原图（请自行核对页码和题号）'
+            labels = ['疑似题号列表' if candidate.get('board_list') else '口述附近画面']
+        else:
             continue
-        caption = '作业板书（画面可见部分）：' + '、'.join(dict.fromkeys(labels))
-        row = {'image_id': candidate['id'], 'section_id': section, 'caption': caption[:100],
-               'visible_evidence': '、'.join(labels)[:300], 'kind': 'homework', 'legible': True}
-        selected = validate_selection({'figures': [row]}, candidates, section_rows)[0]
+        # This is a local placement, not a model claim that the numbers are legible.
+        selected = {k: v for k, v in candidate.items() if k != 'nearby_transcript'}
+        selected.update(section_id=section, caption=caption[:100],
+                        visible_evidence='、'.join(labels)[:300], kind='homework')
         if any(f['id'] == selected['id'] for f in figures):
             # Keep it where the model placed it (it also shows lecture content) and
             # add a pixel-identical copy to the homework section.
@@ -536,7 +605,7 @@ def _retained_from_state(state, course, sub):
 
 
 def add_figures(db, client, summarizer, course, sub, summary, pages, segments, duration, *,
-                retained=(), media_client_factory=None, windows=(), identity=None, force=False):
+                retained=(), media_client_factory=None, windows=(), identity=None, force=False, homework=None):
     key = PREFIX+sub
     saved = db.read_meta(key)
     source = hashlib.sha256(summary.encode()).hexdigest()
@@ -573,25 +642,40 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
         state['figures_identity'] = identity
     if previous_identity is not None:
         state['previous_figures_identity'] = previous_identity
+    section_rows = sections(summary)
+    section = homework_section(section_rows)
+    assignment = announcement_target(homework, duration) if section is not None else None
+
     def save():
+        if assignment and state['status'] in ('complete', 'unavailable', 'failed'):
+            if not any(f['section_id'] == section for f in state['figures']):
+                state['homework_warning'] = '作业时段未能附图，请回看课堂录像核对题号。'
         db.write_meta(key, json.dumps(state, ensure_ascii=False))
     save()
     vision = getattr(summarizer, 'summary_figure_client', lambda: None)()
-    if not isinstance(vision, tuple) or len(vision) != 2:
+    has_vision = isinstance(vision, tuple) and len(vision) == 2
+    if not has_vision and (not assignment or client is None):
         state.update(status='unavailable', reason='vision_or_media_unavailable'); save()
         return summary, state
     from src.api.media_client import media_client_context
+    fallback = []
     try:
         with media_client_context(client, factory=media_client_factory) as media_client:
             candidates, errors = collect(media_client, course, sub, pages, segments, duration,
-                                         retained=list(restored)+list(retained), windows=windows)
+                                         retained=list(restored)+list(retained), windows=windows, assignment=assignment)
         state.update(image_count=len(candidates), capture_errors=errors[:24])
         if windows:
             state['guided_candidate_count'] = sum('requested_visual' in c for c in candidates)
         if not candidates:
-            state.update(status='complete', reason='no_usable_images'); save()
+            state.update(status='unavailable', reason='no_usable_images'); save()
             return summary, state
-        section_rows = sections(summary)
+        if assignment:
+            fallback = prefer_homework_selection([], candidates, section_rows, summary)
+            validate_assets(dict(state, status='complete', figures=fallback), sub)
+        if not has_vision:
+            state.update(status='complete' if fallback else 'unavailable',
+                         figures=fallback, reason='vision_unavailable'); save()
+            return insert_figures(summary, fallback), state
         context = {'summary': summary[:48000], 'sections': section_rows,
                    'images': [{k: v for k, v in c.items() if k != 'data'} for c in candidates]}
         content = [{'type': 'text', 'text': PROMPT+'\n'+json.dumps(context, ensure_ascii=False)}]
@@ -630,8 +714,11 @@ def add_figures(db, client, summarizer, course, sub, summary, pages, segments, d
     except Exception as error:
         code = getattr(error, 'code', None) or ('invalid_json' if isinstance(error, json.JSONDecodeError) else 'unclassified_error')
         state.update(status='failed', error_type='ValueError' if isinstance(error, FigureSelectionError) else type(error).__name__,
-                     error_code=code, error_row_index=getattr(error, 'row_index', None), figures=[]); save()
-        return summary, state
+                     error_code=code, error_row_index=getattr(error, 'row_index', None), figures=[])
+        if fallback and state.get('model'):
+            state.update(status='complete', reason='homework_only', figures=fallback)
+        save()
+        return insert_figures(summary, state['figures']), state
 
 
 def validate_assets(state, sub):

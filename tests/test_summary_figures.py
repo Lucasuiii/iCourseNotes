@@ -318,6 +318,72 @@ class SummaryFiguresTests(unittest.TestCase):
                 'references': [{'page': 109, 'text': '109页', 'legible': True},
                                {'page': 109, 'text': '第1题', 'legible': True}], **updates}
 
+    def test_number_list_survives_erasure_and_cache_eviction_without_claiming_a_page(self):
+        cue = {'id': 58, 'quote': '二百三十页，第一题', 'block_end': 6208}
+        cid = figures.candidate_key(cue['id'], cue['quote'])
+        frames = []
+        for sec in range(6180, 6400, 10):
+            row = self.homework_frame(sec, candidate_id=cid, references=[],
+                                      text='B31；1(1)；2,3；4,5' if sec == 6180 else '导数')
+            figures.retain_homework_frame(frames, row['image'], row)
+            figures.cache_homework_frames(self.db, '1', '2', frames)
+        self.assertEqual([f['seconds'] for f in frames], [6180, 6380, 6390])
+        cache = json.loads(self.db.read_meta('summary_figures:2'))
+        restored = figures.restore_homework_frames(cache, '1', '2')
+        self.assertEqual(figures.homework_figure_frames(restored)[0]['seconds'], 6180)
+        api = MagicMock()
+        api.with_options.return_value.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='{"figures":[]}'))])
+        client = MagicMock(); client.get_video_url.return_value = None
+        summary, state = figures.add_figures(self.db, client, SimpleNamespace(summary_figure_client=lambda: (api, 'm')),
+            '1', '2', '## 作业与课务\n第230页。', [], [], 6409, homework={'candidates': [cue]})
+        self.assertIn('请自行核对', summary)
+        self.assertNotIn('B31', summary)
+        self.assertEqual(state['figures'][0]['seconds'], 6180)
+        self.assertFalse(state['figures'][0]['homework_complete'])
+        figures.validate_assets(state, '2')
+
+    def test_assignment_retry_and_failed_selector_keep_pixels_without_replaying_api(self):
+        client = MagicMock()
+        client.get_video_url.side_effect = [None, 'fresh', None]
+        api = MagicMock(); api.with_options.return_value.chat.completions.create.side_effect = TimeoutError()
+        args = (self.db, client, SimpleNamespace(summary_figure_client=lambda: (api, 'm')),
+                '1', '2', '## 课程事项提醒\n作业待核对', [], [], 6393)
+        evidence = {'candidates': [{'id': 58, 'quote': '大家把作业做好', 'block_end': 6146}]}
+        with patch('src.pipeline.homework_visual.video_frame',
+                   return_value={'image': base64.b64decode(self.image['data']), 'error_code': None}):
+            result, state = figures.add_figures(*args, homework=evidence)
+            self.assertEqual(figures.add_figures(*args, homework=evidence)[0], result)
+        self.assertIn('请自行核对', result)
+        self.assertEqual(state['figures'][0]['seconds'], 6156)
+        self.assertEqual(state['error_type'], 'TimeoutError')
+        api.with_options.assert_called_once()
+
+    def test_offline_summary_does_not_start_login_to_recover_homework(self):
+        with patch('src.api.auth_recovery.initial_authenticated_session') as login:
+            _, state = figures.add_figures(self.db, None, None, '1', '2', '## 作业\n核对', [], [], 6393,
+                homework={'candidates': [{'id': 58, 'quote': '大家把作业做好', 'block_end': 6146}]})
+        login.assert_not_called()
+        self.assertEqual(state['status'], 'unavailable')
+
+    def test_missing_assignment_images_warn_instead_of_success(self):
+        client = MagicMock(); client.get_video_url.return_value = None
+        text = '## 作业与课务\n题号待核对'
+        output, state = figures.add_figures(self.db, client, None, '1', '2', text, [], [], 6393,
+            homework={'candidates': [{'id': 58, 'quote': '大家把作业做好', 'block_end': 6146}]})
+        self.assertEqual(output, text)
+        self.assertEqual(state['status'], 'unavailable')
+        self.assertIn('未能附图', state['homework_warning'])
+        self.assertEqual(client.get_video_url.call_count, 2)
+
+    def test_conflict_preserves_current_announcement_as_unverified(self):
+        summary = '## 作业\n第235页'
+        candidate = dict(self.image, candidate_id='current', announcement=True,
+                         references=[{'text': '239页', 'page': 239, 'legible': True}])
+        selected = figures.prefer_homework_selection([], [candidate], figures.sections(summary), summary)
+        self.assertIn('请自行核对', selected[0]['caption'])
+        self.assertNotIn('239', selected[0]['caption'])
+
     def test_single_clear_homework_survives_full_ppt_budget(self):
         frames = [self.homework_frame()]
         frames += [{'image': str(i).encode(), 'seconds': i, 'source': 'platform_screenshot'} for i in range(12)]

@@ -180,6 +180,8 @@ def collect_visual_evidence(client, course_id, sub_id, candidates, intervals, *,
                 response = video_frame(params, seconds, diagnostic=True) if params else None
                 image = response.get('image') if isinstance(response, dict) else response
                 error = response.get('error_code') if isinstance(response, dict) else None
+                if not params:
+                    error = 'stream_params_unavailable'
                 captured.append({'image': image, 'source': 'video_frame', 'seconds': seconds,
                                  'candidate_id': cid, 'capture_error_code': error})
         valid = [row for row in captured if row['image']]

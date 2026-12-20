@@ -370,7 +370,8 @@ def review_new_preview(store, manifest):
             summary = export_local(summary, figure_state, store.root)
         atomic(store.root/'summary.md', summary.encode())
         lines += [f"## {fresh['lecture']['sub_title']} / {target['sub_id']}", '',
-                  f"配图状态：{figure_state.get('status', 'unavailable')}；选用 {len(figure_state.get('figures', []))} 张。", '', summary, '']
+                  f"配图状态：{figure_state.get('status', 'unavailable')}；选用 {len(figure_state.get('figures', []))} 张。",
+                  figure_state.get('homework_warning', ''), '', summary, '']
     atomic(store.root/'review.md', '\n'.join(lines).encode())
     print(f'新课预览已保存：{store.root / "review.md"}；未发布、未发邮件。')
 

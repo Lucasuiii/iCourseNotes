@@ -134,6 +134,7 @@ def summarize_lecture(
                 transcript_segments,
                 duration,
                 retained=frames,
+                homework=homework,
                 media_client_factory=media_client_factory,
                 windows=review_state.get('figure_windows', ()),
                 identity=identities['figures'],
@@ -150,6 +151,8 @@ def summarize_lecture(
             reporter.info(
                 f"    [Figures] {figure_state['status']}; selected={len(figure_state['figures'])}; candidates={figure_state['image_count']}"
             )
+            if figure_state.get('homework_warning'):
+                reporter.info(figure_state['homework_warning'])
             if 'guided_candidate_count' in figure_state:
                 reporter.info(f"    [Figures] guided candidates={figure_state['guided_candidate_count']}")
             if figure_state.get('error_code'):

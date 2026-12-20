@@ -76,6 +76,10 @@ struct MaterialPanel: View {
                     Label("\(items.count) 份资料 · 拖入文件或文件夹以引用原路径", systemImage: "folder")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
+                    if polishing {
+                        Image(systemName: "text.badge.star").font(.title2).foregroundStyle(Color.accentColor)
+                            .frame(width: 36, height: 36).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(polishing ? (rows.isEmpty ? "识别后润色" : batch ? "批量润色" : "讲义润色") : title).font(.title3.weight(.semibold)).lineLimit(1)
                         Text(polishing ? title : "课程资料 · \(items.count) 份").font(.callout).lineLimit(1).foregroundStyle(.secondary)
@@ -93,34 +97,18 @@ struct MaterialPanel: View {
                 }
                 importMenu
             }.padding(.horizontal, 18).padding(.vertical, 12)
-            Group {
-                if items.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "folder.badge.plus").font(.system(size: 38)).foregroundStyle(Color.accentColor)
-                        Text("将资料拖到这里").font(.title3.weight(.semibold))
-                        Text("支持 PDF、Markdown、TXT 和文件夹。拖入只记录原路径。")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Button("选择文件或文件夹…") { add(copy: false) }.buttonStyle(.borderedProminent)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    workspace
-                }
+            HStack(spacing: 14) {
+                materials
+                if polishing { options }
             }
-            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(
-                hoveringDrop ? Color.accentColor : AppTheme.cardBorder, lineWidth: hoveringDrop ? 2 : 0.8))
-            .contentShape(Rectangle())
-            .dropDestination(for: URL.self) { urls, _ in
-                guard !busy, !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
-                importFiles(urls, copy: false)
-                return true
-            } isTargeted: { hoveringDrop = $0 }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, embedded ? 14 : 20)
+            .padding(.bottom, embedded ? 0 : 14)
             if !embedded || busy || !error.isEmpty || !report.isEmpty {
                 Divider()
                 footer
             }
-        }.frame(minWidth: embedded ? 0 : 820, idealWidth: embedded ? nil : 930, maxWidth: embedded ? .infinity : 1240, minHeight: embedded ? 0 : (polishing ? 630 : 560), idealHeight: embedded ? nil : 650, maxHeight: embedded ? .infinity : 900)
+        }.background(AppTheme.paperBackground)
+        .frame(minWidth: embedded ? 0 : (polishing ? 880 : 820), idealWidth: embedded ? nil : 960, maxWidth: embedded ? .infinity : 1240, minHeight: embedded ? 0 : (polishing ? 600 : 560), idealHeight: embedded ? nil : 640, maxHeight: embedded ? .infinity : 900)
         .disabled(busy).interactiveDismissDisabled(busy)
         .overlay {
             if busy && batch {
@@ -171,6 +159,31 @@ struct MaterialPanel: View {
         }
     }
 
+    private var materials: some View {
+        Group {
+            if items.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "folder.badge.plus").font(.system(size: 38)).foregroundStyle(Color.accentColor)
+                    Text("将资料拖到这里").font(.title3.weight(.semibold))
+                    Text("支持 PDF、Markdown、TXT 和文件夹。拖入只记录原路径。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("选择文件或文件夹…") { add(copy: false) }.buttonStyle(.borderedProminent)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                workspace
+            }
+        }
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(
+            hoveringDrop ? Color.accentColor : AppTheme.cardBorder, lineWidth: hoveringDrop ? 2 : 0.8))
+        .contentShape(Rectangle())
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !busy, !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
+            importFiles(urls, copy: false)
+            return true
+        } isTargeted: { hoveringDrop = $0 }
+    }
+
     private var importMenu: some View {
         Menu {
             Button("文件或文件夹 · 保存副本…") { add(copy: true) }
@@ -179,58 +192,68 @@ struct MaterialPanel: View {
     }
 
     private var workspace: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                if polishing {
+        VStack(alignment: .leading, spacing: 12) {
+            if polishing {
+                HStack {
+                    Label("课程资料", systemImage: "folder").font(.headline)
+                    Spacer()
                     if batch {
-                        Text("每讲单独从所选 PDF 中找页并润色").font(.headline)
+                        Text("逐讲自动找页").foregroundStyle(.secondary)
                     } else {
                         Picker("选页", selection: $findPages) {
-                            Text("AI 找页并润色").tag(true)
-                            Text("手动填页").tag(false)
-                        }.pickerStyle(.segmented).labelsHidden()
-                    }
-                    if findPages {
-                        HStack {
-                            Text("已选 \(searchIDs.count) 份 PDF").foregroundStyle(.secondary)
-                            Spacer()
-                            Button("全选 PDF") { searchIDs = Set(items.filter { !$0.text }.map(\.id)) }
-                            Button("清空") { searchIDs.removeAll() }
-                        }.controlSize(.small)
+                            Text("自动找页").tag(true)
+                            Text("手动选页").tag(false)
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 184)
                     }
                 }
-                fileTable
-                if polishing { options }
-            }.padding(12)
-        }
+                HStack {
+                    Text(findPages ? "已选 \(searchIDs.count) 份 PDF" : "已选 \(ranges.count) 份资料")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                    Spacer()
+                    if findPages {
+                        Button("全选 PDF") { searchIDs = Set(items.filter { !$0.text }.map(\.id)) }
+                        Button("清空") { searchIDs.removeAll() }.disabled(searchIDs.isEmpty)
+                    }
+                }.buttonStyle(.link).font(.callout)
+            }
+            fileTable
+            if polishing {
+                Text(findPages ? "根据摘要匹配讲义页。使用文本资料时请手动选页。" : "填写印刷页码，每讲最多 24 页。勾选的文本将全文发送。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(polishing ? 16 : 12)
     }
 
     private var fileTable: some View {
         let matches = items.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
-        return Table(matches.sorted(using: sortOrder), selection: $selected, sortOrder: $sortOrder) {
-            TableColumn("名称", value: \.name) { item in
-                HStack {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: shelf.url(item).path))
-                        .resizable().frame(width: 20, height: 20)
-                    Text(item.name).lineLimit(1).truncationMode(.middle)
-                    if item.preferred { Image(systemName: "star.fill").foregroundStyle(.orange) }
-                }.help(shelf.url(item).path)
-            }
-            TableColumn("类别", value: \.kind).width(70)
-            TableColumn("页数", value: \.count) { item in
-                Text(item.text ? "—" : String(item.count)).monospacedDigit()
-            }.width(55)
-            TableColumn("存储") { item in
-                Text(item.reference == nil ? "独立副本" : "引用路径")
-            }.width(76)
-            TableColumn(polishing ? (findPages ? "找页" : "选用 / 印刷页") : "") { item in
-                HStack {
-                    if polishing { selectionCell(item); Spacer() }
-                    Menu { fileActions(item) } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        let sorted = matches.sorted(using: sortOrder)
+        return Group {
+            if polishing {
+                Table(sorted, selection: $selected, sortOrder: $sortOrder) {
+                    TableColumn("资料名称", value: \.name) { item in fileLabel(item) }
+                    TableColumn(findPages ? "找页" : "选用 / 印刷页") { item in
+                        HStack {
+                            selectionCell(item)
+                            Spacer()
+                            actionsMenu(item)
+                        }
+                    }.width(findPages ? 82 : 186)
                 }
-            }.width(polishing ? (findPages ? 86 : 190) : 34)
+            } else {
+                Table(sorted, selection: $selected, sortOrder: $sortOrder) {
+                    TableColumn("名称", value: \.name) { item in fileLabel(item) }
+                    TableColumn("类别", value: \.kind).width(70)
+                    TableColumn("页数", value: \.count) { item in
+                        Text(item.text ? "—" : String(item.count)).monospacedDigit()
+                    }.width(55)
+                    TableColumn("存储") { item in
+                        Text(item.reference == nil ? "独立副本" : "引用路径")
+                    }.width(76)
+                    TableColumn("") { item in actionsMenu(item) }.width(34)
+                }
+            }
         }
+        .environment(\.defaultMinListRowHeight, polishing ? 46 : 28)
         .scrollContentBackground(.hidden)
         .alternatingRowBackgrounds(.disabled)
         .contextMenu(forSelectionType: UUID.self) { ids in
@@ -245,6 +268,26 @@ struct MaterialPanel: View {
                 Button("完成") { editing = nil }.keyboardShortcut(.defaultAction)
             }.padding().frame(width: 395)
         }
+    }
+
+    private func actionsMenu(_ item: CourseMaterial) -> some View {
+        Menu { fileActions(item) } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+
+    private func fileLabel(_ item: CourseMaterial) -> some View {
+        HStack(spacing: 9) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: shelf.url(item).path))
+                .resizable().frame(width: polishing ? 28 : 20, height: polishing ? 28 : 20)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.name).lineLimit(1).truncationMode(.middle)
+                if polishing {
+                    Text([item.kind, item.text ? "全文" : "\(item.count) 页", item.reference == nil ? "独立副本" : "引用路径"].joined(separator: "  ·  "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical, polishing ? 6 : 0)
+            if item.preferred { Image(systemName: "star.fill").foregroundStyle(.orange) }
+        }.help(shelf.url(item).path)
     }
 
     @ViewBuilder private func selectionCell(_ item: CourseMaterial) -> some View {
@@ -273,6 +316,9 @@ struct MaterialPanel: View {
     private var footer: some View {
         HStack {
             if busy { ProgressView().controlSize(.small); Text("正在处理，请稍候…") }
+            else if polishing && error.isEmpty && report.isEmpty {
+                Label("补充仅保存在本机，可撤销", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
+            }
             if error.isEmpty && !report.isEmpty { Text(report).font(.callout) }
             if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
             Spacer()
@@ -281,61 +327,79 @@ struct MaterialPanel: View {
             }
             if !embedded { Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction) }
             if polishing && !items.isEmpty {
-                Button(automatic == nil ? "开始润色" : "保存设置") { confirm = true }
+                Button(automatic == nil ? (batch ? "润色 \(rows.count) 讲" : "开始润色") : "保存设置") { confirm = true }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
                     .keyboardShortcut(.defaultAction).disabled((findPages ? searchIDs.isEmpty : ranges.isEmpty) || profile == nil)
             }
         }.padding(16)
     }
 
-    @ViewBuilder private var options: some View {
-        Divider()
-        HStack {
-            if automatic == nil && !choices.isEmpty {
-                Picker("本次模型", selection: Binding(get: { profile }, set: { profile = $0; pickedModel = true; error = "" })) {
-                    if profile == nil { Text("请选择模型").tag(nil as HandoutProfile?) }
-                    ForEach(choices, id: \.self) { choice in
-                        Text(choice.name + (choice == vision ? " · 读图与配图" : "") + (choice == configured ? " · 讲义润色" : ""))
-                            .tag(Optional(choice))
+    private var options: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Label("润色设置", systemImage: "slider.horizontal.3").font(.headline)
+                if automatic == nil || profile?.api != nil {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("PDF 内容").font(.callout.weight(.medium))
+                        Picker("PDF 内容", selection: $textOnly) {
+                            Text("提取文字").tag(true)
+                            Text("原页图片").tag(false)
+                        }.pickerStyle(.segmented).labelsHidden()
+                        .onChange(of: textOnly) { _, text in
+                            guard automatic == nil, !pickedModel, let vision, let configured else { return }
+                            profile = text ? configured : vision
+                        }
                     }
-                }.fixedSize().help("找页和润色都用本次选择，不改全局设置。")
-            } else if let profile {
-                Label(profile.name, systemImage: "sparkles").font(.headline)
-            }
-            if profile != nil {
-                Text(destination).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(destination)
-            } else {
-                Text("请在工作台 → AI 服务 → 我的模型中配置讲义润色并保存。").foregroundStyle(.orange)
-            }
-            Spacer()
-            if !findPages { Text("已选 \(ranges.count) 份").font(.caption).foregroundStyle(.secondary) }
-        }
-        if automatic == nil {
-            Text("本次模型用于找页和润色。更多模型请在「AI 服务 → 我的模型」添加并保存。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if automatic == nil || profile?.api != nil {
-            Picker("PDF", selection: $textOnly) {
-                Text("提取文字").tag(true)
-                Text("原页图片（需视觉模型）").tag(false)
-            }.onChange(of: textOnly) { _, text in
-                guard automatic == nil, !pickedModel, let vision, let configured else { return }
-                profile = text ? configured : vision
-            }
-        }
-        TextField("附加要求（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
-        Button("填入课程提示词") {
-            Task {
-                do {
-                    let snapshot = try await bridge.run(["summary-prompts-get"], as: SummaryPromptsSnapshot.self)
-                    guard let text = snapshot.courseInstructions[course]?.instructions, !text.isEmpty else {
-                        throw BridgeError(message: "本课程尚未设置提示词。")
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(sendText ? "润色模型" : "读图与润色模型").font(.callout.weight(.medium))
+                    if automatic == nil && !choices.isEmpty {
+                        Picker("本次模型", selection: Binding(get: { profile }, set: { profile = $0; pickedModel = true; error = "" })) {
+                            if profile == nil { Text("请选择模型").tag(nil as HandoutProfile?) }
+                            ForEach(choices, id: \.self) { choice in
+                                Text(choice.name + (choice == vision ? " · 读图" : "") + (choice == configured ? " · 默认润色" : ""))
+                                    .tag(Optional(choice))
+                            }
+                        }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity, alignment: .leading)
+                    } else if let profile {
+                        Text(profile.name).font(.headline)
                     }
-                    instructions = text
-                } catch { self.error = error.localizedDescription }
-            }
-        }.controlSize(.small)
-        Text(findPages ? "按本讲摘要匹配原页。扫描件在本机识别，文本资料请用手动模式。" : "按印刷页码填写，每讲最多 24 页。选中的文本将全文发送。")
-            .font(.caption).foregroundStyle(.secondary)
+                    Text(destination).font(.callout).foregroundStyle(.secondary)
+                        .lineLimit(3).truncationMode(.middle).help(destination)
+                    if !sendText {
+                        Label("请使用支持图片的模型", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+                HStack {
+                    Text("附加要求").font(.callout.weight(.medium))
+                    Spacer()
+                    Button("填入课程提示词", action: fillInstructions).buttonStyle(.link).font(.caption)
+                }
+                TextField("例如，补全证明中省略的步骤", text: $instructions, axis: .vertical)
+                    .lineLimit(4...8).textFieldStyle(.plain).padding(10)
+                    .background(AppTheme.paperBackground, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.cardBorder))
+                if automatic == nil {
+                    Text("仅本次生效。可在「AI 服务 → 我的模型」添加更多模型。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(width: 286)
+        .background(AppTheme.sidebarBackground, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.cardBorder))
+    }
+
+    private func fillInstructions() {
+        Task {
+            do {
+                let snapshot = try await bridge.run(["summary-prompts-get"], as: SummaryPromptsSnapshot.self)
+                guard let text = snapshot.courseInstructions[course]?.instructions, !text.isEmpty else {
+                    throw BridgeError(message: "本课程尚未设置提示词。")
+                }
+                instructions = text
+            } catch { self.error = error.localizedDescription }
+        }
     }
 
     private func open(_ item: CourseMaterial) {

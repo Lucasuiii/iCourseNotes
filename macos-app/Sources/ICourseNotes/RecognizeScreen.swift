@@ -430,7 +430,13 @@ private struct PolishNoteChooser: View {
         let sections = Dictionary(grouping: matches, by: \.courseId)
         VStack(spacing: 0) {
             HStack {
-                Text("润色已有摘要").font(.title2.bold())
+                Image(systemName: "text.badge.star").font(.title2).foregroundStyle(Color.accentColor)
+                    .frame(width: 36, height: 36).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("润色已有摘要").font(.title3.weight(.semibold))
+                    Text(batching ? "一次选择同一门课的多讲" : "选择课次，再对照课程资料补充笔记")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if batching {
                     Button("取消多选") { batching = false; checked = [] }
@@ -438,7 +444,7 @@ private struct PolishNoteChooser: View {
                         selected = Selection(rows: rows.filter { checked.contains($0.id) })
                     }.disabled(checked.isEmpty).buttonStyle(.borderedProminent)
                 } else {
-                    Button("批量润色…") { batching = true }
+                    Button { batching = true } label: { Label("批量润色", systemImage: "checklist") }
                 }
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(18)
@@ -454,12 +460,20 @@ private struct PolishNoteChooser: View {
                         ForEach(ids, id: \.self) { id in
                             courseButton(groups[id]?.first?.courseTitle ?? id, id, groups[id]?.count ?? 0)
                         }
-                    }.listStyle(.sidebar)
-                }.frame(width: 216).background(AppTheme.sidebarBackground)
+                    }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                }.frame(width: 220).background(AppTheme.sidebarBackground)
                 Divider()
                 VStack(spacing: 0) {
                     HStack {
-                        TextField("搜索课程、日期或标题", text: $query).textFieldStyle(.roundedBorder)
+                        HStack(spacing: 7) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("搜索课程、日期或标题", text: $query).textFieldStyle(.plain)
+                            if !query.isEmpty {
+                                Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                            }
+                        }.padding(9).background(AppTheme.hoverFill, in: RoundedRectangle(cornerRadius: 9))
+                        Text("\(matches.count) 讲").monospacedDigit().foregroundStyle(.secondary).fixedSize()
                         if batching {
                             Button("全选本课") { checked = Set(matches.map(\.id)) }
                                 .disabled(course.isEmpty || matches.isEmpty)
@@ -484,24 +498,24 @@ private struct PolishNoteChooser: View {
                                                     Image(systemName: checked.contains(row.id) ? "checkmark.square.fill" : "square")
                                                         .foregroundStyle(Color.accentColor)
                                                 }
-                                                Text(row.date).monospacedDigit().foregroundStyle(.secondary)
+                                                Text(row.date).font(.callout.monospacedDigit()).foregroundStyle(.secondary).frame(width: 92, alignment: .leading)
                                                 Text(row.title.isEmpty ? row.courseTitle : row.title).lineLimit(2)
                                                 Spacer()
-                                                if !batching { Image(systemName: "chevron.right").foregroundStyle(.secondary) }
-                                            }.padding(.vertical, 5).contentShape(Rectangle())
+                                                if !batching { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
+                                            }.padding(.vertical, 9).padding(.horizontal, 5).contentShape(Rectangle())
                                         }.buttonStyle(.plain)
                                     }
                                 }
                             }
                         }
-                    }.overlay {
+                    }.listStyle(.inset).scrollContentBackground(.hidden).overlay {
                         if matches.isEmpty {
-                            if loading { ProgressView() } else { Text("没有匹配的摘要").foregroundStyle(.secondary) }
+                            if loading { ProgressView() } else { ContentUnavailableView("没有匹配的摘要", systemImage: "doc.text.magnifyingglass") }
                         }
                     }
                 }
             }
-        }.frame(width: 780, height: 530)
+        }.frame(width: 840, height: 560).background(AppTheme.paperBackground)
         .task { await model.loadNotes(syncIfEmpty: false); loading = false }
         .sheet(item: $selected) { selection in
             if let bridge = model.bridge, let row = selection.rows.first {
@@ -519,9 +533,10 @@ private struct PolishNoteChooser: View {
     private func courseButton(_ title: String, _ id: String, _ count: Int) -> some View {
         Button { if course != id { checked = [] }; course = id; query = "" } label: {
             HStack {
+                Image(systemName: id.isEmpty ? "square.grid.2x2" : "book.closed").foregroundStyle(course == id ? Color.accentColor : .secondary)
                 Text(title).lineLimit(2)
                 Spacer()
-                Text(String(count)).foregroundStyle(.secondary)
+                Text(String(count)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }.padding(7).background(course == id ? Color.accentColor.opacity(0.15) : .clear,
                                     in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
         }.buttonStyle(.plain)

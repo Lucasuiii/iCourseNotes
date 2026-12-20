@@ -11,6 +11,7 @@ final class RecognitionStore {
     var selectedQueue: String?
     var busyAction: String?
 
+    var polish: HandoutActivity?
     var handouts: [String: HandoutRequest] = [:]
     var inventory: InventoryResponse? {
         didSet {
@@ -45,6 +46,7 @@ final class RecognitionStore {
     }
 
     func resetWorkspaceState() {
+        polish = nil
         handouts.removeAll()
         externalImportAttempts = [:]
         observedGeminiSummaries = [:]

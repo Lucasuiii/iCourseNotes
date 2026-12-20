@@ -53,7 +53,7 @@ struct HandoutPages {
             for i in 0..<document.pageCount where i >= item.offset {
                 try autoreleasepool {
                     guard let page = document.page(at: i) else { return }
-                    let text = String(try MaterialShelf.pageText(page).prefix(320))
+                    let text = String(try MaterialShelf.pageText(page).prefix(4096))
                     if !text.isEmpty { pages.append(Candidate(id: item.id, number: i + 1 - item.offset, text: text)) }
                 }
                 if pages.count > 2000 { throw BridgeError(message: "超过 2000 页，请缩小讲义范围。") }

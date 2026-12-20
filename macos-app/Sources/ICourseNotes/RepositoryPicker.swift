@@ -34,9 +34,7 @@ struct RepositoryPicker: View {
 
     private var blockedReason: String? {
         if hasChanges { return "请先保存或还原设置中的更改。" }
-        if model.busyAction != nil || model.scanning || model.starting || model.syncing ||
-            model.publicationBusy || model.startingPush || model.installer.running || model.exporting != nil ||
-            model.status?.workerActive == true || model.status?.queues?.contains(where: \.coordinatorAlive) == true {
+        if !model.canSwitchWorkspace {
             return "请等任务完成或暂停后再更改仓库。"
         }
         return nil

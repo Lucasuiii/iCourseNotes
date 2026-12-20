@@ -109,8 +109,9 @@ struct Bridge: Sendable {
         return bundledEngine
     }
 
-    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120, handoutAPI: Bool = false, selection: HandoutProfile? = nil) async throws -> T {
-        let data = try await raw(args, input: input, timeout: timeout, handoutAPI: handoutAPI, selection: selection)
+    func run<T: Decodable>(_ args: [String], input: Data? = nil, as type: T.Type, timeout: TimeInterval = 120, handoutAPI: Bool = false, selection: HandoutProfile? = nil,
+                           onProgress: (@Sendable (Data) -> Void)? = nil) async throws -> T {
+        let data = try await raw(args, input: input, timeout: timeout, handoutAPI: handoutAPI, selection: selection, onProgress: onProgress)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         do {
@@ -164,7 +165,8 @@ struct Bridge: Sendable {
         return try JSONDecoder().decode(T.self, from: result)
     }
 
-    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval, handoutAPI: Bool = false, selection: HandoutProfile? = nil) async throws -> Data {
+    func raw(_ args: [String], input: Data? = nil, timeout: TimeInterval, handoutAPI: Bool = false, selection: HandoutProfile? = nil,
+                           onProgress: (@Sendable (Data) -> Void)? = nil) async throws -> Data {
         let python = python, script = script, root = projectRoot
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -234,7 +236,10 @@ struct Bridge: Sendable {
                     let d = h.availableData
                     lock.lock(); collected.append(d); lock.unlock()
                 }
-                err.fileHandleForReading.readabilityHandler = { h in _ = h.availableData }
+                err.fileHandleForReading.readabilityHandler = { h in
+                    let data = h.availableData
+                    if !data.isEmpty { onProgress?(data) }
+                }
                 do {
                     try p.run()
                     if let inp, let input {

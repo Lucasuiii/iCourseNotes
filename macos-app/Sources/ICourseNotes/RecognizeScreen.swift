@@ -25,6 +25,9 @@ struct RecognizeScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text("识别").font(.system(size: 24, weight: .semibold))
+                if let job = model.recognitionStore.polish {
+                    HandoutActivityCard(job: job).id(ObjectIdentifier(job))
+                }
                 if let bridge = model.bridge, bridge.personal, !model.installer.ready {
                     ModelSetup(installer: model.installer, bridge: bridge)
                         .padding(18).background(.background, in: RoundedRectangle(cornerRadius: 14))
@@ -50,7 +53,7 @@ struct RecognizeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .sheet(isPresented: $choosingNote) { PolishNoteChooser() }
+        .sheet(isPresented: $choosingNote) { PolishNoteChooser { choosingNote = false } }
         .sheet(item: $configuring) { lecture in
             if let bridge = model.bridge {
                 MaterialPanel(bridge: bridge, course: lecture.courseId, title: lecture.courseTitle + " · " + lecture.date,
@@ -119,7 +122,8 @@ struct RecognizeScreen: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("润色已有摘要…") { choosingNote = true }.disabled(model.bridge == nil)
+                Button("润色已有摘要…") { choosingNote = true }
+                    .disabled(model.bridge == nil || model.recognitionStore.polish?.running == true)
                 Button("本学期选课") { choosingCourses = true }
                     .disabled(model.scanning)
                     .sheet(isPresented: $choosingCourses) { TermCourseSheet() }
@@ -401,6 +405,7 @@ struct RecognizeScreen: View {
 }
 
 private struct PolishNoteChooser: View {
+    let closeChooser: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -520,12 +525,10 @@ private struct PolishNoteChooser: View {
         .sheet(item: $selected) { selection in
             if let bridge = model.bridge, let row = selection.rows.first {
                 let detail = selection.rows.count == 1 ? row.date : "\(selection.rows.count) 讲"
-                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(detail)", rows: selection.rows, completed: {
-                    checked = []
-                    batching = false
-                    model.handoutRevision += 1
-                    model.show("已保存讲义补充，可在笔记中查看。")
-                    Task { await model.loadNotes(syncIfEmpty: false) }
+                MaterialPanel(bridge: bridge, course: row.courseId, title: "\(row.courseTitle) · \(detail)", rows: selection.rows, submitPlan: { plan, profile in
+                    try model.startHandout(selection.rows, plan: plan, profile: profile)
+                    selected = nil
+                    closeChooser()
                 })
             }
         }

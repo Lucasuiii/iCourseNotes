@@ -110,6 +110,40 @@ class HandoutTests(unittest.TestCase):
                 self.assertEqual(turn.call_count, 1)
                 self.assertEqual(extract.call_count, 1)
 
+    def test_long_index_preserves_real_page_and_rejects_empty_match(self):
+        pages = [dict(id=str(i//100), number=i+20, text='通用页眉 ' * 110) for i in range(450)]
+        pages[319]['text'] += '紧致算子谱定理'
+        note = dict(self.note, summary='### 紧致算子谱定理\n' + '泛函分析' * 6000)
+        stats = []
+
+        def select(prompt, files, timeout):
+            self.assertLess(len(prompt), 30000)
+            self.assertEqual(stats, [(450, 64, len(prompt))])
+            index = prompt.split('索引：\n')[-1].splitlines()
+            matched = [int(line.split()[0]) for line in index if '谱定理' in line]
+            self.assertEqual(len(matched), 1)
+            return json.dumps(matched)
+
+        result = handouts.select_pages(note, pages, select, on_index=lambda *args: stats.append(args))
+        self.assertEqual(result, [dict(id='3', number=339)])
+        with self.assertRaisesRegex(handouts.InvalidHandout, '64 个候选页'):
+            handouts.select_pages(note, pages, lambda *_: '[]')
+        with self.assertRaisesRegex(handouts.InvalidHandout, '找页结果无效'):
+            handouts.select_pages(note, pages, lambda *_: '[65]')
+
+    def test_progress_contains_counts_only(self):
+        self.b.handout_progress = True
+        plan = dict(self.plan, pages=[], search=dict(scope='a'*64, sources=[dict(id=self.plan['pages'][0]['id'])]))
+        candidates = [dict(id=p['id'], number=p['number'], text='private sample') for p in self.plan['pages']]
+        with patch('sys.stderr', io.StringIO()) as output, \
+                patch.object(h, '_pages', side_effect=[candidates, self.plan['pages']]), \
+                patch.object(h, '_turn', side_effect=['[1,2]', json.dumps([self.block])]):
+            h.generate(self.b, self.note, plan)
+            self.assertNotIn('private', output.getvalue())
+            events = [json.loads(line.removeprefix('ICN_HANDOUT ')) for line in output.getvalue().splitlines()]
+            self.assertEqual([e['stage'] for e in events], ['extracting', 'matching', 'reading', 'generating', 'validating'])
+            self.assertEqual(events[1]['total'], 2)
+
     def test_supplements_are_additive_and_reversible(self):
         with patch.object(h, 'read_base', return_value=self.note), patch.object(h, '_provider') as cli:
             cli.return_value._run_agy_turn.return_value = (json.dumps([self.block]), self.plan['model'], {},

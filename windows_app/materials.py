@@ -66,7 +66,7 @@ def _extract_pages(reader, note, plan, turn):
         for i in range(len(reader.pages)):
             text = reader.pages[i].extract_text().strip()
             if text:
-                candidates.append(dict(id=ref['id'], number=i+1, text=' '.join(text.split())[:320]))
+                candidates.append(dict(id=ref['id'], number=i+1, text=' '.join(text.split())[:4096]))
         numbers = [p['number'] for p in select_pages(note, candidates, turn)]
     files, pages = {}, []
     for i, number in enumerate(numbers, 1):

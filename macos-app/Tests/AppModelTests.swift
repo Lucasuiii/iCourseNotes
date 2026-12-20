@@ -9,6 +9,44 @@ final class AppModelTests: XCTestCase {
         return try decoder.decode(T.self, from: Data(json.utf8))
     }
 
+    func testPolishSurvivesNavigationAndStopsAfterCurrentLecture() async throws {
+        let model = AppModel()
+        model.bridge = Bridge(projectRoot: URL.temporaryDirectory)
+        let rows = ["1", "2", "3"].map {
+            NoteRow(subId: $0, courseId: "42", courseTitle: "示例", date: "2026-12-01",
+                    title: $0, source: .data, status: nil, figures: nil, emailed: false)
+        }
+        let job = HandoutActivity(rows: rows, modelName: "测试")
+        model.recognitionStore.polish = job
+        var processed: [String] = []
+        await job.run { row in
+            processed.append(row.subId)
+            XCTAssertFalse(model.canSwitchWorkspace)
+            model.showReader()
+            model.showWorkbench(.recognize)
+            XCTAssertTrue(model.recognitionStore.polish === job)
+            if row.subId == "1" {
+                job.receive(Data("unrelated stderr\nICN_HAN".utf8), rowID: row.id)
+                job.receive(Data("DOUT {\"stage\":\"matching\",\"total\":90,\"candidates\":64,\"characters\":12345}\n".utf8), rowID: row.id)
+                XCTAssertTrue(job.detail.contains("12345"))
+                throw BridgeError(message: "无匹配页")
+            }
+            job.receive(Data("ICN_HANDOUT {\"stage\":\"saving\"}\n".utf8), rowID: rows[0].id)
+            XCTAssertEqual(job.stage, "准备讲义")
+            XCTAssertTrue(job.detail.isEmpty)
+            job.receive(Data("ICN_HANDOUT {\"stage\":\"reading\",\"selected\":4}\nICN_HANDOUT {\"stage\":\"generating\"}\n".utf8), rowID: row.id)
+            XCTAssertEqual(job.selected, 4)
+            XCTAssertEqual(job.stage, "正在生成补充")
+            job.stopAfterLecture()
+        }
+        XCTAssertTrue(model.canSwitchWorkspace)
+        XCTAssertEqual(processed, ["1", "2"])
+        XCTAssertEqual(job.outcomes.first?.error, "无匹配页")
+        XCTAssertEqual(job.successes, 1)
+        XCTAssertNil(job.current)
+        XCTAssertFalse(job.running)
+    }
+
     func testReaderOrderReloadsPerWorkspace() throws {
         let domain = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))

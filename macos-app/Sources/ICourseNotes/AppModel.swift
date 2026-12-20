@@ -26,7 +26,7 @@ struct Toast: Identifiable, Equatable {
 final class AppModel {
     let account = LocalAccount.current
     var canSwitchWorkspace: Bool {
-        !scanning && !starting && !syncing && !publicationBusy && !installer.running &&
+        recognitionStore.polish?.running != true && !scanning && !starting && !syncing && !publicationBusy && !installer.running &&
         !startingPush && busyAction == nil && exporting == nil && status?.workerActive != true &&
         !(status?.queues ?? []).contains { $0.coordinatorAlive }
     }
@@ -287,6 +287,10 @@ final class AppModel {
     }
 
     func setProject(_ url: URL) {
+        guard recognitionStore.polish?.running != true else {
+            show("请等讲义润色结束后切换项目。", error: true)
+            return
+        }
         guard Bridge.availableProject(url, for: account) else {
             show("此项目已关联其他本机账号", error: true)
             return

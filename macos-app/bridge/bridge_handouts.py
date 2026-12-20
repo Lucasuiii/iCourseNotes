@@ -183,13 +183,25 @@ def _pages(plan, picks=None):
     return json.loads(result.stdout)
 
 
+def _progress(b, stage, **counts):
+    # Dedicated stderr frames for the interactive app. Never emit text or file paths.
+    if getattr(b, 'handout_progress', False):
+        print('ICN_HANDOUT ' + json.dumps(dict(stage=stage, **counts)), file=sys.stderr, flush=True)
+
+
 def suggest(b, note, plan):
     # Only opaque 1-based candidate numbers cross the model boundary.
+    _progress(b, 'extracting')
     pages = _pages(plan)
+
+    def indexed(total, candidates, characters):
+        _progress(b, 'matching', total=total, candidates=candidates, characters=characters)
+
     try:
-        chosen = select_pages(note, pages, lambda *args: _turn(b, plan, *args))
+        chosen = select_pages(note, pages, lambda *args: _turn(b, plan, *args), on_index=indexed)
     except InvalidHandout as exc:
         raise Refused(str(exc)) from None
+    _progress(b, 'reading', selected=len(chosen))
     return _pages(plan, chosen)
 
 
@@ -198,8 +210,14 @@ def generate(b, note, plan):
     if files is None:
         plan = dict(plan, pages=suggest(b, note, plan), search=None)
         files = validate(plan, note['course_id'])
+    def generate_turn(prompt, files, timeout):
+        _progress(b, 'generating', selected=len(files))
+        result = _turn(b, plan, prompt, files, timeout)
+        _progress(b, 'validating')
+        return result
+
     try:
-        return supplement(note, plan, files, lambda *args: _turn(b, plan, *args))
+        return supplement(note, plan, files, generate_turn)
     except InvalidHandout as exc:
         raise Refused(str(exc)) from None
 
@@ -254,6 +272,7 @@ def cmd_handout(b, args):
             source = bridge_notes.note_with_local_edition(note, {sid: base})
             updated = generate(b, source, plan)
             updated.update(identity(note), original=base)
+            _progress(b, 'saving')
         if identity(read_base(b, args)) != identity(note):
             raise Refused('润色期间原笔记已变化，未覆盖。')
         with store.lock():

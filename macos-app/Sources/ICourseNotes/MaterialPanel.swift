@@ -35,13 +35,11 @@ struct MaterialPanel: View {
     let title: String
     var embedded = false
     var rows: [NoteRow] = []
-    @State private var progress = ""
-    @State private var stopping = false
-    @State private var results: [String] = []
     private var batch: Bool { rows.count > 1 }
     var automatic: ((HandoutRequest?) -> Void)?
     var existing: HandoutRequest?
-    var completed: () -> Void = {}
+    var manualStart = false
+    var submitPlan: ((HandoutRequest, HandoutProfile) throws -> Void)?
     @State private var items: [CourseMaterial] = []
     @State private var selected: UUID?
     @State private var findPages = true
@@ -110,25 +108,6 @@ struct MaterialPanel: View {
         }.background(AppTheme.paperBackground)
         .frame(minWidth: embedded ? 0 : (polishing ? 880 : 820), idealWidth: embedded ? nil : 960, maxWidth: embedded ? .infinity : 1240, minHeight: embedded ? 0 : (polishing ? 600 : 560), idealHeight: embedded ? nil : 640, maxHeight: embedded ? .infinity : 900)
         .disabled(busy).interactiveDismissDisabled(busy)
-        .overlay {
-            if busy && batch {
-                VStack(spacing: 14) {
-                    ProgressView()
-                    Text(progress)
-                    Button(stopping ? "本讲完成后停止" : "处理完本讲后停止") { stopping = true }.disabled(stopping)
-                }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            }
-        }
-        .sheet(isPresented: Binding(get: { !results.isEmpty }, set: { if !$0 { results = [] } }), onDismiss: { dismiss() }) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("批量润色结果").font(.title2.bold())
-                List(results.indices, id: \.self) { index in Text(results[index]).textSelection(.enabled) }
-                HStack {
-                    Spacer()
-                    Button("完成") { results = [] }.keyboardShortcut(.defaultAction)
-                }
-            }.padding(20).frame(width: 540, height: 380).interactiveDismissDisabled()
-        }
         .onAppear { initialize() }
         .confirmationDialog("移除这份课程资料？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { item in
@@ -152,7 +131,7 @@ struct MaterialPanel: View {
                 Text("将按顺序处理 \(rows.count) 讲，每讲分别找页和润色，最多调用 \(rows.count * 2) 次。已有补充将被替换，每讲可撤销上一次更新。")
             }
             if findPages {
-                Text("先在本机提取勾选 PDF 的文字，将各页节选和本讲摘要交给所选模型找页。再提交匹配的\(sendText ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。每讲最多两次调用。未匹配时停止，补充仅存本机，可撤销。")
+                Text("先在本机筛选勾选的 PDF，将最多 64 页的文字节选和摘要摘录交给所选模型找页。再提交匹配的\(sendText ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。每讲最多两次调用。未匹配时停止，补充仅存本机，可撤销。")
             } else {
                 Text("仅提交所选 PDF 页\(sendText ? "文字" : "图片")、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
             }
@@ -486,7 +465,7 @@ struct MaterialPanel: View {
             items = try shelf.load()
             let preferred = items.first(where: \.preferred) ?? items.first
             searchIDs = Set(items.filter { !$0.text }.map(\.id))
-            findPages = batch || items.isEmpty || !searchIDs.isEmpty
+            findPages = !manualStart && (batch || items.isEmpty || !searchIDs.isEmpty)
             if let existing {
                 findPages = existing.search != nil
                 if let search = existing.search { searchIDs = Set(search.sources.map(\.id)) }
@@ -560,35 +539,13 @@ struct MaterialPanel: View {
             }
             plan.api = profile.api
             plan.textOnly = asText
-            if let automatic { automatic(plan) }
-            if batch {
-                try plan.validateBatch(rows)
-                var lines: [String] = []
-                var succeeded = 0
-                for (index, row) in rows.enumerated() {
-                    if stopping { break }
-                    let label = "\(row.date) \(row.title)"
-                    progress = "\(index + 1) / \(rows.count) · \(label)"
-                    do {
-                        guard try bridge.handoutService(matching: automatic == nil ? profile : nil).profile == profile else {
-                            lines.append("模型配置已变更，剩余课次未发送。")
-                            break
-                        }
-                        try await bridge.handout(row, request: plan, selection: profile)
-                        succeeded += 1
-                        lines.append("已完成 · " + label)
-                    } catch {
-                        lines.append("未完成 · " + label + " · " + error.localizedDescription)
-                    }
-                }
-                if stopping && lines.count < rows.count { lines.append("已停止，剩余 \(rows.count - lines.count) 讲未发送。") }
-                if succeeded > 0 { completed() }
-                results = ["已完成 \(succeeded) / \(rows.count) 讲"] + lines
-                return
-            }
-            if let row = rows.first {
-                try await bridge.handout(row, request: plan, selection: profile)
-                completed()
+            if let automatic {
+                automatic(plan)
+            } else if let submitPlan {
+                if batch { try plan.validateBatch(rows) }
+                try submitPlan(plan, profile)
+            } else {
+                throw BridgeError(message: "请从识别页重新选择课次。")
             }
             dismiss()
         } catch { self.error = error.localizedDescription }
@@ -596,12 +553,14 @@ struct MaterialPanel: View {
 }
 
 extension Bridge {
-    func handout(_ row: NoteRow, request: HandoutRequest?, selection: HandoutProfile? = nil) async throws {
+    func handout(_ row: NoteRow, request: HandoutRequest?, selection: HandoutProfile? = nil,
+                 onProgress: (@Sendable (Data) -> Void)? = nil) async throws {
         var args = ["handout", request == nil ? "undo" : "generate", "--sub-id", row.subId]
         if let control = row.control { args += ["--control", control] }
         if row.isExternal { args.append("--external") }
         let result = try await run(args, input: try request.map { try JSONEncoder().encode($0) },
-                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040, handoutAPI: request?.api != nil, selection: selection)
+                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040, handoutAPI: request?.api != nil,
+                                   selection: selection, onProgress: onProgress)
         guard result.ok else { throw BridgeError(message: result.message ?? result.errorType ?? "未能更新讲义补充。") }
     }
 }

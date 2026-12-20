@@ -131,8 +131,29 @@ class HandoutTests(unittest.TestCase):
         with self.assertRaisesRegex(handouts.InvalidHandout, '找页结果无效'):
             handouts.select_pages(note, pages, lambda *_: '[65]')
 
+    def test_exhaustive_search_covers_every_page_and_retains_late_matches(self):
+        self.b.interactive_handout = True
+        pages = [dict(id='private-id', number=i + 1, text='slide-' + str(i)) for i in range(130)]
+        plan = dict(self.plan, search=dict(exhaustive=True))
+        replies = ['[]', json.dumps(list(range(1, 25))), '[2]']
+        with patch('sys.stderr', io.StringIO()) as output, \
+                patch.object(h, '_pages', side_effect=[pages, []]) as extract, \
+                patch.object(h, '_turn', side_effect=replies) as calls:
+            h.suggest(self.b, self.note, plan)
+            picked = extract.call_args.args[1]
+            self.assertEqual(len(picked), 24)
+            self.assertEqual([p['number'] for p in picked[:2]], [65, 130])
+            self.assertEqual(calls.call_count, 3)
+            prompts = [call.args[2] for call in calls.call_args_list]
+            self.assertNotIn('private-id', ''.join(prompts))
+            self.assertEqual(sum(prompt.count('slide-') for prompt in prompts), 130)
+            self.assertIn('"batch": 3, "batches": 3', output.getvalue())
+        with self.assertRaises(handouts.InvalidHandout):
+            handouts.select_pages(self.note, pages, lambda *_: json.dumps(list(range(1, 26))),
+                                  exhaustive=True, limit=24)
+
     def test_progress_contains_counts_only(self):
-        self.b.handout_progress = True
+        self.b.interactive_handout = True
         plan = dict(self.plan, pages=[], search=dict(scope='a'*64, sources=[dict(id=self.plan['pages'][0]['id'])]))
         candidates = [dict(id=p['id'], number=p['number'], text='private sample') for p in self.plan['pages']]
         with patch('sys.stderr', io.StringIO()) as output, \

@@ -43,6 +43,13 @@ struct MaterialPanel: View {
     @State private var items: [CourseMaterial] = []
     @State private var selected: UUID?
     @State private var findPages = true
+    @State private var exhaustive = false
+    private var searchPages: Int {
+        items.filter { searchIDs.contains($0.id) }.reduce(0) { $0 + max(0, $1.count - max(0, $1.offset)) }
+    }
+    private var searchBatches: Int {
+        exhaustive ? max(1, (min(2000, searchPages) + 63) / 64) : 1
+    }
     @State private var searchIDs: Set<UUID> = []
     @State private var ranges: [UUID: String] = [:]
     @State private var instructions = ""
@@ -128,10 +135,10 @@ struct MaterialPanel: View {
             Button(automatic == nil ? "发送并生成" : "确认配置") { Task { await submit() } }
         } message: {
             if batch {
-                Text("将按顺序处理 \(rows.count) 讲，每讲分别找页和润色，最多调用 \(rows.count * 2) 次。已有补充将被替换，每讲可撤销上一次更新。")
+                Text("将按顺序处理 \(rows.count) 讲，每讲分别找页和润色，最多调用 \(rows.count * (searchBatches + 1)) 次。已有补充将被替换，每讲可撤销上一次更新。")
             }
             if findPages {
-                Text("先在本机筛选勾选的 PDF，将最多 64 页的文字节选和摘要摘录交给所选模型找页。再提交匹配的\(sendText ? "页面文字" : "原页图片")（最多 12 页）、摘要和附加要求生成补充。每讲最多两次调用。未匹配时停止，补充仅存本机，可撤销。")
+                Text("先在本机提取文字，必要时 OCR。向所选模型发送摘要摘录和\(exhaustive ? "所有有效页的分批节选，每批最多 64 页" : "最多 64 个候选页的节选")。匹配后再发送\(sendText ? "页面文字" : "原页图片")（最多 \(automatic == nil ? 24 : 12) 页、32 MB）、摘要和附加要求。每讲最多调用 \(searchBatches + 1) 次。无匹配时停止，补充仅存本机，可撤销。")
             } else {
                 Text("仅提交所选 PDF 页\(sendText ? "文字" : "图片")、勾选的完整文本和附加要求，以及本讲原摘要。补充只存本机，不改作业、原文或发布内容。重新生成将替换当前补充，可撤销上一次。")
             }
@@ -186,7 +193,7 @@ struct MaterialPanel: View {
                     }
                 }
                 HStack {
-                    Text(findPages ? "已选 \(searchIDs.count) 份 PDF" : "已选 \(ranges.count) 份资料")
+                    Text(findPages ? "已勾选 \(searchIDs.count) 份 PDF · \(searchPages) 页" : "已选 \(ranges.count) 份资料")
                         .monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
                     if findPages {
@@ -197,7 +204,7 @@ struct MaterialPanel: View {
             }
             fileTable
             if polishing {
-                Text(findPages ? "根据摘要匹配讲义页。使用文本资料时请手动选页。" : "填写印刷页码，每讲最多 24 页。勾选的文本将全文发送。")
+                Text(findPages ? "只搜索勾选的 PDF。点选行仅高亮，不会改变找页范围。" : "填写印刷页码，每讲最多 24 页。勾选的文本将全文发送。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }.padding(polishing ? 16 : 12)
@@ -317,11 +324,19 @@ struct MaterialPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Label("润色设置", systemImage: "slider.horizontal.3").font(.headline)
+                if findPages && automatic == nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("逐批找页", isOn: $exhaustive).toggleStyle(.switch)
+                        Text(exhaustive ? "覆盖所有有效文字页，每讲最多找页 \(searchBatches) 次。"
+                             : "本机初筛后，模型一次查看最多 64 页节选。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if automatic == nil || profile?.api != nil {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("PDF 内容").font(.callout.weight(.medium))
+                        Text("润色时发送").font(.callout.weight(.medium))
                         Picker("PDF 内容", selection: $textOnly) {
-                            Text("提取文字").tag(true)
+                            Text("仅文字").tag(true)
                             Text("原页图片").tag(false)
                         }.pickerStyle(.segmented).labelsHidden()
                         .onChange(of: textOnly) { _, text in
@@ -346,7 +361,7 @@ struct MaterialPanel: View {
                     Text(destination).font(.callout).foregroundStyle(.secondary)
                         .lineLimit(3).truncationMode(.middle).help(destination)
                     if !sendText {
-                        Label("请使用支持图片的模型", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                        Label("用原页图片核对图表与公式，需支持读图", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Divider()
@@ -452,7 +467,7 @@ struct MaterialPanel: View {
                 }
                 configured = try settings.handoutService(key: key).profile
                 profile = configured
-                if configured?.api == nil {
+                if automatic == nil || configured?.api == nil {
                     textOnly = false
                     if let vision { profile = vision }
                 }
@@ -530,7 +545,8 @@ struct MaterialPanel: View {
                     throw BridgeError(message: "请重新选择 PDF，附加要求限 2000 字。")
                 }
                 let search = HandoutSearch(scope: library.folder.deletingLastPathComponent().lastPathComponent,
-                                           sources: sources.map { .init(id: $0.id, digest: $0.digest, offset: $0.offset) })
+                                           sources: sources.map { .init(id: $0.id, digest: $0.digest, offset: $0.offset) },
+                                           exhaustive: automatic == nil ? exhaustive : nil)
                 plan = HandoutRequest(course: course, model: model, instructions: extra, pages: [], search: search)
             } else {
                 plan = try await Task.detached {
@@ -559,7 +575,7 @@ extension Bridge {
         if let control = row.control { args += ["--control", control] }
         if row.isExternal { args.append("--external") }
         let result = try await run(args, input: try request.map { try JSONEncoder().encode($0) },
-                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : 2040, handoutAPI: request?.api != nil,
+                                   as: ActionResponse.self, timeout: request?.search == nil ? 960 : (request?.search?.exhaustive == true ? 11340 : 2040), handoutAPI: request?.api != nil,
                                    selection: selection, onProgress: onProgress)
         guard result.ok else { throw BridgeError(message: result.message ?? result.errorType ?? "未能更新讲义补充。") }
     }

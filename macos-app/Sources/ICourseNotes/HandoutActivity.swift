@@ -13,7 +13,7 @@ final class HandoutActivity {
     private struct Event: Decodable {
         enum Stage: String, Decodable { case extracting, matching, reading, generating, validating, saving }
         let stage: Stage
-        let total, candidates, characters, selected: Int?
+        let total, candidates, characters, selected, batch, batches: Int?
     }
 
     let rows: [NoteRow]
@@ -54,7 +54,10 @@ final class HandoutActivity {
             case .matching:
                 stage = "模型正在匹配讲义页"
                 if let total = event.total, let count = event.candidates, let chars = event.characters {
-                    search = "有效文字 \(total) 页 · 候选 \(count) 页 · 找页请求 \(chars) 字符"
+                    if let batch = event.batch, let batches = event.batches, batches > 1 {
+                        stage += " · 第 \(batch) / \(batches) 批"
+                    }
+                    search = "有效文字 \(total) 页 · 本批 \(count) 页 · 找页请求 \(chars) 字符"
                 }
             case .reading: stage = "正在读取匹配页"
             case .generating: stage = "正在生成补充"

@@ -47,6 +47,7 @@ struct HandoutSearch: Codable, Sendable {
     }
     let scope: String
     let sources: [Source]
+    var exhaustive: Bool?
 }
 
 struct HandoutAPI: Codable, Hashable, Sendable {
@@ -213,16 +214,17 @@ struct MaterialShelf: Sendable {
         return data
     }
 
-    static func pageText(_ page: PDFPage) throws -> String {
+    static func pageText(_ page: PDFPage, forSearch: Bool = false) throws -> String {
         var text = page.string ?? ""
-        if text.filter({ $0.isLetter }).count < 15 {
+        if text.filter({ $0.isLetter }).count < (forSearch ? 80 : 15) {
             let image = page.thumbnail(of: CGSize(width: 1250, height: 1250), for: .cropBox)
             if let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 let request = VNRecognizeTextRequest()
                 request.recognitionLanguages = ["zh-Hans", "en-US"]
-                request.recognitionLevel = .fast
+                request.recognitionLevel = forSearch ? .accurate : .fast
                 try VNImageRequestHandler(cgImage: bitmap).perform([request])
-                text += " " + (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if !text.contains(recognized) { text += " " + recognized }
             }
         }
         return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))

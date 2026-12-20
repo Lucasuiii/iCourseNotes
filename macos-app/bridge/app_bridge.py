@@ -170,7 +170,7 @@ def main():
     try:
         handout_api = os.environ.pop('ICOURSE_HANDOUT_API', None)
         workspace = Workspace()
-        workspace.handout_progress = args.command == 'handout' and args.action == 'generate'
+        workspace.interactive_handout = args.command == 'handout' and args.action == 'generate'
         if handout_api and args.command in ('handout', 'start', 'resume'):
             workspace.handout_api = json.loads(handout_api)
         if routes and args.command in ('start', 'resume', 'reprocess'):

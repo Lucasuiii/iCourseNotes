@@ -185,7 +185,7 @@ def _pages(plan, picks=None):
 
 def _progress(b, stage, **counts):
     # Dedicated stderr frames for the interactive app. Never emit text or file paths.
-    if getattr(b, 'handout_progress', False):
+    if getattr(b, 'interactive_handout', False):
         print('ICN_HANDOUT ' + json.dumps(dict(stage=stage, **counts)), file=sys.stderr, flush=True)
 
 
@@ -194,11 +194,19 @@ def suggest(b, note, plan):
     _progress(b, 'extracting')
     pages = _pages(plan)
 
+    interactive = getattr(b, 'interactive_handout', False)
+    exhaustive = interactive and plan['search'].get('exhaustive') is True
+    batch = 0
+
     def indexed(total, candidates, characters):
-        _progress(b, 'matching', total=total, candidates=candidates, characters=characters)
+        nonlocal batch
+        batch += 1
+        _progress(b, 'matching', total=total, candidates=candidates, characters=characters,
+                  batch=batch, batches=(total+63)//64 if exhaustive else 1)
 
     try:
-        chosen = select_pages(note, pages, lambda *args: _turn(b, plan, *args), on_index=indexed)
+        chosen = select_pages(note, pages, lambda *args: _turn(b, plan, *args), on_index=indexed,
+                              exhaustive=exhaustive, limit=24 if interactive else 12)
     except InvalidHandout as exc:
         raise Refused(str(exc)) from None
     _progress(b, 'reading', selected=len(chosen))

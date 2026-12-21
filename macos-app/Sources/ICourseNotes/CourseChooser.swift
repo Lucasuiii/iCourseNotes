@@ -34,12 +34,8 @@ struct CourseChooser: View {
     let fetch: () -> Void
     let canFetch: Bool
     var project: Bridge?
-    var onCourseEdit: () -> Void = {}
     var temporary = false
-    @State private var cloud = ""
-    @State private var confirming = false
-    @State private var sending = false
-    @State private var notice = ""
+    @Binding var cloud: String
     @State private var query = ""
 
     private var selected: [String] {
@@ -108,53 +104,66 @@ struct CourseChooser: View {
         return Toggle(label, isOn: Binding(get: { list.contains(course.id) }, set: { on in
             var next = list.filter { $0 != course.id }
             if on { next.append(course.id) }
-            onCourseEdit()
             value.wrappedValue = next.joined(separator: ",")
-        })).toggleStyle(.checkbox).disabled(normalized == nil || sending)
+        })).toggleStyle(.checkbox).disabled(normalized == nil)
     }
 
     private func cloudPanel(_ bridge: Bridge) -> some View {
         let repo = RepositoryPicker.current(bridge)
-        let key = "cloudCourses." + repo
-        let list = (try? PersonalWorkspace.normalize(cloud)) ?? ""
         return VStack(alignment: .leading, spacing: 6) {
             Text("云端 · " + repo).font(.headline)
-            Text("仅显示本机上次提交的清单，无法读回 GitHub 密钥。保存设置只影响本地。")
+            Text("仅显示本机上次提交的清单。修改云端订阅后，保存时会请你确认。")
                 .foregroundStyle(.secondary).font(.callout)
-            TextField("云端完整课程 ID，逗号分隔", text: $cloud).disabled(sending)
-            Button(sending ? "正在更新…" : "更新云端订阅…") { confirming = true }
-                .disabled(list.isEmpty || sending || RepositoryPicker.slug(repo) != repo)
-            if !notice.isEmpty { Text(notice).font(.callout) }
+            TextField("云端完整课程 ID，逗号分隔", text: $cloud)
         }
-        .onAppear { cloud = LocalAccount.current.defaults.string(forKey: key) ?? "" }
-        .alert("替换云端全部课程？", isPresented: $confirming) {
-            Button("取消", role: .cancel) {}
-            Button("替换", role: .destructive) {
-                sending = true
-                Task {
-                    defer { sending = false }
-                    let ok = await Task.detached {
-                        let p = Process(), input = Pipe()
-                        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                        p.environment = ["PATH": bridge.executablePath, "HOME": URL.homeDirectory.path, "GH_PROMPT_DISABLED": "1"]
-                        p.arguments = ["gh", "secret", "set", "COURSE_IDS", "--repo", repo]
-                        p.standardInput = input
-                        p.standardOutput = FileHandle.nullDevice
-                        p.standardError = FileHandle.nullDevice
-                        do {
-                            try p.run()
-                            try input.fileHandleForWriting.write(contentsOf: Data(list.utf8))
-                            try input.fileHandleForWriting.close()
-                            p.waitUntilExit()
-                            return p.terminationStatus == 0
-                        } catch { return false }
-                    }.value
-                    if ok { LocalAccount.current.defaults.set(list, forKey: key) }
-                    notice = ok ? "已更新云端，下次运行生效。" : "更新失败，请检查 GitHub CLI 登录和仓库密钥权限。"
-                }
-            }
-        } message: {
-            Text("\(repo) 的 COURSE_IDS 将替换为 \(list)。未列出的课程将停止自动识别，包括其他学期。")
+    }
+}
+
+struct CloudSubscription {
+    var ids = ""
+    private(set) var saved = ""
+    private var explicitPause = false
+
+    var changed: Bool { ids != saved || (ids.isEmpty && explicitPause) }
+
+    mutating func pause() {
+        ids = ""
+        explicitPause = true
+    }
+
+    mutating func restore() {
+        ids = saved
+        explicitPause = false
+    }
+
+    mutating func accept(_ list: String) {
+        saved = list
+        restore()
+    }
+
+    mutating func prepare() throws {
+        let normalized = try PersonalWorkspace.normalize(ids)
+        guard !normalized.isEmpty || ids.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BridgeError(message: "请检查云端课程 ID。要暂停识别，请清空输入框。")
+        }
+        ids = normalized
+    }
+
+    static func update(_ list: String, repo: String, path: String) throws {
+        guard RepositoryPicker.slug(repo) == repo else { throw BridgeError(message: "请先检查同步仓库。") }
+        let process = Process(), input = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.environment = ["PATH": path, "HOME": URL.homeDirectory.path, "GH_PROMPT_DISABLED": "1"]
+        process.arguments = ["gh", "secret", "set", "COURSE_IDS", "--repo", repo]
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: Data(list.utf8))
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw BridgeError(message: "云端订阅更新失败，请检查 GitHub CLI 登录和仓库密钥权限。")
         }
     }
 }
@@ -174,7 +183,7 @@ struct TermCourseSheet: View {
             if !error.isEmpty { Text(error).foregroundStyle(.secondary) }
             ScrollView {
                 CourseChooser(sequence: model.courseSequence, ids: $ids, term: .constant(0), courses: rows,
-                              fetch: { Task { await load() } }, canFetch: !loading, temporary: true)
+                              fetch: { Task { await load() } }, canFetch: !loading, temporary: true, cloud: .constant(""))
             }
             HStack {
                 Spacer()

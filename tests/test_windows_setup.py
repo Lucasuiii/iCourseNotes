@@ -66,6 +66,20 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn('COURSE_IDS', self.settings.load()['values'])
         self.assertEqual(self.settings.load()['cloud_courses']['demo/fork'], '345,123')
 
+    def test_pause_and_resume_cloud_without_changing_local_selection(self):
+        self.settings.save({'GITHUB_REPOSITORY': 'demo/fork', 'local_course_mode': 'custom', 'COURSE_IDS': ''})
+        with patch('windows_app.settings.subprocess.run') as run:
+            for ids in ('123', '', '456'):
+                self.settings.update_cloud('demo/fork', ids)
+                self.assertEqual(run.call_args.kwargs['input'], ids.encode())
+                current = self.settings.load()
+                self.assertEqual(current['cloud_courses']['demo/fork'], ids)
+                self.assertEqual(current['local_course_mode'], 'custom')
+                self.assertNotIn('COURSE_IDS', current['values'])
+            with self.assertRaises(ClientError):
+                self.settings.update_cloud('demo/fork', 'oops')
+            self.assertEqual(run.call_count, 3)
+
     def _save_and_diagnose(self, changes):
         self.settings.save(changes)
         return diagnostic(self.settings.load()['values'], check_gpu=False)

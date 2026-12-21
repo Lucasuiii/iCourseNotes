@@ -15,9 +15,25 @@ struct GitHubProfile: Codable {
     var avatar: URL? { URL(string: "https://avatars.githubusercontent.com/u/\(id)?s=128") }
 }
 
+struct DisplayProfile: Equatable {
+    var username: String
+    var avatar: Data
+
+    init(defaults: UserDefaults) {
+        username = defaults.string(forKey: "displayUsername") ?? ""
+        avatar = defaults.data(forKey: "displayAvatar") ?? Data()
+    }
+
+    func save(to defaults: UserDefaults) {
+        defaults.set(username, forKey: "displayUsername")
+        defaults.set(avatar, forKey: "displayAvatar")
+    }
+}
+
 private struct AccountIdentity: View {
     let profile: GitHubProfile?
     var size: CGFloat = 26
+    var preview: DisplayProfile?
     @AppStorage("displayUsername") private var username = ""
     @AppStorage("displayAvatar") private var avatar = Data()
     @AppStorage("cachedGitHubProfile") private var cached = Data()
@@ -25,7 +41,8 @@ private struct AccountIdentity: View {
 
     var body: some View {
         let account = profile ?? (try? JSONDecoder().decode(GitHubProfile.self, from: cached))
-        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let avatar = preview?.avatar ?? self.avatar
+        let name = (preview?.username ?? username).trimmingCharacters(in: .whitespacesAndNewlines)
         HStack(spacing: 10) {
             Group {
                 if let image = NSImage(data: avatar.isEmpty ? githubImage : avatar) {
@@ -34,7 +51,7 @@ private struct AccountIdentity: View {
                     Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
                 }
             }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
-            Text(name.isEmpty ? account?.displayName ?? LocalAccount.current.name : name)
+            Text(name.isEmpty ? account?.displayName ?? LocalAccount.current.fallbackName : name)
                 .font(.callout.weight(.medium)).lineLimit(1)
             Spacer(minLength: 0)
         }
@@ -42,21 +59,20 @@ private struct AccountIdentity: View {
 }
 
 struct ProfileEditor: View {
-    @AppStorage("displayUsername") private var username = ""
-    @AppStorage("displayAvatar") private var avatar = Data()
+    @Binding var profile: DisplayProfile
     @State private var error = ""
 
     var body: some View {
         HStack {
-            AccountIdentity(profile: nil, size: 58)
+            AccountIdentity(profile: nil, size: 58, preview: profile)
             Button("选择头像…") { choose() }
-            Button("恢复头像") { avatar = Data(); error = "" }.disabled(avatar.isEmpty)
+            Button("恢复头像") { profile.avatar = Data(); error = "" }.disabled(profile.avatar.isEmpty)
         }
         Divider()
         HStack {
             Text("用户名")
-            TextField("使用 GitHub 名称", text: $username).textFieldStyle(.roundedBorder)
-            Button("恢复名称") { username = "" }.disabled(username.isEmpty)
+            TextField("使用 GitHub 名称", text: $profile.username).textFieldStyle(.roundedBorder)
+            Button("恢复名称") { profile.username = "" }.disabled(profile.username.isEmpty)
         }
         if !error.isEmpty { Text(error).foregroundStyle(.red) }
         Text("仅更改本机显示。个人工作区使用上次缓存的 GitHub 资料。")
@@ -75,7 +91,7 @@ struct ProfileEditor: View {
               ] as CFDictionary),
               let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         else { error = "无法读取图片，请选择其他图片。"; return }
-        avatar = data
+        profile.avatar = data
         error = ""
     }
 }

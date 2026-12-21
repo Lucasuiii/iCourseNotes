@@ -30,7 +30,7 @@ struct AccountSettings: View {
             case .welcome: ""
             case .ready: "查看各项准备情况，点击任意一项返回调整。"
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
-            case .workspace: "管理本机账号、个人资料和工作区。头像与用户名自动保存。"
+            case .workspace: "管理本机账号、个人资料和工作区。修改头像或用户名后，点击「保存」生效。"
             case .campus: "个人与项目工作区共用校园账号。修改后将在两个工作区生效。"
             case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
@@ -69,6 +69,12 @@ struct AccountSettings: View {
     @State private var saved: DesktopCredentials.Values = [:]
     @State private var followCloud = false
     @State private var savedFollowCloud = false
+    @State private var profile = DisplayProfile(defaults: LocalAccount.current.defaults)
+    @State private var savedProfile = DisplayProfile(defaults: LocalAccount.current.defaults)
+    @State private var cloud = CloudSubscription()
+    @State private var confirmCloud = false
+    @State private var repository = ""
+    private var cloudChanged: Bool { !personal && cloud.changed }
     @State private var courses = ""
     @State private var savedCourses = ""
     @State private var checks: [Page: String] = [:]
@@ -93,8 +99,12 @@ struct AccountSettings: View {
     @State private var savedPromptDraft: SummaryPromptsDraft?
     @State private var promptLoadError: String?
     private var promptsChanged: Bool { promptDraft != savedPromptDraft }
-    private var workspaceChanged: Bool { ai != savedAI || draft != saved || followCloud != savedFollowCloud || courses != savedCourses }
-    private var changed: Bool { workspaceChanged || provider != savedProvider || options != savedOptions || promptsChanged }
+    private var credentialsChanged: Bool { ai != savedAI || draft != saved }
+    private var localChanged: Bool { followCloud != savedFollowCloud || courses != savedCourses }
+    private var changed: Bool {
+        profile != savedProfile || cloudChanged || localChanged || credentialsChanged ||
+        provider != savedProvider || options != savedOptions || promptsChanged
+    }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -219,16 +229,25 @@ struct AccountSettings: View {
                                 card {
                                     if !personal {
                                         Toggle("本地沿用云端笔记库订阅", isOn: $followCloud)
-                                        Text("勾选课程后，保存设置即可改用独立清单。关闭沿用并清空本地勾选，可仅使用云端。")
+                                        Text("勾选课程后，保存设置即可改用独立清单。关闭沿用并清空本地勾选，可暂停本地默认检查。")
                                             .font(.callout).foregroundStyle(.secondary)
                                     }
                                     CourseChooser(sequence: model.courseSequence, ids: $courses, term: $term, courses: catalog[term],
                                                   fetch: { perform(.check(.courses)) }, canFetch: loginFilled || (!personal && draft["STUID"] == nil),
-                                                  project: personal ? nil : bridge, onCourseEdit: { followCloud = false })
+                                                  project: personal ? nil : bridge, cloud: $cloud.ids)
                                         .id(bridge.courseKey)
                                         .onChange(of: courses) { _, value in
                                             if value != savedCourses { followCloud = false }
                                         }
+                                    if !personal {
+                                        Button("清空本地和云端订阅") {
+                                            followCloud = false
+                                            courses = ""
+                                            cloud.pause()
+                                        }
+                                        Text("保存并确认后暂停所有学期的自动识别，保留已有笔记。仍可临时选课。")
+                                            .font(.callout).foregroundStyle(.secondary)
+                                    }
                                 }
                             case .resources:
                                 card { ModelSetup(installer: model.installer, bridge: bridge) }
@@ -256,9 +275,22 @@ struct AccountSettings: View {
                     } else if page == .updates {
                         Text("更改自动保存").foregroundStyle(.secondary)
                     } else if loaded {
-                        Button("还原") { ai = savedAI; draft = saved; courses = savedCourses; followCloud = savedFollowCloud; provider = savedProvider; options = savedOptions; promptDraft = savedPromptDraft; catalog = [:]; checks = [:]; message = "" }
-                            .disabled(!changed)
-                        Button("保存") { perform(.save) }.buttonStyle(.borderedProminent)
+                        Button("还原") {
+                            profile = savedProfile
+                            cloud.restore()
+                            ai = savedAI
+                            draft = saved
+                            courses = savedCourses
+                            followCloud = savedFollowCloud
+                            provider = savedProvider
+                            options = savedOptions
+                            promptDraft = savedPromptDraft
+                            catalog = [:]
+                            checks = [:]
+                            message = ""
+                            failed = false
+                        }.disabled(!changed)
+                        Button("保存") { requestSave() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!changed)
                     } else if model.bridge != nil {
                         Button("重新读取") { perform(.load) }
@@ -288,6 +320,9 @@ struct AccountSettings: View {
         .onChange(of: loaded && (ai != savedAI || draft[DesktopCredentials.api] != saved[DesktopCredentials.api])) { _, pending in
             model.hasUnsavedAISettings = pending
         }
+        .onChange(of: changed) { _, pending in
+            if pending && !busy { message = ""; failed = false }
+        }
         .onChange(of: busy || changed) { _, needed in retainDraft = needed }
         .tint(accent)
         .onAppear {
@@ -299,6 +334,14 @@ struct AccountSettings: View {
             savedOptions.variant = id
         }
         .onDisappear { model.hasUnsavedAISettings = false; ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
+        .alert(cloud.ids.isEmpty ? "暂停云端自动识别？" : "替换云端全部课程？", isPresented: $confirmCloud) {
+            Button("取消", role: .cancel) {}
+            Button("确认保存", role: .destructive) { perform(.save) }
+        } message: {
+            Text(cloud.ids.isEmpty
+                 ? "将清空 \(repository) 所有学期的云端订阅。已有笔记不会删除。"
+                 : "将把 \(repository) 的云端订阅替换为 \(cloud.ids)。未列出的课程将停止自动识别，包括其他学期。")
+        }
         .confirmationDialog("清除共用校园账号和当前工作区的 API Key？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("删除凭据", role: .destructive) { perform(.reset) }
         } message: { Text("笔记库密钥和原项目文件均保留。若项目文件配置了校园账号，两个工作区将继续沿用。") }
@@ -321,7 +364,7 @@ struct AccountSettings: View {
         Group {
             card {
                 AccountChooser(model: model, switchWorkspace: switchWorkspace).disabled(changed)
-                ProfileEditor()
+                ProfileEditor(profile: $profile)
             }
             card {
                 Label("工作区", systemImage: "folder").font(.headline)
@@ -429,7 +472,7 @@ struct AccountSettings: View {
             card {
                 readinessRow(.campus, checks[.campus].map { feedback($0, .campus) } ?? (loginFilled ? "已填写 · 未验证" : "待填写"), ok: isVerified(.campus))
                 Divider()
-                readinessRow(.courses, "已选 " + String(count) + " 门", ok: count > 0)
+                readinessRow(.courses, count == 0 ? "未订阅 · 可稍后选课" : "已选 " + String(count) + " 门", ok: count > 0)
                 Divider()
                 readinessRow(.api, agy ? "Antigravity · 需本机登录" :
                     (ai.library?.choice(.summary)?.service ?? ai.primary) != AISettings.official ? (ai.library?.choice(.summary)?.name ?? ai.title(ai.primary)) + " · 已配置" : checks[.api].map { feedback($0, .api) } ?? (!hasAPI ? "待填写" : "已填写 · 未验证"),
@@ -624,8 +667,8 @@ struct AccountSettings: View {
             if catalog[term] == nil { perform(.check(.courses)); return }
             page = .courses
         case .courses:
-            guard let ids = try? PersonalWorkspace.normalize(courses), !ids.isEmpty else {
-                message = "请勾选课程或填写课程 ID。"; return
+            guard (try? PersonalWorkspace.normalize(courses)) != nil else {
+                message = "请检查课程 ID。"; return
             }
             page = .api
         case .api:
@@ -637,8 +680,8 @@ struct AccountSettings: View {
         case .resources: page = .ready
         case .ready:
             if !loginFilled { page = .campus; message = "请先填写校园账号。"; return }
-            guard let ids = try? PersonalWorkspace.normalize(courses), !ids.isEmpty else {
-                page = .courses; message = "请先选择课程。"; return
+            guard (try? PersonalWorkspace.normalize(courses)) != nil else {
+                page = .courses; message = "请检查课程 ID。"; return
             }
             if provider == .deepSeek && !hasAPI {
                 page = .api; message = "请填写 API Key 或选择 Antigravity。"; return
@@ -678,6 +721,40 @@ struct AccountSettings: View {
 
     private enum Operation: Equatable { case load, loadPrompts, save, reset, importLegacy, reloadCampus, importOTP(String), check(Page), changeWorkspace }
 
+    private func requestSave() {
+        do {
+            _ = try PersonalWorkspace.normalize(courses)
+            if cloudChanged {
+                try cloud.prepare()
+                if cloudChanged { confirmCloud = true; return }
+            }
+            perform(.save)
+        } catch {
+            failed = true
+            message = error.localizedDescription
+        }
+    }
+
+    private func savePreferences(_ bridge: Bridge, ids: String) {
+        if profile != savedProfile {
+            profile.save(to: model.account.defaults)
+            savedProfile = profile
+        }
+        if localChanged {
+            model.account.defaults.set(followCloud ? nil : ids, forKey: bridge.courseKey)
+            model.inventory = nil
+            model.selection = []
+            savedFollowCloud = followCloud
+            savedCourses = followCloud ? "" : ids
+            courses = savedCourses
+        }
+        if options != savedOptions { options.save(); savedOptions = options }
+        if provider != savedProvider {
+            model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
+            savedProvider = provider
+        }
+    }
+
     private func perform(_ action: Operation) {
         guard let bridge = model.bridge, !busy else { return }
         if case .loadPrompts = action {
@@ -697,15 +774,6 @@ struct AccountSettings: View {
             }
             return
         }
-        if action == .save && !onboarding && !workspaceChanged && !promptsChanged {
-            options.save()
-            savedOptions = options
-            model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
-            savedProvider = provider
-            failed = false
-            message = "已保存，下次启动任务时生效。"
-            return
-        }
         let store = bridge.credentials
         let settings = settingsToSave
         let values = draft
@@ -718,6 +786,7 @@ struct AccountSettings: View {
         failed = false
         message = action == .check(.courses) ? "正在登录并读取课表…" : ""
         Task { @MainActor in
+            var cloudUpdated = false
             defer { busy = false; finishAfterSave = false }
             do {
                 if case .changeWorkspace = action {
@@ -728,8 +797,25 @@ struct AccountSettings: View {
                     switchWorkspace(!personal)
                     return
                 }
-                let promptsOnly = shouldSavePrompts && !workspaceChanged && !onboarding
-                let ids = try action == .save && !promptsOnly ? PersonalWorkspace.normalize(courses) : ""
+                let promptsOnly = shouldSavePrompts && !credentialsChanged && !onboarding
+                let ids = try action == .save ? PersonalWorkspace.normalize(courses) : ""
+                if action == .save && cloudChanged {
+                    let repo = repository, list = cloud.ids
+                    guard RepositoryPicker.current(bridge) == repo else {
+                        throw BridgeError(message: "同步仓库已更改，请重新打开设置。")
+                    }
+                    try await Task.detached {
+                        try CloudSubscription.update(list, repo: repo, path: bridge.executablePath)
+                    }.value
+                    model.account.defaults.set(list, forKey: "cloudCourses." + repo)
+                    cloud.accept(list)
+                    cloudUpdated = true
+                }
+                if action == .save && !onboarding && !credentialsChanged && !promptsChanged {
+                    savePreferences(bridge, ids: ids)
+                    message = cloudUpdated && cloud.ids.isEmpty ? "已保存，云端自动识别已暂停。" : "已保存。"
+                    return
+                }
                 let result = try await Task.detached {
                     switch action {
                     case .load: return try store.read()
@@ -763,10 +849,7 @@ struct AccountSettings: View {
                     promptDraft = next
                     savedPromptDraft = next
                     if promptsOnly {
-                        options.save()
-                        savedOptions = options
-                        model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
-                        savedProvider = provider
+                        savePreferences(bridge, ids: ids)
                         failed = false
                         message = "已保存，下次启动或重生成摘要时生效。"
                         return
@@ -831,13 +914,13 @@ struct AccountSettings: View {
                 default:
                     if case .save = action {
                         model.activeLibrary = settings.library
-                        options.save()
-                        model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
+                        savePreferences(bridge, ids: ids)
                     }
-                    if case .save = action, personal || followCloud != savedFollowCloud || courses != savedCourses {
-                        model.account.defaults.set(followCloud ? nil : ids, forKey: bridge.courseKey)
-                        model.inventory = nil
-                        model.selection = []
+                    if action == .load {
+                        repository = RepositoryPicker.current(bridge)
+                        cloud.accept(model.account.defaults.string(forKey: "cloudCourses." + repository) ?? "")
+                        savedProfile = DisplayProfile(defaults: model.account.defaults)
+                        profile = savedProfile
                     }
                     if action == .reset { catalog = [:] }
                     savedOptions = RecognitionOptions()
@@ -875,6 +958,7 @@ struct AccountSettings: View {
                 case DesktopCredentials.Failure.keychain: message = "无法访问钥匙串，请解锁后重试。"
                 default: message = "操作失败，请检查运行环境或网络。"
                 }
+                if cloudUpdated { message = "云端订阅已更新。本地设置未全部保存。" + message }
             }
         }
     }

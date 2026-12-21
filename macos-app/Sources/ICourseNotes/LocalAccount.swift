@@ -21,7 +21,10 @@ struct LocalAccount: Hashable, Identifiable, Sendable {
         if !value.isEmpty { return value }
         if let data = defaults.data(forKey: "cachedGitHubProfile"),
            let profile = try? JSONDecoder().decode(GitHubProfile.self, from: data) { return profile.displayName }
-        return id.map { "账号 " + $0.uuidString.prefix(6) } ?? "默认账号"
+        return fallbackName
+    }
+    var fallbackName: String {
+        id.map { "账号 " + $0.uuidString.prefix(6) } ?? "默认账号"
     }
     var root: URL {
         guard let id else { return PersonalWorkspace.root }

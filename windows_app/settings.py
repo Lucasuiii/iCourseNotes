@@ -195,7 +195,7 @@ class Settings:
         current = self.load()
         if repo != self.repository(current['values']) or not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', repo):
             raise ClientError('请先保存并确认同步仓库。')
-        if not re.fullmatch(r'[0-9]{1,12}(,[0-9]{1,12})*', ids):
+        if ids != '' and not re.fullmatch(r'[0-9]{1,12}(,[0-9]{1,12})*', ids):
             raise ClientError('请检查云端课程 ID。')
         try:
             subprocess.run(['gh', 'secret', 'set', 'COURSE_IDS', '--repo', repo], input=ids.encode(),

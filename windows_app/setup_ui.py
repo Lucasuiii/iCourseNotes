@@ -259,7 +259,7 @@ class SetupDialog(QDialog):
         course.addRow('云端课程 ID', self.cloud)
         course.addRow('', button('从本学期课表选择…', self._choose_courses))
         course.addRow('', button('更新云端订阅…', self._update_cloud))
-        course.addRow(label('保存设置只修改本地。云端显示本机上次提交的清单，无法读回 GitHub 密钥。', 'muted'))
+        course.addRow(label('本地关闭沿用并留空可暂停默认检查。云端显示本机上次提交的清单，清空后需单独更新并确认。', 'muted'))
 
     def _enroll(self):
         if not self.edits['STUID'].text().strip() or not self.edits['UISPSW'].text():
@@ -440,11 +440,13 @@ class SetupDialog(QDialog):
             self.feedback.setText('请先保存同步仓库。')
             return
         ids = ','.join(dict.fromkeys(i.strip() for i in self.cloud.text().split(',') if i.strip()))
-        if not ids:
-            self.feedback.setText('请先勾选云端课程。')
+        if not ids and self.cloud.text().strip():
+            self.feedback.setText('请检查云端课程 ID。')
             return
-        if QMessageBox.question(self, '替换云端全部课程？',
-                f'{repo} 的 COURSE_IDS 将替换为 {ids}。未列出的课程将停止自动识别，包括其他学期。',
+        title = '替换云端全部课程？' if ids else '暂停云端自动识别？'
+        message = (f'{repo} 的 COURSE_IDS 将替换为 {ids}。未列出的课程将停止自动识别，包括其他学期。'
+                   if ids else f'将清空 {repo} 所有学期的云端订阅。已有笔记不会删除。')
+        if QMessageBox.question(self, title, message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
             self._perform(lambda: self.controller.update_cloud(repo, ids), '正在更新云端…', '',

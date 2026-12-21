@@ -653,9 +653,22 @@ class FormalWorkflowTests(unittest.TestCase):
         child=yaml.load((ROOT/'.github/workflows/qwen_production_lecture.yml').read_text(),Loader=yaml.BaseLoader)
         self.assertEqual([v['cron'] for v in caller['on']['schedule']],['0 10 * * *'])
         self.assertIn('workflow_dispatch',caller['on'])
-        self.assertEqual(set(caller['jobs']),{'check'})
-        self.assertNotIn('needs',caller['jobs']['check'])
-        self.assertNotIn('if',caller['jobs']['check'])
+        self.assertEqual(set(caller['jobs']), {'subscriptions', 'check'})
+        self.assertEqual(caller['jobs']['check']['needs'], 'subscriptions')
+        self.assertEqual(caller['jobs']['check']['if'], "${{ needs.subscriptions.outputs.enabled == 'true' }}")
+        gate = caller['jobs']['subscriptions']
+        self.assertEqual(gate['permissions'], {})
+        self.assertEqual(gate['outputs']['enabled'], '${{ steps.scope.outputs.enabled }}')
+        step, = gate['steps']
+        self.assertEqual(step['id'], 'scope')
+        self.assertEqual(step['env'], {'COURSE_IDS': '${{ secrets.COURSE_IDS }}'})
+        for ids, expected in [('', 'false'), ('123,456', 'true')]:
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp)/'output'
+                result = subprocess.run(['bash', '-e', '-c', step['run']], check=True, capture_output=True,
+                    env=dict(os.environ, COURSE_IDS=ids, GITHUB_OUTPUT=str(output)))
+                self.assertEqual(output.read_text().strip(), 'enabled=' + expected)
+                self.assertNotIn(b'123,456', result.stdout + result.stderr)
         self.assertEqual(caller['jobs']['check']['with']['publish_results'],'true')
         self.assertEqual(caller['jobs']['check']['with']['send_email'],'true')
         self.assertEqual(caller['jobs']['check']['uses'],'./.github/workflows/parallel_pilot.yml')

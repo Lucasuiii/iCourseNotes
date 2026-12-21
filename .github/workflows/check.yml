@@ -3,7 +3,25 @@ permissions:
   actions: read
   contents: write
 jobs:
+  subscriptions:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      enabled: ${{ steps.scope.outputs.enabled }}
+    steps:
+    - id: scope
+      env:
+        COURSE_IDS: ${{ secrets.COURSE_IDS }}
+      run: |
+        if [[ -n "$COURSE_IDS" ]]; then
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "No subscribed courses. Automatic recognition is paused."
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+        fi
   check:
+    needs: subscriptions
+    if: ${{ needs.subscriptions.outputs.enabled == 'true' }}
     uses: ./.github/workflows/parallel_pilot.yml
     with:
       automatic_terms: true

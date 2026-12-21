@@ -154,7 +154,69 @@ extension SettingsTests {
 }
 
 extension SettingsTests {
+    func testProfileDraftOnlyPersistsOnSave() {
+        let account = LocalAccount(id: UUID())
+        let defaults = account.defaults
+        defer {
+            defaults.removeObject(forKey: "displayUsername")
+            defaults.removeObject(forKey: "displayAvatar")
+        }
+        let original = DisplayProfile(defaults: defaults)
+        var draft = original
+        draft.username = "Alice"
+        draft.avatar = Data([1, 2, 3])
+        XCTAssertNotEqual(original, draft)
+        XCTAssertEqual(DisplayProfile(defaults: defaults), original)
+        draft.save(to: defaults)
+        XCTAssertEqual(DisplayProfile(defaults: defaults), draft)
+        XCTAssertEqual(account.name, "Alice")
+        original.save(to: defaults)
+        XCTAssertEqual(account.name, account.fallbackName)
+    }
+
+    func testCloudPauseRequiresExplicitEditAndCanBeRestored() throws {
+        var cloud = CloudSubscription()
+        XCTAssertFalse(cloud.changed) // No cache is not consent to overwrite the remote list.
+        cloud.pause()
+        XCTAssertTrue(cloud.changed)
+        cloud.restore()
+        XCTAssertFalse(cloud.changed)
+        cloud.accept("12,34")
+        cloud.ids = "12，34,12"
+        try cloud.prepare()
+        XCTAssertFalse(cloud.changed)
+        cloud.ids = "，，"
+        XCTAssertThrowsError(try cloud.prepare())
+        cloud.pause()
+        try cloud.prepare()
+        XCTAssertTrue(cloud.changed)
+        XCTAssertEqual(cloud.saved, "12,34")
+        cloud.accept("")
+        XCTAssertFalse(cloud.changed)
+        cloud.ids = "56"
+        XCTAssertTrue(cloud.changed)
+        cloud.restore()
+        XCTAssertEqual(cloud.ids, "")
+    }
+
+    func testCloudPauseSendsEmptyInputAndReportsFailure() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appending(path: "gh")
+        let script = """
+        #!/bin/sh
+        [ "$*" = "secret set COURSE_IDS --repo demo/fork" ] || exit 1
+        [ -z "$(/bin/cat)" ] || exit 1
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        try CloudSubscription.update("", repo: "demo/fork", path: root.path)
+        XCTAssertThrowsError(try CloudSubscription.update("12", repo: "demo/fork", path: root.path))
+    }
+
     func testCourseIDs() throws {
+        XCTAssertEqual(try PersonalWorkspace.normalize(""), "")
         XCTAssertEqual(try PersonalWorkspace.normalize("12， 34、12\n56"), "12,34,56")
         XCTAssertThrowsError(try PersonalWorkspace.normalize("12,abc"))
         XCTAssertThrowsError(try PersonalWorkspace.normalize("１２"))

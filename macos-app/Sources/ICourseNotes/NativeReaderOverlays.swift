@@ -178,7 +178,7 @@ private final class TocRowView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        indicator.frame = CGRect(x: 0, y: 0, width: active ? 1.5 : 1, height: bounds.height)
+        indicator.frame = CGRect(x: 0, y: 0, width: 1, height: bounds.height)
         CATransaction.commit()
     }
 
@@ -223,11 +223,10 @@ private final class TocRowView: NSView {
     private func refreshAppearance() {
         let resolvedText: NSColor = active ? accentColor : (hovered ? ReaderPalette.text : ReaderPalette.faint)
         titleField.textColor = resolvedText
-        let barColor: NSColor = active ? accentColor : ReaderPalette.rule
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        indicator.backgroundColor = barColor.resolvedColor(for: effectiveAppearance).cgColor
-        indicator.frame = CGRect(x: 0, y: 0, width: active ? 1.5 : 1, height: bounds.height)
+        indicator.backgroundColor = ReaderPalette.rule.resolvedColor(for: effectiveAppearance).cgColor
+        indicator.frame = CGRect(x: 0, y: 0, width: 1, height: bounds.height)
         CATransaction.commit()
     }
 }
@@ -251,6 +250,8 @@ final class NativeReaderTocView: NSView {
     private let scrollView = NSScrollView()
     private let listDoc = FlippedView()
     private let stack = NSStackView()
+    private let activeIndicator = CALayer()
+    private var lastUserScrollAt: CFTimeInterval = 0
 
     private var rows: [TocRowView] = []
     private var allHeadings: [ReaderHeadingMetric] = []
@@ -314,7 +315,14 @@ final class NativeReaderTocView: NSView {
         stack.alignment = .leading
         stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
+        listDoc.wantsLayer = true
         listDoc.addSubview(stack)
+
+        activeIndicator.frame = CGRect(x: 0, y: 0, width: 1.5, height: 23)
+        activeIndicator.cornerRadius = 0.75
+        activeIndicator.opacity = 0
+        activeIndicator.zPosition = 2
+        listDoc.layer?.addSublayer(activeIndicator)
 
         scrollView.documentView = listDoc
         scrollView.drawsBackground = false
@@ -323,6 +331,13 @@ final class NativeReaderTocView: NSView {
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(tocWillStartLiveScroll),
+            name: NSScrollView.willStartLiveScrollNotification,
+            object: scrollView
+        )
 
         NSLayoutConstraint.activate([
             headerView.topAnchor.constraint(equalTo: topAnchor, constant: 12),
@@ -367,6 +382,7 @@ final class NativeReaderTocView: NSView {
         stack.layoutSubtreeIfNeeded()
         let fittingHeight = stack.fittingSize.height
         listDoc.frame = CGRect(x: 0, y: 0, width: contentWidth, height: max(fittingHeight, scrollView.contentView.bounds.height))
+        updateActiveIndicator(animated: false)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -392,7 +408,17 @@ final class NativeReaderTocView: NSView {
     func setActiveID(_ id: String?) {
         guard id != activeID else { return }
         activeID = id
-        updateActiveStyle()
+        let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        updateActiveStyle(animated: animated)
+        ensureActiveRowVisible(animated: animated)
+    }
+
+    @objc private func tocWillStartLiveScroll() {
+        lastUserScrollAt = CACurrentMediaTime()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     func scrollViewContains(pointInWindow: NSPoint) -> Bool {
@@ -445,10 +471,81 @@ final class NativeReaderTocView: NSView {
         updateActiveStyle()
     }
 
-    private func updateActiveStyle() {
+    private func updateActiveStyle(animated: Bool = false) {
         let accent = ReaderPalette.accent(name: accentName)
         for row in rows {
             row.setState(active: row.heading.id == activeID, accentColor: accent)
+        }
+        updateActiveIndicator(animated: animated)
+    }
+
+    private func rowRectInListDoc(for index: Int) -> CGRect {
+        let row = rows[index]
+        guard row.bounds.height > 0 else {
+            return CGRect(x: 0, y: CGFloat(index) * 23, width: max(1.5, listDoc.bounds.width), height: 23)
+        }
+        return listDoc.convert(row.bounds, from: row)
+    }
+
+    private func updateActiveIndicator(animated: Bool) {
+        let accentCG = ReaderPalette.accent(name: accentName).resolvedColor(for: effectiveAppearance).cgColor
+        guard let activeID, let idx = rows.firstIndex(where: { $0.heading.id == activeID }) else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animated)
+            activeIndicator.opacity = 0
+            CATransaction.commit()
+            return
+        }
+        stack.layoutSubtreeIfNeeded()
+        let rowRect = rowRectInListDoc(for: idx)
+        let frame = CGRect(x: 0, y: rowRect.origin.y, width: 1.5, height: rowRect.height)
+        CATransaction.begin()
+        if animated && activeIndicator.opacity > 0.01 {
+            CATransaction.setAnimationDuration(0.18)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        activeIndicator.backgroundColor = accentCG
+        activeIndicator.frame = frame
+        activeIndicator.opacity = 1
+        CATransaction.commit()
+    }
+
+    private func ensureActiveRowVisible(animated: Bool) {
+        guard hasScrollableOverflow else { return }
+        guard CACurrentMediaTime() - lastUserScrollAt > 0.9 else { return }
+        guard let activeID, let idx = rows.firstIndex(where: { $0.heading.id == activeID }) else { return }
+        stack.layoutSubtreeIfNeeded()
+        let rowRect = rowRectInListDoc(for: idx)
+        let rowTop = rowRect.origin.y
+        let rowHeight = rowRect.height
+        let rowBottom = rowTop + rowHeight
+        let pad: CGFloat = 24
+        let clipView = scrollView.contentView
+        let viewTop = clipView.bounds.origin.y
+        let viewHeight = clipView.bounds.height
+        let viewBottom = viewTop + viewHeight
+        let maxY = max(0, listDoc.frame.height - viewHeight)
+
+        let nextY: CGFloat?
+        if rowTop - pad < viewTop {
+            nextY = max(0, rowTop - pad)
+        } else if rowBottom + pad > viewBottom {
+            nextY = min(maxY, rowBottom + pad - viewHeight)
+        } else {
+            nextY = nil
+        }
+        guard let targetY = nextY, abs(targetY - viewTop) > 1 else { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                clipView.animator().setBoundsOrigin(NSPoint(x: 0, y: targetY))
+            }
+        } else {
+            clipView.setBoundsOrigin(NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(clipView)
         }
     }
 

@@ -88,6 +88,37 @@ final class NativeReaderScrollTests: XCTestCase {
         XCTAssertEqual(core.routeWheel(locationInWebView: CGPoint(x: 50, y: 50), axis: .vertical, inScrollableToc: false), .webView)
     }
 
+    func testTocJumpPlanThresholdsAndReduceMotion() {
+        var core = ReaderScrollCore()
+        core.viewportSize = CGSize(width: 1000, height: 800)
+        core.applyContentHeight(8000)
+        core.readerTop = 56
+        core.scrollY = 0
+
+        let near = ReaderHeadingMetric(index: 0, id: "sec-near", heading: "近", label: "近", level: 2, top: 1680)
+        let nearPlan = core.tocJumpPlan(for: near, reduceMotion: false)
+        XCTAssertNil(nearPlan.preJumpY)
+        XCTAssertEqual(nearPlan.targetY, 1600)
+        XCTAssertTrue(nearPlan.animated)
+
+        let far = ReaderHeadingMetric(index: 1, id: "sec-far", heading: "远", label: "远", level: 2, top: 5080)
+        let farDownPlan = core.tocJumpPlan(for: far, reduceMotion: false)
+        XCTAssertEqual(farDownPlan.targetY, 5000)
+        XCTAssertEqual(farDownPlan.preJumpY, 4280)
+        XCTAssertTrue(farDownPlan.animated)
+
+        core.scrollY = 5000
+        let farUpPlan = core.tocJumpPlan(for: near, reduceMotion: false)
+        XCTAssertEqual(farUpPlan.targetY, 1600)
+        XCTAssertEqual(farUpPlan.preJumpY, 2320)
+        XCTAssertTrue(farUpPlan.animated)
+
+        let reducedPlan = core.tocJumpPlan(for: far, reduceMotion: true)
+        XCTAssertNil(reducedPlan.preJumpY)
+        XCTAssertEqual(reducedPlan.targetY, 5000)
+        XCTAssertFalse(reducedPlan.animated)
+    }
+
     func testProgressHeadingAndPositionRoundTrip() throws {
         var core = ReaderScrollCore()
         core.viewportSize = CGSize(width: 1000, height: 800)

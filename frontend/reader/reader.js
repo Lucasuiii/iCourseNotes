@@ -242,6 +242,9 @@
     var readerHeads = [];
     var tocItems = [];
     var lastActiveTocId = null;
+    var tocIndicator = null;
+    var tocUserScrollUntil = 0;
+    var tocArriveTimer = 0;
     var tocCurrentLabel = tocToggle ? tocToggle.querySelector('.toc-current') : null;
     var expandedOutline = false;
     var positionTimer = 0;
@@ -250,6 +253,7 @@
     var lastTocDrawerState = '';
     var selectedMath = new Set();
     var selectionFrame = 0;
+    var lastSelectionBounds = null;
     var restoration = null;
     var searchVisit = false;
     var outlineOverride = true;
@@ -663,10 +667,13 @@
         '</span>' : '';
       var visibleHeads = expandedOutline ? readerHeads : shallow;
       toc.innerHTML = '<div class="toc-title"><span>目录</span>' + toggle + '</div>' +
+        '<div class="toc-list"><span class="toc-indicator" aria-hidden="true"></span>' +
         visibleHeads.map(function (item) {
           var label = esc(item.label || item.heading);
           return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + '</a>';
-        }).join('');
+        }).join('') +
+        '</div>';
+      tocIndicator = toc.querySelector('.toc-indicator');
       var links = toc.querySelectorAll('a');
       tocItems = [];
       for (var i = 0; i < visibleHeads.length && i < links.length; i++) {
@@ -690,6 +697,51 @@
       drawOutline();
     }
 
+    function updateTocIndicator(activeLink) {
+      if (!tocIndicator) return;
+      if (!activeLink) {
+        tocIndicator.style.opacity = '0';
+        return;
+      }
+      tocIndicator.style.opacity = '1';
+      tocIndicator.style.height = Math.max(14, activeLink.offsetHeight || 22) + 'px';
+      tocIndicator.style.transform = 'translateY(' + (activeLink.offsetTop || 0) + 'px)';
+    }
+
+    function ensureTocItemVisible(activeLink) {
+      if (!toc || !activeLink || toc.hidden) return;
+      if (toc.scrollHeight <= toc.clientHeight + 1) return;
+      if (performance.now() < tocUserScrollUntil) return;
+      var itemTop = activeLink.offsetTop;
+      var listEl = activeLink.offsetParent;
+      if (listEl && listEl !== toc) itemTop += listEl.offsetTop;
+      var itemBottom = itemTop + (activeLink.offsetHeight || 23);
+      var pad = 24;
+      var viewTop = toc.scrollTop;
+      var viewBottom = viewTop + toc.clientHeight;
+      var nextTop = null;
+      if (itemTop - pad < viewTop) {
+        nextTop = Math.max(0, itemTop - pad);
+      } else if (itemBottom + pad > viewBottom) {
+        nextTop = Math.min(toc.scrollHeight - toc.clientHeight, itemBottom + pad - toc.clientHeight);
+      }
+      if (nextTop !== null && Math.abs(nextTop - viewTop) > 1) {
+        var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (typeof toc.scrollTo === 'function') {
+          toc.scrollTo({ top: nextTop, behavior: reduced ? 'auto' : 'smooth' });
+        } else {
+          toc.scrollTop = nextTop;
+        }
+      }
+    }
+
+    function pulseProgressBar() {
+      if (!bar) return;
+      bar.classList.add('active');
+      clearTimeout(progressFadeTimer);
+      progressFadeTimer = setTimeout(function () { bar.classList.remove('active'); }, 1200);
+    }
+
     function onScroll(fromUserScroll) {
       if (nativeScroll || !isActive() || !note) return;
       var max = document.documentElement.scrollHeight - innerHeight;
@@ -706,9 +758,7 @@
         var showProgress = y > 12 && pct > 0;
         bar.classList.toggle('visible', showProgress);
         if (showProgress && fromUserScroll) {
-          bar.classList.add('active');
-          clearTimeout(progressFadeTimer);
-          progressFadeTimer = setTimeout(function () { bar.classList.remove('active'); }, 1200);
+          pulseProgressBar();
         } else if (!showProgress) {
           clearTimeout(progressFadeTimer);
           bar.classList.remove('active');
@@ -717,11 +767,17 @@
       if (current !== lastActiveTocId) {
         lastActiveTocId = current;
         var label = '';
+        var activeLink = null;
         for (var j = 0; j < tocItems.length; j++) {
           var on = tocItems[j].id === current;
           tocItems[j].a.classList.toggle('active', on);
-          if (on) label = tocItems[j].label;
+          if (on) {
+            label = tocItems[j].label;
+            activeLink = tocItems[j].a;
+          }
         }
+        updateTocIndicator(activeLink);
+        ensureTocItemVisible(activeLink);
         if (tocCurrentLabel) tocCurrentLabel.textContent = label;
       }
     }
@@ -745,6 +801,60 @@
     function cancelPageScroll() {
       if (pageScrollFrame) cancelAnimationFrame(pageScrollFrame);
       pageScrollFrame = 0;
+    }
+
+    function flashHeading(targetEl) {
+      if (!targetEl) return;
+      clearTimeout(tocArriveTimer);
+      tocArriveTimer = 0;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var prev = content.querySelector('.ics-toc-arrive');
+      if (prev) prev.classList.remove('ics-toc-arrive');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('ics-toc-arrive');
+      tocArriveTimer = setTimeout(function () {
+        targetEl.classList.remove('ics-toc-arrive');
+        tocArriveTimer = 0;
+      }, 850);
+    }
+
+    function scrollToHeading(targetEl) {
+      if (!targetEl) return;
+      cancelPageScroll();
+      var limit = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+      var target = Math.min(limit, Math.max(0, docTopOf(targetEl) - (readerTopOffset() + 24)));
+      var current = scrollY;
+      var distance = Math.abs(target - current);
+      if (distance < 1) {
+        flashHeading(targetEl);
+        return;
+      }
+      if (target > 12) pulseProgressBar();
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        scrollTo(0, target);
+        return;
+      }
+      var maxDirectDistance = innerHeight * 3;
+      var start = current;
+      if (distance > maxDirectDistance) {
+        var dir = target > current ? 1 : -1;
+        start = Math.min(limit, Math.max(0, target - dir * innerHeight * 0.9));
+        scrollTo(0, start);
+      }
+      var startedAt = performance.now();
+      var duration = 220;
+      function step(now) {
+        var progress = Math.min(1, (now - startedAt) / duration);
+        var eased = 1 - Math.pow(1 - progress, 3);
+        scrollTo(0, start + (target - start) * eased);
+        if (progress < 1) {
+          pageScrollFrame = requestAnimationFrame(step);
+        } else {
+          pageScrollFrame = 0;
+          flashHeading(targetEl);
+        }
+      }
+      pageScrollFrame = requestAnimationFrame(step);
     }
 
     function scrollPage(direction, repeated) {
@@ -783,32 +893,106 @@
       return range.collapsed ? null : range;
     }
 
-    function paintSelection() {
+    function topChildOf(root, node) {
+      var cur = node;
+      while (cur && cur.parentNode !== root) cur = cur.parentNode;
+      return cur;
+    }
+
+    function collectSelectionScope(range) {
+      var root = range.commonAncestorContainer;
+      if (root.nodeType !== Node.ELEMENT_NODE) return { scopedRoots: [], hasMath: false };
+      var first = topChildOf(root, range.startContainer);
+      var last = topChildOf(root, range.endContainer);
+      var scopedRoots = [];
+      var hasMath = false;
+      if (first && last && first !== root && last !== root) {
+        for (var cur = first; cur; cur = cur.nextSibling) {
+          scopedRoots.push(cur);
+          if (!hasMath && cur.nodeType === Node.ELEMENT_NODE && (cur.matches('.katex') || cur.querySelector('.katex'))) {
+            hasMath = true;
+          }
+          if (cur === last) break;
+        }
+        return { scopedRoots: scopedRoots, hasMath: hasMath };
+      }
+      return { scopedRoots: [root], hasMath: !!root.querySelector('.katex') };
+    }
+
+    function selectionHasKatex(range) {
+      var startEl = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
+      var endEl = range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement;
+      if ((startEl && startEl.closest('.katex')) || (endEl && endEl.closest('.katex'))) return true;
+      return collectSelectionScope(range).hasMath;
+    }
+
+    function paintSelection(force) {
       var range = isActive() ? readerSelection() : null;
+      if (!range) {
+        if (!force && lastSelectionBounds === null) return;
+        lastSelectionBounds = null;
+      } else {
+        if (!force && lastSelectionBounds &&
+            lastSelectionBounds.sc === range.startContainer &&
+            lastSelectionBounds.so === range.startOffset &&
+            lastSelectionBounds.ec === range.endContainer &&
+            lastSelectionBounds.eo === range.endOffset) {
+          return;
+        }
+        lastSelectionBounds = {
+          sc: range.startContainer,
+          so: range.startOffset,
+          ec: range.endContainer,
+          eo: range.endOffset
+        };
+      }
       var next = new Set();
       var registry = window.CSS && window.CSS.highlights;
       var split = range && (range.startContainer !== range.endContainer || range.startContainer.nodeType === Node.ELEMENT_NODE) &&
         registry && window.Highlight;
-      var runs = split ? new Highlight() : null;
+      var runs = null;
       if (range) {
         var root = range.commonAncestorContainer;
         var parent = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
         var formula = parent && parent.closest ? parent.closest('.katex') : null;
         if (formula) next.add(formula);
         else if (root.nodeType !== Node.TEXT_NODE) {
-          var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
-            if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
-            if (node.nodeType === Node.TEXT_NODE) return runs ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-            if (node.matches('.katex')) next.add(node);
-            return node.matches('.katex, button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')
-              ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-          });
-          for (var node; (node = walker.nextNode());) {
-            if (!node.data.trim()) continue;
-            var run = document.createRange();
-            run.setStart(node, node === range.startContainer ? range.startOffset : 0);
-            run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
-            if (!run.collapsed) runs.add(run);
+          var scopeInfo = collectSelectionScope(range);
+          if (scopeInfo.hasMath) {
+            runs = split ? new Highlight() : null;
+            for (var ri = 0; ri < scopeInfo.scopedRoots.length; ri++) {
+              var scope = scopeInfo.scopedRoots[ri];
+              if (scope.nodeType === Node.TEXT_NODE) {
+                if (runs && scope.data.trim()) {
+                  var tr = document.createRange();
+                  tr.setStart(scope, scope === range.startContainer ? range.startOffset : 0);
+                  tr.setEnd(scope, scope === range.endContainer ? range.endOffset : scope.length);
+                  if (!tr.collapsed) runs.add(tr);
+                }
+                continue;
+              }
+              if (scope.nodeType !== Node.ELEMENT_NODE) continue;
+              if (scope.matches('.katex')) { next.add(scope); continue; }
+              if (scope.matches('button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')) continue;
+              var walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
+                if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+                if (node.nodeType === Node.TEXT_NODE) return runs ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+                if (node.matches('.katex')) next.add(node);
+                return node.matches('.katex, button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')
+                  ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+              });
+              if (runs) {
+                for (var node; (node = walker.nextNode());) {
+                  if (!node.data.trim()) continue;
+                  var run = document.createRange();
+                  run.setStart(node, node === range.startContainer ? range.startOffset : 0);
+                  run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+                  if (!run.collapsed) runs.add(run);
+                }
+              } else {
+                while (walker.nextNode()) {}
+              }
+            }
           }
         }
       }
@@ -824,7 +1008,7 @@
       cancelAnimationFrame(selectionFrame);
       var sel = getSelection();
       if (!event || event.type !== 'selectionchange' || (sel && sel.isCollapsed)) paintSelection();
-      else selectionFrame = requestAnimationFrame(paintSelection);
+      else selectionFrame = requestAnimationFrame(function () { paintSelection(); });
     }
 
     function handleArrow(key, repeated) {
@@ -920,7 +1104,7 @@
     function draw() {
       cancelPageScroll();
       if (readerSelection()) getSelection().removeAllRanges();
-      paintSelection();
+      paintSelection(true);
       var figs = (note.figures && note.figures.figures) || note.summary_figures || [];
       var printing = !!opts.print;
       document.documentElement.classList.toggle('print', printing);
@@ -988,6 +1172,9 @@
       tocToggle.addEventListener('click', function (e) { e.stopPropagation(); toggleToc(); });
     }
     if (toc) {
+      ['wheel', 'touchstart', 'pointerdown'].forEach(function (type) {
+        toc.addEventListener(type, function () { tocUserScrollUntil = performance.now() + 900; }, { passive: true });
+      });
       toc.addEventListener('click', function (e) {
         var link = e.target.closest('a');
         if (link) {
@@ -995,7 +1182,7 @@
           closeToc();
           // An outline jump is part of the current lecture, not a new history entry.
           e.preventDefault();
-          document.getElementById(link.hash.slice(1))?.scrollIntoView({block:'start'});
+          scrollToHeading(document.getElementById(link.hash.slice(1)));
         }
         var depthBtn = e.target.closest('.toc-depth');
         if (depthBtn) {
@@ -1100,6 +1287,7 @@
       var original = readerSelection();
       if (!original || !e.clipboardData) return;
       var range = original;
+      if (!selectionHasKatex(range)) return;
       var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
       var a = edge(range.startContainer), b = edge(range.endContainer);
       if (a) range.setStartBefore(a);
@@ -1107,7 +1295,6 @@
       var box = document.createElement('div');
       box.style.cssText = 'position:fixed;left:-99999px;top:0;width:700px;white-space:normal';
       box.appendChild(range.cloneContents());
-      box.querySelectorAll('.katex.selected').forEach(function (k) { k.classList.remove('selected'); });
       if (!box.querySelector('.katex')) return;
       box.querySelectorAll('.katex-display').forEach(function (d) {
         var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
@@ -1175,6 +1362,9 @@
         readerHeads = [];
         tocItems = [];
         lastActiveTocId = null;
+        tocIndicator = null;
+        clearTimeout(tocArriveTimer);
+        tocArriveTimer = 0;
         clearTimeout(progressFadeTimer);
         if (bar) {
           bar.style.transform = '';
@@ -1182,7 +1372,7 @@
         }
         cancelPageScroll();
         if (readerSelection()) getSelection().removeAllRanges();
-        paintSelection();
+        paintSelection(true);
         if (window.ICSAnnotations) window.ICSAnnotations.clear();
         note = null;
         opts = {};
@@ -1230,6 +1420,10 @@
         else delete document.documentElement.dataset.theme;
       },
       toggleToc: toggleToc,
+      flashHeading: function (id) {
+        if (!id) return;
+        flashHeading(document.getElementById(id));
+      },
       setAnnotations: function (items) { if (window.ICSAnnotations) window.ICSAnnotations.setAnnotations(items); },
       openAnnotationsSummary: function (items, options) { if (window.ICSAnnotations) window.ICSAnnotations.openSummary(items, options); },
       toggleAnnotationsSummary: function (items, options) { if (window.ICSAnnotations) window.ICSAnnotations.toggleSummary(items, options); },

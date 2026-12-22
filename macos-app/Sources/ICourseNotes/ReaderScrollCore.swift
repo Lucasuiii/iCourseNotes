@@ -229,8 +229,30 @@ struct ReaderScrollCore: Equatable, Sendable {
         return current
     }
 
+    struct TocJumpPlan: Equatable, Sendable {
+        let preJumpY: Double?
+        let targetY: Double
+        let animated: Bool
+    }
+
     func targetY(for heading: ReaderHeadingMetric) -> Double {
         min(maxScrollY, max(0, heading.top - (readerTop + 24)))
+    }
+
+    func tocJumpPlan(for heading: ReaderHeadingMetric, reduceMotion: Bool) -> TocJumpPlan {
+        let target = targetY(for: heading)
+        let current = scrollY
+        let distance = abs(target - current)
+        if reduceMotion || distance < 1 || viewportSize.height <= 0 {
+            return TocJumpPlan(preJumpY: nil, targetY: target, animated: false)
+        }
+        let vh = Double(viewportSize.height)
+        if distance > vh * 3 {
+            let dir = target > current ? 1.0 : -1.0
+            let preJump = ReaderScrollCore.clampedScrollY(target - dir * vh * 0.9, maxScrollY: maxScrollY)
+            return TocJumpPlan(preJumpY: preJump, targetY: target, animated: true)
+        }
+        return TocJumpPlan(preJumpY: nil, targetY: target, animated: true)
     }
 
     /// Matches reader.js `currentPosition()` so positions round-trip seamlessly across scroll modes.

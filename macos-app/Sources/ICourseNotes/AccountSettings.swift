@@ -148,7 +148,7 @@ struct AccountSettings: View {
         Binding(get: { draft[key] ?? "" }, set: { value in
             if key != DesktopCredentials.api && value != draft[key] { catalog = [:] }
             if key == "STUID", value != draft[key] {
-                if personal && draft[key] != nil { courses = "" }
+                if onboarding && personal && draft[key] != nil { courses = "" }
                 draft["UISPSW"] = nil
                 draft["UIS_OTP_SECRET"] = nil
             }
@@ -960,6 +960,24 @@ struct AccountSettings: View {
         }
     }
 
+    /// Determines whether committing a campus account change should clear personal local courses.
+    /// Draft-only edits must never clear persisted courses before commit.
+    static func shouldClearPersonalCourses(personal: Bool, previousStudent: String?, committedStudent: String?) -> Bool {
+        guard personal, let previous = previousStudent, !previous.isEmpty else { return false }
+        return previous != committedStudent
+    }
+
+    /// Merges a committed value back into the live draft only when the user has not
+    /// modified the draft while the save request was in flight.
+    @discardableResult
+    static func mergeCommitted<T: Equatable>(submitted: T, committed: T, live: inout T) -> Bool {
+        if live == submitted {
+            live = committed
+            return true
+        }
+        return false
+    }
+
     private func saveAPIKey(_ bridge: Bridge) {
         guard !savingAPIKey else { return }
         let newValue = draft[DesktopCredentials.api]
@@ -981,8 +999,10 @@ struct AccountSettings: View {
                     }
                 }.value
                 saved[DesktopCredentials.api] = finalValue
-                draft[DesktopCredentials.api] = finalValue
-                apiKeyMessage = "已保存。"
+                var liveValue = draft[DesktopCredentials.api]
+                let applied = Self.mergeCommitted(submitted: newValue, committed: finalValue, live: &liveValue)
+                draft[DesktopCredentials.api] = liveValue
+                apiKeyMessage = applied ? "已保存。" : "已保存上一版；当前还有新修改未保存。"
             } catch {
                 apiKeyFailed = true
                 apiKeyMessage = Self.errorText(error, fallback: "密钥保存失败，请重试。")
@@ -992,7 +1012,9 @@ struct AccountSettings: View {
 
     private func saveCampus(_ bridge: Bridge) {
         guard !savingCampus else { return }
-        let subset = draft.filter { DesktopCredentials.campus.contains($0.key) }
+        let submitted = draft.filter { DesktopCredentials.campus.contains($0.key) }
+        let previousStudent = saved["STUID"]
+        let isPersonal = personal
         let store = bridge.credentials
         savingCampus = true
         campusFailed = false
@@ -1000,19 +1022,27 @@ struct AccountSettings: View {
         Task { @MainActor in
             defer { savingCampus = false }
             do {
-                let valid = try await Task.detached { try store.validated(subset) }.value
+                let valid = try await Task.detached { try store.validated(submitted) }.value
+                let committed = valid.filter { DesktopCredentials.campus.contains($0.key) }
                 _ = try await Task.detached {
                     try store.update { current in
                         var next = current
-                        for key in DesktopCredentials.campus { next[key] = valid[key] }
+                        for key in DesktopCredentials.campus { next[key] = committed[key] }
                         return next
                     }
                 }.value
-                for key in DesktopCredentials.campus {
-                    saved[key] = valid[key]
-                    draft[key] = valid[key]
+                for key in DesktopCredentials.campus { saved[key] = committed[key] }
+                var liveCampus = draft.filter { DesktopCredentials.campus.contains($0.key) }
+                let applied = Self.mergeCommitted(submitted: submitted, committed: committed, live: &liveCampus)
+                if applied {
+                    for key in DesktopCredentials.campus { draft[key] = liveCampus[key] }
                 }
-                campusMessage = "已保存。"
+                if Self.shouldClearPersonalCourses(personal: isPersonal, previousStudent: previousStudent, committedStudent: committed["STUID"]) {
+                    courses = ""
+                    followCloud = false
+                    saveLocalCourses(bridge)
+                }
+                campusMessage = applied ? "已保存。" : "已保存上一版；当前还有新修改未保存。"
             } catch {
                 campusFailed = true
                 campusMessage = Self.errorText(error, fallback: "校园账号保存失败，请重试。")
@@ -1046,8 +1076,12 @@ struct AccountSettings: View {
                     try CloudSubscription.update(list, repo: repo, path: bridge.executablePath)
                 }.value
                 model.account.defaults.set(list, forKey: "cloudCourses." + repo)
-                cloud.accept(list)
-                cloudMessage = list.isEmpty ? "已同步，云端自动识别已暂停。" : "已同步到云端。"
+                let applied = cloud.accept(list, ifCurrentIs: list)
+                if applied {
+                    cloudMessage = list.isEmpty ? "已同步，云端自动识别已暂停。" : "已同步到云端。"
+                } else {
+                    cloudMessage = "已同步上一版；当前还有新修改未同步。"
+                }
             } catch {
                 cloudFailed = true
                 cloudMessage = Self.errorText(error, fallback: "云端订阅同步失败，请重试。")
@@ -1067,9 +1101,9 @@ struct AccountSettings: View {
                 let updated = try await bridge.run(["summary-prompts-save"], input: payload, as: SummaryPromptsSnapshot.self)
                 promptSnapshot = updated
                 let next = SummaryPromptsDraft(from: updated)
-                promptDraft = next
                 savedPromptDraft = next
-                promptsMessage = "已保存，下次启动或重生成摘要时生效。"
+                let applied = Self.mergeCommitted(submitted: Optional(currentPromptDraft), committed: Optional(next), live: &promptDraft)
+                promptsMessage = applied ? "已保存，下次启动或重生成摘要时生效。" : "已保存上一版；当前还有新修改未保存。"
             } catch {
                 promptsFailed = true
                 promptsMessage = Self.errorText(error, fallback: "摘要风格保存失败，请重试。")

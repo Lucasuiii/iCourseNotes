@@ -72,13 +72,22 @@ struct DesktopCredentials: Sendable {
     /// Serializes a read-modify-write cycle against Keychain so concurrent scoped saves
     /// cannot overwrite each other with stale snapshots.
     @discardableResult
-    func update(_ transform: (Values) throws -> Values) throws -> Values {
-        try Self.writeQueue.sync {
+    static func serializedUpdate(
+        read: () throws -> Values,
+        write: (Values) throws -> Void,
+        transform: (Values) throws -> Values
+    ) throws -> Values {
+        try writeQueue.sync {
             let current = try read()
             let next = try transform(current)
             if next != current { try write(next) }
             return next
         }
+    }
+
+    @discardableResult
+    func update(_ transform: (Values) throws -> Values) throws -> Values {
+        try Self.serializedUpdate(read: read, write: write, transform: transform)
     }
 
     private func readRecord() throws -> Values {

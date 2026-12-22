@@ -141,6 +141,18 @@ struct CloudSubscription {
         restore()
     }
 
+    /// Records the newly saved cloud list and only resets `ids` if the user
+    /// has not edited the draft since submitting the save.
+    @discardableResult
+    mutating func accept(_ list: String, ifCurrentIs expected: String) -> Bool {
+        saved = list
+        if ids == expected {
+            restore()
+            return true
+        }
+        return false
+    }
+
     mutating func prepare() throws {
         let normalized = try PersonalWorkspace.normalize(ids)
         guard !normalized.isEmpty || ids.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

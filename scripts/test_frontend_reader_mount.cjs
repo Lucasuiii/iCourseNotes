@@ -186,6 +186,67 @@ const DOMPurify = require('dompurify');
   delete w.document.documentElement.scrollHeight;
   assert(positions.has('d1'), 'scroll in reader must emit position event');
 
+  // Regression 1: reader.clear() / reader.load() while a cross-node math selection is active must clear stale highlights.
+  const activeSelRange = w.document.createRange();
+  activeSelRange.setStart(ps[0].firstChild, 0);
+  activeSelRange.setEnd(ps[1].firstChild, 4);
+  sel.removeAllRanges();
+  sel.addRange(activeSelRange);
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(w.document.documentElement.classList.contains('split-selection'));
+  assert(w.CSS.highlights.has('reader-selection'));
+  reader.clear();
+  assert(!w.document.documentElement.classList.contains('split-selection'), 'clear() must clear split-selection');
+  assert(!w.CSS.highlights.has('reader-selection'), 'clear() must delete reader-selection highlight');
+
+  reader.load(note1, { readerID: 'd1' });
+  const psReload = Array.from(w.document.querySelectorAll('#prose > p')).filter(p => p.textContent.trim().length > 0 && !p.querySelector('.katex-display'));
+  const reloadRange = w.document.createRange();
+  reloadRange.setStart(psReload[0].firstChild, 0);
+  reloadRange.setEnd(psReload[1].firstChild, 4);
+  sel.removeAllRanges();
+  sel.addRange(reloadRange);
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(w.document.documentElement.classList.contains('split-selection'));
+  reader.load(note1, { readerID: 'd1' });
+  assert(!w.document.documentElement.classList.contains('split-selection'), 'load() must clear stale split-selection');
+  assert(!w.CSS.highlights.has('reader-selection'), 'load() must delete stale reader-selection highlight');
+
+  // Regression 2: cross-node formula selection must still mark .katex.selected without CSS Highlight API.
+  const savedCSS = w.CSS;
+  const savedHighlight = w.Highlight;
+  w.CSS = {};
+  w.Highlight = undefined;
+  const psFallback = Array.from(w.document.querySelectorAll('#prose > p')).filter(p => p.textContent.trim().length > 0 && !p.querySelector('.katex-display'));
+  const fallbackRange = w.document.createRange();
+  fallbackRange.setStart(psFallback[0].firstChild, 0);
+  fallbackRange.setEnd(psFallback[1].firstChild, 4);
+  sel.removeAllRanges();
+  sel.addRange(fallbackRange);
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(!w.document.documentElement.classList.contains('split-selection'));
+  assert(psFallback[0].querySelector('.katex').classList.contains('selected'), 'inline KaTeX must still get .selected without CSS Highlight API');
+  sel.removeAllRanges();
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(!psFallback[0].querySelector('.katex').classList.contains('selected'));
+  w.CSS = savedCSS;
+  w.Highlight = savedHighlight;
+
+  // Regression 3: repeated selectionchange via requestAnimationFrame with unchanged bounds must hit the cache.
+  const psCache = Array.from(w.document.querySelectorAll('#prose > p')).filter(p => p.textContent.trim().length > 0 && !p.querySelector('.katex-display'));
+  const cacheRange = w.document.createRange();
+  cacheRange.setStart(psCache[0].firstChild, 0);
+  cacheRange.setEnd(psCache[1].firstChild, 4);
+  sel.removeAllRanges();
+  sel.addRange(cacheRange);
+  w.document.dispatchEvent(new w.Event('selectionchange'));
+  await new Promise(res => setTimeout(res, 25));
+  const firstHighlight = w.CSS.highlights.get('reader-selection');
+  assert(firstHighlight, 'first selectionchange must paint reader-selection');
+  w.document.dispatchEvent(new w.Event('selectionchange'));
+  await new Promise(res => setTimeout(res, 25));
+  assert.strictEqual(w.CSS.highlights.get('reader-selection'), firstHighlight, 'unchanged selectionchange must reuse cached highlight');
+
   // Session cleanup must remove decrypted content without destroying host slots.
   reader.load({...note1, transcript: 'PRIVATE_TRANSCRIPT', ppt_pages: [{page_num: 1, text: 'PRIVATE_SLIDE'}]}, { readerID: 'd1' });
   const article = w.document.getElementById('content');

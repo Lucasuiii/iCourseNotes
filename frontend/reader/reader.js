@@ -899,31 +899,40 @@
       return cur;
     }
 
-    function selectionHasKatex(range) {
-      var startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-      var endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-      if ((startEl && startEl.closest('.katex')) || (endEl && endEl.closest('.katex'))) return true;
+    function collectSelectionScope(range) {
       var root = range.commonAncestorContainer;
-      if (root.nodeType !== 1) return false;
+      if (root.nodeType !== Node.ELEMENT_NODE) return { scopedRoots: [], hasMath: false };
       var first = topChildOf(root, range.startContainer);
       var last = topChildOf(root, range.endContainer);
+      var scopedRoots = [];
+      var hasMath = false;
       if (first && last && first !== root && last !== root) {
         for (var cur = first; cur; cur = cur.nextSibling) {
-          if (cur.nodeType === 1 && (cur.matches('.katex') || cur.querySelector('.katex'))) return true;
+          scopedRoots.push(cur);
+          if (!hasMath && cur.nodeType === Node.ELEMENT_NODE && (cur.matches('.katex') || cur.querySelector('.katex'))) {
+            hasMath = true;
+          }
           if (cur === last) break;
         }
-        return false;
+        return { scopedRoots: scopedRoots, hasMath: hasMath };
       }
-      return !!root.querySelector('.katex');
+      return { scopedRoots: [root], hasMath: !!root.querySelector('.katex') };
     }
 
-    function paintSelection() {
+    function selectionHasKatex(range) {
+      var startEl = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
+      var endEl = range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement;
+      if ((startEl && startEl.closest('.katex')) || (endEl && endEl.closest('.katex'))) return true;
+      return collectSelectionScope(range).hasMath;
+    }
+
+    function paintSelection(force) {
       var range = isActive() ? readerSelection() : null;
       if (!range) {
-        if (lastSelectionBounds === null) return;
+        if (!force && lastSelectionBounds === null) return;
         lastSelectionBounds = null;
       } else {
-        if (lastSelectionBounds &&
+        if (!force && lastSelectionBounds &&
             lastSelectionBounds.sc === range.startContainer &&
             lastSelectionBounds.so === range.startOffset &&
             lastSelectionBounds.ec === range.endContainer &&
@@ -948,28 +957,13 @@
         var formula = parent && parent.closest ? parent.closest('.katex') : null;
         if (formula) next.add(formula);
         else if (root.nodeType !== Node.TEXT_NODE) {
-          var first = topChildOf(root, range.startContainer);
-          var last = topChildOf(root, range.endContainer);
-          var hasMath = false;
-          var scopedRoots = [];
-          if (first && last && first !== root && last !== root) {
-            for (var cur = first; cur; cur = cur.nextSibling) {
-              scopedRoots.push(cur);
-              if (!hasMath && cur.nodeType === 1 && (cur.matches('.katex') || cur.querySelector('.katex'))) {
-                hasMath = true;
-              }
-              if (cur === last) break;
-            }
-          } else {
-            scopedRoots.push(root);
-            hasMath = !!root.querySelector('.katex');
-          }
-          if (split && hasMath) {
-            runs = new Highlight();
-            for (var ri = 0; ri < scopedRoots.length; ri++) {
-              var scope = scopedRoots[ri];
+          var scopeInfo = collectSelectionScope(range);
+          if (scopeInfo.hasMath) {
+            runs = split ? new Highlight() : null;
+            for (var ri = 0; ri < scopeInfo.scopedRoots.length; ri++) {
+              var scope = scopeInfo.scopedRoots[ri];
               if (scope.nodeType === Node.TEXT_NODE) {
-                if (scope.data.trim()) {
+                if (runs && scope.data.trim()) {
                   var tr = document.createRange();
                   tr.setStart(scope, scope === range.startContainer ? range.startOffset : 0);
                   tr.setEnd(scope, scope === range.endContainer ? range.endOffset : scope.length);
@@ -982,17 +976,21 @@
               if (scope.matches('button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')) continue;
               var walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
                 if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
-                if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+                if (node.nodeType === Node.TEXT_NODE) return runs ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
                 if (node.matches('.katex')) next.add(node);
                 return node.matches('.katex, button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')
                   ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
               });
-              for (var node; (node = walker.nextNode());) {
-                if (!node.data.trim()) continue;
-                var run = document.createRange();
-                run.setStart(node, node === range.startContainer ? range.startOffset : 0);
-                run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
-                if (!run.collapsed) runs.add(run);
+              if (runs) {
+                for (var node; (node = walker.nextNode());) {
+                  if (!node.data.trim()) continue;
+                  var run = document.createRange();
+                  run.setStart(node, node === range.startContainer ? range.startOffset : 0);
+                  run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+                  if (!run.collapsed) runs.add(run);
+                }
+              } else {
+                while (walker.nextNode()) {}
               }
             }
           }
@@ -1010,7 +1008,7 @@
       cancelAnimationFrame(selectionFrame);
       var sel = getSelection();
       if (!event || event.type !== 'selectionchange' || (sel && sel.isCollapsed)) paintSelection();
-      else selectionFrame = requestAnimationFrame(paintSelection);
+      else selectionFrame = requestAnimationFrame(function () { paintSelection(); });
     }
 
     function handleArrow(key, repeated) {
@@ -1105,9 +1103,8 @@
 
     function draw() {
       cancelPageScroll();
-      lastSelectionBounds = null;
       if (readerSelection()) getSelection().removeAllRanges();
-      paintSelection();
+      paintSelection(true);
       var figs = (note.figures && note.figures.figures) || note.summary_figures || [];
       var printing = !!opts.print;
       document.documentElement.classList.toggle('print', printing);
@@ -1374,9 +1371,8 @@
           bar.classList.remove('visible', 'active');
         }
         cancelPageScroll();
-        lastSelectionBounds = null;
         if (readerSelection()) getSelection().removeAllRanges();
-        paintSelection();
+        paintSelection(true);
         if (window.ICSAnnotations) window.ICSAnnotations.clear();
         note = null;
         opts = {};

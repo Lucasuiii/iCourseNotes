@@ -303,7 +303,8 @@ button.note-kicker:hover { text-decoration: underline; text-underline-offset: 3p
 /* Give WebKit block-level paint boundaries on long KaTeX pages without
    clipping overflowing math or changing the measured height of offscreen text. */
 @media screen {
-  html:not(.print) #prose > :is(p, ul, ol, blockquote) { position: relative; }
+  html:not(.print) #prose > *,
+  html:not(.print) #prose li { position: relative; }
 }
 .prose p { margin: 0 0 1.05em; }
 .prose ul, .prose ol { padding-left: 1.5em; margin: .4em 0 1.1em; }

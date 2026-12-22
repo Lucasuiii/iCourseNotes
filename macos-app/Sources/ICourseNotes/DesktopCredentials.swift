@@ -6,6 +6,7 @@ struct DesktopCredentials: Sendable {
     typealias Values = [String: String]
     static let campus = ["STUID", "UISPSW", "UIS_OTP_SECRET"]
     static let api = "DEEPSEEK_API_KEY"
+    private static let writeQueue = DispatchQueue(label: "io.github.lucasuiii.icoursenotes.credentials")
     let root: URL
     var database = false
     var engine: URL?
@@ -241,6 +242,27 @@ struct DesktopCredentials: Sendable {
             if other != old { try peer.writeRecord(old) }
             throw error
         }
+    }
+
+    /// Serializes a read-modify-write cycle against Keychain so concurrent scoped saves
+    /// cannot overwrite each other with stale snapshots.
+    @discardableResult
+    static func serializedUpdate(
+        read: () throws -> Values,
+        write: (Values) throws -> Void,
+        transform: (Values) throws -> Values
+    ) throws -> Values {
+        try writeQueue.sync {
+            let current = try read()
+            let next = try transform(current)
+            if next != current { try write(next) }
+            return next
+        }
+    }
+
+    @discardableResult
+    func update(_ transform: (Values) throws -> Values) throws -> Values {
+        try Self.serializedUpdate(read: read, write: write, transform: transform)
     }
 
     private func readRecord() throws -> Values {

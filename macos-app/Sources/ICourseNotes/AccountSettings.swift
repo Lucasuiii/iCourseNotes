@@ -31,9 +31,9 @@ struct AccountSettings: View {
             case .welcome: ""
             case .ready: "查看各项准备情况，点击任意一项返回调整。"
             case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
-            case .workspace: "管理本机账号、个人资料和工作区。修改头像或用户名后，点击「保存」生效。"
-            case .campus: "个人与项目工作区共用校园账号。修改后将在两个工作区生效。"
-            case .courses: "勾选需要生成笔记的课程，保存后在工作台的「识别」中检查回放。"
+            case .workspace: "管理本机账号、个人资料和工作区。头像与用户名更改自动保存。"
+            case .campus: "个人与项目工作区共用校园账号。修改后点击「保存」在两个工作区生效。"
+            case .courses: "勾选需要生成笔记的课程，本地勾选自动保存；云端订阅需点击「保存并同步」。"
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "添加并命名模型，选择默认模型，再为需要的任务单独指定。"
             case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
@@ -99,13 +99,43 @@ struct AccountSettings: View {
     @State private var promptDraft: SummaryPromptsDraft?
     @State private var savedPromptDraft: SummaryPromptsDraft?
     @State private var promptLoadError: String?
+    // Scoped save state (per side-effect boundary)
+    @State private var savingAI = false
+    @State private var aiSaveError: String?
+    @State private var savingAPIKey = false
+    @State private var apiKeyMessage = ""
+    @State private var apiKeyFailed = false
+    @State private var savingCampus = false
+    @State private var campusMessage = ""
+    @State private var campusFailed = false
+    @State private var savingCourses = false
+    @State private var coursesSaveError: String?
+    @State private var savingCloud = false
+    @State private var cloudMessage = ""
+    @State private var cloudFailed = false
+    @State private var savingPrompts = false
+    @State private var promptsMessage = ""
+    @State private var promptsFailed = false
+    @State private var savingProfile = false
+    @State private var profileMessage = ""
+    private var profileChanged: Bool { profile != savedProfile }
+    private var campusChanged: Bool { DesktopCredentials.campus.contains { draft[$0] != saved[$0] } }
+    private var apiKeyChanged: Bool { draft[DesktopCredentials.api] != saved[DesktopCredentials.api] }
+    private var aiConfigChanged: Bool { ai != savedAI }
+    private var aiUnsaved: Bool { loaded && (aiConfigChanged || apiKeyChanged || aiSaveError != nil) }
     private var promptsChanged: Bool { promptDraft != savedPromptDraft }
     private var credentialsChanged: Bool { ai != savedAI || draft != saved }
     private var localChanged: Bool { followCloud != savedFollowCloud || courses != savedCourses }
-    private var changed: Bool {
-        profile != savedProfile || cloudChanged || localChanged || credentialsChanged ||
+    private var anyUnsaved: Bool {
+        profileChanged || cloudChanged || localChanged || campusChanged || apiKeyChanged ||
+        aiConfigChanged || aiSaveError != nil || coursesSaveError != nil ||
         provider != savedProvider || options.variant != savedOptions.variant || promptsChanged
     }
+    private var anyBusy: Bool {
+        busy || savingAI || savingAPIKey || savingCampus || savingCourses ||
+        savingCloud || savingPrompts || savingProfile
+    }
+    private var changed: Bool { onboarding ? (anyUnsaved) : anyUnsaved }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -118,12 +148,14 @@ struct AccountSettings: View {
         Binding(get: { draft[key] ?? "" }, set: { value in
             if key != DesktopCredentials.api && value != draft[key] { catalog = [:] }
             if key == "STUID", value != draft[key] {
-                if personal && draft[key] != nil { courses = "" }
+                if onboarding && personal && draft[key] != nil { courses = "" }
                 draft["UISPSW"] = nil
                 draft["UIS_OTP_SECRET"] = nil
             }
             draft[key] = value.isEmpty ? nil : value
             checks[key == DesktopCredentials.api ? .api : .campus] = nil
+            if key == DesktopCredentials.api { apiKeyMessage = ""; apiKeyFailed = false }
+            else { campusMessage = ""; campusFailed = false }
             message = ""
         })
     }
@@ -206,10 +238,20 @@ struct AccountSettings: View {
                                 Text(page.hint).foregroundStyle(.secondary)
                             }
                         }
+                        if !onboarding, !loaded, model.bridge != nil, page != .health, page != .updates {
+                            card {
+                                HStack {
+                                    Text(message.isEmpty ? "未能读取当前设置。" : message)
+                                        .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
+                                    Spacer()
+                                    Button("重新读取") { perform(.load) }.disabled(busy)
+                                }
+                            }
+                        }
                         if page == .updates {
                             card {
                                 Label("软件更新", systemImage: "arrow.triangle.2.circlepath").font(.headline)
-                                UpdatePanel(updates: updates, model: model, hasChanges: changed)
+                                UpdatePanel(updates: updates, model: model, hasChanges: anyUnsaved)
                             }
                             if readerSession != nil || model.bridge != nil {
                                 card { FeaturesCard(session: readerSession, bridge: model.bridge) }
@@ -232,11 +274,27 @@ struct AccountSettings: View {
                                     accent: accent,
                                     retryLoad: { perform(.loadPrompts) }
                                 )
+                                if !onboarding, promptSnapshot != nil {
+                                    scopedActionBar(
+                                        busy: savingPrompts,
+                                        status: promptsMessage,
+                                        failed: promptsFailed,
+                                        dirty: promptsChanged,
+                                        revertTitle: "放弃修改",
+                                        saveTitle: "保存",
+                                        revert: {
+                                            promptDraft = savedPromptDraft
+                                            promptsMessage = ""
+                                            promptsFailed = false
+                                        },
+                                        save: { savePrompts(bridge) }
+                                    )
+                                }
                             case .courses:
                                 card {
                                     if !personal {
                                         Toggle("本地沿用云端笔记库订阅", isOn: $followCloud)
-                                        Text("勾选课程后，保存设置即可改用独立清单。关闭沿用并清空本地勾选，可暂停本地默认检查。")
+                                        Text("勾选课程后自动改用独立清单。关闭沿用并清空本地勾选，可暂停本地默认检查。")
                                             .font(.callout).foregroundStyle(.secondary)
                                     }
                                     CourseChooser(sequence: model.courseSequence, ids: $courses, term: $term, courses: catalog[term],
@@ -246,14 +304,47 @@ struct AccountSettings: View {
                                         .onChange(of: courses) { _, value in
                                             if value != savedCourses { followCloud = false }
                                         }
-                                    if !personal {
-                                        Button("清空本地和云端订阅") {
-                                            followCloud = false
-                                            courses = ""
-                                            cloud.pause()
+                                    if !onboarding {
+                                        HStack(spacing: 10) {
+                                            if savingCourses {
+                                                ProgressView().controlSize(.small)
+                                                Text("正在保存本地订阅…").font(.callout).foregroundStyle(.secondary)
+                                            } else if let error = coursesSaveError {
+                                                Text(error).font(.callout).foregroundStyle(.orange)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                Spacer()
+                                                Button("重试") { saveLocalCourses(bridge) }
+                                            }
                                         }
-                                        Text("保存并确认后暂停所有学期的自动识别，保留已有笔记。仍可临时选课。")
+                                    }
+                                    if !personal {
+                                        Divider()
+                                        HStack {
+                                            Button("清空本地和云端订阅") {
+                                                followCloud = false
+                                                courses = ""
+                                                cloud.pause()
+                                            }
+                                            Spacer()
+                                        }
+                                        Text("确认保存云端订阅后暂停所有学期的自动识别，保留已有笔记。仍可临时选课。")
                                             .font(.callout).foregroundStyle(.secondary)
+                                        if !onboarding {
+                                            scopedActionBar(
+                                                busy: savingCloud,
+                                                status: cloudMessage,
+                                                failed: cloudFailed,
+                                                dirty: cloudChanged,
+                                                revertTitle: "取消",
+                                                saveTitle: "保存并同步",
+                                                revert: {
+                                                    cloud.restore()
+                                                    cloudMessage = ""
+                                                    cloudFailed = false
+                                                },
+                                                save: { requestCloudSave() }
+                                            )
+                                        }
                                     }
                                 }
                             case .resources:
@@ -266,43 +357,21 @@ struct AccountSettings: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
                 }.id(page).disabled(busy || (!loaded && page != .health && page != .updates) || (updates.progress != nil && page != .updates))
-                Divider()
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }
-                    Text(message.isEmpty && changed ? "有未保存的更改" : message)
-                        .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if onboarding {
+                if onboarding {
+                    Divider()
+                    HStack {
+                        if busy { ProgressView().controlSize(.small) }
+                        Text(message.isEmpty && changed ? "有未保存的更改" : message)
+                            .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
                         Button("稍后设置") { finishSetup(openRecognition: false) }
                             .help("关闭引导，未保存的输入将被清除")
                         if step > 0 { Button("上一步") { page = pages[step-1]; message = "" } }
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
-                    } else if page == .updates {
-                        Text("更改自动保存").foregroundStyle(.secondary)
-                    } else if loaded {
-                        Button("还原") {
-                            profile = savedProfile
-                            cloud.restore()
-                            ai = savedAI
-                            draft = saved
-                            courses = savedCourses
-                            followCloud = savedFollowCloud
-                            provider = savedProvider
-                            options = savedOptions
-                            promptDraft = savedPromptDraft
-                            catalog = [:]
-                            checks = [:]
-                            message = ""
-                            failed = false
-                        }.disabled(!changed)
-                        Button("保存") { requestSave() }.buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction).disabled(!changed)
-                    } else if model.bridge != nil {
-                        Button("重新读取") { perform(.load) }
-                    }
-                }.disabled(busy).padding(.horizontal, 22).frame(minHeight: 62)
+                    }.disabled(busy).padding(.horizontal, 22).frame(minHeight: 62)
+                }
             }.background(AppTheme.paperBackground)
         }
         .frame(maxWidth: onboarding ? 814 : 880, maxHeight: onboarding ? 580 : .infinity)
@@ -324,13 +393,31 @@ struct AccountSettings: View {
             }
             if target != model.workbenchTab { model.showWorkbench(target) }
         }
-        .onChange(of: loaded && (ai != savedAI || draft[DesktopCredentials.api] != saved[DesktopCredentials.api])) { _, pending in
+        .onChange(of: aiUnsaved) { _, pending in
             model.hasUnsavedAISettings = pending
         }
-        .onChange(of: changed) { _, pending in
+        .onChange(of: anyUnsaved) { _, pending in
             if pending && !busy { message = ""; failed = false }
         }
-        .onChange(of: busy || changed) { _, needed in retainDraft = needed }
+        .onChange(of: anyBusy || anyUnsaved) { _, needed in retainDraft = needed }
+        .task(id: profile) {
+            guard !onboarding, loaded, profile != savedProfile else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            saveProfileNow()
+        }
+        .task(id: ai) {
+            guard !onboarding, loaded, let bridge = model.bridge, ai != savedAI else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            saveAISettings(bridge)
+        }
+        .task(id: "\(followCloud)|\(courses)") {
+            guard !onboarding, loaded, let bridge = model.bridge, localChanged else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            saveLocalCourses(bridge)
+        }
         .tint(accent)
         .onAppear {
             if onboarding { page = model.account.defaults.bool(forKey: "personalSetupComplete") ? .resources : .welcome }
@@ -340,10 +427,24 @@ struct AccountSettings: View {
             if options.variant == savedOptions.variant { options.variant = id }
             savedOptions.variant = id
         }
-        .onDisappear { model.hasUnsavedAISettings = false; ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]; promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil; catalog = [:]; checks = [:]; loaded = false }
+        .onDisappear {
+            model.hasUnsavedAISettings = false
+            ai = AISettings(); savedAI = AISettings(); draft = [:]; saved = [:]
+            promptSnapshot = nil; promptDraft = nil; savedPromptDraft = nil; promptLoadError = nil
+            aiSaveError = nil; coursesSaveError = nil
+            apiKeyMessage = ""; apiKeyFailed = false
+            campusMessage = ""; campusFailed = false
+            cloudMessage = ""; cloudFailed = false
+            promptsMessage = ""; promptsFailed = false
+            profileMessage = ""
+            catalog = [:]; checks = [:]; loaded = false
+        }
         .alert(cloud.ids.isEmpty ? "暂停云端自动识别？" : "替换云端全部课程？", isPresented: $confirmCloud) {
             Button("取消", role: .cancel) {}
-            Button("确认保存", role: .destructive) { perform(.save) }
+            Button("确认保存", role: .destructive) {
+                if onboarding { perform(.save) }
+                else if let bridge = model.bridge { saveCloud(bridge) }
+            }
         } message: {
             Text(cloud.ids.isEmpty
                  ? "将清空 \(repository) 所有学期的云端订阅。已有笔记不会删除。"
@@ -360,6 +461,37 @@ struct AccountSettings: View {
         } message: { Text("两个工作区共用校园账号，API 密钥、模型配置和笔记各自保存。") }
     }
 
+    private func scopedActionBar(
+        busy: Bool,
+        status: String,
+        failed: Bool,
+        dirty: Bool,
+        revertTitle: String,
+        saveTitle: String,
+        revert: @escaping () -> Void,
+        save: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            if busy { ProgressView().controlSize(.small) }
+            if !status.isEmpty {
+                Text(status)
+                    .font(.callout)
+                    .foregroundStyle(failed ? Color.red : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if dirty {
+                Text("有未保存的更改")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if dirty || !status.isEmpty {
+                Button(revertTitle, action: revert).disabled(busy || !dirty)
+                Button(saveTitle, action: save).buttonStyle(.borderedProminent).disabled(busy || !dirty)
+            }
+        }
+        .padding(.top, 4)
+    }
+
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14, content: content)
             .frame(maxWidth: .infinity, alignment: .leading).padding(16)
@@ -370,8 +502,15 @@ struct AccountSettings: View {
     private func workspace(_ bridge: Bridge) -> some View {
         Group {
             card {
-                AccountChooser(model: model, switchWorkspace: switchWorkspace).disabled(changed)
+                AccountChooser(model: model, switchWorkspace: switchWorkspace).disabled(anyUnsaved)
                 ProfileEditor(profile: $profile)
+                if !onboarding, savingProfile || !profileMessage.isEmpty {
+                    HStack(spacing: 8) {
+                        if savingProfile { ProgressView().controlSize(.small) }
+                        Text(savingProfile ? "正在保存…" : profileMessage)
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             }
             card {
                 Label("工作区", systemImage: "folder").font(.headline)
@@ -529,6 +668,23 @@ struct AccountSettings: View {
                     if !personal {
                         Button("从项目重新填入校园账号…") { confirmCampusReload = true }
                     }
+                    Divider()
+                    scopedActionBar(
+                        busy: savingCampus,
+                        status: campusMessage,
+                        failed: campusFailed,
+                        dirty: campusChanged,
+                        revertTitle: "还原",
+                        saveTitle: "保存",
+                        revert: {
+                            for key in DesktopCredentials.campus { draft[key] = saved[key] }
+                            catalog = [:]
+                            checks[.campus] = nil
+                            campusMessage = ""
+                            campusFailed = false
+                        },
+                        save: { if let bridge = model.bridge { saveCampus(bridge) } }
+                    )
                 }
             }
             privacy
@@ -566,6 +722,20 @@ struct AccountSettings: View {
                 card {
                     ModelLibraryEditor(bridge: bridge, catalog: model.agy,
                                        officialKey: draft[DesktopCredentials.api], settings: $ai, accent: accent, editing: $editingModel)
+                    if !onboarding, savingAI || aiSaveError != nil {
+                        Divider()
+                        HStack(spacing: 10) {
+                            if savingAI {
+                                ProgressView().controlSize(.small)
+                                Text("正在保存模型配置…").font(.callout).foregroundStyle(.secondary)
+                            } else if let error = aiSaveError {
+                                Text(error).font(.callout).foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer()
+                                Button("重试") { saveAISettings(bridge) }
+                            }
+                        }
+                    }
                 }
                 card {
                     ServiceList(bridge: bridge, catalog: model.agy,
@@ -580,6 +750,23 @@ struct AccountSettings: View {
                         PrivateEntry(title: "DeepSeek API Key", text: field(DesktopCredentials.api))
                         probe(.api, "测试连接")
                         Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
+                        if !onboarding {
+                            scopedActionBar(
+                                busy: savingAPIKey,
+                                status: apiKeyMessage,
+                                failed: apiKeyFailed,
+                                dirty: apiKeyChanged,
+                                revertTitle: "取消",
+                                saveTitle: "保存密钥",
+                                revert: {
+                                    draft[DesktopCredentials.api] = saved[DesktopCredentials.api]
+                                    checks[.api] = nil
+                                    apiKeyMessage = ""
+                                    apiKeyFailed = false
+                                },
+                                save: { saveAPIKey(bridge) }
+                            )
+                        }
                     }
                 }
             }
@@ -714,6 +901,225 @@ struct AccountSettings: View {
 
     private enum Operation: Equatable { case load, loadPrompts, save, reset, importLegacy, reloadCampus, importOTP(String), check(Page), changeWorkspace }
 
+    private func saveProfileNow() {
+        savingProfile = true
+        profile.save(to: model.account.defaults)
+        savedProfile = profile
+        profileMessage = "已自动保存。"
+        savingProfile = false
+    }
+
+    private func saveLocalCourses(_ bridge: Bridge) {
+        guard !savingCourses else { return }
+        savingCourses = true
+        coursesSaveError = nil
+        defer { savingCourses = false }
+        do {
+            let ids = try PersonalWorkspace.normalize(courses)
+            model.account.defaults.set(followCloud ? nil : ids, forKey: bridge.courseKey)
+            model.inventory = nil
+            model.selection = []
+            savedFollowCloud = followCloud
+            savedCourses = followCloud ? "" : ids
+            courses = savedCourses
+        } catch {
+            coursesSaveError = error.localizedDescription
+        }
+    }
+
+    private func saveAISettings(_ bridge: Bridge) {
+        guard !savingAI else { return }
+        let target = ai
+        let toEncode = settingsToSave
+        let store = bridge.credentials
+        let apiKey = saved[DesktopCredentials.api]
+        savingAI = true
+        aiSaveError = nil
+        Task { @MainActor in
+            do {
+                _ = try toEncode.resolved(apiKey)
+                let encoded = try toEncode.encoded()
+                _ = try await Task.detached {
+                    try store.update { current in
+                        var next = current
+                        next[AISettings.storage] = encoded
+                        return next
+                    }
+                }.value
+                savingAI = false
+                savedAI = target
+                model.activeLibrary = toEncode.library
+                legacyModels = toEncode.library == nil
+                if ai != savedAI {
+                    saveAISettings(bridge)
+                }
+            } catch {
+                savingAI = false
+                aiSaveError = Self.errorText(error, fallback: "模型配置保存失败，更改已保留。")
+            }
+        }
+    }
+
+    /// Determines whether committing a campus account change should clear personal local courses.
+    /// Draft-only edits must never clear persisted courses before commit.
+    static func shouldClearPersonalCourses(personal: Bool, previousStudent: String?, committedStudent: String?) -> Bool {
+        guard personal, let previous = previousStudent, !previous.isEmpty else { return false }
+        return previous != committedStudent
+    }
+
+    /// Merges a committed value back into the live draft only when the user has not
+    /// modified the draft while the save request was in flight.
+    @discardableResult
+    static func mergeCommitted<T: Equatable>(submitted: T, committed: T, live: inout T) -> Bool {
+        if live == submitted {
+            live = committed
+            return true
+        }
+        return false
+    }
+
+    private func saveAPIKey(_ bridge: Bridge) {
+        guard !savingAPIKey else { return }
+        let newValue = draft[DesktopCredentials.api]
+        let subset: DesktopCredentials.Values = newValue.map { [DesktopCredentials.api: $0] } ?? [:]
+        let store = bridge.credentials
+        savingAPIKey = true
+        apiKeyFailed = false
+        apiKeyMessage = ""
+        Task { @MainActor in
+            defer { savingAPIKey = false }
+            do {
+                let valid = subset.isEmpty ? [:] : try await Task.detached { try store.validated(subset) }.value
+                let finalValue = valid[DesktopCredentials.api]
+                _ = try await Task.detached {
+                    try store.update { current in
+                        var next = current
+                        next[DesktopCredentials.api] = finalValue
+                        return next
+                    }
+                }.value
+                saved[DesktopCredentials.api] = finalValue
+                var liveValue = draft[DesktopCredentials.api]
+                let applied = Self.mergeCommitted(submitted: newValue, committed: finalValue, live: &liveValue)
+                draft[DesktopCredentials.api] = liveValue
+                apiKeyMessage = applied ? "已保存。" : "已保存上一版；当前还有新修改未保存。"
+            } catch {
+                apiKeyFailed = true
+                apiKeyMessage = Self.errorText(error, fallback: "密钥保存失败，请重试。")
+            }
+        }
+    }
+
+    private func saveCampus(_ bridge: Bridge) {
+        guard !savingCampus else { return }
+        let submitted = draft.filter { DesktopCredentials.campus.contains($0.key) }
+        let previousStudent = saved["STUID"]
+        let isPersonal = personal
+        let store = bridge.credentials
+        savingCampus = true
+        campusFailed = false
+        campusMessage = ""
+        Task { @MainActor in
+            defer { savingCampus = false }
+            do {
+                let valid = try await Task.detached { try store.validated(submitted) }.value
+                let committed = valid.filter { DesktopCredentials.campus.contains($0.key) }
+                _ = try await Task.detached {
+                    try store.update { current in
+                        var next = current
+                        for key in DesktopCredentials.campus { next[key] = committed[key] }
+                        return next
+                    }
+                }.value
+                for key in DesktopCredentials.campus { saved[key] = committed[key] }
+                var liveCampus = draft.filter { DesktopCredentials.campus.contains($0.key) }
+                let applied = Self.mergeCommitted(submitted: submitted, committed: committed, live: &liveCampus)
+                if applied {
+                    for key in DesktopCredentials.campus { draft[key] = liveCampus[key] }
+                }
+                if Self.shouldClearPersonalCourses(personal: isPersonal, previousStudent: previousStudent, committedStudent: committed["STUID"]) {
+                    courses = ""
+                    followCloud = false
+                    saveLocalCourses(bridge)
+                }
+                campusMessage = applied ? "已保存。" : "已保存上一版；当前还有新修改未保存。"
+            } catch {
+                campusFailed = true
+                campusMessage = Self.errorText(error, fallback: "校园账号保存失败，请重试。")
+            }
+        }
+    }
+
+    private func requestCloudSave() {
+        do {
+            try cloud.prepare()
+            if cloudChanged { confirmCloud = true }
+        } catch {
+            cloudFailed = true
+            cloudMessage = error.localizedDescription
+        }
+    }
+
+    private func saveCloud(_ bridge: Bridge) {
+        guard !savingCloud else { return }
+        let repo = repository, list = cloud.ids
+        savingCloud = true
+        cloudFailed = false
+        cloudMessage = ""
+        Task { @MainActor in
+            defer { savingCloud = false }
+            do {
+                guard RepositoryPicker.current(bridge) == repo else {
+                    throw BridgeError(message: "同步仓库已更改，请重新打开设置。")
+                }
+                try await Task.detached {
+                    try CloudSubscription.update(list, repo: repo, path: bridge.executablePath)
+                }.value
+                model.account.defaults.set(list, forKey: "cloudCourses." + repo)
+                let applied = cloud.accept(list, ifCurrentIs: list)
+                if applied {
+                    cloudMessage = list.isEmpty ? "已同步，云端自动识别已暂停。" : "已同步到云端。"
+                } else {
+                    cloudMessage = "已同步上一版；当前还有新修改未同步。"
+                }
+            } catch {
+                cloudFailed = true
+                cloudMessage = Self.errorText(error, fallback: "云端订阅同步失败，请重试。")
+            }
+        }
+    }
+
+    private func savePrompts(_ bridge: Bridge) {
+        guard !savingPrompts, let currentPromptDraft = promptDraft, let currentPromptSnapshot = promptSnapshot else { return }
+        savingPrompts = true
+        promptsFailed = false
+        promptsMessage = ""
+        Task { @MainActor in
+            defer { savingPrompts = false }
+            do {
+                let payload = try currentPromptDraft.encodedPayload(maxChars: currentPromptSnapshot.maxChars)
+                let updated = try await bridge.run(["summary-prompts-save"], input: payload, as: SummaryPromptsSnapshot.self)
+                promptSnapshot = updated
+                let next = SummaryPromptsDraft(from: updated)
+                savedPromptDraft = next
+                let applied = Self.mergeCommitted(submitted: Optional(currentPromptDraft), committed: Optional(next), live: &promptDraft)
+                promptsMessage = applied ? "已保存，下次启动或重生成摘要时生效。" : "已保存上一版；当前还有新修改未保存。"
+            } catch {
+                promptsFailed = true
+                promptsMessage = Self.errorText(error, fallback: "摘要风格保存失败，请重试。")
+            }
+        }
+    }
+
+    private static func errorText(_ error: Error, fallback: String) -> String {
+        switch error {
+        case let e as BridgeError: return e.message
+        case DesktopCredentials.Failure.invalid: return "请同时填写学号和密码，并检查 OTP 密钥格式。"
+        case DesktopCredentials.Failure.keychain: return "无法访问钥匙串，请解锁后重试。"
+        default: return fallback
+        }
+    }
+
     private func requestSave() {
         do {
             _ = try PersonalWorkspace.normalize(courses)
@@ -815,13 +1221,13 @@ struct AccountSettings: View {
                 let result = try await Task.detached {
                     switch action {
                     case .load: return try store.read()
-                    case .reset: try store.write([:]); return [:]
+                    case .reset: return try store.update { _ in [:] }
                     case .save:
                         if promptsOnly { return [:] }
                         _ = try settings.resolved(values[DesktopCredentials.api])
                         var valid = try store.validated(values)
                         valid[AISettings.storage] = try settings.encoded()
-                        if !shouldSavePrompts { try store.write(valid) }
+                        if !shouldSavePrompts { try store.update { _ in valid } }
                         return valid
                     case .importOTP(let student):
                         return try store.projectOTP(at: bridge.engineRoot, student: student, reveal: true)

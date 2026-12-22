@@ -40,7 +40,7 @@ struct NoteReaderPane: View {
 
     @State private var undo = false
     @AppStorage("hideHandouts") private var hidden = false
-    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = false
+    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = NativeReaderScroll.defaultEnabled
     private func refresh(_ row: NoteRow) {
         onReloadNote(row)
         Task { await model.loadNotes(syncIfEmpty: false) }

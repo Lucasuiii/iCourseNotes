@@ -4,17 +4,18 @@ import WebKit
 @testable import ICourseNotes
 
 final class NativeReaderScrollTests: XCTestCase {
-    func testPreferenceDefaultsOffAndCanBeToggled() {
+    func testPreferenceDefaultsOnAndCanBeToggled() {
         let suite = "io.github.lucasuiii.icoursenotes.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
         XCTAssertEqual(NativeReaderScroll.preferenceKey, "nativeReaderScroll")
-        XCTAssertFalse(defaults.bool(forKey: NativeReaderScroll.preferenceKey))
-        defaults.set(true, forKey: NativeReaderScroll.preferenceKey)
-        XCTAssertTrue(defaults.bool(forKey: NativeReaderScroll.preferenceKey))
+        XCTAssertTrue(NativeReaderScroll.defaultEnabled)
+        XCTAssertTrue(NativeReaderScroll.isEnabled(in: defaults))
         defaults.set(false, forKey: NativeReaderScroll.preferenceKey)
-        XCTAssertFalse(defaults.bool(forKey: NativeReaderScroll.preferenceKey))
+        XCTAssertFalse(NativeReaderScroll.isEnabled(in: defaults))
+        defaults.set(true, forKey: NativeReaderScroll.preferenceKey)
+        XCTAssertTrue(NativeReaderScroll.isEnabled(in: defaults))
     }
 
     func testContentHeightDeadbandPreventsLoops() {

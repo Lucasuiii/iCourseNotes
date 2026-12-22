@@ -108,7 +108,7 @@ struct NoteWebView: NSViewRepresentable {
     let summaryToggleSignal: Int
     let visibilityToggleSignal: Int
     let hideHandouts: Bool
-    var nativeScroll: Bool = false
+    var nativeScroll: Bool = NativeReaderScroll.defaultEnabled
     let readerSession: ReaderScrollSession
     let annotationsInitiallyHidden: Bool
     let openHandout: (Int, Int) -> Void

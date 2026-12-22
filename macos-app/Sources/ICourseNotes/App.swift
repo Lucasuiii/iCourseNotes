@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor @Observable
 final class NotesToolbarBridge {
+    let readerSession = ReaderScrollSession()
     var undoSignal = 0
     var canUndoHandout = false
     var canExportCurrent = false
@@ -126,7 +127,6 @@ struct RootView: View {
     @AppStorage("notesSidebarVisible") private var notesSidebarVisible = true
     @AppStorage("readerScale") private var readerScale = 1.0
     @AppStorage("hideHandouts") private var hideHandouts = false
-    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = false
     @State private var notesToolbar = NotesToolbarBridge()
 
     var body: some View {
@@ -142,7 +142,7 @@ struct RootView: View {
                         .allowsHitTesting(model.section == .notes)
                         .accessibilityHidden(model.section != .notes)
                     if model.section == .workbench || retainSettings {
-                        WorkbenchScreen(retainSettings: $retainSettings, switchWorkspace: switchWorkspace)
+                        WorkbenchScreen(retainSettings: $retainSettings, switchWorkspace: switchWorkspace, readerSession: notesToolbar.readerSession)
                             .opacity(model.section == .workbench ? 1 : 0)
                             .disabled(model.section != .workbench)
                             .allowsHitTesting(model.section == .workbench)
@@ -266,7 +266,6 @@ struct RootView: View {
                     if model.section == .notes {
                         Divider()
                         Toggle("隐藏讲义补充", isOn: $hideHandouts)
-                        Toggle("原生滚动（实验）", isOn: $nativeReaderScroll)
                         if notesToolbar.canUndoHandout {
                             Button("撤销润色…") { notesToolbar.undoSignal += 1 }
                         }

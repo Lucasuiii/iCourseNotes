@@ -80,7 +80,8 @@ struct NoteReaderPane: View {
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,
                             hideHandouts: hidden,
-                            nativeScroll: nativeReaderScroll,
+                            nativeScroll: nativeReaderScroll, readerSession: toolbarBridge.readerSession,
+                            annotationsInitiallyHidden: annotationsHidden,
                             openHandout: { index, page in
                                 guard let row = model.selectedNote, let bridge = model.bridge else { return }
                                 let shelf = MaterialShelf(bridge: bridge, course: row.courseId)
@@ -151,7 +152,7 @@ struct NoteReaderPane: View {
                                     await model.exportAnnotationsChecklist(format: format, title: title, subset: subset, rawItemsJSON: itemsJSON)
                                 }
                             })
-                    // Keep the rendered document available while the next read is in flight.
+                    // A mode change replaces only this reader, leaving the notes list intact.
                     .id(nativeReaderScroll)
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)

@@ -57,6 +57,42 @@ struct ReaderRequest: Encodable {
     var position: ReaderPosition? = nil
 }
 
+/// Keep the live location for one view replacement, without overwriting saved search history.
+@MainActor
+final class ReaderScrollSession {
+    weak var reader: NoteWebView.Coordinator?
+    private var pending: ReaderRequest?
+
+    func prepareSwitch() async -> Bool {
+        pending = nil
+        guard let reader else { return true }
+        guard reader.ready, let web = reader.web else { return false }
+        let id = reader.shownNoteID
+        guard let position = await Self.switchPosition(in: web),
+              self.reader === reader, reader.shownNoteID == id else { return false }
+        if let id {
+            pending = ReaderRequest(noteID: id, position: reader.nativeContainer?.core.currentPosition() ?? position)
+        }
+        return true
+    }
+
+    static func switchPosition(in web: WKWebView) async -> ReaderPosition? {
+        let script = """
+        (() => {
+          if (document.querySelector('dialog[open], #ics-annotation-summary:not([hidden])')) return null;
+          return ICSApp.currentPosition();
+        })()
+        """
+        let result = try? await web.evaluateJavaScript(script)
+        return NoteWebView.Coordinator.parsePosition(result)
+    }
+
+    func takeLocation(for id: String) -> ReaderRequest? {
+        defer { pending = nil }
+        return pending?.noteID == id ? pending : nil
+    }
+}
+
 /// Renders notes with the production render.js pipeline (marked → DOMPurify → KaTeX)
 /// from vendored, offline copies. Nothing is loaded from the network.
 struct NoteWebView: NSViewRepresentable {
@@ -73,6 +109,8 @@ struct NoteWebView: NSViewRepresentable {
     let visibilityToggleSignal: Int
     let hideHandouts: Bool
     var nativeScroll: Bool = false
+    let readerSession: ReaderScrollSession
+    let annotationsInitiallyHidden: Bool
     let openHandout: (Int, Int) -> Void
     let annotationsJSON: String
     let annotationsVersion: Int
@@ -133,6 +171,7 @@ struct NoteWebView: NSViewRepresentable {
         if let dir = Bundle.main.resourceURL?.appending(path: "web") {
             web.loadFileURL(dir.appending(path: "reader.html"), allowingReadAccessTo: dir)
         }
+        readerSession.reader = context.coordinator
         context.coordinator.web = web
         context.coordinator.installKeyboardMonitor()
         return rootView
@@ -142,7 +181,11 @@ struct NoteWebView: NSViewRepresentable {
         coordinator.removeKeyboardMonitor()
         coordinator.nativeContainer?.teardown()
         coordinator.nativeContainer = nil
-        coordinator.web?.configuration.userContentController.removeScriptMessageHandler(forName: "ics")
+        guard let web = coordinator.web else { return }
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "ics")
+        web.navigationDelegate = nil
+        // SwiftUI may retain the detached view after replacing it. Drop its document now.
+        web.loadHTMLString("", baseURL: nil)
     }
 
     func updateNSView(_ view: NSView, context: Context) {
@@ -249,6 +292,7 @@ struct NoteWebView: NSViewRepresentable {
                    let json = String(data: data, encoding: .utf8) {
                     let location = ReaderPosition.load(id, key: parent.positionKey)
                     if let request { shownRequest = request.id }
+                    let request = parent.readerSession.takeLocation(for: id) ?? request
                     shownRelatedToken = parent.relatedLookupResponse?.token
                     web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON), relatedLookup:true})")
                 } else {
@@ -311,6 +355,7 @@ struct NoteWebView: NSViewRepresentable {
                     container.syncViewportIfDirty()
                 }
                 apply()
+                if parent.annotationsInitiallyHidden { web?.evaluateJavaScript("ICSAnnotations.toggleVisibility(true)") }
             case "nativeMetrics":
                 if let container = nativeContainer, let metrics = ReaderScrollMetrics.parse(body) {
                     container.applyMetrics(metrics)
@@ -438,8 +483,8 @@ struct NoteWebView: NSViewRepresentable {
             }
         }
 
-        private static func parsePosition(_ raw: Any?) -> ReaderPosition? {
-            guard let raw, let data = try? JSONSerialization.data(withJSONObject: raw),
+        fileprivate static func parsePosition(_ raw: Any?) -> ReaderPosition? {
+            guard let raw = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: raw),
                   let position = try? JSONDecoder().decode(ReaderPosition.self, from: data),
                   position.heading.count <= 500, position.offset.isFinite,
                   (0...1).contains(position.fraction) else { return nil }

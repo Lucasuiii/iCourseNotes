@@ -269,6 +269,15 @@ final class NativeReaderScrollTests: XCTestCase {
         _ = try await container.webView.evaluateJavaScript("ICSApp.load(\(payloadJSON), {readerID:'fixture', allAnnotations:[], relatedLookup:false})")
         await fulfillment(of: [metricsReceived], timeout: 10)
 
+        let position = await ReaderScrollSession.switchPosition(in: container.webView)
+        XCTAssertNotNil(position)
+        _ = try await container.webView.evaluateJavaScript("document.querySelector('.ics-ann-dialog').showModal(); true")
+        let blocked = await ReaderScrollSession.switchPosition(in: container.webView)
+        XCTAssertNil(blocked, "Rebuilding the reader must not discard an open annotation editor")
+        _ = try await container.webView.evaluateJavaScript("document.querySelector('.ics-ann-dialog').close(); true")
+        let resumed = await ReaderScrollSession.switchPosition(in: container.webView)
+        XCTAssertNotNil(resumed)
+
         XCTAssertGreaterThan(container.core.documentHeight, 640)
         XCTAssertGreaterThan(container.core.maxScrollY, 0)
         container.scrollTo(y: container.core.maxScrollY / 2, animated: false, restoreSeq: nil)

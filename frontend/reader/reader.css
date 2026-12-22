@@ -391,15 +391,39 @@ button.note-kicker:hover { text-decoration: underline; text-underline-offset: 3p
   box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
 }
 #toc .toc-depth:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+#toc .toc-list { position: relative; }
+#toc .toc-indicator {
+  position: absolute; left: 0; top: 0; width: 1.5px; height: 22px;
+  border-radius: 1px; background: var(--accent); opacity: 0; pointer-events: none;
+  transition: transform .18s cubic-bezier(.22, 1, .36, 1), height .18s cubic-bezier(.22, 1, .36, 1), opacity .15s ease;
+}
 #toc a {
   display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   padding: 3px 0 3px 12px; color: var(--faint); text-decoration: none;
-  border-left: 1px solid var(--rule);
+  border-left: 1px solid var(--rule); transition: color .15s ease;
 }
 #toc a:hover { color: var(--text); }
-#toc a.active { color: var(--accent); border-left-color: var(--accent); }
+#toc a.active { color: var(--accent); }
 #toc .toc-level-4 { padding-left: 24px; }
 #toc .toc-level-5, #toc .toc-level-6 { padding-left: 36px; }
+@keyframes icsTocArrive {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 11%, transparent);
+    box-shadow: -6px 0 0 0 color-mix(in srgb, var(--accent) 11%, transparent), -9px 0 0 0 var(--accent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: -6px 0 0 0 transparent, -9px 0 0 0 transparent;
+  }
+}
+.prose .ics-toc-arrive {
+  animation: icsTocArrive .8s ease-out 1;
+  border-radius: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #toc .toc-indicator, #toc a { transition: none; }
+  .prose .ics-toc-arrive { animation: none; }
+}
 
 /* Narrow reader: the outline folds into a pill or native/header toggle. */
 #toc-toggle {

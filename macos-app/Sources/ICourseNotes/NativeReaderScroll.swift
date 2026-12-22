@@ -115,6 +115,16 @@ final class NativeReaderScrollContainer: NSView {
                 self.scrollTo(y: preJumpY, animated: false, restoreSeq: nil)
             }
             self.scrollTo(y: plan.targetY, animated: plan.animated, restoreSeq: nil, duration: 0.22, timing: .easeOut)
+            if !reduceMotion {
+                let headingID = heading.id
+                let delay: TimeInterval = plan.animated ? 0.2 : 0.0
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self,
+                          let data = try? JSONSerialization.data(withJSONObject: [headingID]),
+                          let json = String(data: data, encoding: .utf8) else { return }
+                    self.webView.evaluateJavaScript("window.ICSApp && window.ICSApp.flashHeading && window.ICSApp.flashHeading((\(json))[0])")
+                }
+            }
             self.markPositionDirtyAndScheduleSave()
         }
 

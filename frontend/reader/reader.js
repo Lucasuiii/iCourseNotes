@@ -242,6 +242,9 @@
     var readerHeads = [];
     var tocItems = [];
     var lastActiveTocId = null;
+    var tocIndicator = null;
+    var tocUserScrollUntil = 0;
+    var tocArriveTimer = 0;
     var tocCurrentLabel = tocToggle ? tocToggle.querySelector('.toc-current') : null;
     var expandedOutline = false;
     var positionTimer = 0;
@@ -663,10 +666,13 @@
         '</span>' : '';
       var visibleHeads = expandedOutline ? readerHeads : shallow;
       toc.innerHTML = '<div class="toc-title"><span>目录</span>' + toggle + '</div>' +
+        '<div class="toc-list"><span class="toc-indicator" aria-hidden="true"></span>' +
         visibleHeads.map(function (item) {
           var label = esc(item.label || item.heading);
           return '<a href="#' + item.node.id + '" class="toc-level-' + item.level + '" title="' + label + '">' + label + '</a>';
-        }).join('');
+        }).join('') +
+        '</div>';
+      tocIndicator = toc.querySelector('.toc-indicator');
       var links = toc.querySelectorAll('a');
       tocItems = [];
       for (var i = 0; i < visibleHeads.length && i < links.length; i++) {
@@ -688,6 +694,44 @@
         return;
       }
       drawOutline();
+    }
+
+    function updateTocIndicator(activeLink) {
+      if (!tocIndicator) return;
+      if (!activeLink) {
+        tocIndicator.style.opacity = '0';
+        return;
+      }
+      tocIndicator.style.opacity = '1';
+      tocIndicator.style.height = Math.max(14, activeLink.offsetHeight || 22) + 'px';
+      tocIndicator.style.transform = 'translateY(' + (activeLink.offsetTop || 0) + 'px)';
+    }
+
+    function ensureTocItemVisible(activeLink) {
+      if (!toc || !activeLink || toc.hidden) return;
+      if (toc.scrollHeight <= toc.clientHeight + 1) return;
+      if (performance.now() < tocUserScrollUntil) return;
+      var itemTop = activeLink.offsetTop;
+      var listEl = activeLink.offsetParent;
+      if (listEl && listEl !== toc) itemTop += listEl.offsetTop;
+      var itemBottom = itemTop + (activeLink.offsetHeight || 23);
+      var pad = 24;
+      var viewTop = toc.scrollTop;
+      var viewBottom = viewTop + toc.clientHeight;
+      var nextTop = null;
+      if (itemTop - pad < viewTop) {
+        nextTop = Math.max(0, itemTop - pad);
+      } else if (itemBottom + pad > viewBottom) {
+        nextTop = Math.min(toc.scrollHeight - toc.clientHeight, itemBottom + pad - toc.clientHeight);
+      }
+      if (nextTop !== null && Math.abs(nextTop - viewTop) > 1) {
+        var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (typeof toc.scrollTo === 'function') {
+          toc.scrollTo({ top: nextTop, behavior: reduced ? 'auto' : 'smooth' });
+        } else {
+          toc.scrollTop = nextTop;
+        }
+      }
     }
 
     function onScroll(fromUserScroll) {
@@ -717,11 +761,17 @@
       if (current !== lastActiveTocId) {
         lastActiveTocId = current;
         var label = '';
+        var activeLink = null;
         for (var j = 0; j < tocItems.length; j++) {
           var on = tocItems[j].id === current;
           tocItems[j].a.classList.toggle('active', on);
-          if (on) label = tocItems[j].label;
+          if (on) {
+            label = tocItems[j].label;
+            activeLink = tocItems[j].a;
+          }
         }
+        updateTocIndicator(activeLink);
+        ensureTocItemVisible(activeLink);
         if (tocCurrentLabel) tocCurrentLabel.textContent = label;
       }
     }
@@ -747,6 +797,21 @@
       pageScrollFrame = 0;
     }
 
+    function flashHeading(targetEl) {
+      if (!targetEl) return;
+      clearTimeout(tocArriveTimer);
+      tocArriveTimer = 0;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var prev = content.querySelector('.ics-toc-arrive');
+      if (prev) prev.classList.remove('ics-toc-arrive');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('ics-toc-arrive');
+      tocArriveTimer = setTimeout(function () {
+        targetEl.classList.remove('ics-toc-arrive');
+        tocArriveTimer = 0;
+      }, 850);
+    }
+
     function scrollToHeading(targetEl) {
       if (!targetEl) return;
       cancelPageScroll();
@@ -754,7 +819,10 @@
       var target = Math.min(limit, Math.max(0, docTopOf(targetEl) - (readerTopOffset() + 24)));
       var current = scrollY;
       var distance = Math.abs(target - current);
-      if (distance < 1) return;
+      if (distance < 1) {
+        flashHeading(targetEl);
+        return;
+      }
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
         scrollTo(0, target);
         return;
@@ -772,7 +840,12 @@
         var progress = Math.min(1, (now - startedAt) / duration);
         var eased = 1 - Math.pow(1 - progress, 3);
         scrollTo(0, start + (target - start) * eased);
-        pageScrollFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+        if (progress < 1) {
+          pageScrollFrame = requestAnimationFrame(step);
+        } else {
+          pageScrollFrame = 0;
+          flashHeading(targetEl);
+        }
       }
       pageScrollFrame = requestAnimationFrame(step);
     }
@@ -1018,6 +1091,9 @@
       tocToggle.addEventListener('click', function (e) { e.stopPropagation(); toggleToc(); });
     }
     if (toc) {
+      ['wheel', 'touchstart', 'pointerdown'].forEach(function (type) {
+        toc.addEventListener(type, function () { tocUserScrollUntil = performance.now() + 900; }, { passive: true });
+      });
       toc.addEventListener('click', function (e) {
         var link = e.target.closest('a');
         if (link) {
@@ -1205,6 +1281,9 @@
         readerHeads = [];
         tocItems = [];
         lastActiveTocId = null;
+        tocIndicator = null;
+        clearTimeout(tocArriveTimer);
+        tocArriveTimer = 0;
         clearTimeout(progressFadeTimer);
         if (bar) {
           bar.style.transform = '';
@@ -1260,6 +1339,10 @@
         else delete document.documentElement.dataset.theme;
       },
       toggleToc: toggleToc,
+      flashHeading: function (id) {
+        if (!id) return;
+        flashHeading(document.getElementById(id));
+      },
       setAnnotations: function (items) { if (window.ICSAnnotations) window.ICSAnnotations.setAnnotations(items); },
       openAnnotationsSummary: function (items, options) { if (window.ICSAnnotations) window.ICSAnnotations.openSummary(items, options); },
       toggleAnnotationsSummary: function (items, options) { if (window.ICSAnnotations) window.ICSAnnotations.toggleSummary(items, options); },

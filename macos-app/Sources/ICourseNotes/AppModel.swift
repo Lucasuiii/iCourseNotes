@@ -33,7 +33,7 @@ final class AppModel {
     let agy = AgyCatalog()
     var activeLibrary: ModelLibrary?
     @ObservationIgnored private var loadedLibraryRoot: URL?
-    @ObservationIgnored private var activeLibraryTask: (root: URL, task: Task<Void, Never>)?
+    @ObservationIgnored private var activeLibraryTask: (root: URL, task: Task<Bool, Never>)?
     var keychainAccessDenied = false
 
     func setActiveLibrary(_ library: ModelLibrary?) {
@@ -43,26 +43,39 @@ final class AppModel {
     }
 
     /// Loads AI model library metadata on demand so startup/reading never touches the credentials keychain item.
-    func ensureActiveLibraryLoaded() async {
-        guard let bridge else { return }
+    /// Returns true only when model configuration was actually read; failures leave the workspace retryable.
+    @discardableResult
+    func ensureActiveLibraryLoaded() async -> Bool {
+        guard let bridge else { return false }
         let root = bridge.projectRoot
         if let active = activeLibraryTask, active.root == root {
-            await active.task.value
-            return
+            return await active.task.value
         }
-        guard loadedLibraryRoot != root else { return }
+        guard loadedLibraryRoot != root else { return true }
         let creds = bridge.credentials
-        loadedLibraryRoot = root
-        let task = Task { [weak self] in
-            let library = await Task.detached(priority: .userInitiated) {
-                try? AISettings.read(creds.read()).library
+        let task = Task { [weak self] () -> Bool in
+            let result: Result<ModelLibrary?, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try AISettings.read(creds.read()).library }
             }.value
-            guard let self, self.bridge?.projectRoot == root, self.loadedLibraryRoot == root else { return }
-            self.activeLibrary = library
+            guard let self, self.bridge?.projectRoot == root else { return false }
             self.activeLibraryTask = nil
+            switch result {
+            case .success(let library):
+                if self.loadedLibraryRoot != root {
+                    self.loadedLibraryRoot = root
+                    self.activeLibrary = library
+                }
+                return true
+            case .failure(let error):
+                let message = (error as? DesktopCredentials.Failure)?.message
+                    ?? (error as? BridgeError)?.message
+                    ?? "无法读取模型配置，请在设置中检查凭据。"
+                self.show(message, error: true)
+                return false
+            }
         }
         activeLibraryTask = (root, task)
-        await task.value
+        return await task.value
     }
     var hasUnsavedAISettings = false
     let recognitionStore = RecognitionStore()

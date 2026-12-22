@@ -123,9 +123,9 @@ struct ReprocessMenu: View {
                     guard !loadingModel else { return }
                     loadingModel = true
                     Task {
-                        await model.ensureActiveLibraryLoaded()
+                        let loaded = await model.ensureActiveLibraryLoaded()
                         loadingModel = false
-                        stage = choice
+                        if loaded { stage = choice }
                     }
                 }
             }

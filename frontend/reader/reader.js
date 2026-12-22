@@ -253,6 +253,7 @@
     var lastTocDrawerState = '';
     var selectedMath = new Set();
     var selectionFrame = 0;
+    var lastSelectionBounds = null;
     var restoration = null;
     var searchVisit = false;
     var outlineOverride = true;
@@ -892,32 +893,108 @@
       return range.collapsed ? null : range;
     }
 
+    function topChildOf(root, node) {
+      var cur = node;
+      while (cur && cur.parentNode !== root) cur = cur.parentNode;
+      return cur;
+    }
+
+    function selectionHasKatex(range) {
+      var startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      var endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+      if ((startEl && startEl.closest('.katex')) || (endEl && endEl.closest('.katex'))) return true;
+      var root = range.commonAncestorContainer;
+      if (root.nodeType !== 1) return false;
+      var first = topChildOf(root, range.startContainer);
+      var last = topChildOf(root, range.endContainer);
+      if (first && last && first !== root && last !== root) {
+        for (var cur = first; cur; cur = cur.nextSibling) {
+          if (cur.nodeType === 1 && (cur.matches('.katex') || cur.querySelector('.katex'))) return true;
+          if (cur === last) break;
+        }
+        return false;
+      }
+      return !!root.querySelector('.katex');
+    }
+
     function paintSelection() {
       var range = isActive() ? readerSelection() : null;
+      if (!range) {
+        if (lastSelectionBounds === null) return;
+        lastSelectionBounds = null;
+      } else {
+        if (lastSelectionBounds &&
+            lastSelectionBounds.sc === range.startContainer &&
+            lastSelectionBounds.so === range.startOffset &&
+            lastSelectionBounds.ec === range.endContainer &&
+            lastSelectionBounds.eo === range.endOffset) {
+          return;
+        }
+        lastSelectionBounds = {
+          sc: range.startContainer,
+          so: range.startOffset,
+          ec: range.endContainer,
+          eo: range.endOffset
+        };
+      }
       var next = new Set();
       var registry = window.CSS && window.CSS.highlights;
       var split = range && (range.startContainer !== range.endContainer || range.startContainer.nodeType === Node.ELEMENT_NODE) &&
         registry && window.Highlight;
-      var runs = split ? new Highlight() : null;
+      var runs = null;
       if (range) {
         var root = range.commonAncestorContainer;
         var parent = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
         var formula = parent && parent.closest ? parent.closest('.katex') : null;
         if (formula) next.add(formula);
         else if (root.nodeType !== Node.TEXT_NODE) {
-          var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
-            if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
-            if (node.nodeType === Node.TEXT_NODE) return runs ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-            if (node.matches('.katex')) next.add(node);
-            return node.matches('.katex, button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')
-              ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-          });
-          for (var node; (node = walker.nextNode());) {
-            if (!node.data.trim()) continue;
-            var run = document.createRange();
-            run.setStart(node, node === range.startContainer ? range.startOffset : 0);
-            run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
-            if (!run.collapsed) runs.add(run);
+          var first = topChildOf(root, range.startContainer);
+          var last = topChildOf(root, range.endContainer);
+          var hasMath = false;
+          var scopedRoots = [];
+          if (first && last && first !== root && last !== root) {
+            for (var cur = first; cur; cur = cur.nextSibling) {
+              scopedRoots.push(cur);
+              if (!hasMath && cur.nodeType === 1 && (cur.matches('.katex') || cur.querySelector('.katex'))) {
+                hasMath = true;
+              }
+              if (cur === last) break;
+            }
+          } else {
+            scopedRoots.push(root);
+            hasMath = !!root.querySelector('.katex');
+          }
+          if (split && hasMath) {
+            runs = new Highlight();
+            for (var ri = 0; ri < scopedRoots.length; ri++) {
+              var scope = scopedRoots[ri];
+              if (scope.nodeType === Node.TEXT_NODE) {
+                if (scope.data.trim()) {
+                  var tr = document.createRange();
+                  tr.setStart(scope, scope === range.startContainer ? range.startOffset : 0);
+                  tr.setEnd(scope, scope === range.endContainer ? range.endOffset : scope.length);
+                  if (!tr.collapsed) runs.add(tr);
+                }
+                continue;
+              }
+              if (scope.nodeType !== Node.ELEMENT_NODE) continue;
+              if (scope.matches('.katex')) { next.add(scope); continue; }
+              if (scope.matches('button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')) continue;
+              var walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
+                if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+                if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+                if (node.matches('.katex')) next.add(node);
+                return node.matches('.katex, button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')
+                  ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+              });
+              for (var node; (node = walker.nextNode());) {
+                if (!node.data.trim()) continue;
+                var run = document.createRange();
+                run.setStart(node, node === range.startContainer ? range.startOffset : 0);
+                run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+                if (!run.collapsed) runs.add(run);
+              }
+            }
           }
         }
       }
@@ -1028,6 +1105,7 @@
 
     function draw() {
       cancelPageScroll();
+      lastSelectionBounds = null;
       if (readerSelection()) getSelection().removeAllRanges();
       paintSelection();
       var figs = (note.figures && note.figures.figures) || note.summary_figures || [];
@@ -1212,6 +1290,7 @@
       var original = readerSelection();
       if (!original || !e.clipboardData) return;
       var range = original;
+      if (!selectionHasKatex(range)) return;
       var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
       var a = edge(range.startContainer), b = edge(range.endContainer);
       if (a) range.setStartBefore(a);
@@ -1219,7 +1298,6 @@
       var box = document.createElement('div');
       box.style.cssText = 'position:fixed;left:-99999px;top:0;width:700px;white-space:normal';
       box.appendChild(range.cloneContents());
-      box.querySelectorAll('.katex.selected').forEach(function (k) { k.classList.remove('selected'); });
       if (!box.querySelector('.katex')) return;
       box.querySelectorAll('.katex-display').forEach(function (d) {
         var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
@@ -1296,6 +1374,7 @@
           bar.classList.remove('visible', 'active');
         }
         cancelPageScroll();
+        lastSelectionBounds = null;
         if (readerSelection()) getSelection().removeAllRanges();
         paintSelection();
         if (window.ICSAnnotations) window.ICSAnnotations.clear();

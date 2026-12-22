@@ -121,9 +121,12 @@ window.ICS.annotationAnchors = (() => {
     let disp = (startEl && startEl.closest && startEl.closest('.katex-display')) ||
                (endEl && endEl.closest && endEl.closest('.katex-display'));
     if (!disp && currentOpts.relatedLookup === true) {
-      const allDisp = prose.querySelectorAll('.katex-display');
-      for (let d = 0; d < allDisp.length; d++) {
-        try { if (range.intersectsNode(allDisp[d])) { disp = allDisp[d]; break; } } catch (err) {}
+      const root = range.commonAncestorContainer;
+      if (root.nodeType === 1) {
+        const allDisp = root.querySelectorAll('.katex-display');
+        for (let d = 0; d < allDisp.length; d++) {
+          try { if (range.intersectsNode(allDisp[d])) { disp = allDisp[d]; break; } } catch (err) {}
+        }
       }
     }
     const startBlock = startEl && startEl.closest('p, li');

@@ -176,9 +176,13 @@ const DOMPurify = require('dompurify');
 
   // Switching note saves position / preserves slots
   w.dispatchEvent(new w.Event('wheel'));
+  Object.defineProperty(w.document.documentElement, 'scrollHeight', { configurable: true, value: w.innerHeight + 1000 });
   w.scrollY = 250;
   w.dispatchEvent(new w.Event('scroll'));
   await new Promise(res => setTimeout(res, 220));
+  const progress = w.document.getElementById('progress');
+  assert.equal(progress.style.transform, 'scaleX(0.25)');
+  delete w.document.documentElement.scrollHeight;
   assert(positions.has('d1'), 'scroll in reader must emit position event');
 
   // Session cleanup must remove decrypted content without destroying host slots.
@@ -189,6 +193,7 @@ const DOMPurify = require('dompurify');
   draft.value = 'PRIVATE_DRAFT';
   w.document.getElementById('ics-modal-quote').textContent = 'PRIVATE_QUOTE';
   reader.clear();
+  assert.equal(progress.style.transform, '');
   assert.equal(draft.value, '');
   assert.doesNotMatch(w.document.body.textContent, /PRIVATE_|马尔可夫链|极限分布|第 1 讲/);
   assert(w.document.querySelector('[data-reader-slot="head-extra"] .tab-btn'));

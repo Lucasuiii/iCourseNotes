@@ -251,14 +251,15 @@ html.ics-reader-standalone body {
 .katex-display > .katex.selected { box-shadow: 0 0 0 3px var(--select); }
 
 #progress {
-  position: fixed; top: var(--reader-top); left: 0; height: 1.5px; width: 0;
+  position: fixed; top: var(--reader-top); left: 0; height: 1.5px; width: 100%;
+  transform-origin: left; transform: scaleX(0);
   border-radius: 0 1px 1px 0;
   background: linear-gradient(to right, var(--progress-start), var(--progress-end));
   z-index: 31; pointer-events: none; opacity: 0;
-  transition: width .1s linear, opacity .35s ease;
+  transition: opacity .35s ease;
 }
 #progress.visible { opacity: .16; }
-#progress.visible.active { opacity: .85; transition: width .1s linear, opacity .15s ease; }
+#progress.visible.active { opacity: .85; transition: opacity .15s ease; }
 
 #page { max-width: calc(700px * var(--scale)); margin: 0 auto; padding: 36px 32px 120px; }
 
@@ -299,6 +300,11 @@ button.note-kicker:hover { text-decoration: underline; text-underline-offset: 3p
 .prose h4 + p { margin-top: 0; }
 .prose h5, .prose h6 { font-family: var(--sans); font-size: .92em; font-weight: 600; color: var(--muted); margin: 1.6em 0 .4em; }
 .prose > h3:first-child, .prose > h2:first-child, .prose > section:first-child > h3 { margin-top: 0; }
+/* Give WebKit block-level paint boundaries on long KaTeX pages without
+   clipping overflowing math or changing the measured height of offscreen text. */
+@media screen {
+  html:not(.print) #prose > :is(p, ul, ol, blockquote) { position: relative; }
+}
 .prose p { margin: 0 0 1.05em; }
 .prose ul, .prose ol { padding-left: 1.5em; margin: .4em 0 1.1em; }
 .prose ul { list-style-type: disc; }

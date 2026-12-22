@@ -485,7 +485,7 @@
       }
 
       if (bar) {
-        bar.style.width = pct.toFixed(2) + '%';
+        bar.style.transform = 'scaleX(' + Math.max(0, pct / 100) + ')';
         var showProgress = y > 12 && pct > 0;
         bar.classList.toggle('visible', showProgress);
         if (showProgress && fromUserScroll) {
@@ -919,7 +919,7 @@
         lastActiveTocId = null;
         clearTimeout(progressFadeTimer);
         if (bar) {
-          bar.style.width = '0';
+          bar.style.transform = '';
           bar.classList.remove('visible', 'active');
         }
         cancelPageScroll();

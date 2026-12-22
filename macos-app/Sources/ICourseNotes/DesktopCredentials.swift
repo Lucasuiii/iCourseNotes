@@ -262,7 +262,7 @@ struct DesktopCredentials: Sendable {
 
     @discardableResult
     func update(_ transform: (Values) throws -> Values) throws -> Values {
-        try Self.serializedUpdate(read: read, write: write, transform: transform)
+        try Self.serializedUpdate(read: { try read() }, write: write, transform: transform)
     }
 
     private func readRecord() throws -> Values {

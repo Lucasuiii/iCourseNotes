@@ -181,4 +181,126 @@ final class KeychainCacheTests: XCTestCase {
         XCTAssertEqual(try cache.read(for: root), ["key": created])
         XCTAssertEqual(reads.value, 2)
     }
+
+    func testInFlightReadDoesNotRepopulateCacheAfterInvalidate() async throws {
+        let reads = Counter()
+        let root = URL(fileURLWithPath: "/tmp/icn-test-invalidate-inflight")
+        let readStarted = DispatchSemaphore(value: 0)
+        let allowReadFinish = DispatchSemaphore(value: 0)
+        let stale = String(repeating: "s", count: 44)
+        let fresh = String(repeating: "f", count: 44)
+        let cache = DesktopCredentials.DatabaseKeyCache(
+            readRecord: { _ in
+                let count = reads.increment()
+                if count == 1 {
+                    readStarted.signal()
+                    allowReadFinish.wait()
+                    return ["key": stale]
+                }
+                return ["key": fresh]
+            },
+            writeRecord: { _, _ in }
+        )
+
+        let task = Task.detached { try cache.read(for: root) }
+        XCTAssertEqual(readStarted.wait(timeout: .now() + 2), .success)
+        cache.invalidate(for: root)
+        allowReadFinish.signal()
+
+        _ = try await task.value
+        XCTAssertFalse(cache.hasCachedKey(for: root))
+        XCTAssertEqual(try cache.read(for: root), ["key": fresh])
+        XCTAssertEqual(reads.value, 2)
+    }
+
+    func testGlobalInvalidatePreventsInFlightReadFromRepopulatingCache() async throws {
+        let reads = Counter()
+        let root = URL(fileURLWithPath: "/tmp/icn-test-global-invalidate")
+        let readStarted = DispatchSemaphore(value: 0)
+        let allowReadFinish = DispatchSemaphore(value: 0)
+        let stale = String(repeating: "o", count: 44)
+        let fresh = String(repeating: "n", count: 44)
+        let cache = DesktopCredentials.DatabaseKeyCache(
+            readRecord: { _ in
+                let count = reads.increment()
+                if count == 1 {
+                    readStarted.signal()
+                    allowReadFinish.wait()
+                    return ["key": stale]
+                }
+                return ["key": fresh]
+            },
+            writeRecord: { _, _ in }
+        )
+
+        let task = Task.detached { try cache.read(for: root) }
+        XCTAssertEqual(readStarted.wait(timeout: .now() + 2), .success)
+        cache.invalidate(for: nil)
+        allowReadFinish.signal()
+
+        _ = try await task.value
+        XCTAssertFalse(cache.hasCachedKey(for: root))
+        XCTAssertEqual(try cache.read(for: root), ["key": fresh])
+        XCTAssertEqual(reads.value, 2)
+    }
+
+    func testConcurrentWritePreventsStaleInFlightReadFromOverwritingCache() async throws {
+        let reads = Counter()
+        let root = URL(fileURLWithPath: "/tmp/icn-test-write-beats-read")
+        let readStarted = DispatchSemaphore(value: 0)
+        let allowReadFinish = DispatchSemaphore(value: 0)
+        let stale = String(repeating: "1", count: 44)
+        let fresh = String(repeating: "2", count: 44)
+        let cache = DesktopCredentials.DatabaseKeyCache(
+            readRecord: { _ in
+                _ = reads.increment()
+                readStarted.signal()
+                allowReadFinish.wait()
+                return ["key": stale]
+            },
+            writeRecord: { _, _ in }
+        )
+
+        let readTask = Task.detached { try cache.read(for: root) }
+        XCTAssertEqual(readStarted.wait(timeout: .now() + 2), .success)
+
+        try cache.write(["key": fresh], for: root)
+        allowReadFinish.signal()
+
+        let readResult = try await readTask.value
+        XCTAssertEqual(readResult, ["key": fresh])
+        XCTAssertEqual(try cache.read(for: root), ["key": fresh])
+        XCTAssertEqual(reads.value, 1)
+    }
+
+    func testReadWaitsForInFlightWriteAndSeesUpdatedValue() async throws {
+        let reads = Counter()
+        let root = URL(fileURLWithPath: "/tmp/icn-test-read-waits-write")
+        let writeStarted = DispatchSemaphore(value: 0)
+        let allowWriteFinish = DispatchSemaphore(value: 0)
+        let updated = String(repeating: "w", count: 44)
+        let cache = DesktopCredentials.DatabaseKeyCache(
+            readRecord: { _ in
+                _ = reads.increment()
+                return ["key": String(repeating: "x", count: 44)]
+            },
+            writeRecord: { _, _ in
+                writeStarted.signal()
+                allowWriteFinish.wait()
+            }
+        )
+
+        let writeTask = Task.detached { try cache.write(["key": updated], for: root) }
+        XCTAssertEqual(writeStarted.wait(timeout: .now() + 2), .success)
+
+        let readTask = Task.detached { try cache.read(for: root) }
+        // Give the reader a moment to block on the in-flight write.
+        try await Task.sleep(for: .milliseconds(50))
+        allowWriteFinish.signal()
+
+        try await writeTask.value
+        let readResult = try await readTask.value
+        XCTAssertEqual(readResult, ["key": updated])
+        XCTAssertEqual(reads.value, 0)
+    }
 }

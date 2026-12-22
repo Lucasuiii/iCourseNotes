@@ -33,26 +33,36 @@ final class AppModel {
     let agy = AgyCatalog()
     var activeLibrary: ModelLibrary?
     @ObservationIgnored private var loadedLibraryRoot: URL?
+    @ObservationIgnored private var activeLibraryTask: (root: URL, task: Task<Void, Never>)?
     var keychainAccessDenied = false
 
     func setActiveLibrary(_ library: ModelLibrary?) {
         activeLibrary = library
         loadedLibraryRoot = bridge?.projectRoot
+        activeLibraryTask = nil
     }
 
     /// Loads AI model library metadata on demand so startup/reading never touches the credentials keychain item.
-    func ensureActiveLibraryLoaded() {
-        guard let bridge, loadedLibraryRoot != bridge.projectRoot else { return }
+    func ensureActiveLibraryLoaded() async {
+        guard let bridge else { return }
         let root = bridge.projectRoot
+        if let active = activeLibraryTask, active.root == root {
+            await active.task.value
+            return
+        }
+        guard loadedLibraryRoot != root else { return }
         let creds = bridge.credentials
         loadedLibraryRoot = root
-        Task { [weak self] in
+        let task = Task { [weak self] in
             let library = await Task.detached(priority: .userInitiated) {
                 try? AISettings.read(creds.read()).library
             }.value
             guard let self, self.bridge?.projectRoot == root, self.loadedLibraryRoot == root else { return }
             self.activeLibrary = library
+            self.activeLibraryTask = nil
         }
+        activeLibraryTask = (root, task)
+        await task.value
     }
     var hasUnsavedAISettings = false
     let recognitionStore = RecognitionStore()
@@ -266,6 +276,7 @@ final class AppModel {
         macmon.stop()
         activeLibrary = nil
         loadedLibraryRoot = nil
+        activeLibraryTask = nil
         keychainAccessDenied = false
         if let oldRoot { DesktopCredentials.invalidateDatabaseCache(for: oldRoot) }
         bridge = nil
@@ -340,6 +351,7 @@ final class AppModel {
         lastPollAt = 0
         activeLibrary = nil
         loadedLibraryRoot = nil
+        activeLibraryTask = nil
         keychainAccessDenied = false
         if let oldRoot { DesktopCredentials.invalidateDatabaseCache(for: oldRoot) }
         account.defaults.set(url.path, forKey: "projectRoot")

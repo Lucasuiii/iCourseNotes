@@ -789,7 +789,7 @@ struct AccountSettings: View {
                     guard model.canSwitchWorkspace else {
                         throw BridgeError(message: "请等任务完成或暂停后再切换。")
                     }
-                    if !personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.account.root) }.value }
+                    if !personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.account.root, allowRetry: true) }.value }
                     switchWorkspace(!personal)
                     return
                 }

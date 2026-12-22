@@ -53,7 +53,7 @@ struct RecognizeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(AppTheme.paperBackground)
-        .onAppear { model.ensureActiveLibraryLoaded() }
+        .task { await model.ensureActiveLibraryLoaded() }
         .sheet(isPresented: $choosingNote) { PolishNoteChooser { choosingNote = false } }
         .sheet(item: $configuring) { lecture in
             if let bridge = model.bridge {

@@ -97,6 +97,7 @@ struct ReprocessMenu: View {
     let control: String
     let version: String
     @State private var stage: Stage?
+    @State private var loadingModel = false
     enum Stage: String, CaseIterable, Identifiable {
         case summary, figures, review
         var id: String { rawValue }
@@ -118,10 +119,17 @@ struct ReprocessMenu: View {
     var body: some View {
         Menu("重新处理") {
             ForEach(Stage.allCases) { choice in
-                Button(choice.label + "…") { stage = choice }
+                Button(choice.label + "…") {
+                    guard !loadingModel else { return }
+                    loadingModel = true
+                    Task {
+                        await model.ensureActiveLibraryLoaded()
+                        loadingModel = false
+                        stage = choice
+                    }
+                }
             }
-        }.fixedSize().disabled(model.reprocessing != nil)
-        .onAppear { model.ensureActiveLibraryLoaded() }
+        }.fixedSize().disabled(model.reprocessing != nil || loadingModel)
         .alert(item: $stage) { choice in
             let legacy = model.activeLibrary == nil && provider == .gemini
             let name = legacy ? model.agy.label(agyVariant) : "按任务分配的模型"

@@ -47,8 +47,11 @@ struct DesktopCredentials: Sendable {
         private let readRecord: @Sendable (URL) throws -> Values
         private let writeRecord: @Sendable (URL, Values) throws -> Void
         private var cached: [String: Values] = [:]
-        private var inFlight: Set<String> = []
+        private var inFlightReads: Set<String> = []
+        private var inFlightWrites: Set<String> = []
         private var denied: [String: Failure] = [:]
+        private var generations: [String: UInt64] = [:]
+        private var globalGeneration: UInt64 = 0
 
         init(
             readRecord: @escaping @Sendable (URL) throws -> Values = { try DesktopCredentials(root: $0, database: true).readRecord() },
@@ -62,11 +65,15 @@ struct DesktopCredentials: Sendable {
             root.resolvingSymlinksInPath().standardizedFileURL.path
         }
 
+        private func generation(for key: String) -> (global: UInt64, local: UInt64) {
+            (globalGeneration, generations[key, default: 0])
+        }
+
         func read(for root: URL, allowRetry: Bool = false) throws -> Values {
             let key = Self.key(for: root)
             condition.lock()
             if allowRetry { denied.removeValue(forKey: key) }
-            while inFlight.contains(key) { condition.wait() }
+            while inFlightReads.contains(key) || inFlightWrites.contains(key) { condition.wait() }
             if let existing = cached[key] {
                 condition.unlock()
                 return existing
@@ -75,24 +82,32 @@ struct DesktopCredentials: Sendable {
                 condition.unlock()
                 throw failure
             }
-            inFlight.insert(key)
+            let startGeneration = generation(for: key)
+            inFlightReads.insert(key)
             condition.unlock()
 
             do {
                 let values = try readRecord(root)
                 condition.lock()
-                inFlight.remove(key)
-                if !values.isEmpty {
-                    cached[key] = values
-                    denied.removeValue(forKey: key)
+                inFlightReads.remove(key)
+                let result: Values
+                if generation(for: key) == startGeneration {
+                    if !values.isEmpty {
+                        cached[key] = values
+                        denied.removeValue(forKey: key)
+                    }
+                    result = values
+                } else {
+                    result = cached[key] ?? values
                 }
                 condition.broadcast()
                 condition.unlock()
-                return values
+                return result
             } catch {
                 condition.lock()
-                inFlight.remove(key)
-                if let failure = error as? Failure, failure.isAuthorizationDenied {
+                inFlightReads.remove(key)
+                if generation(for: key) == startGeneration,
+                   let failure = error as? Failure, failure.isAuthorizationDenied {
                     denied[key] = failure
                 }
                 condition.broadcast()
@@ -102,28 +117,50 @@ struct DesktopCredentials: Sendable {
         }
 
         func write(_ values: Values, for root: URL) throws {
-            try writeRecord(root, values)
             let key = Self.key(for: root)
             condition.lock()
-            if values.isEmpty {
-                cached.removeValue(forKey: key)
-            } else {
-                cached[key] = values
-            }
-            denied.removeValue(forKey: key)
+            while inFlightWrites.contains(key) { condition.wait() }
+            inFlightWrites.insert(key)
+            generations[key, default: 0] &+= 1
+            cached.removeValue(forKey: key)
             condition.unlock()
+
+            do {
+                try writeRecord(root, values)
+                condition.lock()
+                inFlightWrites.remove(key)
+                generations[key, default: 0] &+= 1
+                if values.isEmpty {
+                    cached.removeValue(forKey: key)
+                } else {
+                    cached[key] = values
+                }
+                denied.removeValue(forKey: key)
+                condition.broadcast()
+                condition.unlock()
+            } catch {
+                condition.lock()
+                inFlightWrites.remove(key)
+                generations[key, default: 0] &+= 1
+                condition.broadcast()
+                condition.unlock()
+                throw error
+            }
         }
 
         func invalidate(for root: URL? = nil, clearDenied: Bool = true) {
             condition.lock()
             if let root {
                 let key = Self.key(for: root)
+                generations[key, default: 0] &+= 1
                 cached.removeValue(forKey: key)
                 if clearDenied { denied.removeValue(forKey: key) }
             } else {
+                globalGeneration &+= 1
                 cached.removeAll()
                 if clearDenied { denied.removeAll() }
             }
+            condition.broadcast()
             condition.unlock()
         }
 

@@ -91,12 +91,16 @@ struct AccountChooser: View {
             do {
                 let personal = account.defaults.bool(forKey: PersonalWorkspace.preference) ||
                     Bridge.locateProject(for: account).map { !Bridge(projectRoot: $0, account: account).hasProjectSettings } ?? true
-                if personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: account.root) }.value }
+                if personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: account.root, allowRetry: true) }.value }
                 guard model.canSwitchWorkspace, model.bridge != nil else { throw BridgeError(message: "工作区状态已变化，请重试。") }
                 if let newName { account.defaults.set(newName, forKey: "displayUsername") }
                 account.activate()
                 switchWorkspace(personal)
-            } catch { self.error = error.localizedDescription }
+            } catch let failure as DesktopCredentials.Failure {
+                self.error = failure.message
+            } catch {
+                self.error = (error as? BridgeError)?.message ?? error.localizedDescription
+            }
         }
     }
 }

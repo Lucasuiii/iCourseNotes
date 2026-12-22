@@ -241,6 +241,11 @@
 
     focusAnnotation: A.focusAnnotationInCurrentNote,
     toggleVisibility,
+    onScrollStart: function () {
+      editor?.hideFormulaActions();
+      editor?.hideSelectionBar();
+      editor?.hidePopover();
+    },
 
     clear: function () {
       editor.clear();

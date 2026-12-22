@@ -40,6 +40,7 @@ struct NoteReaderPane: View {
 
     @State private var undo = false
     @AppStorage("hideHandouts") private var hidden = false
+    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = false
     private func refresh(_ row: NoteRow) {
         onReloadNote(row)
         Task { await model.loadNotes(syncIfEmpty: false) }
@@ -79,6 +80,7 @@ struct NoteReaderPane: View {
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,
                             hideHandouts: hidden,
+                            nativeScroll: nativeReaderScroll,
                             openHandout: { index, page in
                                 guard let row = model.selectedNote, let bridge = model.bridge else { return }
                                 let shelf = MaterialShelf(bridge: bridge, course: row.courseId)
@@ -150,6 +152,7 @@ struct NoteReaderPane: View {
                                 }
                             })
                     // Keep the rendered document available while the next read is in flight.
+                    .id(nativeReaderScroll)
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)
                     .accessibilityHidden(!visible)

@@ -563,9 +563,10 @@ window.ICS.annotationEditor = (() => {
         const existingId = disp.dataset.annId;
         dom.formulaGhost.textContent = existingId ? '✎ 编辑理解' : '✎ 批注';
         dom.formulaGhost.hidden = !!opts.readOnly;
+        const vp = S.getViewport();
         const gw = opts.readOnly ? 0 : dom.formulaGhost.offsetWidth || 64;
-        const ghostLeft = Math.min(window.innerWidth - gw - 10, Math.round(pr.right - gw));
-        const ghostTop = Math.max(S.readerTopOffset() + 8, Math.round(dr.top + dr.height / 2 - 13));
+        const ghostLeft = Math.min(vp.width - gw - 10, Math.round(pr.right - gw));
+        const ghostTop = Math.max(vp.top + S.readerTopOffset() + 8, Math.round(dr.top + dr.height / 2 - 13));
         dom.formulaGhost.style.left = ghostLeft + 'px';
         dom.formulaGhost.style.top = ghostTop + 'px';
         if (dom.formulaLookup) {
@@ -632,6 +633,7 @@ window.ICS.annotationEditor = (() => {
       });
 
       window.addEventListener('scroll', () => {
+        if (window.__icsNativeScroll) return;
         hideFormulaActions();
         hideSelectionBar();
         if (dom.popover && !dom.popover.hidden && store.activePopoverId) {

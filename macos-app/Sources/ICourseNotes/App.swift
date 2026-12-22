@@ -126,6 +126,7 @@ struct RootView: View {
     @AppStorage("notesSidebarVisible") private var notesSidebarVisible = true
     @AppStorage("readerScale") private var readerScale = 1.0
     @AppStorage("hideHandouts") private var hideHandouts = false
+    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = false
     @State private var notesToolbar = NotesToolbarBridge()
 
     var body: some View {
@@ -265,6 +266,7 @@ struct RootView: View {
                     if model.section == .notes {
                         Divider()
                         Toggle("隐藏讲义补充", isOn: $hideHandouts)
+                        Toggle("原生滚动（实验）", isOn: $nativeReaderScroll)
                         if notesToolbar.canUndoHandout {
                             Button("撤销润色…") { notesToolbar.undoSignal += 1 }
                         }

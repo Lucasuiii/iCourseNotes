@@ -30,6 +30,7 @@ const DOMPurify = require('dompurify');
   Object.assign(w, {
     marked,
     DOMPurify: DOMPurify(w),
+    matchMedia: () => ({ matches: false }),
     scrollTo(x, y) {
       scrolledTo = { x, y };
       w.scrollY = y;
@@ -221,6 +222,27 @@ const DOMPurify = require('dompurify');
   w.document.dispatchEvent(copyEvent);
   assert(copiedText.includes('极限 $x$ 正好是 连续性定理 的结论。'));
   assert(!copiedText.includes('关联 1'));
+  // The native host moves the entire document. WebKit scrollY stays at zero.
+  w.scrollY = 0;
+  const page = w.document.getElementById('page');
+  Object.defineProperty(page, 'scrollHeight', { configurable: true, value: 3200 });
+  reader.enableNativeScroll(true);
+  reader.setViewport({ width: 900, height: 700, top: 0 });
+  reader.load(note1, { readerID: 'd1' });
+  const metrics = events.findLast(e => e.type === 'nativeMetrics');
+  assert.equal(metrics.contentHeight, 3200);
+  assert(metrics.headings.some(h => h.heading.includes('转移概率')));
+  reader.setViewport({ width: 900, height: 700, top: 1250 });
+  const position = reader.currentPosition();
+  assert.equal(position.fraction, 0.5);
+  reader.openLocation({ position });
+  assert.equal(events.findLast(e => e.type === 'nativeScrollTo').y, 1250);
+  reader.handleArrow('ArrowDown', false);
+  assert.equal(events.findLast(e => e.type === 'nativeScrollBy').deltaY, 350);
+  reader.enableNativeScroll(false);
+  assert.equal(w.__icsNativeScroll, undefined);
+  reader.openLocation({ position });
+  assert.equal(scrolledTo.y, 1250);
   dom.window.close();
   console.log('Mounted reader shell, selection highlight, LaTeX copy, appearance, and position restore passed');
 })().catch(e => {

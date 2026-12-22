@@ -253,6 +253,213 @@
     var restoration = null;
     var searchVisit = false;
     var outlineOverride = true;
+    var nativeScroll = false;
+    var nativeViewport = { width: window.innerWidth || 800, height: window.innerHeight || 600, top: 0 };
+    var nativeLayoutInfo = { showOutline: false, drawer: false, tocFrame: null };
+    var nativeMetricsFrame = 0;
+    var lastNativeSignature = '';
+    var lastOverlaySignature = '';
+    var nativeResizeObserver = null;
+    var nativeOverlayObserver = null;
+    var nativeDialogObservers = new WeakSet();
+    var restoreSeq = 0;
+    var scaleAnchorPending = null;
+
+    function getScrollY() { return nativeScroll ? nativeViewport.top : window.scrollY; }
+    function getViewportHeight() { return nativeScroll ? nativeViewport.height : innerHeight; }
+    function getScrollHeight() {
+      if (!nativeScroll) return document.documentElement.scrollHeight;
+      if (!page) return document.documentElement.scrollHeight;
+      var rect = page.getBoundingClientRect();
+      return Math.ceil(Math.max(rect.height, page.offsetHeight, page.scrollHeight));
+    }
+    function docTopOf(el) {
+      return el.getBoundingClientRect().top + (nativeScroll ? 0 : scrollY);
+    }
+    function setScrollY(y, animated, restoreToken) {
+      var target = Math.max(0, Number(y) || 0);
+      if (nativeScroll) {
+        var msg = { type: 'nativeScrollTo', y: target, contentHeight: getScrollHeight(), animated: !!animated };
+        if (restoreToken) msg.restoreSeq = restoreToken;
+        post(msg);
+        return;
+      }
+      if (animated) scrollTo({ top: target, behavior: 'smooth' });
+      else scrollTo(0, target);
+    }
+
+    function collectNativeHeadings() {
+      if (!note || opts.print || !readerHeads.length) return [];
+      var out = [];
+      for (var i = 0; i < readerHeads.length; i++) {
+        var h = readerHeads[i];
+        out.push({
+          index: i,
+          id: h.node.id,
+          heading: h.heading.slice(0, 500),
+          label: (h.label || h.heading).slice(0, 200),
+          level: h.level,
+          top: docTopOf(h.node)
+        });
+      }
+      return out;
+    }
+
+    function positionTargetY(position) {
+      if (!position) return 0;
+      var line = readerTopOffset() + 62;
+      var item = readerHeads[position.index];
+      if (position.heading && (!item || item.heading.slice(0, 500) !== position.heading)) {
+        item = readerHeads.find(function (heading) { return heading.heading.slice(0, 500) === position.heading; });
+      }
+      if (item) return Math.max(0, docTopOf(item.node) + position.offset - line);
+      if (!position.heading) return Math.max(0, position.offset);
+      return Math.max(0, (getScrollHeight() - getViewportHeight()) * position.fraction);
+    }
+
+    function reportNativeMetrics(force) {
+      if (!nativeScroll || opts.print) return;
+      var contentHeight = getScrollHeight();
+      var vw = Math.round(nativeViewport.width || document.documentElement.clientWidth);
+      var readerTop = readerTopOffset();
+      var summaryOpen = !!(document.getElementById('ics-annotation-summary') && !document.getElementById('ics-annotation-summary').hidden);
+      var headings = summaryOpen ? [] : collectNativeHeadings();
+      var metrics = {
+        type: 'nativeMetrics',
+        contentHeight: contentHeight,
+        viewportWidth: vw,
+        readerTop: readerTop,
+        showOutline: !!nativeLayoutInfo.showOutline,
+        drawer: !!nativeLayoutInfo.drawer,
+        tocFrame: nativeLayoutInfo.tocFrame,
+        headings: headings
+      };
+      var signature = JSON.stringify(metrics);
+      if (!force && signature === lastNativeSignature) return;
+      lastNativeSignature = signature;
+      post(metrics);
+    }
+
+    function scheduleNativeMetrics() {
+      if (!nativeScroll || nativeMetricsFrame) return;
+      nativeMetricsFrame = requestAnimationFrame(function () {
+        nativeMetricsFrame = 0;
+        reportNativeMetrics(false);
+        if (scaleAnchorPending) {
+          var anchor = scaleAnchorPending;
+          scaleAnchorPending = null;
+          if (!restoration && note && !opts.print) {
+            setScrollY(positionTargetY(anchor), false);
+          }
+        }
+      });
+    }
+
+    function reportNativeOverlayState() {
+      if (!nativeScroll) return;
+      var dialogs = document.querySelectorAll('dialog[open]');
+      var modalOpen = dialogs.length > 0;
+      var rects = [];
+      var rel = document.querySelector('.ics-related-popover');
+      if (rel && !rel.hidden) {
+        var r = rel.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          rects.push({ x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) });
+        }
+      }
+      var sig = (modalOpen ? '1' : '0') + '|' + rects.map(function (q) {
+        return q.x + ',' + q.y + ',' + q.width + ',' + q.height;
+      }).join(';');
+      if (sig === lastOverlaySignature) return;
+      lastOverlaySignature = sig;
+      post({ type: 'nativeOverlayState', modalOpen: modalOpen, scrollableRects: rects });
+    }
+
+    function observeDialog(dialog) {
+      if (!dialog || !(dialog instanceof HTMLDialogElement) || nativeDialogObservers.has(dialog)) return;
+      nativeDialogObservers.add(dialog);
+      dialog.addEventListener('close', reportNativeOverlayState);
+      if (typeof MutationObserver === 'function') {
+        new MutationObserver(reportNativeOverlayState).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+      }
+    }
+
+    function setNativeViewport(vp) {
+      if (!nativeScroll || !vp) return;
+      var prevW = nativeViewport.width;
+      var nextW = Number.isFinite(vp.width) && vp.width > 0 ? vp.width : nativeViewport.width;
+      var nextH = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : nativeViewport.height;
+      var nextTop = Number.isFinite(vp.top) && vp.top >= 0 ? vp.top : nativeViewport.top;
+      nativeViewport = { width: nextW, height: nextH, top: nextTop };
+      var root = document.documentElement;
+      root.style.setProperty('--native-viewport-top', Math.round(nextTop) + 'px');
+      root.style.setProperty('--native-viewport-height', Math.round(nextH) + 'px');
+      if (Math.abs(nextW - prevW) >= 1) scheduleLayout();
+    }
+
+    function enableNativeScroll(enabled) {
+      var next = !!enabled;
+      if (next === nativeScroll) return;
+      nativeScroll = next;
+      var root = document.documentElement;
+      root.classList.toggle('ics-native-scroll', nativeScroll);
+      if (nativeScroll) {
+        nativeViewport = {
+          width: root.clientWidth || window.innerWidth || 800,
+          height: window.innerHeight || 600,
+          top: 0
+        };
+        root.style.setProperty('--native-viewport-top', '0px');
+        root.style.setProperty('--native-viewport-height', Math.round(nativeViewport.height) + 'px');
+        window.__icsNativeScroll = {
+          getViewport: function () {
+            return { width: nativeViewport.width, height: nativeViewport.height, top: nativeViewport.top };
+          },
+          scrollTo: function (y, animated) { setScrollY(y, animated); },
+          notifyOverlayState: reportNativeOverlayState
+        };
+        if (typeof ResizeObserver === 'function' && page) {
+          nativeResizeObserver = new ResizeObserver(scheduleNativeMetrics);
+          nativeResizeObserver.observe(page);
+        }
+        if (typeof MutationObserver === 'function' && document.body) {
+          document.querySelectorAll('dialog').forEach(observeDialog);
+          nativeOverlayObserver = new MutationObserver(function (records) {
+            var changed = false;
+            records.forEach(function (rec) {
+              rec.addedNodes.forEach(function (node) {
+                if (node instanceof HTMLDialogElement) {
+                  observeDialog(node);
+                  changed = true;
+                }
+              });
+              rec.removedNodes.forEach(function (node) {
+                if (node instanceof HTMLDialogElement) changed = true;
+              });
+            });
+            if (changed) reportNativeOverlayState();
+          });
+          nativeOverlayObserver.observe(document.body, { childList: true });
+        }
+        lastNativeSignature = '';
+        lastOverlaySignature = '';
+        layout();
+        reportNativeMetrics(true);
+        reportNativeOverlayState();
+      } else {
+        if (nativeMetricsFrame) { cancelAnimationFrame(nativeMetricsFrame); nativeMetricsFrame = 0; }
+        if (nativeResizeObserver) { nativeResizeObserver.disconnect(); nativeResizeObserver = null; }
+        if (nativeOverlayObserver) { nativeOverlayObserver.disconnect(); nativeOverlayObserver = null; }
+        delete window.__icsNativeScroll;
+        root.style.removeProperty('--native-viewport-top');
+        root.style.removeProperty('--native-viewport-height');
+        scaleAnchorPending = null;
+        lastNativeSignature = '';
+        lastOverlaySignature = '';
+        layout();
+        onScroll();
+      }
+    }
 
     function post(message) {
       if (typeof config.onEvent === 'function') {
@@ -353,6 +560,7 @@
     }
 
     function notifyTocDrawer() {
+      if (nativeScroll) return;
       var root = document.documentElement;
       var active = root.classList.contains('toc-drawer') && !toc.hidden && !opts.print;
       var open = active && root.classList.contains('toc-open');
@@ -377,12 +585,14 @@
         page.style.maxWidth = '';
         page.style.marginLeft = '';
         page.style.marginRight = '';
+        nativeLayoutInfo = { showOutline: false, drawer: false, tocFrame: null };
         notifyTocDrawer();
+        scheduleNativeMetrics();
         return;
       }
       var scale = parseFloat(getComputedStyle(root).getPropertyValue('--scale')) || 1;
       var rect = pane === document.documentElement
-        ? { left: 0, width: document.documentElement.clientWidth }
+        ? { left: 0, width: nativeScroll ? Math.round(nativeViewport.width || document.documentElement.clientWidth) : document.documentElement.clientWidth }
         : pane.getBoundingClientRect();
       var width = Math.round(rect.width) || document.documentElement.clientWidth;
       var paneLeft = Math.round(rect.left);
@@ -396,8 +606,8 @@
 
       root.classList.toggle('toc-drawer', drawer);
       if (!drawer) root.classList.remove('toc-open');
-      toc.hidden = false;
-      if (tocToggle) tocToggle.hidden = hostsTocToggle || !drawer;
+      toc.hidden = nativeScroll;
+      if (tocToggle) tocToggle.hidden = nativeScroll || hostsTocToggle || !drawer;
 
       if (alongside) {
         var pageWidth = Math.min(maxPageWidth, available);
@@ -413,14 +623,17 @@
         page.style.marginRight = pane === document.documentElement ? '' : '0';
         toc.style.left = (paneLeft + tocOffset) + 'px';
         toc.style.width = outlineWidth + 'px';
+        nativeLayoutInfo = { showOutline: true, drawer: false, tocFrame: { x: paneLeft + tocOffset, width: outlineWidth } };
       } else {
         page.style.maxWidth = '';
         page.style.marginLeft = '';
         page.style.marginRight = '';
         toc.style.left = '';
         toc.style.width = '';
+        nativeLayoutInfo = { showOutline: true, drawer: true, tocFrame: null };
       }
       notifyTocDrawer();
+      scheduleNativeMetrics();
     }
 
     function closeToc() {
@@ -430,6 +643,10 @@
     }
 
     function toggleToc() {
+      if (nativeScroll) {
+        post({ type: 'nativeTocToggle' });
+        return;
+      }
       if (!document.documentElement.classList.contains('toc-drawer')) return;
       document.documentElement.classList.toggle('toc-open');
       notifyTocDrawer();
@@ -474,7 +691,7 @@
     }
 
     function onScroll(fromUserScroll) {
-      if (!isActive() || !note) return;
+      if (nativeScroll || !isActive() || !note) return;
       var max = document.documentElement.scrollHeight - innerHeight;
       var y = scrollY;
       var pct = max > 0 ? Math.min(100, y / max * 100) : 0;
@@ -531,6 +748,11 @@
     }
 
     function scrollPage(direction, repeated) {
+      if (nativeScroll) {
+        var vh = getViewportHeight();
+        post({ type: 'nativeScrollBy', deltaY: direction * vh * 0.5, animated: !matchMedia('(prefers-reduced-motion: reduce)').matches });
+        return;
+      }
       if (repeated && pageScrollFrame) return;
       cancelPageScroll();
       var start = scrollY;
@@ -617,20 +839,21 @@
     }
 
     function currentPosition() {
-      var index = -1, line = readerTopOffset() + 62;
-      readerHeads.forEach(function (item, i) { if (item.node.getBoundingClientRect().top <= line) index = i; });
+      var y = getScrollY();
+      var index = -1, line = y + readerTopOffset() + 62;
+      readerHeads.forEach(function (item, i) { if (docTopOf(item.node) <= line) index = i; });
       var item = readerHeads[index];
       return {
         heading: item ? item.heading.slice(0, 500) : '',
         index: index,
-        offset: item ? line - item.node.getBoundingClientRect().top : scrollY,
-        fraction: Math.max(0, Math.min(1, scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight)))
+        offset: item ? line - docTopOf(item.node) : y,
+        fraction: Math.max(0, Math.min(1, y / Math.max(1, getScrollHeight() - getViewportHeight())))
       };
     }
 
     function savePosition() {
       clearTimeout(positionTimer); positionTimer = 0;
-      if (!positionDirty || !opts.readerID || !note) return;
+      if (nativeScroll || !positionDirty || !opts.readerID || !note) return;
       positionDirty = false;
       post({ type: 'position', readerID: opts.readerID, position: currentPosition() });
     }
@@ -673,20 +896,17 @@
         if (!position) { restoration = null; return; }
       }
       var line = readerTopOffset() + 62;
+      var mySeq = ++restoreSeq;
       var apply = function () {
         if (restoration !== apply) return;
         var target = 0;
         if (hit) {
-          target = scrollY + hit.getBoundingClientRect().top - line;
+          target = docTopOf(hit) - line;
         } else if (position) {
-          var item = readerHeads[position.index];
-          if (position.heading && (!item || item.heading.slice(0, 500) !== position.heading)) {
-            item = readerHeads.find(function (heading) { return heading.heading.slice(0, 500) === position.heading; });
-          }
-          target = item ? scrollY + item.node.getBoundingClientRect().top + position.offset - line :
-            !position.heading ? position.offset : (document.documentElement.scrollHeight - innerHeight) * position.fraction;
+          target = positionTargetY(position);
         }
-        scrollTo(0, Math.max(0, target));
+        if (nativeScroll) reportNativeMetrics(false);
+        setScrollY(Math.max(0, target), false, mySeq);
         onScroll();
       };
       restoration = apply;
@@ -740,6 +960,7 @@
         });
         return;
       }
+      if (nativeScroll) reportNativeMetrics(true);
       if (!opts.supplement) openLocation(opts.request || { position: opts.position });
       var mathCount = content.querySelectorAll('.katex').length;
       var unformattedMath = mathCount === 0 && /(?:\bO\((?:n|log|lg|h|1)|\bT\([nk]\)\s*[=≤>=]|2\^\{|Σ_)/.test(note.summary || '');
@@ -797,11 +1018,48 @@
       new ResizeObserver(scheduleLayout).observe(pane);
     }
     addEventListener('keydown', function (event) {
-      if (!isActive() || event.defaultPrevented || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!isActive() || event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) return;
+      if (nativeScroll && note && !opts.print && !document.querySelector('dialog[open]')) {
+        var inControl = event.target instanceof Element && event.target.closest('button, summary, a');
+        var vh = getViewportHeight();
+        var maxY = Math.max(0, getScrollHeight() - vh);
+        var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!inControl && event.key === ' ') {
+          interruptRestoration();
+          post({ type: 'nativeScrollBy', deltaY: (event.shiftKey ? -1 : 1) * vh * 0.85, animated: !reduced });
+          event.preventDefault();
+          return;
+        }
+        if (!event.shiftKey) {
+          if (event.key === 'PageDown' || event.key === 'PageUp') {
+            interruptRestoration();
+            post({ type: 'nativeScrollBy', deltaY: (event.key === 'PageUp' ? -1 : 1) * vh * 0.85, animated: !reduced });
+            event.preventDefault();
+            return;
+          }
+          if (event.key === 'Home' || event.key === 'End') {
+            interruptRestoration();
+            setScrollY(event.key === 'Home' ? 0 : maxY, !reduced);
+            event.preventDefault();
+            return;
+          }
+        }
+      }
+      if (event.shiftKey) return;
       if (handleArrow(event.key, event.repeat)) event.preventDefault();
     });
     content.addEventListener('click', function (event) {
+      var anchor = nativeScroll ? event.target.closest('a[href^="#"]') : null;
+      if (anchor && anchor.hash && anchor.hash.length > 1) {
+        var targetEl = document.getElementById(anchor.hash.slice(1));
+        if (targetEl) {
+          event.preventDefault();
+          interruptRestoration();
+          setScrollY(docTopOf(targetEl) - (readerTopOffset() + 24), false);
+          return;
+        }
+      }
       var label = event.target.closest('.handout-supplement > p:first-child > strong');
       if (label && window.webkit && opts.readerID) {
         var page = label.textContent.match(/第\s*(\d+)/);
@@ -813,7 +1071,7 @@
       if (button && !button.disabled) navigate(button.dataset.direction);
     });
     addEventListener('scroll', function () {
-      if (!isActive()) return;
+      if (nativeScroll || !isActive()) return;
       scrollPendingFromUser = true;
       if (!scrollFrame) {
         scrollFrame = requestAnimationFrame(function () {
@@ -941,8 +1199,27 @@
         if (tocCurrentLabel) tocCurrentLabel.textContent = '';
         if (empty) empty.hidden = false;
         layout();
+        if (nativeScroll) { reportNativeMetrics(true); setScrollY(0, false); }
       },
-      setScale: function (x) { document.documentElement.style.setProperty('--scale', x); layout(); onScroll(); },
+      setScale: function (x) {
+        if (nativeScroll && note && !opts.print && !restoration) {
+          scaleAnchorPending = currentPosition();
+        }
+        document.documentElement.style.setProperty('--scale', x);
+        layout();
+        onScroll();
+        if (nativeScroll) scheduleNativeMetrics();
+      },
+      enableNativeScroll: enableNativeScroll,
+      setViewport: setNativeViewport,
+      interruptRestoration: interruptRestoration,
+      onNativeScrollStart: function () {
+        interruptRestoration();
+        cancelPageScroll();
+        if (window.ICSAnnotations && window.ICSAnnotations.onScrollStart) {
+          window.ICSAnnotations.onScrollStart();
+        }
+      },
       setAccent: function (name) {
         var next = VALID_ACCENTS.indexOf(name) >= 0 ? name : 'clay';
         if (next === 'clay') delete document.documentElement.dataset.accent;

@@ -479,6 +479,14 @@ final class NativeReaderTocView: NSView {
         updateActiveIndicator(animated: animated)
     }
 
+    private func rowRectInListDoc(for index: Int) -> CGRect {
+        let row = rows[index]
+        guard row.bounds.height > 0 else {
+            return CGRect(x: 0, y: CGFloat(index) * 23, width: max(1.5, listDoc.bounds.width), height: 23)
+        }
+        return listDoc.convert(row.bounds, from: row)
+    }
+
     private func updateActiveIndicator(animated: Bool) {
         let accentCG = ReaderPalette.accent(name: accentName).resolvedColor(for: effectiveAppearance).cgColor
         guard let activeID, let idx = rows.firstIndex(where: { $0.heading.id == activeID }) else {
@@ -488,10 +496,9 @@ final class NativeReaderTocView: NSView {
             CATransaction.commit()
             return
         }
-        let row = rows[idx]
-        let frame = row.frame.height > 0
-            ? CGRect(x: 0, y: row.frame.origin.y, width: 1.5, height: row.frame.height)
-            : CGRect(x: 0, y: CGFloat(idx) * 23, width: 1.5, height: 23)
+        stack.layoutSubtreeIfNeeded()
+        let rowRect = rowRectInListDoc(for: idx)
+        let frame = CGRect(x: 0, y: rowRect.origin.y, width: 1.5, height: rowRect.height)
         CATransaction.begin()
         if animated && activeIndicator.opacity > 0.01 {
             CATransaction.setAnimationDuration(0.18)
@@ -509,9 +516,10 @@ final class NativeReaderTocView: NSView {
         guard hasScrollableOverflow else { return }
         guard CACurrentMediaTime() - lastUserScrollAt > 0.9 else { return }
         guard let activeID, let idx = rows.firstIndex(where: { $0.heading.id == activeID }) else { return }
-        let row = rows[idx]
-        let rowTop = row.frame.height > 0 ? row.frame.origin.y : CGFloat(idx) * 23
-        let rowHeight = row.frame.height > 0 ? row.frame.height : 23
+        stack.layoutSubtreeIfNeeded()
+        let rowRect = rowRectInListDoc(for: idx)
+        let rowTop = rowRect.origin.y
+        let rowHeight = rowRect.height
         let rowBottom = rowTop + rowHeight
         let pad: CGFloat = 24
         let clipView = scrollView.contentView

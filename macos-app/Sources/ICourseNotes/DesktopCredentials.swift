@@ -12,7 +12,143 @@ struct DesktopCredentials: Sendable {
     var campusPeer: URL?
     var personal = false
 
-    enum Failure: Error { case keychain, invalid, unavailable }
+    enum Failure: Error, Equatable {
+        case keychain, userCanceled, authFailed, invalid, unavailable
+
+        var message: String {
+            switch self {
+            case .userCanceled: "已取消钥匙串授权，请在设置中检查凭据或手动重试。"
+            case .authFailed: "钥匙串授权失败，请解锁钥匙串或重新允许访问后重试。"
+            case .keychain: "无法访问钥匙串，请解锁后重试。"
+            case .invalid: "请同时填写学号和密码，并检查 OTP 密钥格式。"
+            case .unavailable: "无法启动本地凭据助手，请检查运行环境。"
+            }
+        }
+
+        var isAuthorizationDenied: Bool {
+            self == .userCanceled || self == .authFailed
+        }
+    }
+
+    static func classify(_ status: OSStatus) -> Failure {
+        switch status {
+        case errSecUserCanceled: .userCanceled
+        case errSecAuthFailed, errSecInteractionNotAllowed: .authFailed
+        default: .keychain
+        }
+    }
+
+    /// In-memory cache for database encryption keys only, keyed by canonical workspace path.
+    /// Coalesces concurrent reads and remembers authorization denial until the user retries.
+    final class DatabaseKeyCache: @unchecked Sendable {
+        static let shared = DatabaseKeyCache()
+
+        private let condition = NSCondition()
+        private let readRecord: @Sendable (URL) throws -> Values
+        private let writeRecord: @Sendable (URL, Values) throws -> Void
+        private var cached: [String: Values] = [:]
+        private var inFlight: Set<String> = []
+        private var denied: [String: Failure] = [:]
+
+        init(
+            readRecord: @escaping @Sendable (URL) throws -> Values = { try DesktopCredentials(root: $0, database: true).readRecord() },
+            writeRecord: @escaping @Sendable (URL, Values) throws -> Void = { try DesktopCredentials(root: $0, database: true).writeRecord($1) }
+        ) {
+            self.readRecord = readRecord
+            self.writeRecord = writeRecord
+        }
+
+        private static func key(for root: URL) -> String {
+            root.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+
+        func read(for root: URL, allowRetry: Bool = false) throws -> Values {
+            let key = Self.key(for: root)
+            condition.lock()
+            if allowRetry { denied.removeValue(forKey: key) }
+            while inFlight.contains(key) { condition.wait() }
+            if let existing = cached[key] {
+                condition.unlock()
+                return existing
+            }
+            if !allowRetry, let failure = denied[key] {
+                condition.unlock()
+                throw failure
+            }
+            inFlight.insert(key)
+            condition.unlock()
+
+            do {
+                let values = try readRecord(root)
+                condition.lock()
+                inFlight.remove(key)
+                if !values.isEmpty {
+                    cached[key] = values
+                    denied.removeValue(forKey: key)
+                }
+                condition.broadcast()
+                condition.unlock()
+                return values
+            } catch {
+                condition.lock()
+                inFlight.remove(key)
+                if let failure = error as? Failure, failure.isAuthorizationDenied {
+                    denied[key] = failure
+                }
+                condition.broadcast()
+                condition.unlock()
+                throw error
+            }
+        }
+
+        func write(_ values: Values, for root: URL) throws {
+            try writeRecord(root, values)
+            let key = Self.key(for: root)
+            condition.lock()
+            if values.isEmpty {
+                cached.removeValue(forKey: key)
+            } else {
+                cached[key] = values
+            }
+            denied.removeValue(forKey: key)
+            condition.unlock()
+        }
+
+        func invalidate(for root: URL? = nil, clearDenied: Bool = true) {
+            condition.lock()
+            if let root {
+                let key = Self.key(for: root)
+                cached.removeValue(forKey: key)
+                if clearDenied { denied.removeValue(forKey: key) }
+            } else {
+                cached.removeAll()
+                if clearDenied { denied.removeAll() }
+            }
+            condition.unlock()
+        }
+
+        func isDenied(for root: URL) -> Bool {
+            let key = Self.key(for: root)
+            condition.lock()
+            defer { condition.unlock() }
+            return denied[key] != nil
+        }
+
+        func hasCachedKey(for root: URL) -> Bool {
+            let key = Self.key(for: root)
+            condition.lock()
+            defer { condition.unlock() }
+            return cached[key] != nil
+        }
+    }
+
+    static func invalidateDatabaseCache(for root: URL? = nil, clearDenied: Bool = true) {
+        DatabaseKeyCache.shared.invalidate(for: root, clearDenied: clearDenied)
+    }
+
+    static func isDatabaseAccessDenied(for root: URL) -> Bool {
+        DatabaseKeyCache.shared.isDenied(for: root)
+    }
 
     // Keep API keys and database keys in their original workspace records.
     // For a paired installation, the project record owns the shared campus fields.
@@ -32,9 +168,10 @@ struct DesktopCredentials: Sendable {
         return result
     }
 
-    func read() throws -> Values {
+    func read(allowRetry: Bool = false) throws -> Values {
+        if database { return try DatabaseKeyCache.shared.read(for: root, allowRetry: allowRetry) }
         let local = try readRecord()
-        guard !database, let campusPeer else { return local }
+        guard let campusPeer else { return local }
         var merged = Self.combined(local: local, peer: try DesktopCredentials(root: campusPeer).readRecord(), personal: personal)
         if personal, merged["STUID"] == nil, let inherited = try? projectCampus(at: campusPeer) {
             merged.merge(inherited) { current, _ in current }
@@ -43,7 +180,8 @@ struct DesktopCredentials: Sendable {
     }
 
     func write(_ values: Values) throws {
-        guard !database, let campusPeer else { return try writeRecord(values) }
+        if database { return try DatabaseKeyCache.shared.write(values, for: root) }
+        guard let campusPeer else { return try writeRecord(values) }
         let peer = DesktopCredentials(root: campusPeer)
         let old = try peer.readRecord()
         let previous = try readRecord()
@@ -74,14 +212,14 @@ struct DesktopCredentials: Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &item)
         if status == errSecItemNotFound { return [:] }
-        guard status == errSecSuccess, let data = item as? Data else { throw Failure.keychain }
+        guard status == errSecSuccess, let data = item as? Data else { throw Self.classify(status) }
         return try JSONDecoder().decode(Values.self, from: data)
     }
 
     private func writeRecord(_ values: Values) throws {
         if values.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.keychain }
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.classify(status) }
             return
         }
         let attrs = [kSecValueData as String: try JSONEncoder().encode(values)]
@@ -89,7 +227,7 @@ struct DesktopCredentials: Sendable {
         if status == errSecItemNotFound {
             status = SecItemAdd(query.merging(attrs) { _, new in new } as CFDictionary, nil)
         }
-        guard status == errSecSuccess else { throw Failure.keychain }
+        guard status == errSecSuccess else { throw Self.classify(status) }
     }
 
     static func apply(to env: inout Values, command: String?, root: URL) throws {

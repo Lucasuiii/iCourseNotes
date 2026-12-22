@@ -121,6 +121,7 @@ struct ReprocessMenu: View {
                 Button(choice.label + "…") { stage = choice }
             }
         }.fixedSize().disabled(model.reprocessing != nil)
+        .onAppear { model.ensureActiveLibraryLoaded() }
         .alert(item: $stage) { choice in
             let legacy = model.activeLibrary == nil && provider == .gemini
             let name = legacy ? model.agy.label(agyVariant) : "按任务分配的模型"

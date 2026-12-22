@@ -291,6 +291,18 @@ struct RootView: View {
             Group {
                 if let e = model.exporting {
                     ExportProgress(done: e.done, total: e.total, label: e.label)
+                } else if model.keychainAccessDenied {
+                    HStack(spacing: 12) {
+                        Label("已拒绝访问钥匙串，自动刷新已暂停。", systemImage: "lock.slash")
+                            .font(.callout)
+                        Button("重试授权") { model.retryPersonalWorkspace() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(radius: 6, y: 2)
+                    .padding(.bottom, 16)
                 } else if let t = model.toast {
                     ToastView(toast: t).transition(.move(edge: .bottom).combined(with: .opacity))
                 }

@@ -220,6 +220,9 @@ struct Bridge: Sendable {
                 } catch let error as BridgeError {
                     cont.resume(throwing: error)
                     return
+                } catch let error as DesktopCredentials.Failure {
+                    cont.resume(throwing: BridgeError(message: error.message))
+                    return
                 } catch {
                     cont.resume(throwing: BridgeError(message: "无法读取钥匙串，请在设置中检查凭据。"))
                     return

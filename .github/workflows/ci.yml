@@ -54,7 +54,7 @@ jobs:
     - name: Verify PCM, checkpoints and lecture outcomes
       run: python -m unittest discover -s tests -p test_pcm_recognition.py
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
     - uses: actions/checkout@v4

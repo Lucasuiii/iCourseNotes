@@ -173,9 +173,11 @@ struct RootView: View {
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 }
             }
+            #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
                 ToolbarSpacer(.flexible)
             }
+            #endif
             ToolbarItem(placement: .principal) {
                 if model.bridge != nil {
                     Picker("页面", selection: $model.section) {
@@ -185,9 +187,11 @@ struct RootView: View {
                     .labelsHidden().pickerStyle(.segmented).frame(width: 178)
                 }
             }
+            #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
                 ToolbarSpacer(.flexible)
             }
+            #endif
             ToolbarItemGroup(placement: .primaryAction) {
                 if model.installer.running && !model.isRecognizeActive {
                     Button { model.showWorkbench(.recognize) } label: {

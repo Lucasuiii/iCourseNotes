@@ -504,3 +504,21 @@ html.print .ics-related-popover {
 :is(.ics-note-text, .ics-sum-note, .ics-orphan-note, .ics-links) .katex-display {
   margin: .35em 0; overflow-x: auto; overflow-y: hidden; padding: .2em 0;
 }
+
+/* Optional macOS native NSScrollView wrapper mode (opt-in only). */
+html.ics-native-scroll dialog.ics-ann-dialog {
+  top: calc(var(--native-viewport-top, 0px) + var(--native-viewport-height, 100vh) / 2);
+  bottom: auto;
+  margin: 0 auto;
+  transform: translateY(-50%);
+  max-height: calc(var(--native-viewport-height, 100vh) - 32px);
+}
+html.ics-native-scroll .ics-related-popover {
+  max-height: min(calc(var(--native-viewport-height, 100vh) * 0.62), 460px);
+}
+html.ics-native-scroll .ics-rebind-toast,
+html.ics-native-scroll .ics-mini-toast {
+  top: calc(var(--native-viewport-top, 0px) + var(--native-viewport-height, 100vh) - 22px - var(--reader-bottom, 0px));
+  bottom: auto;
+  transform: translate(-50%, -100%);
+}

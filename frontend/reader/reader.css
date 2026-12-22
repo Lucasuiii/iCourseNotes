@@ -538,3 +538,42 @@ html.print .prose .handout-supplement > p:first-child > strong {
   .summary-classroom-figure, .callout, .katex-display, .prose p > em:only-child { break-inside: avoid; }
   .prose h2, .prose h3, .prose h4 { break-after: avoid; }
 }
+
+/* Optional macOS native NSScrollView wrapper mode (opt-in only; never set on web/Windows/print). */
+html.ics-native-scroll,
+html.ics-native-scroll body {
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+}
+html.ics-native-scroll #progress,
+html.ics-native-scroll #toc,
+html.ics-native-scroll #toc-toggle {
+  display: none !important;
+}
+html.ics-native-scroll .empty {
+  height: calc(var(--native-viewport-height, 600px) * 0.76);
+}
+html.ics-native-scroll dialog.summary-figure-modal {
+  top: var(--native-viewport-top, 0px);
+  left: 0;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: var(--native-viewport-height, 100vh);
+  max-height: var(--native-viewport-height, 100vh);
+  contain: layout;
+}
+html.ics-native-scroll dialog.summary-figure-modal img {
+  max-height: calc(var(--native-viewport-height, 100vh) * 0.86);
+  margin-top: calc(var(--native-viewport-height, 100vh) * 0.06);
+}
+html.ics-native-scroll dialog.summary-figure-modal.zoomed img {
+  max-height: none;
+  margin: 24px;
+}
+html.ics-native-scroll dialog.summary-figure-modal .summary-figure-close,
+html.ics-native-scroll dialog.summary-figure-modal .modal-caption,
+html.ics-native-scroll dialog.summary-figure-modal .modal-hint {
+  position: absolute;
+}

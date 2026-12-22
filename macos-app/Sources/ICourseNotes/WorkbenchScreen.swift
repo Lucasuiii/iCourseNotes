@@ -5,6 +5,7 @@ struct WorkbenchScreen: View {
     @AppStorage("notesSidebarWidth") private var sidebarWidth = 224.0
     @Binding var retainSettings: Bool
     let switchWorkspace: (Bool) -> Void
+    let readerSession: ReaderScrollSession
 
     private func link(_ tab: WorkbenchTab, _ title: String, _ icon: String, count: Int = 0) -> some View {
         let selected = model.workbenchTab == tab
@@ -49,7 +50,7 @@ struct WorkbenchScreen: View {
                     link(.ready, "就绪检查", "checkmark.seal")
                 }
                 link(.health, "存储与诊断", "internaldrive")
-                link(.updates, "软件更新", "arrow.triangle.2.circlepath")
+                link(.updates, "版本与实验功能", "arrow.triangle.2.circlepath")
             }
             .padding(.horizontal, 12).padding(.vertical, 18)
         }
@@ -83,7 +84,7 @@ struct WorkbenchScreen: View {
                 }
                 let visible = model.section == .workbench && model.workbenchTab.isConfiguration
                 if visible || retainSettings {
-                    AccountSettings(model: model, retainDraft: $retainSettings, switchWorkspace: switchWorkspace)
+                    AccountSettings(model: model, retainDraft: $retainSettings, switchWorkspace: switchWorkspace, readerSession: readerSession)
                         .opacity(visible ? 1 : 0)
                         .disabled(!visible)
                         .allowsHitTesting(visible)

@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor @Observable
 final class NotesToolbarBridge {
+    let readerSession = ReaderScrollSession()
     var undoSignal = 0
     var canUndoHandout = false
     var canExportCurrent = false
@@ -141,7 +142,7 @@ struct RootView: View {
                         .allowsHitTesting(model.section == .notes)
                         .accessibilityHidden(model.section != .notes)
                     if model.section == .workbench || retainSettings {
-                        WorkbenchScreen(retainSettings: $retainSettings, switchWorkspace: switchWorkspace)
+                        WorkbenchScreen(retainSettings: $retainSettings, switchWorkspace: switchWorkspace, readerSession: notesToolbar.readerSession)
                             .opacity(model.section == .workbench ? 1 : 0)
                             .disabled(model.section != .workbench)
                             .allowsHitTesting(model.section == .workbench)

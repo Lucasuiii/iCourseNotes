@@ -541,7 +541,7 @@ window.ICS.annotationAnchors = (() => {
     }
     if (!target) return false;
     const y = window.scrollY + target.getBoundingClientRect().top - (S.readerTopOffset() + 90);
-    window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    S.scrollTo(y, true);
     const flashEl = target.closest('p, li, .katex-display') || target;
     flashEl.classList.remove('ics-flash-hit');
     void flashEl.offsetWidth;

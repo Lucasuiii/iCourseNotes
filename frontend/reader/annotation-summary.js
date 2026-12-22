@@ -6,6 +6,7 @@ window.ICS.annotationSummary = (() => {
 
   function createSummaryController(store, callbacks) {
     let summaryEl = null;
+    let returnTop = 0;
 
     function ensureEl() {
       if (summaryEl) return summaryEl;
@@ -196,6 +197,10 @@ window.ICS.annotationSummary = (() => {
         store.summaryFilter.rank = 0;
       }
 
+      if (!store.summaryOpen && window.__icsNativeScroll) {
+        returnTop = S.getViewport().top;
+        window.ICSApp.interruptRestoration();
+      }
       store.summaryOpen = true;
       const content = document.getElementById('content');
       const empty = document.getElementById('empty');
@@ -205,7 +210,12 @@ window.ICS.annotationSummary = (() => {
       if (toc) toc.hidden = true;
       el.hidden = false;
       render(!!(options && options.print));
-      if (!(options && options.print)) window.scrollTo(0, 0);
+      if (!(options && options.print)) {
+        if (window.__icsNativeScroll && window.ICSApp && typeof window.ICSApp.layout === 'function') {
+          window.ICSApp.layout();
+        }
+        S.scrollTo(0, false);
+      }
     }
 
     function close() {
@@ -220,6 +230,7 @@ window.ICS.annotationSummary = (() => {
         if (window.ICSApp && typeof window.ICSApp.layout === 'function') window.ICSApp.layout();
         else if (toc && document.querySelectorAll('#prose h1, #prose h2, #prose h3, #prose h4').length) toc.hidden = false;
         callbacks.onAfterClose?.();
+        if (window.__icsNativeScroll) S.scrollTo(returnTop, false);
       } else if (empty) {
         empty.hidden = false;
       }

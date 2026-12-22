@@ -63,14 +63,32 @@ window.ICS.annotationState = (() => {
     return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--reader-top')) || 0;
   }
 
+  function getViewport() {
+    const api = window.__icsNativeScroll;
+    if (api && typeof api.getViewport === 'function') return api.getViewport();
+    return { top: 0, width: window.innerWidth, height: window.innerHeight };
+  }
+
+  function scrollTo(y, animated) {
+    const target = Math.max(0, Number(y) || 0);
+    const api = window.__icsNativeScroll;
+    if (api && typeof api.scrollTo === 'function') {
+      api.scrollTo(target, !!animated);
+      return;
+    }
+    if (animated) window.scrollTo({ top: target, behavior: 'smooth' });
+    else window.scrollTo(0, target);
+  }
+
   function positionFloating(el, rect) {
     el.hidden = false;
-    const minTop = readerTopOffset() + 8;
+    const vp = getViewport();
+    const minTop = vp.top + readerTopOffset() + 8;
     const w = el.offsetWidth || 310;
     const h = el.offsetHeight || 36;
-    const left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + rect.width / 2 - w / 2));
+    const left = Math.max(12, Math.min(vp.width - w - 12, rect.left + rect.width / 2 - w / 2));
     let top = rect.top - h - 10;
-    if (top < minTop) top = Math.min(window.innerHeight - h - 10, rect.bottom + 10);
+    if (top < minTop) top = Math.min(vp.top + vp.height - h - 10, rect.bottom + 10);
     el.style.left = Math.round(left) + 'px';
     el.style.top = Math.round(Math.max(minTop, top)) + 'px';
   }
@@ -230,6 +248,8 @@ window.ICS.annotationState = (() => {
     lectureKeyOf,
     post,
     readerTopOffset,
+    getViewport,
+    scrollTo,
     positionFloating,
     ensureToast,
     showToast,

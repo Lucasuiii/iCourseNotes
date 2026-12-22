@@ -9,8 +9,9 @@ struct AccountSettings: View {
     var onboarding = false
     @Binding var retainDraft: Bool
     let switchWorkspace: (Bool) -> Void
+    var readerSession: ReaderScrollSession? = nil
     private enum Page: String, CaseIterable {
-        case welcome = "欢迎", ready = "就绪检查", workspace = "账号", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "软件更新"
+        case welcome = "欢迎", ready = "就绪检查", workspace = "账号", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "版本与实验功能"
         var icon: String {
             switch self {
             case .welcome: "sun.horizon"
@@ -36,7 +37,7 @@ struct AccountSettings: View {
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "添加并命名模型，选择默认模型，再为需要的任务单独指定。"
             case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
-            case .updates: "从官方 GitHub Releases 获取 macOS 正式版。"
+            case .updates: "查看当前版本、检查软件更新，或试用开发中的功能。"
             }
         }
     }
@@ -206,7 +207,13 @@ struct AccountSettings: View {
                             }
                         }
                         if page == .updates {
-                            card { UpdatePanel(updates: updates, model: model, hasChanges: changed) }
+                            card {
+                                Label("软件更新", systemImage: "arrow.triangle.2.circlepath").font(.headline)
+                                UpdatePanel(updates: updates, model: model, hasChanges: changed)
+                            }
+                            if let readerSession {
+                                card { ExperimentalFeaturesCard(session: readerSession) }
+                            }
                         } else if let bridge = model.bridge {
                             switch page {
                             case .welcome: welcome
@@ -959,6 +966,58 @@ struct AccountSettings: View {
                 default: message = "操作失败，请检查运行环境或网络。"
                 }
                 if cloudUpdated { message = "云端订阅已更新。本地设置未全部保存。" + message }
+            }
+        }
+    }
+}
+
+private struct ExperimentalFeaturesCard: View {
+    let session: ReaderScrollSession
+    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeScroll = false
+    @State private var switching = false
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("实验功能", systemImage: "flask").font(.headline)
+                Spacer()
+                if switching { ProgressView().controlSize(.small) }
+            }
+            Divider()
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("原生滚动")
+                        .fontWeight(.medium)
+                    Text("开启后由 macOS 负责滚动，阅读长文时可能占用更多内存。关闭后使用 WebKit。切换时会重新加载笔记并恢复阅读位置。")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                Toggle("原生滚动", isOn: Binding(get: { nativeScroll }, set: changeMode))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityLabel("原生滚动")
+                    .disabled(switching)
+            }
+            if let message {
+                Text(message)
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func changeMode(_ native: Bool) {
+        guard !switching, native != nativeScroll else { return }
+        switching = true
+        message = nil
+        Task { @MainActor in
+            defer { switching = false }
+            if await session.prepareSwitch() {
+                nativeScroll = native
+            } else {
+                message = "请等笔记加载完成，保存批注并关闭弹窗或批注汇总后再切换。"
             }
         }
     }

@@ -57,6 +57,42 @@ struct ReaderRequest: Encodable {
     var position: ReaderPosition? = nil
 }
 
+/// Keep the live location for one view replacement, without overwriting saved search history.
+@MainActor
+final class ReaderScrollSession {
+    weak var reader: NoteWebView.Coordinator?
+    private var pending: ReaderRequest?
+
+    func prepareSwitch() async -> Bool {
+        pending = nil
+        guard let reader else { return true }
+        guard reader.ready, let web = reader.web else { return false }
+        let id = reader.shownNoteID
+        guard let position = await Self.switchPosition(in: web),
+              self.reader === reader, reader.shownNoteID == id else { return false }
+        if let id {
+            pending = ReaderRequest(noteID: id, position: reader.nativeContainer?.core.currentPosition() ?? position)
+        }
+        return true
+    }
+
+    static func switchPosition(in web: WKWebView) async -> ReaderPosition? {
+        let script = """
+        (() => {
+          if (document.querySelector('dialog[open], #ics-annotation-summary:not([hidden])')) return null;
+          return ICSApp.currentPosition();
+        })()
+        """
+        let result = try? await web.evaluateJavaScript(script)
+        return NoteWebView.Coordinator.parsePosition(result)
+    }
+
+    func takeLocation(for id: String) -> ReaderRequest? {
+        defer { pending = nil }
+        return pending?.noteID == id ? pending : nil
+    }
+}
+
 /// Renders notes with the production render.js pipeline (marked → DOMPurify → KaTeX)
 /// from vendored, offline copies. Nothing is loaded from the network.
 struct NoteWebView: NSViewRepresentable {
@@ -72,6 +108,9 @@ struct NoteWebView: NSViewRepresentable {
     let summaryToggleSignal: Int
     let visibilityToggleSignal: Int
     let hideHandouts: Bool
+    var nativeScroll: Bool = false
+    let readerSession: ReaderScrollSession
+    let annotationsInitiallyHidden: Bool
     let openHandout: (Int, Int) -> Void
     let annotationsJSON: String
     let annotationsVersion: Int
@@ -92,34 +131,73 @@ struct NoteWebView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> NSView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "ics")
         config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web: WKWebView
+        let rootView: NSView
+        if nativeScroll {
+            let container = NativeReaderScrollContainer(configuration: config)
+            container.setAccent(accent)
+            container.isActiveProvider = { [weak coordinator = context.coordinator] in
+                coordinator?.parent.isActive ?? false
+            }
+            container.onSavePosition = { [weak coordinator = context.coordinator] position in
+                coordinator?.saveNativePosition(position)
+            }
+            container.onTocDrawerChange = { [weak coordinator = context.coordinator] active, open in
+                DispatchQueue.main.async { coordinator?.parent.onTocDrawerChange(active, open) }
+            }
+            container.onScrollGestureStart = { [weak coordinator = context.coordinator] in
+                coordinator?.web?.evaluateJavaScript("ICSApp.onNativeScrollStart()")
+            }
+            container.onUserInterruptRestoration = { [weak coordinator = context.coordinator] in
+                coordinator?.web?.evaluateJavaScript("ICSApp.interruptRestoration()")
+            }
+            container.onViewportSync = { [weak coordinator = context.coordinator] w, h, top in
+                coordinator?.web?.evaluateJavaScript("ICSApp.setViewport({width:\(w),height:\(h),top:\(top)})")
+            }
+            context.coordinator.nativeContainer = container
+            web = container.webView
+            rootView = container
+        } else {
+            let plain = WKWebView(frame: .zero, configuration: config)
+            web = plain
+            rootView = plain
+        }
         web.navigationDelegate = context.coordinator
         web.setValue(false, forKey: "drawsBackground")
         if let dir = Bundle.main.resourceURL?.appending(path: "web") {
             web.loadFileURL(dir.appending(path: "reader.html"), allowingReadAccessTo: dir)
         }
+        readerSession.reader = context.coordinator
         context.coordinator.web = web
         context.coordinator.installKeyboardMonitor()
-        return web
+        return rootView
     }
 
-    static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         coordinator.removeKeyboardMonitor()
+        coordinator.nativeContainer?.teardown()
+        coordinator.nativeContainer = nil
+        guard let web = coordinator.web else { return }
         web.configuration.userContentController.removeScriptMessageHandler(forName: "ics")
+        web.navigationDelegate = nil
+        // SwiftUI may retain the detached view after replacing it. Drop its document now.
+        web.loadHTMLString("", baseURL: nil)
     }
 
-    func updateNSView(_ web: WKWebView, context: Context) {
+    func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.nativeContainer?.setAccent(accent)
         context.coordinator.apply()
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var parent: NoteWebView
         weak var web: WKWebView?
+        weak var nativeContainer: NativeReaderScrollContainer?
         var ready = false
         var shownPayloadVersion: Int?
         var shownNoteID: String?
@@ -148,6 +226,13 @@ struct NoteWebView: NSViewRepresentable {
                 let responder = window.firstResponder
                 if responder is NSText || responder is NSTextField { return event }
                 if let view = responder as? NSView, view === web || view.isDescendant(of: web) { return event }
+                if let container = self.nativeContainer,
+                   [53, 115, 116, 119, 121, 125, 126, 49].contains(event.keyCode) {
+                    if container.handleKeyScroll(keyCode: event.keyCode, shift: false) {
+                        return nil
+                    }
+                    if event.keyCode == 53 { return event }
+                }
                 let key: String
                 switch event.keyCode {
                 case 46 where !event.isARepeat:
@@ -185,7 +270,11 @@ struct NoteWebView: NSViewRepresentable {
             }
             if parent.tocToggleSignal != lastTocToggleSignal {
                 lastTocToggleSignal = parent.tocToggleSignal
-                web.evaluateJavaScript("ICSApp.toggleToc()")
+                if let nativeContainer {
+                    nativeContainer.toggleTocDrawer()
+                } else {
+                    web.evaluateJavaScript("ICSApp.toggleToc()")
+                }
             }
             if parent.visibilityToggleSignal != lastVisibilityToggleSignal {
                 lastVisibilityToggleSignal = parent.visibilityToggleSignal
@@ -194,6 +283,7 @@ struct NoteWebView: NSViewRepresentable {
             let noteChanged = parent.noteID != shownNoteID || parent.payloadVersion != shownPayloadVersion
             let request = parent.request.flatMap { $0.noteID == parent.noteID && $0.id != shownRequest ? $0 : nil }
             if noteChanged {
+                nativeContainer?.beginNewDocument()
                 previousNoteID = shownNoteID
                 shownNoteID = parent.noteID
                 shownPayloadVersion = parent.payloadVersion
@@ -202,6 +292,7 @@ struct NoteWebView: NSViewRepresentable {
                    let json = String(data: data, encoding: .utf8) {
                     let location = ReaderPosition.load(id, key: parent.positionKey)
                     if let request { shownRequest = request.id }
+                    let request = parent.readerSession.takeLocation(for: id) ?? request
                     shownRelatedToken = parent.relatedLookupResponse?.token
                     web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON), relatedLookup:true})")
                 } else {
@@ -234,6 +325,11 @@ struct NoteWebView: NSViewRepresentable {
             }
         }
 
+        func saveNativePosition(_ position: ReaderPosition) {
+            guard let id = shownNoteID else { return }
+            position.save(id, key: parent.positionKey)
+        }
+
         private func encode<T: Encodable>(_ value: T) -> String {
             guard let data = try? JSONEncoder().encode(value) else { return "null" }
             return String(decoding: data, as: UTF8.self)
@@ -253,7 +349,48 @@ struct NoteWebView: NSViewRepresentable {
                 lastTocToggleSignal = parent.tocToggleSignal
                 lastSummaryToggleSignal = parent.summaryToggleSignal
                 lastVisibilityToggleSignal = parent.visibilityToggleSignal
+                if let container = nativeContainer {
+                    container.core.resetViewportSyncCache()
+                    web?.evaluateJavaScript("ICSApp.enableNativeScroll(true)")
+                    container.syncViewportIfDirty()
+                }
                 apply()
+                if parent.annotationsInitiallyHidden { web?.evaluateJavaScript("ICSAnnotations.toggleVisibility(true)") }
+            case "nativeMetrics":
+                if let container = nativeContainer, let metrics = ReaderScrollMetrics.parse(body) {
+                    container.applyMetrics(metrics)
+                }
+            case "nativeScrollTo":
+                if let container = nativeContainer, let y = (body["y"] as? NSNumber)?.doubleValue {
+                    let h = (body["contentHeight"] as? NSNumber)?.doubleValue
+                    let animated = body["animated"] as? Bool ?? false
+                    let restoreSeq = (body["restoreSeq"] as? NSNumber)?.intValue
+                    container.scrollTo(y: y, contentHeight: h, animated: animated, restoreSeq: restoreSeq)
+                }
+            case "nativeScrollBy":
+                if let container = nativeContainer, let dy = (body["deltaY"] as? NSNumber)?.doubleValue {
+                    let animated = body["animated"] as? Bool ?? false
+                    container.scrollBy(deltaY: dy, animated: animated)
+                }
+            case "nativeOverlayState":
+                if let container = nativeContainer {
+                    let modalOpen = body["modalOpen"] as? Bool ?? false
+                    var rects: [CGRect] = []
+                    if let rawRects = body["scrollableRects"] as? [[String: Any]] {
+                        for r in rawRects {
+                            if let x = (r["x"] as? NSNumber)?.doubleValue,
+                               let y = (r["y"] as? NSNumber)?.doubleValue,
+                               let w = (r["width"] as? NSNumber)?.doubleValue,
+                               let h = (r["height"] as? NSNumber)?.doubleValue,
+                               x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 {
+                                rects.append(CGRect(x: x, y: y, width: w, height: h))
+                            }
+                        }
+                    }
+                    container.applyOverlayState(modalOpen: modalOpen, scrollableRects: rects)
+                }
+            case "nativeTocToggle":
+                nativeContainer?.toggleTocDrawer()
             case "annotationUpsert":
                 if let item = body["item"] as? [String: Any] {
                     DispatchQueue.main.async { self.parent.onAnnotationUpsert(item) }
@@ -309,6 +446,7 @@ struct NoteWebView: NSViewRepresentable {
                 }
             case "summaryViewChanged":
                 let open = body["open"] as? Bool ?? false
+                nativeContainer?.setSummaryOpen(open)
                 DispatchQueue.main.async { self.parent.onSummaryViewChange(open) }
             case "annotationsVisibility":
                 let hidden = body["hidden"] as? Bool ?? false
@@ -345,8 +483,8 @@ struct NoteWebView: NSViewRepresentable {
             }
         }
 
-        private static func parsePosition(_ raw: Any?) -> ReaderPosition? {
-            guard let raw, let data = try? JSONSerialization.data(withJSONObject: raw),
+        fileprivate static func parsePosition(_ raw: Any?) -> ReaderPosition? {
+            guard let raw = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: raw),
                   let position = try? JSONDecoder().decode(ReaderPosition.self, from: data),
                   position.heading.count <= 500, position.offset.isFinite,
                   (0...1).contains(position.fraction) else { return nil }

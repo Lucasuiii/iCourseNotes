@@ -24,19 +24,21 @@ window.ICS.annotationRelated = (() => {
 
     function positionPopover(el, rect) {
       el.hidden = false;
-      const minTop = S.readerTopOffset() + 10;
-      const w = Math.min(390, Math.max(280, window.innerWidth - 24));
+      const vp = S.getViewport();
+      const minTop = vp.top + S.readerTopOffset() + 10;
+      const w = Math.min(390, Math.max(280, vp.width - 24));
       el.style.width = w + 'px';
       const h = el.offsetHeight || 260;
-      const left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + rect.width / 2 - w / 2));
+      const left = Math.max(12, Math.min(vp.width - w - 12, rect.left + rect.width / 2 - w / 2));
       let top = rect.bottom + 10;
-      if (top + h > window.innerHeight - 12) {
+      if (top + h > vp.top + vp.height - 12) {
         const above = rect.top - h - 10;
         if (above >= minTop) top = above;
-        else top = Math.max(minTop, window.innerHeight - h - 12);
+        else top = Math.max(minTop, vp.top + vp.height - h - 12);
       }
       el.style.left = Math.round(left) + 'px';
       el.style.top = Math.round(Math.max(minTop, top)) + 'px';
+      window.__icsNativeScroll?.notifyOverlayState?.();
     }
 
     function hide() {
@@ -44,6 +46,7 @@ window.ICS.annotationRelated = (() => {
       lookupTimer = 0;
       lookupState = null;
       if (popoverEl) popoverEl.hidden = true;
+      window.__icsNativeScroll?.notifyOverlayState?.();
     }
 
     function cleanLookupQuery(anchor) {
@@ -295,7 +298,10 @@ window.ICS.annotationRelated = (() => {
         sourceQuote,
         scope,
         beforeOnly,
-        rect: rect || { left: window.innerWidth / 2 - 40, top: 120, width: 80, height: 24, bottom: 144 },
+        rect: rect || (function () {
+          const vp = S.getViewport();
+          return { left: vp.width / 2 - 40, top: vp.top + 120, width: 80, height: 24, bottom: vp.top + 144 };
+        })(),
         loading: true,
         error: null,
         notes: [],

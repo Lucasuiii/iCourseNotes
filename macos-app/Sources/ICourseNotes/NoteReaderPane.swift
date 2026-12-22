@@ -40,6 +40,7 @@ struct NoteReaderPane: View {
 
     @State private var undo = false
     @AppStorage("hideHandouts") private var hidden = false
+    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = false
     private func refresh(_ row: NoteRow) {
         onReloadNote(row)
         Task { await model.loadNotes(syncIfEmpty: false) }
@@ -79,6 +80,8 @@ struct NoteReaderPane: View {
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,
                             hideHandouts: hidden,
+                            nativeScroll: nativeReaderScroll, readerSession: toolbarBridge.readerSession,
+                            annotationsInitiallyHidden: annotationsHidden,
                             openHandout: { index, page in
                                 guard let row = model.selectedNote, let bridge = model.bridge else { return }
                                 let shelf = MaterialShelf(bridge: bridge, course: row.courseId)
@@ -149,7 +152,8 @@ struct NoteReaderPane: View {
                                     await model.exportAnnotationsChecklist(format: format, title: title, subset: subset, rawItemsJSON: itemsJSON)
                                 }
                             })
-                    // Keep the rendered document available while the next read is in flight.
+                    // A mode change replaces only this reader, leaving the notes list intact.
+                    .id(nativeReaderScroll)
                     .opacity(visible ? 1 : 0)
                     .allowsHitTesting(visible)
                     .accessibilityHidden(!visible)

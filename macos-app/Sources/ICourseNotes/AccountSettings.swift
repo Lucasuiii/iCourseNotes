@@ -984,15 +984,22 @@ private struct ExperimentalFeaturesCard: View {
                 Spacer()
                 if switching { ProgressView().controlSize(.small) }
             }
-            Picker("笔记滚动方式", selection: Binding(get: { nativeScroll }, set: changeMode)) {
-                Text("WebKit（默认）").tag(false)
-                Text("macOS 原生").tag(true)
+            Divider()
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("原生滚动")
+                        .fontWeight(.medium)
+                    Text("开启后由 macOS 负责滚动，阅读长文时可能占用更多内存。关闭后使用 WebKit。切换时会重新加载笔记并恢复阅读位置。")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                Toggle("原生滚动", isOn: Binding(get: { nativeScroll }, set: changeMode))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityLabel("原生滚动")
+                    .disabled(switching)
             }
-            .pickerStyle(.segmented)
-            .disabled(switching)
-            Text("两种方式共用排版和批注。原生滚动可改善长文滚动体验，可能占用更多内存。切换后会重新加载当前笔记并恢复位置。")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             if let message {
                 Text(message)
                     .font(.callout).foregroundStyle(.orange)

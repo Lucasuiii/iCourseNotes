@@ -109,8 +109,12 @@ final class NativeReaderScrollContainer: NSView {
                 self.layoutOverlays()
                 self.emitDrawerState()
             }
-            let target = self.core.targetY(for: heading)
-            self.scrollTo(y: target, animated: false, restoreSeq: nil)
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let plan = self.core.tocJumpPlan(for: heading, reduceMotion: reduceMotion)
+            if let preJumpY = plan.preJumpY {
+                self.scrollTo(y: preJumpY, animated: false, restoreSeq: nil)
+            }
+            self.scrollTo(y: plan.targetY, animated: plan.animated, restoreSeq: nil, duration: 0.22, timing: .easeOut)
             self.markPositionDirtyAndScheduleSave()
         }
 
@@ -199,7 +203,8 @@ final class NativeReaderScrollContainer: NSView {
         emitDrawerState()
     }
 
-    func scrollTo(y: Double, contentHeight: Double? = nil, animated: Bool, restoreSeq: Int?) {
+    func scrollTo(y: Double, contentHeight: Double? = nil, animated: Bool, restoreSeq: Int?,
+                  duration: TimeInterval = 0.24, timing: CAMediaTimingFunctionName = .easeInEaseOut) {
         core.viewportSize = scrollView.contentView.bounds.size
         if let contentHeight, contentHeight.isFinite, contentHeight >= 0 {
             if core.applyContentHeight(contentHeight) || abs(Double(documentView.frame.height) - core.documentHeight) >= 1.0 {
@@ -219,8 +224,8 @@ final class NativeReaderScrollContainer: NSView {
         programmaticScrollDepth += 1
         if animated {
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.24
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.duration = duration
+                ctx.timingFunction = CAMediaTimingFunction(name: timing)
                 clipView.animator().setBoundsOrigin(NSPoint(x: 0, y: clamped))
             }, completionHandler: { [weak self] in
                 DispatchQueue.main.async {

@@ -747,6 +747,36 @@
       pageScrollFrame = 0;
     }
 
+    function scrollToHeading(targetEl) {
+      if (!targetEl) return;
+      cancelPageScroll();
+      var limit = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+      var target = Math.min(limit, Math.max(0, docTopOf(targetEl) - (readerTopOffset() + 24)));
+      var current = scrollY;
+      var distance = Math.abs(target - current);
+      if (distance < 1) return;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        scrollTo(0, target);
+        return;
+      }
+      var maxDirectDistance = innerHeight * 3;
+      var start = current;
+      if (distance > maxDirectDistance) {
+        var dir = target > current ? 1 : -1;
+        start = Math.min(limit, Math.max(0, target - dir * innerHeight * 0.9));
+        scrollTo(0, start);
+      }
+      var startedAt = performance.now();
+      var duration = 220;
+      function step(now) {
+        var progress = Math.min(1, (now - startedAt) / duration);
+        var eased = 1 - Math.pow(1 - progress, 3);
+        scrollTo(0, start + (target - start) * eased);
+        pageScrollFrame = progress < 1 ? requestAnimationFrame(step) : 0;
+      }
+      pageScrollFrame = requestAnimationFrame(step);
+    }
+
     function scrollPage(direction, repeated) {
       if (nativeScroll) {
         var vh = getViewportHeight();
@@ -995,7 +1025,7 @@
           closeToc();
           // An outline jump is part of the current lecture, not a new history entry.
           e.preventDefault();
-          document.getElementById(link.hash.slice(1))?.scrollIntoView({block:'start'});
+          scrollToHeading(document.getElementById(link.hash.slice(1)));
         }
         var depthBtn = e.target.closest('.toc-depth');
         if (depthBtn) {

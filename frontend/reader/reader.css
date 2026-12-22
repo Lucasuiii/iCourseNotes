@@ -394,7 +394,7 @@ button.note-kicker:hover { text-decoration: underline; text-underline-offset: 3p
 #toc a {
   display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   padding: 3px 0 3px 12px; color: var(--faint); text-decoration: none;
-  border-left: 1px solid var(--rule); scroll-behavior: smooth;
+  border-left: 1px solid var(--rule);
 }
 #toc a:hover { color: var(--text); }
 #toc a.active { color: var(--accent); border-left-color: var(--accent); }

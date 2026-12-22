@@ -32,6 +32,51 @@ final class AppModel {
     }
     let agy = AgyCatalog()
     var activeLibrary: ModelLibrary?
+    @ObservationIgnored private var loadedLibraryRoot: URL?
+    @ObservationIgnored private var activeLibraryTask: (root: URL, task: Task<Bool, Never>)?
+    var keychainAccessDenied = false
+
+    func setActiveLibrary(_ library: ModelLibrary?) {
+        activeLibrary = library
+        loadedLibraryRoot = bridge?.projectRoot
+        activeLibraryTask = nil
+    }
+
+    /// Loads AI model library metadata on demand so startup/reading never touches the credentials keychain item.
+    /// Returns true only when model configuration was actually read; failures leave the workspace retryable.
+    @discardableResult
+    func ensureActiveLibraryLoaded() async -> Bool {
+        guard let bridge else { return false }
+        let root = bridge.projectRoot
+        if let active = activeLibraryTask, active.root == root {
+            return await active.task.value
+        }
+        guard loadedLibraryRoot != root else { return true }
+        let creds = bridge.credentials
+        let task = Task { [weak self] () -> Bool in
+            let result: Result<ModelLibrary?, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try AISettings.read(creds.read()).library }
+            }.value
+            guard let self, self.bridge?.projectRoot == root else { return false }
+            self.activeLibraryTask = nil
+            switch result {
+            case .success(let library):
+                if self.loadedLibraryRoot != root {
+                    self.loadedLibraryRoot = root
+                    self.activeLibrary = library
+                }
+                return true
+            case .failure(let error):
+                let message = (error as? DesktopCredentials.Failure)?.message
+                    ?? (error as? BridgeError)?.message
+                    ?? "无法读取模型配置，请在设置中检查凭据。"
+                self.show(message, error: true)
+                return false
+            }
+        }
+        activeLibraryTask = (root, task)
+        return await task.value
+    }
     var hasUnsavedAISettings = false
     let recognitionStore = RecognitionStore()
     let notesStore = NotesLibraryStore()
@@ -235,11 +280,18 @@ final class AppModel {
     }
 
     func stopWorkspace() {
+        let oldRoot = bridge?.projectRoot
         pollTask?.cancel()
         pollRefresh?.task.cancel()
+        pollRefresh = nil
         syncStore.stopPolling()
         notesStore.stopWorkspaceState()
         macmon.stop()
+        activeLibrary = nil
+        loadedLibraryRoot = nil
+        activeLibraryTask = nil
+        keychainAccessDenied = false
+        if let oldRoot { DesktopCredentials.invalidateDatabaseCache(for: oldRoot) }
         bridge = nil
     }
 
@@ -251,26 +303,35 @@ final class AppModel {
         }
     }
 
-    func startup() {
+    func retryPersonalWorkspace() {
+        keychainAccessDenied = false
+        startup(allowKeychainRetry: true)
+    }
+
+    func startup(allowKeychainRetry: Bool = false) {
         guard let bridge else { return }
-        activeLibrary = try? AISettings.read(DesktopCredentials(root: bridge.projectRoot).read()).library
         if bridge.personal {
             Task {
                 do {
-                    _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.projectRoot) }.value
+                    _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.projectRoot, allowRetry: allowKeychainRetry) }.value
                     guard self.bridge?.projectRoot == bridge.projectRoot else { return }
+                    keychainAccessDenied = false
                     showSetup = !LocalAccount.current.defaults.bool(forKey: "personalSetupComplete")
                     cleanAudio(bridge)
                     installer.inspect(bridge)
                     startPolling()
                     await loadNotes(syncIfEmpty: false)
                     await loadInventory()
+                } catch let error as DesktopCredentials.Failure {
+                    if error.isAuthorizationDenied { keychainAccessDenied = true }
+                    show(error.message, error: true)
                 } catch {
                     show((error as? BridgeError)?.message ?? "无法打开个人工作区，请检查钥匙串与目录权限。", error: true)
                 }
             }
             return
         }
+        keychainAccessDenied = false
         startPolling()
         startCloudPolling()
         // Launch arguments (e.g. `--args -section notes -noteSub 695615`) open a view directly.
@@ -296,10 +357,16 @@ final class AppModel {
             show("此项目已关联其他本机账号", error: true)
             return
         }
+        let oldRoot = bridge?.projectRoot
         pollTask?.cancel()
         pollRefresh?.task.cancel()
         pollRefresh = nil
         lastPollAt = 0
+        activeLibrary = nil
+        loadedLibraryRoot = nil
+        activeLibraryTask = nil
+        keychainAccessDenied = false
+        if let oldRoot { DesktopCredentials.invalidateDatabaseCache(for: oldRoot) }
         account.defaults.set(url.path, forKey: "projectRoot")
         configureBridge()
         recognitionStore.resetWorkspaceState()
@@ -353,7 +420,11 @@ final class AppModel {
             return
         }
         // A foreground refresh can finish just before the regular timer fires.
-        guard bridge != nil, Date().timeIntervalSince1970 - lastPollAt >= 2 else { return }
+        guard let bridge, Date().timeIntervalSince1970 - lastPollAt >= 2 else { return }
+        if bridge.personal, DesktopCredentials.isDatabaseAccessDenied(for: bridge.projectRoot) {
+            keychainAccessDenied = true
+            return
+        }
         let id = UUID()
         let task = Task { [weak self] in
             await self?.refreshStatus()

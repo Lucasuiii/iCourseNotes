@@ -789,7 +789,7 @@ struct AccountSettings: View {
                     guard model.canSwitchWorkspace else {
                         throw BridgeError(message: "请等任务完成或暂停后再切换。")
                     }
-                    if !personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.account.root) }.value }
+                    if !personal { _ = try await Task.detached { try PersonalWorkspace.prepare(at: bridge.account.root, allowRetry: true) }.value }
                     switchWorkspace(!personal)
                     return
                 }
@@ -909,7 +909,7 @@ struct AccountSettings: View {
                     message = values == draft ? "没有可补充的凭据。" : "已填入，请检查后保存。"
                 default:
                     if case .save = action {
-                        model.activeLibrary = settings.library
+                        model.setActiveLibrary(settings.library)
                         savePreferences(bridge, ids: ids)
                     }
                     if action == .load {
@@ -924,7 +924,7 @@ struct AccountSettings: View {
                     savedProvider = model.account.defaults.string(forKey: "recognitionProvider").flatMap(SummaryProvider.init(rawValue:)) ?? .deepSeek
                     provider = savedProvider
                     savedAI = try AISettings.read(result)
-                    model.activeLibrary = savedAI.library
+                    model.setActiveLibrary(savedAI.library)
                     legacyModels = savedAI.library == nil
                     savedAI.library = ModelLibrary.initial(savedAI, provider: provider, options: options)
                     ai = savedAI
@@ -950,8 +950,7 @@ struct AccountSettings: View {
                 }
                 switch error {
                 case let e as BridgeError: message = e.message
-                case DesktopCredentials.Failure.invalid: message = "请同时填写学号和密码，并检查 OTP 密钥格式。"
-                case DesktopCredentials.Failure.keychain: message = "无法访问钥匙串，请解锁后重试。"
+                case let failure as DesktopCredentials.Failure: message = failure.message
                 default: message = "操作失败，请检查运行环境或网络。"
                 }
                 if cloudUpdated { message = "云端订阅已更新。本地设置未全部保存。" + message }

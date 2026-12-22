@@ -20,10 +20,10 @@ enum PersonalWorkspace {
     }
 
     // The database key must survive a sign-out or a reset of login credentials.
-    static func prepare(at url: URL = root) throws -> String {
+    static func prepare(at url: URL = root, allowRetry: Bool = false) throws -> String {
         let fm = FileManager.default
         let vault = DesktopCredentials(root: url, database: true)
-        let settings = try vault.read()
+        let settings = try vault.read(allowRetry: allowRetry)
         let key: String
         if let existing = settings["key"], existing.count >= 32 {
             key = existing

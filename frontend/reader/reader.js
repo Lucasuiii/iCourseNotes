@@ -734,6 +734,13 @@
       }
     }
 
+    function pulseProgressBar() {
+      if (!bar) return;
+      bar.classList.add('active');
+      clearTimeout(progressFadeTimer);
+      progressFadeTimer = setTimeout(function () { bar.classList.remove('active'); }, 1200);
+    }
+
     function onScroll(fromUserScroll) {
       if (nativeScroll || !isActive() || !note) return;
       var max = document.documentElement.scrollHeight - innerHeight;
@@ -750,9 +757,7 @@
         var showProgress = y > 12 && pct > 0;
         bar.classList.toggle('visible', showProgress);
         if (showProgress && fromUserScroll) {
-          bar.classList.add('active');
-          clearTimeout(progressFadeTimer);
-          progressFadeTimer = setTimeout(function () { bar.classList.remove('active'); }, 1200);
+          pulseProgressBar();
         } else if (!showProgress) {
           clearTimeout(progressFadeTimer);
           bar.classList.remove('active');
@@ -823,6 +828,7 @@
         flashHeading(targetEl);
         return;
       }
+      if (target > 12) pulseProgressBar();
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
         scrollTo(0, target);
         return;

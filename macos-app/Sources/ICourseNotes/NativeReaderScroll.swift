@@ -115,6 +115,13 @@ final class NativeReaderScrollContainer: NSView {
                 self.scrollTo(y: preJumpY, animated: false, restoreSeq: nil)
             }
             self.scrollTo(y: plan.targetY, animated: plan.animated, restoreSeq: nil, duration: 0.22, timing: .easeOut)
+            if plan.targetY > 12 && self.core.maxScrollY > 0 {
+                self.progressBar.update(
+                    fraction: min(1, max(0, plan.targetY / self.core.maxScrollY)),
+                    show: true,
+                    fromUserScroll: true
+                )
+            }
             if !reduceMotion {
                 let headingID = heading.id
                 let delay: TimeInterval = plan.animated ? 0.2 : 0.0

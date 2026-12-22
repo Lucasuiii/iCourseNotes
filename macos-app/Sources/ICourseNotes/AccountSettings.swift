@@ -11,7 +11,7 @@ struct AccountSettings: View {
     let switchWorkspace: (Bool) -> Void
     var readerSession: ReaderScrollSession? = nil
     private enum Page: String, CaseIterable {
-        case welcome = "欢迎", ready = "就绪检查", workspace = "账号", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "版本与实验功能"
+        case welcome = "欢迎", ready = "就绪检查", workspace = "账号", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "版本与功能"
         var icon: String {
             switch self {
             case .welcome: "sun.horizon"
@@ -37,7 +37,7 @@ struct AccountSettings: View {
             case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
             case .api: "添加并命名模型，选择默认模型，再为需要的任务单独指定。"
             case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
-            case .updates: "查看当前版本、检查软件更新，或试用开发中的功能。"
+            case .updates: "查看当前版本、检查软件更新，或调整阅读与识别功能。"
             }
         }
     }
@@ -104,7 +104,7 @@ struct AccountSettings: View {
     private var localChanged: Bool { followCloud != savedFollowCloud || courses != savedCourses }
     private var changed: Bool {
         profile != savedProfile || cloudChanged || localChanged || credentialsChanged ||
-        provider != savedProvider || options != savedOptions || promptsChanged
+        provider != savedProvider || options.variant != savedOptions.variant || promptsChanged
     }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
@@ -211,8 +211,8 @@ struct AccountSettings: View {
                                 Label("软件更新", systemImage: "arrow.triangle.2.circlepath").font(.headline)
                                 UpdatePanel(updates: updates, model: model, hasChanges: changed)
                             }
-                            if let readerSession {
-                                card { ExperimentalFeaturesCard(session: readerSession) }
+                            if readerSession != nil || model.bridge != nil {
+                                card { FeaturesCard(session: readerSession, bridge: model.bridge) }
                             }
                         } else if let bridge = model.bridge {
                             switch page {
@@ -568,9 +568,8 @@ struct AccountSettings: View {
                                        officialKey: draft[DesktopCredentials.api], settings: $ai, accent: accent, editing: $editingModel)
                 }
                 card {
-                    ServiceList(bridge: bridge, settings: $ai) { id in
-                        editingModel = .draft(service: id, settings: ai)
-                    }
+                    ServiceList(bridge: bridge, catalog: model.agy,
+                                officialKey: draft[DesktopCredentials.api], settings: $ai)
                     Divider()
                     DisclosureGroup("DeepSeek 密钥与连接") {
                         HStack {
@@ -582,19 +581,6 @@ struct AccountSettings: View {
                         probe(.api, "测试连接")
                         Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                     }
-                }
-            }
-            card {
-                Label("本机语音识别", systemImage: "waveform").font(.headline)
-                if let bridge = model.bridge, let helper = try? bridge.helper("local_history/providers.py"),
-                   FileManager.default.fileExists(atPath: helper.path) {
-                    Picker("Qwen BF16", selection: $options.lowMemory) {
-                        Text("八路 · 默认").tag(false)
-                        Text("双路 · 省内存").tag(true)
-                    }.pickerStyle(.segmented)
-                    Text("最多并行解码八个片段。暂停的任务继续沿用原模式。").font(.callout).foregroundStyle(.secondary)
-                } else {
-                    Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。").foregroundStyle(.secondary)
                 }
             }
             Label("API 密钥按工作区存入本机钥匙串。请保存配置后再开始识别。", systemImage: "lock.shield")
@@ -755,7 +741,10 @@ struct AccountSettings: View {
             savedCourses = followCloud ? "" : ids
             courses = savedCourses
         }
-        if options != savedOptions { options.save(); savedOptions = options }
+        if options.variant != savedOptions.variant {
+            model.account.defaults.set(options.variant, forKey: AgyModel.key)
+            savedOptions.variant = options.variant
+        }
         if provider != savedProvider {
             model.account.defaults.set(provider.rawValue, forKey: "recognitionProvider")
             savedProvider = provider
@@ -971,34 +960,68 @@ struct AccountSettings: View {
     }
 }
 
-private struct ExperimentalFeaturesCard: View {
-    let session: ReaderScrollSession
-    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeScroll = false
+private struct FeaturesCard: View {
+    let session: ReaderScrollSession?
+    let bridge: Bridge?
+    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeScroll = NativeReaderScroll.defaultEnabled
+    @State private var lowMemory = LocalAccount.current.defaults.bool(forKey: "qwenLowMemory")
     @State private var switching = false
     @State private var message: String?
+
+    private var supportsEightLanes: Bool {
+        guard let bridge, let helper = try? bridge.helper("local_history/providers.py") else { return false }
+        return FileManager.default.fileExists(atPath: helper.path)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("实验功能", systemImage: "flask").font(.headline)
+                Label("功能", systemImage: "switch.2").font(.headline)
                 Spacer()
                 if switching { ProgressView().controlSize(.small) }
             }
-            Divider()
-            HStack(alignment: .center, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("原生滚动")
-                        .fontWeight(.medium)
-                    Text("开启后由 macOS 负责滚动，阅读长文时可能占用更多内存。关闭后使用 WebKit。切换时会重新加载笔记并恢复阅读位置。")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            if session != nil {
+                Divider()
+                HStack(alignment: .center, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("原生滚动")
+                            .fontWeight(.medium)
+                        Text("默认开启，由 macOS 负责滚动。阅读长文时可能占用更多内存，关闭后使用 WebKit。切换时会重新加载笔记并恢复阅读位置。")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Toggle("原生滚动", isOn: Binding(get: { nativeScroll }, set: changeMode))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .accessibilityLabel("原生滚动")
+                        .disabled(switching)
                 }
-                Spacer(minLength: 12)
-                Toggle("原生滚动", isOn: Binding(get: { nativeScroll }, set: changeMode))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityLabel("原生滚动")
-                    .disabled(switching)
+            }
+            if bridge != nil {
+                Divider()
+                if supportsEightLanes {
+                    HStack(alignment: .center, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("本机语音识别 · 双路省内存")
+                                .fontWeight(.medium)
+                            Text("开启后 Qwen BF16 最多并行解码两个片段以节省内存；关闭时默认最多并行八个片段。暂停的任务继续沿用原模式。")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 12)
+                        Toggle("本机语音识别 · 双路省内存", isOn: Binding(get: { lowMemory }, set: { value in
+                            lowMemory = value
+                            LocalAccount.current.defaults.set(value, forKey: "qwenLowMemory")
+                        }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .accessibilityLabel("本机语音识别 · 双路省内存")
+                    }
+                } else {
+                    Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             if let message {
                 Text(message)
@@ -1006,10 +1029,13 @@ private struct ExperimentalFeaturesCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .onAppear {
+            lowMemory = LocalAccount.current.defaults.bool(forKey: "qwenLowMemory")
+        }
     }
 
     private func changeMode(_ native: Bool) {
-        guard !switching, native != nativeScroll else { return }
+        guard let session, !switching, native != nativeScroll else { return }
         switching = true
         message = nil
         Task { @MainActor in

@@ -2,6 +2,11 @@ import Foundation
 
 enum NativeReaderScroll {
     static let preferenceKey = "nativeReaderScroll"
+    static let defaultEnabled = true
+
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: preferenceKey) as? Bool ?? defaultEnabled
+    }
 }
 
 struct ReaderHeadingMetric: Codable, Equatable, Sendable {

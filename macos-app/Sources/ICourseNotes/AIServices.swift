@@ -236,10 +236,13 @@ private struct ServiceEditor: View {
 
 struct ServiceList: View {
     let bridge: Bridge
+    let catalog: AgyCatalog
+    let officialKey: String?
     @Binding var settings: AISettings
-    let addModel: (String) -> Void
     @State private var editing: AIService?
     @State private var deleting: AIService?
+    @State private var testing: Set<String> = []
+    @State private var statuses: [String: (ok: Bool, text: String, detail: String?)] = [:]
 
     var body: some View {
         HStack {
@@ -247,8 +250,12 @@ struct ServiceList: View {
             Spacer()
             Button { editing = AIService() } label: { Label("添加 API 服务", systemImage: "plus") }
         }
+        .onChange(of: officialKey) { _, _ in
+            statuses[AISettings.official] = nil
+        }
         .sheet(item: $editing) { item in
             ServiceEditor(bridge: bridge, service: item, existing: settings.services) { service in
+                statuses[service.id] = nil
                 if let index = settings.services.firstIndex(where: { $0.id == service.id }) {
                     settings.services[index] = service
                 } else {
@@ -258,7 +265,12 @@ struct ServiceList: View {
         }
         .alert("移除此服务？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("取消", role: .cancel) {}
-            Button("移除", role: .destructive) { if let deleting { settings.remove(deleting) } }
+            Button("移除", role: .destructive) {
+                if let deleting {
+                    statuses[deleting.id] = nil
+                    settings.remove(deleting)
+                }
+            }
         } message: { Text("使用该服务的任务将跟随默认服务。请检查分配后保存。") }
         serviceRow(NamedModel.agent, "本机 CLI")
         Divider()
@@ -274,12 +286,27 @@ struct ServiceList: View {
     }
 
     private func serviceRow(_ id: String, _ detail: String) -> some View {
-        HStack(spacing: 11) {
+        let isTesting = testing.contains(id)
+        let status = statuses[id]
+        return HStack(spacing: 11) {
             Image(systemName: (id == NamedModel.agent || NamedModel.cliNames[id] != nil) ? "terminal" : "network").foregroundStyle(.tint)
             Text(settings.title(id)).fontWeight(.medium)
             Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
-            Button("选择模型…") { addModel(id) }.buttonStyle(.link)
+            if isTesting {
+                ProgressView().controlSize(.small)
+                Text("测试中…").font(.caption).foregroundStyle(.secondary)
+            } else if let status {
+                Text(status.text)
+                    .font(.caption)
+                    .foregroundStyle(status.ok ? Color.green : Color.orange)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(status.detail ?? status.text)
+            }
+            Button("测试连接") { testConnection(id) }
+                .buttonStyle(.link)
+                .disabled(isTesting)
             if let service = settings.services.first(where: { $0.id == id }) {
                 Menu {
                     Button("编辑…") { editing = service }
@@ -287,6 +314,54 @@ struct ServiceList: View {
                         .disabled(settings.library?.entries.contains { $0.service == id } == true)
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理" + service.name)
+            }
+        }
+    }
+
+    private func testConnection(_ id: String) {
+        guard !testing.contains(id) else { return }
+        testing.insert(id)
+        statuses[id] = nil
+        let isCLI = id == NamedModel.agent || NamedModel.cliNames[id] != nil
+        if id == NamedModel.agent {
+            let currentBridge = bridge
+            let currentCatalog = catalog
+            Task { @MainActor in
+                defer { testing.remove(id) }
+                await currentCatalog.refresh(currentBridge, force: true)
+                if currentCatalog.warning.isEmpty {
+                    statuses[id] = (true, "已就绪 · \(currentCatalog.catalog.count) 个模型", nil)
+                } else {
+                    statuses[id] = (false, "未就绪", currentCatalog.warning)
+                }
+            }
+            return
+        }
+        let target: AIService
+        do {
+            target = try settings.connection(id, key: officialKey)
+            if !isCLI && (!target.validEndpoint || !target.validKey) {
+                testing.remove(id)
+                statuses[id] = (false, id == AISettings.official ? "请先填写 API Key" : "请检查地址与密钥", nil)
+                return
+            }
+        } catch {
+            testing.remove(id)
+            let message = (error as? BridgeError)?.message ?? "无法测试"
+            statuses[id] = (false, message, message)
+            return
+        }
+        let currentBridge = bridge
+        Task { @MainActor in
+            defer { testing.remove(id) }
+            do {
+                let result = try await Task.detached { try target.fetchModels(currentBridge) }.value
+                let prefix = isCLI ? "已就绪" : "已连接"
+                statuses[id] = (true, "\(prefix) · \(result.models.count) 个模型", nil)
+            } catch {
+                let message = (error as? BridgeError)?.message ?? "连接失败"
+                let short = isCLI ? "未就绪" : "连接失败"
+                statuses[id] = (false, short, message)
             }
         }
     }

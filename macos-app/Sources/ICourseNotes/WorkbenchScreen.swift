@@ -50,7 +50,7 @@ struct WorkbenchScreen: View {
                     link(.ready, "就绪检查", "checkmark.seal")
                 }
                 link(.health, "存储与诊断", "internaldrive")
-                link(.updates, "版本与实验功能", "arrow.triangle.2.circlepath")
+                link(.updates, "版本与功能", "arrow.triangle.2.circlepath")
             }
             .padding(.horizontal, 12).padding(.vertical, 18)
         }

@@ -311,10 +311,29 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       if (typeof payload.GITHUB_REPOSITORY === 'string' && payload.GITHUB_REPOSITORY.trim()) {
         demoState.settings.repository = payload.GITHUB_REPOSITORY.trim();
       }
-      if (payload.ai_profiles && typeof payload.ai_profiles === 'object') {
-        demoState.settings.ai = payload.ai_profiles as typeof demoState.settings.ai;
+      if (typeof payload.agy_enabled === 'boolean') {
+        demoState.settings.agy_enabled = payload.agy_enabled;
       }
-      return { ok: true };
+      if (typeof payload.agy_model === 'string') {
+        demoState.settings.agy_model = payload.agy_model;
+      }
+      if (payload.ai_profiles && typeof payload.ai_profiles === 'object') {
+        const incoming = payload.ai_profiles as typeof demoState.settings.ai;
+        const prevById = new Map(demoState.settings.ai.services.map((s) => [s.id, s]));
+        demoState.settings.ai = {
+          primary: incoming.primary || '',
+          tasks: structuredClone(incoming.tasks || {}),
+          services: (incoming.services || []).map((s) => {
+            const prev = prevById.get(s.id);
+            const hasKey = Boolean(s.key || s.has_key || (prev && prev.kind === s.kind && prev.base === s.base && prev.has_key));
+            const clean = { ...s } as Record<string, unknown>;
+            delete clean.key;
+            clean.has_key = hasKey;
+            return clean as typeof s;
+          }),
+        };
+      }
+      return { ok: true, ai: structuredClone(demoState.settings.ai) };
     }
     case 'settings.update_cloud':
       demoState.settings.cloud_courses = String(params.ids ?? '');
@@ -325,7 +344,13 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       demoState.prompts = structuredClone(params.payload as typeof demoState.prompts);
       return structuredClone(demoState.prompts);
     case 'ai.list_models':
-      return ['gemini-2.5-pro', 'gemini-2.5-flash', 'deepseek-chat', 'deepseek-reasoner', 'claude-sonnet-4'];
+      return [
+        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+        { id: 'deepseek-chat', label: 'DeepSeek Chat' },
+        { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
+        { id: 'claude-sonnet-4', label: 'Claude Sonnet 4' },
+      ];
     case 'env.doctor':
       return structuredClone(demoState.settings);
     case 'env.prepare_model':

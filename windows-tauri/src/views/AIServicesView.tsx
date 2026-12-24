@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { isLocalAiKind } from '../lib/aiContract';
 import type { AIServiceProfile, AISettings, AITaskKey } from '../lib/types';
 
 const TASK_LABELS: Array<{ key: AITaskKey; label: string; desc: string }> = [
@@ -15,12 +17,12 @@ interface AIServicesViewProps {
   agyAvailable: boolean;
   agyEnabled: boolean;
   agyModel: string;
-  onToggleAgy: (enabled: boolean) => void;
-  onChangeAgyModel: (model: string) => void;
+  onToggleAgy: (enabled: boolean) => Promise<void>;
+  onChangeAgyModel: (model: string) => Promise<void>;
   onEditService: (service?: AIServiceProfile) => void;
-  onDeleteService: (id: string) => void;
-  onSetPrimary: (id: string) => void;
-  onSetTaskRoute: (task: AITaskKey, patch: { service?: string; model?: string }) => void;
+  onDeleteService: (id: string) => Promise<void>;
+  onSetPrimary: (id: string) => Promise<void>;
+  onSetTaskRoute: (task: AITaskKey, patch: { service?: string; model?: string }) => Promise<void>;
 }
 
 export function AIServicesView({
@@ -35,6 +37,43 @@ export function AIServicesView({
   onSetPrimary,
   onSetTaskRoute,
 }: AIServicesViewProps) {
+  const [agyModelDraft, setAgyModelDraft] = useState(agyModel);
+  const [modelDrafts, setModelDrafts] = useState<Partial<Record<AITaskKey, string>>>({});
+
+  useEffect(() => {
+    setAgyModelDraft(agyModel);
+  }, [agyModel]);
+
+  useEffect(() => {
+    const next: Partial<Record<AITaskKey, string>> = {};
+    for (const task of TASK_LABELS) {
+      next[task.key] = ai.tasks?.[task.key]?.model || '';
+    }
+    setModelDrafts(next);
+  }, [ai.tasks]);
+
+  const commitAgyModel = async () => {
+    const clean = agyModelDraft.trim();
+    if (clean === agyModel) return;
+    try {
+      await onChangeAgyModel(clean);
+    } catch {
+      setAgyModelDraft(agyModel);
+    }
+  };
+
+  const commitTaskModel = async (taskKey: AITaskKey) => {
+    const entry = ai.tasks?.[taskKey];
+    const savedModel = entry?.model || '';
+    const nextModel = (modelDrafts[taskKey] ?? savedModel).trim();
+    if (nextModel === savedModel) return;
+    try {
+      await onSetTaskRoute(taskKey, { service: entry?.service || '', model: nextModel });
+    } catch {
+      setModelDrafts((prev) => ({ ...prev, [taskKey]: savedModel }));
+    }
+  };
+
   return (
     <>
       <div className="page-header">
@@ -63,7 +102,7 @@ export function AIServicesView({
               type="checkbox"
               className="switch"
               checked={agyEnabled}
-              onChange={(e) => onToggleAgy(e.target.checked)}
+              onChange={(e) => void onToggleAgy(e.target.checked)}
               aria-label="启用 Antigravity 本机成稿"
             />
           </div>
@@ -74,9 +113,15 @@ export function AIServicesView({
             <input
               className="input mono"
               style={{ maxWidth: 320 }}
-              value={agyModel}
-              onChange={(e) => onChangeAgyModel(e.target.value)}
-              placeholder="gemini-2.5-pro"
+              value={agyModelDraft}
+              onChange={(e) => setAgyModelDraft(e.target.value)}
+              onBlur={() => void commitAgyModel()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="gemini-4-neon-medium"
             />
           </div>
         )}
@@ -91,6 +136,7 @@ export function AIServicesView({
         <div className="stack" style={{ gap: 8 }}>
           {ai.services.map((srv) => {
             const isPrimary = ai.primary === srv.id;
+            const local = isLocalAiKind(srv.kind);
             return (
               <div
                 key={srv.id}
@@ -102,7 +148,7 @@ export function AIServicesView({
                     type="radio"
                     name="primary-ai-service"
                     checked={isPrimary}
-                    onChange={() => onSetPrimary(srv.id)}
+                    onChange={() => void onSetPrimary(srv.id)}
                     aria-label={`设为默认：${srv.name}`}
                   />
                   <div>
@@ -114,7 +160,8 @@ export function AIServicesView({
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
                       模型 <span className="mono">{srv.model}</span>
                       {srv.effort ? ` · 推理强度 ${srv.effort}` : ''}
-                      {srv.has_key ? ' · 凭据已就绪' : ' · 未配置密钥'}
+                      {!local && srv.maxTokens ? ` · 上限 ${srv.maxTokens}` : ''}
+                      {local ? ' · 本机命令行（免密钥）' : srv.has_key ? ' · 凭据已就绪' : ' · 未配置密钥'}
                     </div>
                   </div>
                 </div>
@@ -127,7 +174,7 @@ export function AIServicesView({
                       type="button"
                       className="icon-btn"
                       title="删除服务"
-                      onClick={() => onDeleteService(srv.id)}
+                      onClick={() => void onDeleteService(srv.id)}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -155,8 +202,9 @@ export function AIServicesView({
           <tbody>
             {TASK_LABELS.map((task) => {
               const entry = ai.tasks?.[task.key];
-              const serviceId = entry?.service || ai.routes[task.key] || '';
-              const modelOverride = entry?.model || '';
+              const serviceId = entry?.service || '';
+              const savedModel = entry?.model || '';
+              const modelOverride = modelDrafts[task.key] ?? savedModel;
               return (
                 <tr key={task.key}>
                   <td>
@@ -167,7 +215,7 @@ export function AIServicesView({
                     <select
                       className="select"
                       value={serviceId}
-                      onChange={(e) => onSetTaskRoute(task.key, { service: e.target.value, model: modelOverride })}
+                      onChange={(e) => void onSetTaskRoute(task.key, { service: e.target.value, model: modelOverride })}
                     >
                       <option value="">跟随默认服务</option>
                       {ai.services.map((s) => (
@@ -182,7 +230,13 @@ export function AIServicesView({
                       className="input mono"
                       placeholder="留空沿用服务默认模型"
                       value={modelOverride}
-                      onChange={(e) => onSetTaskRoute(task.key, { service: serviceId, model: e.target.value })}
+                      onChange={(e) => setModelDrafts((prev) => ({ ...prev, [task.key]: e.target.value }))}
+                      onBlur={() => void commitTaskModel(task.key)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
                     />
                   </td>
                 </tr>

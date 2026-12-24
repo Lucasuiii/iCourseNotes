@@ -356,17 +356,17 @@ export const DEMO_SETTINGS: SettingsSnapshot = {
   suggested_project: null,
   ai: {
     primary: 'srv-deepseek',
-    routes: {
-      summary: 'srv-deepseek',
-      review: 'srv-gemini',
-      handout: 'srv-gemini',
-      vision: 'srv-gemini',
+    tasks: {
+      summary: { service: 'srv-deepseek' },
+      review: { service: 'srv-gemini' },
+      handout: { service: 'srv-gemini', model: 'gemini-2.5-flash' },
+      vision: { service: 'srv-gemini' },
     },
     services: [
-      { id: 'srv-agy', name: 'Antigravity（本机 CLI）', kind: 'agy', model: 'gemini-2.5-pro', effort: 'medium', enabled: true, has_key: true },
-      { id: 'srv-deepseek', name: 'DeepSeek 官方', kind: 'deepseek', base: 'https://api.deepseek.com', model: 'deepseek-reasoner', effort: 'medium', has_key: true, max_tokens: 8192 },
-      { id: 'srv-gemini', name: 'Gemini OpenAI 兼容', kind: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro', effort: 'medium', has_key: true, max_tokens: 8192 },
-      { id: 'srv-claude', name: 'Claude Code（本机 CLI）', kind: 'claude', model: 'claude-sonnet-4', effort: 'medium', enabled: false, has_key: false },
+      { id: 'srv-agy', name: 'Antigravity（本机 CLI）', kind: 'antigravity', base: '', model: 'gemini-4-neon-medium', effort: null, maxTokens: 8192, has_key: false },
+      { id: 'srv-deepseek', name: 'DeepSeek 官方', kind: 'deepseek', base: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner', effort: 'high', has_key: true, maxTokens: 8192 },
+      { id: 'srv-gemini', name: 'Gemini OpenAI 兼容', kind: 'openai', base: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro', effort: null, has_key: true, maxTokens: 8192 },
+      { id: 'srv-claude', name: 'Claude Code（本机 CLI）', kind: 'claude', base: '', model: 'claude-sonnet-4', effort: 'medium', maxTokens: 8192, has_key: false },
     ],
   },
 };

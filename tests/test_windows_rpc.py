@@ -349,8 +349,8 @@ class RpcServerTests(unittest.TestCase):
             server = rpc.RpcServer(RoundTripController, Path(tmp), max_workers=1)
             try:
                 loaded = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'settings.get'})['result']['ai']
-                # User edits another task's service via routes without touching summary's model override.
-                edited = dict(loaded, routes={**loaded['routes'], 'review': 's2'})
+                # User edits another task's service without touching summary's model override.
+                edited = dict(loaded, tasks={**loaded['tasks'], 'review': {'service': 's2'}})
                 resp = server.dispatch({
                     'jsonrpc': '2.0', 'id': 2, 'method': 'settings.save',
                     'params': {'payload': {'ai_profiles': edited}},
@@ -359,6 +359,7 @@ class RpcServerTests(unittest.TestCase):
                 self.assertEqual(saved_ai[0]['tasks']['vision'], {'service': 's2', 'model': 'gemini-2.5-pro'})
                 self.assertEqual(saved_ai[0]['tasks']['review'], {'service': 's2'})
                 self.assertEqual(resp['tasks']['summary']['model'], 'deepseek-reasoner')
+                self.assertNotIn('routes', resp)
             finally:
                 server.close()
 
@@ -667,6 +668,223 @@ class RpcServerTests(unittest.TestCase):
                 self.assertEqual(reloaded['active_profile_id'], 'default')
                 self.assertEqual([p['id'] for p in reloaded['profiles']], ['default', 'exam'])
                 self.assertEqual(reloaded['courses']['101'], '强调复杂度')
+            finally:
+                server.close()
+
+    def test_ai_services_full_lifecycle_all_six_kinds(self):
+        """Exercise real windows_app.ai_services + src.ai.desktop_api validators across all 6 kinds."""
+        from windows_app import ai_services
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {'ai': {'primary': None, 'services': [], 'tasks': {}}}
+
+            class RealAIController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {'values': {}, 'ai': state['ai']})
+
+                def settings(self):
+                    return {'missing': [], 'repository': 'Lucasuiii/iCourseNotes', 'ai': ai_services.public_profiles(state['ai'])}
+
+                def save_settings(self, payload):
+                    if 'ai_profiles' in payload:
+                        state['ai'] = ai_services.profiles(payload['ai_profiles'], state['ai'])
+                    return {'ok': True, 'ai': ai_services.public_profiles(state['ai'])}
+
+                def list_models(self, draft):
+                    return ai_services.available_models(draft, state['ai'])
+
+            server = rpc.RpcServer(RealAIController, Path(tmp), max_workers=1)
+            try:
+                all_six = [
+                    {'id': 's-openai', 'name': 'OpenAI', 'kind': 'openai', 'base': 'https://api.openai.com/v1', 'model': 'gpt-4.1', 'effort': None, 'maxTokens': 8192, 'key': 'sk-openai-1'},
+                    {'id': 's-anth', 'name': 'Anthropic', 'kind': 'anthropic', 'base': 'https://api.anthropic.com', 'model': 'claude-sonnet-4-20250514', 'effort': None, 'maxTokens': 16384, 'key': 'sk-anth-1'},
+                    {'id': 's-ds', 'name': 'DeepSeek', 'kind': 'deepseek', 'base': 'https://api.deepseek.com/v1', 'model': 'deepseek-reasoner', 'effort': 'high', 'maxTokens': 8192, 'key': 'sk-ds-1'},
+                    {'id': 's-agy', 'name': 'Antigravity', 'kind': 'antigravity', 'base': '', 'model': 'gemini-4-neon-medium', 'effort': None, 'maxTokens': 8192, 'key': ''},
+                    {'id': 's-claude', 'name': 'Claude Code', 'kind': 'claude', 'base': '', 'model': 'claude-sonnet-4', 'effort': 'medium', 'maxTokens': 8192, 'key': ''},
+                    {'id': 's-codex', 'name': 'Codex', 'kind': 'codex', 'base': '', 'model': 'gpt-5-codex', 'effort': 'high', 'maxTokens': 8192, 'key': ''},
+                ]
+                saved = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {
+                        'primary': 's-ds',
+                        'services': all_six,
+                        'tasks': {'handout': {'service': 's-ds', 'model': 'deepseek-chat'}},
+                    }}},
+                })
+                self.assertIn('result', saved, f'Expected save success, got: {saved}')
+                ai_pub = saved['result']['ai']
+                self.assertEqual(len(ai_pub['services']), 6)
+                self.assertNotIn('routes', ai_pub)
+                self.assertEqual(ai_pub['tasks']['handout'], {'service': 's-ds', 'model': 'deepseek-chat'})
+                for svc in ai_pub['services']:
+                    self.assertNotIn('key', svc)
+                self.assertNotIn('sk-ds-1', json.dumps(saved))
+
+                # DeepSeek rejects 'medium' effort.
+                bad_ds = [dict(s, effort='medium') if s['id'] == 's-ds' else s for s in ai_pub['services']]
+                err_effort = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': bad_ds}}},
+                })
+                self.assertIn('error', err_effort)
+
+                # DeepSeek rejects wrong base URL.
+                bad_base = [dict(s, base='https://api.deepseek.com', key='sk-ds-1') if s['id'] == 's-ds' else s for s in ai_pub['services']]
+                err_base = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': bad_base}}},
+                })
+                self.assertIn('error', err_base)
+
+                # Rejects out-of-range maxTokens.
+                bad_tok = [dict(s, maxTokens=100) if s['id'] == 's-openai' else s for s in ai_pub['services']]
+                err_tok = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 4, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': bad_tok}}},
+                })
+                self.assertIn('error', err_tok)
+
+                # Edit without key preserves secret when kind & base unchanged.
+                edited_openai = [dict(s, name='OpenAI Renamed', maxTokens=12288) if s['id'] == 's-openai' else s for s in ai_pub['services']]
+                res_edit = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 5, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': edited_openai}}},
+                })
+                self.assertIn('result', res_edit)
+                stored_openai = next(s for s in state['ai']['services'] if s['id'] == 's-openai')
+                self.assertEqual(stored_openai['key'], 'sk-openai-1')
+                self.assertEqual(stored_openai['maxTokens'], 12288)
+
+                # Changing base without key must fail.
+                moved_openai = [dict(s, base='https://proxy.example.com/v1') if s['id'] == 's-openai' else s for s in res_edit['result']['ai']['services']]
+                err_moved = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 6, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**res_edit['result']['ai'], 'services': moved_openai}}},
+                })
+                self.assertIn('error', err_moved)
+
+                # ai.list_models normalizes backend dict[str, str] into [{id, label}].
+                with patch('src.ai.desktop_api.model_catalog', return_value={'deepseek-chat': 'DeepSeek Chat', 'deepseek-reasoner': 'DeepSeek Reasoner'}):
+                    models = server.dispatch({
+                        'jsonrpc': '2.0', 'id': 7, 'method': 'ai.list_models',
+                        'params': {'service': next(s for s in ai_pub['services'] if s['id'] == 's-ds')},
+                    })['result']
+                self.assertEqual(models, [
+                    {'id': 'deepseek-chat', 'label': 'DeepSeek Chat'},
+                    {'id': 'deepseek-reasoner', 'label': 'DeepSeek Reasoner'},
+                ])
+
+                # Delete service + switch primary cleanly.
+                remaining = [s for s in res_edit['result']['ai']['services'] if s['id'] != 's-codex']
+                res_del = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 8, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {'primary': 's-agy', 'services': remaining, 'tasks': {'handout': {'service': 's-ds', 'model': 'deepseek-chat'}}}}},
+                })
+                self.assertIn('result', res_del)
+                self.assertEqual(len(res_del['result']['ai']['services']), 5)
+                self.assertEqual(res_del['result']['ai']['primary'], 's-agy')
+                self.assertEqual(ai_services.task_service(state['ai'], 'handout')['model'], 'deepseek-chat')
+
+                # env.doctor must also sanitize keys.
+                with patch('windows_app.settings.diagnostic', return_value={'missing': []}):
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 9, 'method': 'env.doctor'})['result']
+                self.assertNotIn('sk-ds-1', json.dumps(doc))
+                self.assertNotIn('sk-openai-1', json.dumps(doc))
+            finally:
+                server.close()
+
+    def test_materials_generate_uses_handout_task_model_override(self):
+        """Verify plan.api built with tasks.handout.model override passes real Materials.generate."""
+        from windows_app import ai_services
+        from windows_app.materials import Materials, destination
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_path = root / 'slides.pdf'
+            pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+
+            class PlainStore:
+                def __init__(self, store_root, _key):
+                    self.root = Path(store_root)
+                    self.root.mkdir(parents=True, exist_ok=True)
+                def exists(self, name):
+                    return (self.root / name).is_file()
+                def read(self, name):
+                    return json.loads((self.root / name).read_text(encoding='utf-8'))
+                def save(self, name, payload):
+                    (self.root / name).write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+
+            ai_cfg = {
+                'primary': 'srv1',
+                'services': [{
+                    'id': 'srv1',
+                    'name': 'DeepSeek',
+                    'kind': 'deepseek',
+                    'base': 'https://api.deepseek.com/v1',
+                    'model': 'deepseek-reasoner',
+                    'effort': 'high',
+                    'maxTokens': 8192,
+                    'key': 'sk-test',
+                }],
+                'tasks': {'handout': {'service': 'srv1', 'model': 'deepseek-chat'}},
+            }
+            base_note = {
+                'id': 'local:22',
+                'course_id': '101',
+                'sub_id': 'sub-22',
+                'title': '图论',
+                'date': '2026-12-22',
+                'summary': '# Orig',
+                'transcript': 'text',
+                'figures': {'figures': []},
+                'summary_model': 'm0',
+                'status': 'awaiting_content_review',
+                'publishable': True,
+            }
+
+            class OverrideController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    with patch('windows_app.materials.Store', PlainStore):
+                        self.materials = Materials(ws, 'k' * 64)
+                    self.work = types.SimpleNamespace(load=lambda: {'ai': ai_cfg})
+                def read_note(self, note_id):
+                    return dict(base_note, id=note_id)
+                def display_note(self, note_id):
+                    return self.materials.display(self.read_note(note_id))
+
+            used_models = []
+            def fake_supplement(note, plan, _files, _turn):
+                from src.ai.handouts import identity
+                used_models.append(plan['model'])
+                return dict(identity(note), summary='# With Override', summary_model=plan['model'], citations=plan['pages'])
+
+            server = rpc.RpcServer(OverrideController, root, max_workers=1)
+            try:
+                added = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.add',
+                    'params': {'course': '101', 'path': str(pdf_path)},
+                })['result']
+                ref = added['references']['101'][0]
+                # Same shape produced by frontend resolveHandoutDestination(ai).
+                handout_api = {
+                    'id': 'srv1',
+                    'kind': 'deepseek',
+                    'base': 'https://api.deepseek.com/v1',
+                    'model': 'deepseek-chat',
+                    'effort': 'high',
+                }
+                self.assertEqual(handout_api, destination(ai_services.task_service(ai_cfg, 'handout')))
+                with patch('windows_app.materials.extract', return_value=([{'id': ref['id'], 'number': 1, 'digest': ref['digest']}], {'page-1.txt': b't'})), \
+                     patch('windows_app.materials.supplement', side_effect=fake_supplement):
+                    gen = server.dispatch({
+                        'jsonrpc': '2.0', 'id': 2, 'method': 'materials.generate',
+                        'params': {'note_id': 'local:22', 'plan': {'course': '101', 'file': ref, 'numbers': [1], 'textOnly': True, 'api': handout_api}},
+                    })
+                self.assertIn('result', gen, f'Expected success, got: {gen}')
+                self.assertEqual(used_models, ['deepseek-chat'])
+                self.assertEqual(gen['result']['note']['summary_model'], 'deepseek-chat')
             finally:
                 server.close()
 

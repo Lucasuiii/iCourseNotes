@@ -343,66 +343,86 @@ def _enrich_material_references(refs: dict[str, list[dict[str, Any]]]) -> dict[s
     return enriched
 
 
-def _sanitize_ai_public(ai: dict[str, Any] | None) -> dict[str, Any]:
-    """Single authoritative AI config sanitizer.
+def _normalize_model_catalog(raw: Any) -> list[dict[str, str]]:
+    """Normalize dict/list model catalogs from ai_services.available_models into [{id, label}]."""
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if isinstance(raw, dict):
+        for mid, label in raw.items():
+            clean_id = str(mid or '').strip()
+            if not clean_id or clean_id in seen:
+                continue
+            seen.add(clean_id)
+            clean_label = str(label or '').strip() or clean_id
+            items.append({'id': clean_id, 'label': clean_label})
+    elif isinstance(raw, (list, tuple)):
+        for entry in raw:
+            if isinstance(entry, dict):
+                clean_id = str(entry.get('id') or '').strip()
+                clean_label = str(entry.get('label') or entry.get('name') or '').strip() or clean_id
+            else:
+                clean_id = str(entry or '').strip()
+                clean_label = clean_id
+            if not clean_id or clean_id in seen:
+                continue
+            seen.add(clean_id)
+            items.append({'id': clean_id, 'label': clean_label})
+    return items
 
-    Strips every service's raw ``key`` while preserving ``has_key`` and
-    preserving independent per-task ``model`` overrides inside ``tasks``.
+
+def _normalize_ai_tasks(ai: dict[str, Any]) -> dict[str, dict[str, str]]:
+    tasks: dict[str, dict[str, str]] = {}
+    for task, choice in (ai.get('tasks') or {}).items():
+        if isinstance(choice, dict):
+            entry: dict[str, str] = {}
+            if choice.get('service'):
+                entry['service'] = str(choice['service'])
+            if choice.get('model'):
+                entry['model'] = str(choice['model'])
+            if entry:
+                tasks[str(task)] = entry
+    return tasks
+
+
+def _sanitize_ai_public(ai: dict[str, Any] | None) -> dict[str, Any]:
+    """Single authoritative AI config sanitizer matching windows_app.ai_services.
+
+    Strips every service's raw ``key`` while preserving ``has_key``, ``maxTokens``,
+    ``effort``, extra persisted fields, and per-task ``model`` overrides in ``tasks``.
     """
     ai = ai or {}
     services: list[dict[str, Any]] = []
     for raw in (ai.get('services') or []):
         if not isinstance(raw, dict):
             continue
-        clean = {k: v for k, v in raw.items() if k != 'key'}
+        clean = {k: v for k, v in raw.items() if k not in ('key', 'max_tokens')}
+        if 'maxTokens' not in clean and 'max_tokens' in raw:
+            clean['maxTokens'] = raw['max_tokens']
         clean['has_key'] = bool(raw.get('key') or raw.get('has_key'))
         services.append(clean)
 
-    tasks: dict[str, dict[str, str]] = {}
-    for task, choice in (ai.get('tasks') or {}).items():
-        if isinstance(choice, dict):
-            entry: dict[str, str] = {}
-            if choice.get('service'):
-                entry['service'] = str(choice['service'])
-            if choice.get('model'):
-                entry['model'] = str(choice['model'])
-            if entry:
-                tasks[str(task)] = entry
-
-    # Support legacy callers sending routes-only payloads cleanly.
-    if isinstance(ai.get('routes'), dict):
-        for task, sid in ai['routes'].items():
-            if not sid:
-                continue
-            key = str(task)
-            if key in tasks:
-                tasks[key].setdefault('service', str(sid))
-            else:
-                tasks[key] = {'service': str(sid)}
-
-    routes = {task: entry['service'] for task, entry in tasks.items() if entry.get('service')}
     return {
         'primary': str(ai.get('primary') or ''),
-        'tasks': tasks,
-        'routes': routes,
+        'tasks': _normalize_ai_tasks(ai),
         'services': services,
     }
 
 
 def _denormalize_ai_to_backend(ai: dict[str, Any]) -> dict[str, Any]:
-    """Merge UI edits back into backend ``tasks`` without dropping per-task ``model``."""
-    out = {k: v for k, v in ai.items() if k != 'routes'}
-    tasks: dict[str, dict[str, str]] = {}
-    for task, choice in (ai.get('tasks') or {}).items():
-        if isinstance(choice, dict):
-            entry: dict[str, str] = {}
-            if choice.get('service'):
-                entry['service'] = str(choice['service'])
-            if choice.get('model'):
-                entry['model'] = str(choice['model'])
-            if entry:
-                tasks[str(task)] = entry
-
+    """Prepare UI AI config for windows_app.ai_services.profiles() without losing fields."""
+    out = {k: v for k, v in ai.items() if k not in ('routes', 'services', 'tasks')}
+    services: list[dict[str, Any]] = []
+    for raw in (ai.get('services') or []):
+        if not isinstance(raw, dict):
+            continue
+        clean = {k: v for k, v in raw.items() if k not in ('has_key', 'max_tokens')}
+        if 'maxTokens' not in clean and 'max_tokens' in raw:
+            clean['maxTokens'] = int(raw['max_tokens'])
+        services.append(clean)
+    out['services'] = services
+    out['primary'] = str(ai.get('primary') or '') or None
+    tasks = _normalize_ai_tasks(ai)
+    # Fold legacy routes-only payloads if a caller still passes them.
     if isinstance(ai.get('routes'), dict):
         for task, sid in ai['routes'].items():
             key = str(task)
@@ -412,7 +432,6 @@ def _denormalize_ai_to_backend(ai: dict[str, Any]) -> dict[str, Any]:
                 tasks[key]['service'] = str(sid)
             else:
                 tasks[key] = {'service': str(sid)}
-
     out['tasks'] = tasks
     return out
 
@@ -631,7 +650,7 @@ class RpcServer:
             'settings.save': self._handle_settings_save,
             'settings.import_project': lambda p: self.controller().import_project(str(p['path'])),
             'settings.update_cloud': lambda p: self.controller().update_cloud(str(p['repo']), str(p.get('ids', ''))),
-            'ai.list_models': lambda p: self.controller().list_models(dict(p.get('service') or {})),
+            'ai.list_models': self._handle_ai_list_models,
             'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
             'prompts.save': lambda p: _normalize_prompts(
                 self.controller().save_summary_prompts(_denormalize_prompts_to_backend(dict(p.get('payload') or {})))
@@ -798,6 +817,14 @@ class RpcServer:
             ctrl = self.controller()
             ctrl.materials.restore(note_id)
             return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+
+    def _handle_ai_list_models(self, params: dict[str, Any]) -> list[dict[str, str]]:
+        raw_service = dict(params.get('service') or {})
+        clean_service = {k: v for k, v in raw_service.items() if k not in ('has_key', 'max_tokens')}
+        if 'maxTokens' not in clean_service and 'max_tokens' in raw_service:
+            clean_service['maxTokens'] = int(raw_service['max_tokens'])
+        raw = self.controller().list_models(clean_service)
+        return _normalize_model_catalog(raw)
 
     def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
         status = dict(self.controller().settings() or {})

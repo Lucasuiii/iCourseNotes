@@ -1,7 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Download, FileText, GitCompare, X } from 'lucide-react';
+import {
+  buildServicePayload,
+  DEEPSEEK_BASE_URL,
+  defaultBaseForKind,
+  DEFAULT_MAX_TOKENS,
+  EFFORT_OPTIONS_BY_KIND,
+  isLocalAiKind,
+  MAX_MAX_TOKENS,
+  MIN_MAX_TOKENS,
+  normalizeEffortForKind,
+  parseMaxTokens,
+  SERVICE_KIND_OPTIONS,
+} from '../lib/aiContract';
 import { rpc } from '../lib/ipc';
-import type { CourseItem, NoteMeta, RemoteComparison, AIServiceProfile } from '../lib/types';
+import type { AIServiceKind, AIServiceProfile, CourseItem, ModelCatalogItem, NoteMeta, RemoteComparison } from '../lib/types';
 
 export function ModalShell({
   title,
@@ -456,36 +469,77 @@ export function ServiceEditorModal({
 }: {
   initial?: AIServiceProfile;
   onClose: () => void;
-  onSave: (service: AIServiceProfile) => void;
+  onSave: (service: AIServiceProfile) => Promise<void>;
 }) {
+  const initialKind: AIServiceKind = initial?.kind || 'openai';
   const [name, setName] = useState(initial?.name || '');
-  const [kind, setKind] = useState<AIServiceProfile['kind']>(initial?.kind || 'openai');
-  const [base, setBase] = useState(initial?.base || 'https://api.openai.com/v1');
+  const [kind, setKind] = useState<AIServiceKind>(initialKind);
+  const [base, setBase] = useState(() =>
+    isLocalAiKind(initialKind)
+      ? ''
+      : initialKind === 'deepseek'
+      ? DEEPSEEK_BASE_URL
+      : initial?.base || defaultBaseForKind(initialKind)
+  );
   const [model, setModel] = useState(initial?.model || '');
-  const [effort, setEffort] = useState<'low' | 'medium' | 'high'>(initial?.effort || 'medium');
-  const [maxTokens, setMaxTokens] = useState(String(initial?.max_tokens || 8192));
+  const [effort, setEffort] = useState<string>(() => normalizeEffortForKind(initialKind, initial?.effort) || '');
+  const [maxTokens, setMaxTokens] = useState(String(initial?.maxTokens ?? DEFAULT_MAX_TOKENS));
   const [key, setKey] = useState('');
-  const [models, setModels] = useState<string[]>([]);
+  const [models, setModels] = useState<ModelCatalogItem[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelError, setModelError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
-  const isCli = kind === 'agy' || kind === 'claude' || kind === 'codex';
+  const isLocal = isLocalAiKind(kind);
+  const isDeepSeek = kind === 'deepseek';
+  const effortOptions = EFFORT_OPTIONS_BY_KIND[kind];
+  const parsedTokens = parseMaxTokens(maxTokens);
+  const baseRequired = !isLocal;
+
+  const handleKindChange = (nextKind: AIServiceKind) => {
+    setKind(nextKind);
+    setKey('');
+    setModels([]);
+    setModelError('');
+    setSaveError('');
+    setEffort(normalizeEffortForKind(nextKind, effort) || '');
+    if (isLocalAiKind(nextKind)) {
+      setBase('');
+    } else if (nextKind === 'deepseek') {
+      setBase(DEEPSEEK_BASE_URL);
+    } else if (!base || base === DEEPSEEK_BASE_URL) {
+      setBase(defaultBaseForKind(nextKind));
+    }
+  };
 
   const fetchModels = async () => {
     setLoadingModels(true);
     setModelError('');
+    const effectiveTokens = parsedTokens ?? DEFAULT_MAX_TOKENS;
+    const draft = buildServicePayload(
+      {
+        id: initial?.id || 'draft',
+        name: name.trim() || 'draft',
+        kind,
+        base,
+        model: model.trim() || 'default',
+        effort: effort || null,
+        maxTokens: effectiveTokens,
+        key,
+      },
+      initial
+    );
     try {
-      const list = await rpc.call<string[]>('ai.list_models', {
-        service: {
-          id: initial?.id || 'draft',
-          name: name.trim() || 'draft',
-          kind,
-          base: isCli ? '' : base.trim(),
-          model: model.trim() || 'default',
-          key: key.trim() || undefined,
-        },
-      });
-      setModels(Array.isArray(list) ? list : []);
+      const list = await rpc.call<ModelCatalogItem[]>('ai.list_models', { service: draft });
+      const normalized = Array.isArray(list) ? list : [];
+      setModels(normalized);
+      if (!model.trim() && normalized.length > 0) {
+        setModel(normalized[0].id);
+      }
+      if (normalized.length === 0) {
+        setModelError('未返回可用模型，请手动输入模型 ID。');
+      }
     } catch (err) {
       setModelError(String(err));
     } finally {
@@ -493,37 +547,74 @@ export function ServiceEditorModal({
     }
   };
 
+  const handleSave = async () => {
+    setSaveError('');
+    if (!name.trim() || !model.trim() || (baseRequired && !base.trim())) {
+      setSaveError('请填写名称、基础地址和模型 ID。');
+      return;
+    }
+    if (parsedTokens === null) {
+      setSaveError(`最大输出 Token 必须为 ${MIN_MAX_TOKENS}–${MAX_MAX_TOKENS} 之间的整数。`);
+      return;
+    }
+    const payload = buildServicePayload(
+      {
+        id: initial?.id || `srv-${Date.now()}`,
+        name,
+        kind,
+        base,
+        model,
+        effort: effort || null,
+        maxTokens: parsedTokens,
+        key,
+      },
+      initial
+    );
+    setSaving(true);
+    try {
+      await onSave(payload);
+    } catch (err) {
+      setSaveError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <ModalShell
       title={initial ? '编辑 AI 服务' : '添加 AI 服务'}
-      onClose={onClose}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>取消</button>
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!name.trim() || !model.trim()}
-            onClick={() =>
-              onSave({
-                id: initial?.id || `srv-${Date.now()}`,
-                name: name.trim(),
-                kind,
-                base: isCli ? undefined : base.trim(),
-                model: model.trim(),
-                effort,
-                max_tokens: Number(maxTokens) || 8192,
-                has_key: initial?.has_key || Boolean(key.trim()) || isCli,
-                key: key.trim() || undefined,
-                enabled: initial?.enabled ?? true,
-              })
-            }
+            disabled={saving || !name.trim() || !model.trim() || (baseRequired && !base.trim())}
+            onClick={() => void handleSave()}
           >
-            保存服务
+            {saving ? '保存中…' : '保存服务'}
           </button>
         </>
       }
     >
+      {saveError && (
+        <div
+          role="alert"
+          style={{
+            padding: '8px 10px',
+            borderRadius: 8,
+            background: 'var(--status-danger-soft)',
+            color: 'var(--status-danger)',
+            fontSize: 12.5,
+          }}
+        >
+          {saveError}
+        </div>
+      )}
+
       <div className="form-grid">
         <div className="field">
           <span className="field-label">显示名称</span>
@@ -531,21 +622,27 @@ export function ServiceEditorModal({
         </div>
         <div className="field">
           <span className="field-label">协议 / 类型</span>
-          <select className="select" value={kind} onChange={(e) => setKind(e.target.value as AIServiceProfile['kind'])}>
-            <option value="openai">OpenAI 兼容 API</option>
-            <option value="anthropic">Anthropic 兼容 API</option>
-            <option value="deepseek">DeepSeek 官方</option>
-            <option value="agy">Antigravity (CLI)</option>
-            <option value="claude">Claude Code (CLI)</option>
-            <option value="codex">Codex (CLI)</option>
+          <select className="select" value={kind} onChange={(e) => handleKindChange(e.target.value as AIServiceKind)}>
+            {SERVICE_KIND_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </div>
       </div>
 
-      {!isCli && (
+      {!isLocal && (
         <div className="field">
           <span className="field-label">接口地址 (Base URL)</span>
-          <input className="input mono" value={base} onChange={(e) => setBase(e.target.value)} />
+          <input
+            className="input mono"
+            value={base}
+            readOnly={isDeepSeek}
+            onChange={(e) => setBase(e.target.value)}
+            placeholder="https://api.example.com/v1"
+          />
+          {isDeepSeek && <span className="field-hint">DeepSeek 官方端点固定为 {DEEPSEEK_BASE_URL}</span>}
         </div>
       )}
 
@@ -558,40 +655,61 @@ export function ServiceEditorModal({
               list="ics-fetched-models"
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              placeholder="gpt-4.1 / deepseek-reasoner"
+              placeholder="输入模型 ID 或获取列表"
             />
-            <button type="button" className="btn btn-sm" disabled={loadingModels} onClick={() => void fetchModels()}>
+            <button type="button" className="btn btn-sm" disabled={loadingModels || saving} onClick={() => void fetchModels()}>
               {loadingModels ? '获取中…' : '获取模型'}
             </button>
           </div>
           {models.length > 0 && (
             <datalist id="ics-fetched-models">
               {models.map((m) => (
-                <option key={m} value={m} />
+                <option key={m.id} value={m.id}>
+                  {m.label !== m.id ? m.label : ''}
+                </option>
               ))}
             </datalist>
           )}
           {modelError && <span style={{ fontSize: 11.5, color: 'var(--status-danger)' }}>{modelError}</span>}
         </div>
-        <div className="field">
-          <span className="field-label">推理强度</span>
-          <select className="select" value={effort} onChange={(e) => setEffort(e.target.value as 'low' | 'medium' | 'high')}>
-            <option value="low">低（更快）</option>
-            <option value="medium">中（均衡）</option>
-            <option value="high">高（深入推导）</option>
-          </select>
-        </div>
+
+        {effortOptions.length > 0 && (
+          <div className="field">
+            <span className="field-label">推理强度</span>
+            <select className="select" value={effort} onChange={(e) => setEffort(e.target.value)}>
+              <option value="">沿用任务默认</option>
+              {effortOptions.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
-      {!isCli && (
+      {!isLocal && (
         <div className="form-grid">
           <div className="field">
             <span className="field-label">API 密钥</span>
-            <input className="input" type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={initial?.has_key ? '留空保持原密钥' : 'sk-...'} />
+            <input
+              className="input"
+              type="password"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={initial?.has_key ? '留空沿用原密钥，更换地址或协议需重填' : 'sk-...'}
+            />
           </div>
           <div className="field">
             <span className="field-label">最大输出 Token</span>
-            <input className="input tabular" type="number" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
+            <input
+              className="input tabular"
+              type="number"
+              min={MIN_MAX_TOKENS}
+              max={MAX_MAX_TOKENS}
+              value={maxTokens}
+              onChange={(e) => setMaxTokens(e.target.value)}
+            />
           </div>
         </div>
       )}

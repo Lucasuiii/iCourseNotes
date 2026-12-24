@@ -145,25 +145,36 @@ export interface MaterialFile {
   status?: 'ok' | 'changed' | 'missing';
 }
 
+export type AIServiceKind = 'openai' | 'anthropic' | 'deepseek' | 'antigravity' | 'claude' | 'codex';
+
 export interface AIServiceProfile {
   id: string;
   name: string;
-  kind: 'agy' | 'claude' | 'codex' | 'deepseek' | 'openai' | 'anthropic';
+  kind: AIServiceKind;
   base?: string;
   model: string;
-  effort?: 'low' | 'medium' | 'high';
-  max_tokens?: number;
+  effort?: string | null;
+  maxTokens?: number;
   has_key?: boolean;
   key?: string;
-  enabled?: boolean;
+  [extra: string]: unknown;
+}
+
+export interface ModelCatalogItem {
+  id: string;
+  label: string;
 }
 
 export type AITaskKey = 'summary' | 'review' | 'revision' | 'vision' | 'transcript' | 'handout';
 
+export interface AITaskRoute {
+  service?: string;
+  model?: string;
+}
+
 export interface AISettings {
   primary: string;
-  tasks?: Partial<Record<AITaskKey, { service?: string; model?: string }>>;
-  routes: Partial<Record<AITaskKey, string>>;
+  tasks: Partial<Record<AITaskKey, AITaskRoute>>;
   services: AIServiceProfile[];
 }
 

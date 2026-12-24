@@ -132,10 +132,16 @@ export function TitleBar(props: TitleBarProps) {
       <div className="titlebar-right" data-tauri-drag-region>
         <div className="titlebar-actions">
           {runningJob && (
-            <button type="button" className="running-chip" onClick={onJumpToRecognize} title="前往查看识别队列">
+            <button
+              type="button"
+              className="running-chip"
+              onClick={onJumpToRecognize}
+              title={`正在识别：${runningJob.course_title} · ${progressPct}%${typeof gpuUtil === 'number' ? ` · GPU ${gpuUtil}%` : ''}`}
+            >
               <span className="pulse-dot" />
-              <span>{runningJob.course_title}</span>
-              <span>{progressPct}%</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {section === 'notes' ? `${progressPct}%` : `${runningJob.course_title} ${progressPct}%`}
+              </span>
               {typeof gpuUtil === 'number' && <span>GPU {gpuUtil}%</span>}
             </button>
           )}
@@ -183,13 +189,14 @@ export function TitleBar(props: TitleBarProps) {
               <select
                 className="term-select"
                 aria-label="字号"
+                title="调整正文字号"
                 value={String(prefs.scale)}
                 onChange={(e) => onUpdatePrefs({ scale: Number(e.target.value) })}
-                style={{ fontSize: 12, padding: '2px 4px', margin: '0 2px' }}
+                style={{ fontSize: 12, padding: '2px 2px', margin: '0 2px', whiteSpace: 'nowrap', flexShrink: 0, width: '64px' }}
               >
                 {SCALE_PRESETS.map((p) => (
                   <option key={p.value} value={String(p.value)}>
-                    AA · {p.label}
+                    {p.label}
                   </option>
                 ))}
               </select>

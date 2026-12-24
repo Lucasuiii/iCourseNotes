@@ -77,8 +77,8 @@ export function AboutFeaturesView({ prefs, repository, onUpdatePrefs }: AboutFea
 
       <section className="card stack" style={{ gap: 8, fontSize: 12.5, color: 'var(--text-secondary)' }}>
         <h3 className="section-heading" style={{ color: 'var(--text)', marginBottom: 2 }}>迁移说明</h3>
-        <div>• 架构：Tauri 2 + React 19 + TypeScript，通过 JSON-RPC 2.0 over stdio 复用 `windows_app.controller` 与共享 Python Core。</div>
-        <div>• 回退保障：旧版 PySide6 客户端 `windows_app/` 完整保留，可随时作为迁移期回退方案。</div>
+        <div>• 架构：Tauri 2 + React 19 + TypeScript，通过 JSON-RPC 2.0 over stdio 复用 <code className="mono">windows_app.controller</code> 与共享 Python Core。</div>
+        <div>• 回退保障：旧版 PySide6 客户端 <code className="mono">windows_app/</code> 完整保留，可随时作为迁移期回退方案。</div>
         <div>• 未验证项：Windows 11 真机 Mica/Acrylic、WebView2 原生 PrintToPdf、NVIDIA CUDA 实机推理与安装器打包。</div>
       </section>
     </>

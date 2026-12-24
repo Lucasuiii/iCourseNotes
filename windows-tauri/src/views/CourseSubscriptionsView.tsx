@@ -96,7 +96,7 @@ export function CourseSubscriptionsView({
               <h3 className="section-heading">云端定时订阅</h3>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-              同步更新仓库 <span className="mono">{settings.repository}</span> 的 Actions Secret `COURSE_IDS`
+              同步更新仓库 <span className="mono">{settings.repository}</span> 的 Actions Secret <code className="mono">COURSE_IDS</code>
             </div>
           </div>
           <button type="button" className="btn btn-sm" onClick={() => onOpenCoursePicker('cloud')}>

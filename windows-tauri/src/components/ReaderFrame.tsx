@@ -235,8 +235,8 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     const win = getWin();
     if (!win?.ICSApp) return;
     win.ICSApp.setNeighbors({
-      previous: neighbors.previous ? { title: neighbors.previous.title } : null,
-      next: neighbors.next ? { title: neighbors.next.title } : null,
+      previous: neighbors.previous ? neighbors.previous.title : null,
+      next: neighbors.next ? neighbors.next.title : null,
     });
   }, [ready, note, neighbors.previous, neighbors.next]);
 

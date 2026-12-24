@@ -25,6 +25,11 @@ button, input, select, textarea {
   color: inherit;
 }
 
+input[type="checkbox"]:not(.switch),
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+
 button {
   cursor: pointer;
 }
@@ -110,9 +115,10 @@ button:disabled {
 /* Unified Fluent Titlebar */
 .titlebar {
   height: var(--titlebar-height);
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 0 0 0 10px;
   background: var(--bg-titlebar);
   backdrop-filter: blur(18px) saturate(140%);
@@ -127,6 +133,7 @@ button:disabled {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .titlebar-brand {
@@ -159,6 +166,7 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
 }
 
 .segmented-control {
@@ -216,6 +224,7 @@ button:disabled {
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .titlebar-actions {
@@ -264,6 +273,7 @@ button:disabled {
   align-items: center;
   gap: 6px;
   height: 26px;
+  max-width: 196px;
   padding: 0 10px;
   border-radius: 999px;
   background: var(--accent-soft);
@@ -273,6 +283,9 @@ button:disabled {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
   transition: background var(--duration-fast) var(--ease-fluent);
 }
 

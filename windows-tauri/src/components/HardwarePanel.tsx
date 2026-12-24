@@ -30,12 +30,14 @@ function Sparkline({ values, color, max }: { values: number[]; color: string; ma
 }
 
 function AreaTrend({
+  id,
   values,
   color,
   max,
   label,
   unit,
 }: {
+  id: string;
   values: number[];
   color: string;
   max: number;
@@ -43,7 +45,7 @@ function AreaTrend({
   unit: string;
 }) {
   const width = 760;
-  const height = 108;
+  const height = 92;
   if (values.length < 2) return null;
   const pts = values.map((v, i) => {
     const x = (i / (values.length - 1)) * width;
@@ -53,6 +55,7 @@ function AreaTrend({
   const line = pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
   const area = `${line} L${width},${height} L0,${height} Z`;
   const last = values[values.length - 1];
+  const gradId = `trend-grad-${id}`;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -65,7 +68,7 @@ function AreaTrend({
       </div>
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} preserveAspectRatio="none" role="img" aria-label={label}>
         <defs>
-          <linearGradient id={`tr-${label}`} x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={color} stopOpacity="0.28" />
             <stop offset="100%" stopColor={color} stopOpacity="0.02" />
           </linearGradient>
@@ -73,7 +76,7 @@ function AreaTrend({
         <line x1="0" y1={height * 0.25} x2={width} y2={height * 0.25} stroke="var(--border)" strokeDasharray="3 4" />
         <line x1="0" y1={height * 0.5} x2={width} y2={height * 0.5} stroke="var(--border)" strokeDasharray="3 4" />
         <line x1="0" y1={height * 0.75} x2={width} y2={height * 0.75} stroke="var(--border)" strokeDasharray="3 4" />
-        <path d={area} fill={`url(#tr-${label})`} />
+        <path d={area} fill={`url(#${gradId})`} />
         <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
@@ -153,6 +156,7 @@ export function HardwarePanel({ history }: { history: HardwareSample[] }) {
       </div>
 
       <AreaTrend
+        id="gpu-util"
         values={sliced.map((s) => s.gpu_util)}
         color="var(--accent)"
         max={100}

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   Activity,
   BookOpen,
@@ -30,6 +31,11 @@ export function WorkbenchScreen({
   profile,
   children,
 }: WorkbenchScreenProps) {
+  const scrollRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [activeTab]);
+
   const groups: Array<{
     title: string;
     primary?: boolean;
@@ -109,7 +115,7 @@ export function WorkbenchScreen({
         </button>
       </aside>
 
-      <main className="page-scroll">
+      <main className="page-scroll" ref={scrollRef}>
         <div className="page-inner">{children}</div>
       </main>
     </div>

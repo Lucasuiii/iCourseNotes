@@ -233,7 +233,7 @@ export function MaterialsView({
             <Sparkles size={14} /> 生成讲义补充版 ({selectedNotes.size})
           </button>
           <div style={{ fontSize: 11.5, color: 'var(--text-faint)', lineHeight: 1.55 }}>
-            非纯文字模式优先使用 `pypdfium2` 渲染 PDF 页面，避免对 PySide6 QtPdf 的硬依赖。
+            非纯文字模式优先使用 <code className="mono">pypdfium2</code> 渲染 PDF 页面，避免对 PySide6 QtPdf 的硬依赖。
           </div>
         </aside>
       </div>

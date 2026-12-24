@@ -128,7 +128,9 @@ const DOMPurify = require('dompurify');
   sel.addRange(crossRange);
   w.document.dispatchEvent(new w.Event('selectionchange'));
   await new Promise(res => setTimeout(res, 25));
-  assert(w.document.documentElement.classList.contains('split-selection'), 'split-selection must activate for cross-node ranges');
+  const hasSplit = el => el.classList.contains('split-selection');
+  assert(ps.every(hasSplit));
+  assert(!w.document.querySelector('html.split-selection, body.split-selection, #content.split-selection, #prose.split-selection'));
   assert(w.CSS.highlights.has('reader-selection'), 'CSS.highlights must receive reader-selection');
   assert(ps[0].querySelector('.katex').classList.contains('selected'), 'inline KaTeX inside cross range must get .selected');
 
@@ -153,7 +155,7 @@ const DOMPurify = require('dompurify');
   sel.removeAllRanges();
   w.document.dispatchEvent(new w.Event('selectionchange'));
   await new Promise(res => setTimeout(res, 25));
-  assert(!w.document.documentElement.classList.contains('split-selection'));
+  assert(!w.document.querySelector('.split-selection'));
   assert(!ps[0].querySelector('.katex').classList.contains('selected'));
 
   // 5. Appearance controls + reading position save/restore + neighbor navigation
@@ -193,10 +195,10 @@ const DOMPurify = require('dompurify');
   sel.removeAllRanges();
   sel.addRange(activeSelRange);
   w.dispatchEvent(new w.MouseEvent('mouseup'));
-  assert(w.document.documentElement.classList.contains('split-selection'));
+  assert(ps.every(hasSplit));
   assert(w.CSS.highlights.has('reader-selection'));
   reader.clear();
-  assert(!w.document.documentElement.classList.contains('split-selection'), 'clear() must clear split-selection');
+  assert(!ps.some(hasSplit), 'clear() must clear split-selection');
   assert(!w.CSS.highlights.has('reader-selection'), 'clear() must delete reader-selection highlight');
 
   reader.load(note1, { readerID: 'd1' });
@@ -207,9 +209,9 @@ const DOMPurify = require('dompurify');
   sel.removeAllRanges();
   sel.addRange(reloadRange);
   w.dispatchEvent(new w.MouseEvent('mouseup'));
-  assert(w.document.documentElement.classList.contains('split-selection'));
+  assert(psReload.every(hasSplit));
   reader.load(note1, { readerID: 'd1' });
-  assert(!w.document.documentElement.classList.contains('split-selection'), 'load() must clear stale split-selection');
+  assert(!psReload.some(hasSplit), 'load() must clear stale split-selection');
   assert(!w.CSS.highlights.has('reader-selection'), 'load() must delete stale reader-selection highlight');
 
   // Regression 2: cross-node formula selection must still mark .katex.selected without CSS Highlight API.
@@ -224,7 +226,7 @@ const DOMPurify = require('dompurify');
   sel.removeAllRanges();
   sel.addRange(fallbackRange);
   w.dispatchEvent(new w.MouseEvent('mouseup'));
-  assert(!w.document.documentElement.classList.contains('split-selection'));
+  assert(!w.document.querySelector('.split-selection'));
   assert(psFallback[0].querySelector('.katex').classList.contains('selected'), 'inline KaTeX must still get .selected without CSS Highlight API');
   sel.removeAllRanges();
   w.dispatchEvent(new w.MouseEvent('mouseup'));
@@ -246,6 +248,17 @@ const DOMPurify = require('dompurify');
   w.document.dispatchEvent(new w.Event('selectionchange'));
   await new Promise(res => setTimeout(res, 25));
   assert.strictEqual(w.CSS.highlights.get('reader-selection'), firstHighlight, 'unchanged selectionchange must reuse cached highlight');
+
+  // Both ends move back into the first paragraph, then into plain text.
+  const [first, second] = psCache;
+  sel.setBaseAndExtent(first.lastChild, first.lastChild.length, first.firstChild, 0);
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(hasSplit(first) && !hasSplit(second));
+  assert(first.querySelector('.katex.selected'));
+  sel.setBaseAndExtent(first.firstChild, 2, first.firstChild, 0);
+  w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(!w.document.querySelector('.split-selection, .katex.selected'));
+  assert(!w.CSS.highlights.has('reader-selection'));
 
   // Session cleanup must remove decrypted content without destroying host slots.
   reader.load({...note1, transcript: 'PRIVATE_TRANSCRIPT', ppt_pages: [{page_num: 1, text: 'PRIVATE_SLIDE'}]}, { readerID: 'd1' });
@@ -275,6 +288,8 @@ const DOMPurify = require('dompurify');
   sel.removeAllRanges();
   sel.addRange(listRange);
   w.dispatchEvent(new w.MouseEvent('mouseup'));
+  assert(hasSplit(step) && hasSplit(result));
+  assert(!hasSplit(step.parentElement));
   const runs = w.CSS.highlights.get('reader-selection').ranges;
   assert(runs.every(run => run.startContainer.parentElement.tagName !== 'LI'));
   assert.equal(runs.join(''), '取  次方极限  正好是 连续性定理 的结论。');

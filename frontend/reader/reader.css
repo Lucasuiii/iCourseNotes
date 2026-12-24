@@ -233,7 +233,9 @@ html.ics-reader-standalone body {
   letter-spacing: .012em;
 }
 ::selection { background: var(--select); }
-.split-selection ::selection { background: transparent; }
+/* Hide gaps between blocks without changing styles on the whole document during a drag. */
+#prose::selection, #prose ol::selection, #prose ul::selection,
+.split-selection::selection, .split-selection ::selection { background: transparent; }
 ::highlight(reader-selection) { background: var(--select); }
 .katex, .katex * { -webkit-user-select: all; user-select: all; }
 .katex::selection, .katex *::selection { background: transparent; }

@@ -252,6 +252,7 @@
     var progressFadeTimer = 0;
     var lastTocDrawerState = '';
     var selectedMath = new Set();
+    var selectedBlocks = new Set();
     var selectionFrame = 0;
     var lastSelectionBounds = null;
     var restoration = null;
@@ -947,10 +948,25 @@
         };
       }
       var next = new Set();
+      var nextBlocks = new Set();
       var registry = window.CSS && window.CSS.highlights;
       var split = range && (range.startContainer !== range.endContainer || range.startContainer.nodeType === Node.ELEMENT_NODE) &&
         registry && window.Highlight;
       var runs = null;
+      function addBlock(el) {
+        var block = el.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, pre, figcaption, blockquote, dt, dd, .katex-display') || el;
+        if (block !== content && block.id !== 'prose' && content.contains(block)) nextBlocks.add(block);
+      }
+      function addText(node) {
+        if (!runs || !node.data.trim()) return;
+        var run = document.createRange();
+        run.setStart(node, node === range.startContainer ? range.startOffset : 0);
+        run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+        if (!run.collapsed) {
+          runs.add(run);
+          addBlock(node.parentElement);
+        }
+      }
       if (range) {
         var root = range.commonAncestorContainer;
         var parent = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
@@ -963,42 +979,35 @@
             for (var ri = 0; ri < scopeInfo.scopedRoots.length; ri++) {
               var scope = scopeInfo.scopedRoots[ri];
               if (scope.nodeType === Node.TEXT_NODE) {
-                if (runs && scope.data.trim()) {
-                  var tr = document.createRange();
-                  tr.setStart(scope, scope === range.startContainer ? range.startOffset : 0);
-                  tr.setEnd(scope, scope === range.endContainer ? range.endOffset : scope.length);
-                  if (!tr.collapsed) runs.add(tr);
-                }
+                addText(scope);
                 continue;
               }
               if (scope.nodeType !== Node.ELEMENT_NODE) continue;
-              if (scope.matches('.katex')) { next.add(scope); continue; }
+              if (scope.matches('.katex')) {
+                next.add(scope);
+                continue;
+              }
               if (scope.matches('button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')) continue;
               var walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
                 if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
                 if (node.nodeType === Node.TEXT_NODE) return runs ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-                if (node.matches('.katex')) next.add(node);
+                if (node.matches('.katex')) {
+                  next.add(node);
+                }
                 return node.matches('.katex, button, .note-neighbors, .asr-time, .detail-view-tabs, .note-meta')
                   ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
               });
-              if (runs) {
-                for (var node; (node = walker.nextNode());) {
-                  if (!node.data.trim()) continue;
-                  var run = document.createRange();
-                  run.setStart(node, node === range.startContainer ? range.startOffset : 0);
-                  run.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
-                  if (!run.collapsed) runs.add(run);
-                }
-              } else {
-                while (walker.nextNode()) {}
-              }
+              for (var node; (node = walker.nextNode());) addText(node);
             }
           }
         }
       }
-      document.documentElement.classList.toggle('split-selection', !!runs);
+      if (runs) next.forEach(addBlock);
       if (runs) registry.set('reader-selection', runs);
       else if (registry) registry.delete('reader-selection');
+      selectedBlocks.forEach(function (el) { if (!nextBlocks.has(el)) el.classList.remove('split-selection'); });
+      nextBlocks.forEach(function (el) { if (!selectedBlocks.has(el)) el.classList.add('split-selection'); });
+      selectedBlocks = nextBlocks;
       selectedMath.forEach(function (k) { if (!next.has(k)) k.classList.remove('selected'); });
       next.forEach(function (k) { if (!selectedMath.has(k)) k.classList.add('selected'); });
       selectedMath = next;

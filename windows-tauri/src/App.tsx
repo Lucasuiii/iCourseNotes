@@ -72,6 +72,7 @@ export default function App() {
   const [courseOrder, setCourseOrder] = useState<Record<string, string[]>>({});
   const [annotationSummaryOpen, setAnnotationSummaryOpen] = useState(false);
   const [annotationsHidden, setAnnotationsHidden] = useState(false);
+  const [showTocButton, setShowTocButton] = useState(false);
 
   const [queue, setQueue] = useState<QueueStatus>(EMPTY_QUEUE);
   const [hardwareHistory, setHardwareHistory] = useState<HardwareSample[]>([]);
@@ -347,6 +348,7 @@ export default function App() {
     <div className="app-shell">
       <TitleBar
         section={section}
+        inRecognize={section === 'workbench' && wbTab === 'recognize'}
         onSelectSection={setSection}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -375,6 +377,7 @@ export default function App() {
           setSelectedNoteId(prev.noteId);
           window.setTimeout(() => readerRef.current?.openLocation({ position: prev.position }), 140);
         }}
+        showTocButton={showTocButton}
         onToggleToc={() => readerRef.current?.toggleToc()}
         annotationSummaryOpen={annotationSummaryOpen}
         onToggleAnnotationSummary={() => readerRef.current?.toggleAnnotationsSummary(annotations, '全部标记汇总')}
@@ -387,7 +390,6 @@ export default function App() {
         prefs={prefs}
         resolvedTheme={resolvedTheme}
         onUpdatePrefs={(p) => void updatePrefs(p)}
-        showDemoBadge={rpc.mode === 'demo'}
       />
 
       <main className="app-body">
@@ -398,6 +400,8 @@ export default function App() {
             activeNote={activeNote}
             annotations={noteAnnotations}
             allAnnotations={annotations}
+            profile={profile}
+            isDemoMode={rpc.mode === 'demo'}
             sidebarOpen={sidebarOpen}
             sidebarWidth={sidebarWidth}
             onResizeSidebar={setSidebarWidth}
@@ -409,6 +413,18 @@ export default function App() {
             onUpdateCourseOrder={(term, order) => void handleUpdateCourseOrder(term, order)}
             onSelectNote={setSelectedNoteId}
             onApproveNote={setApprovalTarget}
+            onUnapproveNote={async (noteId) => {
+              if (rpc.mode !== 'demo') {
+                toast('当前后端暂不支持撤回审核，请前往旧客户端操作', 'info');
+                return;
+              }
+              await rpc.call('notes.unapprove', { note_id: noteId });
+              await refreshCore();
+              if (activeNote?.id === noteId) {
+                setActiveNote({ ...activeNote, status: 'awaiting_review' });
+              }
+              toast('已撤回审核状态', 'info');
+            }}
             onReprocess={async (noteId, stage) => {
               const target = notes.find((n) => n.id === noteId);
               await rpc.call('notes.reprocess', {
@@ -429,6 +445,10 @@ export default function App() {
               setSection('workbench');
               setWbTab('sync');
             }}
+            onOpenWorkspace={() => {
+              setSection('workbench');
+              setWbTab('workspace');
+            }}
             onOpenMaterials={(courseId) => {
               setMaterialsCourseId(courseId);
               setSection('workbench');
@@ -446,6 +466,7 @@ export default function App() {
             }}
             onSummaryViewChanged={setAnnotationSummaryOpen}
             onAnnotationsVisibility={setAnnotationsHidden}
+            onTocDrawerChange={(active) => setShowTocButton(active)}
             onPosition={(noteId, position) => {
               void rpc.call('ui.save_reader_state', { positions: { [noteId]: position } });
             }}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowUpRight, Bell, Check, CheckCircle2, Cloud, Eye } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, Check, CheckCircle2, Cloud, Eye, Inbox } from 'lucide-react';
 import type { AttentionItem } from '../lib/types';
 
 interface AttentionPopoverProps {
@@ -17,9 +17,18 @@ export function AttentionPopover({ items, onNavigate, onAcknowledge }: Attention
     const onDocClick = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     window.addEventListener('mousedown', onDocClick);
-    return () => window.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open]);
+
+  const hasProblem = items.some((i) => i.kind === 'failed' || i.kind === 'cloud');
 
   const iconFor = (kind: AttentionItem['kind']) => {
     if (kind === 'failed') return <AlertCircle size={14} style={{ color: 'var(--status-danger)' }} />;
@@ -32,12 +41,22 @@ export function AttentionPopover({ items, onNavigate, onAcknowledge }: Attention
     <div className="popover-anchor" ref={rootRef}>
       <button
         type="button"
-        className={`attention-trigger ${items.length === 0 ? 'quiet' : ''}`}
+        className={`icon-btn attention-quiet ${items.length > 0 ? 'has-items' : ''} ${hasProblem ? 'has-problem' : ''}`}
         onClick={() => setOpen((v) => !v)}
-        title="待处理事项"
+        title={items.length === 0 ? '没有待处理事项' : `${items.length} 项待处理`}
+        aria-label={items.length === 0 ? '没有待处理事项' : `${items.length} 项待处理`}
+        aria-expanded={open}
       >
-        {items.length === 0 ? <CheckCircle2 size={14} /> : <Bell size={13} />}
-        <span>{items.length === 0 ? '全部就绪' : `待处理 (${items.length})`}</span>
+        {items.length === 0 ? (
+          <CheckCircle2 size={15} />
+        ) : (
+          <>
+            {hasProblem ? <AlertCircle size={14} /> : <Inbox size={14} />}
+            <span className="tabular" style={{ fontSize: 12, fontWeight: 500 }}>
+              {items.length}
+            </span>
+          </>
+        )}
       </button>
 
       {open && (

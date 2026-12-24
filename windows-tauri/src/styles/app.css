@@ -112,13 +112,13 @@ button:disabled {
   visibility: hidden;
 }
 
-/* Unified Fluent Titlebar */
+/* Unified Fluent Titlebar — true 3-column grid keeps principal nav visually centered */
 .titlebar {
   height: var(--titlebar-height);
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   padding: 0 0 0 10px;
   background: var(--bg-titlebar);
   backdrop-filter: blur(18px) saturate(140%);
@@ -131,42 +131,14 @@ button:disabled {
 .titlebar-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  flex: 1 1 auto;
-}
-
-.titlebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 6px 0 2px;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--text);
-  white-space: nowrap;
-}
-
-.titlebar-brand-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: grid;
-  place-items: center;
-  font-family: var(--font-serif);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
 }
 
 .titlebar-center {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 auto;
 }
 
 .segmented-control {
@@ -182,7 +154,7 @@ button:disabled {
 .segmented-item {
   border: none;
   background: transparent;
-  padding: 4px 18px;
+  padding: 4px 16px;
   border-radius: 6px;
   font-size: 12.5px;
   font-weight: 500;
@@ -190,6 +162,8 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent), box-shadow var(--duration-fast) var(--ease-fluent);
 }
 
@@ -205,55 +179,42 @@ button:disabled {
   box-shadow: 0 1px 2px rgba(40, 30, 15, 0.08), 0 0 0 0.5px var(--border);
 }
 
-.segmented-badge {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 0 5px;
-  min-width: 16px;
-  height: 16px;
-  line-height: 16px;
-  border-radius: 999px;
-  background: var(--status-warn-soft);
-  color: var(--status-warn);
-  font-variant-numeric: tabular-nums;
-}
-
 .titlebar-right {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
-  flex: 1 1 auto;
 }
 
 .titlebar-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
-  padding-right: 6px;
+  gap: 2px;
+  padding-right: 4px;
 }
 
 .titlebar-divider {
   width: 1px;
-  height: 18px;
+  height: 16px;
   background: var(--border);
-  margin: 0 4px;
+  margin: 0 3px;
 }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   height: 28px;
   min-width: 28px;
-  padding: 0 6px;
+  padding: 0 5px;
   border: 1px solid transparent;
   background: transparent;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: 12px;
+  flex-shrink: 0;
   transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent), border-color var(--duration-fast) var(--ease-fluent);
 }
 
@@ -265,37 +226,48 @@ button:disabled {
 .icon-btn.active {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: var(--accent-border);
 }
 
-.running-chip {
+.attention-quiet {
+  color: var(--text-muted);
+}
+
+.attention-quiet.has-items {
+  color: var(--status-warn);
+  padding: 0 7px;
+}
+
+.attention-quiet.has-problem {
+  color: var(--status-danger);
+}
+
+/* Understated background recognition progress — no loud pill competing with reading */
+.running-quiet {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  max-width: 196px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
+  height: 28px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex-shrink: 1;
-  transition: background var(--duration-fast) var(--ease-fluent);
+  flex-shrink: 0;
+  transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent);
 }
 
-.running-chip:hover {
-  filter: brightness(0.97);
+.running-quiet:hover {
+  background: var(--bg-hover);
+  color: var(--text);
 }
 
 .pulse-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--accent);
   position: relative;
@@ -315,33 +287,6 @@ button:disabled {
 @keyframes pulse-ring {
   0% { transform: scale(0.7); opacity: 0.7; }
   100% { transform: scale(1.6); opacity: 0; }
-}
-
-.attention-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--status-warn-border);
-  background: var(--status-warn-soft);
-  color: var(--status-warn);
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  transition: filter var(--duration-fast) var(--ease-fluent);
-}
-
-.attention-trigger.quiet {
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
-.attention-trigger:hover {
-  filter: brightness(0.96);
 }
 
 /* Windows 11 Caption Controls */
@@ -647,11 +592,46 @@ button:disabled {
 }
 
 .sidebar-top {
-  padding: 12px 12px 8px;
+  padding: 14px 12px 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.sidebar-brand {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  padding: 2px 2px 2px;
+  line-height: 1.2;
+}
+
+.sidebar-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 4px 8px 4px;
+}
+
+.status-dot-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--status-warn);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.status-dot-label::before {
+  content: "";
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--status-warn);
 }
 
 .term-select {
@@ -798,6 +778,13 @@ button:disabled {
   transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent);
 }
 
+.note-row.local-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 8px 6px 10px;
+}
+
 .note-row:hover {
   background: var(--bg-hover);
   color: var(--text);
@@ -805,7 +792,7 @@ button:disabled {
 
 .note-row.active {
   background: var(--accent-soft);
-  color: var(--text);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -813,11 +800,15 @@ button:disabled {
   content: "";
   position: absolute;
   left: -10px;
-  top: 7px;
-  bottom: 7px;
+  top: 6px;
+  bottom: 6px;
   width: 2.5px;
   border-radius: 999px;
   background: var(--accent);
+}
+
+.note-row.local-card.active::before {
+  left: 2px;
 }
 
 .note-row-title {
@@ -850,7 +841,8 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 18px;
+  min-height: 40px;
+  padding: 5px 16px;
   background: var(--bg-acrylic);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);

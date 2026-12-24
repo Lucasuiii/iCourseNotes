@@ -1,10 +1,12 @@
+import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
-  Download,
+  Check,
+  FileText,
   Highlighter,
   ListTree,
   Minus,
   PanelLeft,
+  Share,
   Square,
   Undo2,
   X,
@@ -17,6 +19,7 @@ import { AttentionPopover } from './AttentionPopover';
 
 interface TitleBarProps {
   section: AppSection;
+  inRecognize: boolean;
   onSelectSection: (section: AppSection) => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -29,6 +32,7 @@ interface TitleBarProps {
   onAttentionAck: (ids: string[]) => void;
   canReturnPosition: boolean;
   onReturnPosition: () => void;
+  showTocButton: boolean;
   onToggleToc: () => void;
   annotationSummaryOpen: boolean;
   onToggleAnnotationSummary: () => void;
@@ -38,12 +42,80 @@ interface TitleBarProps {
   prefs: UiPreferences;
   resolvedTheme: 'light' | 'dark';
   onUpdatePrefs: (patch: Partial<UiPreferences>) => void;
-  showDemoBadge?: boolean;
+}
+
+function FontSizeMenu({
+  scale,
+  onSelect,
+}: {
+  scale: number;
+  onSelect: (value: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="popover-anchor" ref={rootRef}>
+      <button
+        type="button"
+        className={`icon-btn ${open ? 'active' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+        title="阅读字号"
+        aria-label="阅读字号"
+        aria-expanded={open}
+        style={{ fontSize: 12, fontWeight: 600, letterSpacing: '-0.03em', padding: '0 6px' }}
+      >
+        AA
+      </button>
+      {open && (
+        <div className="popover-panel" style={{ width: 148, padding: 5 }}>
+          <div className="popover-title" style={{ padding: '4px 8px 2px', margin: 0 }}>
+            阅读字号
+          </div>
+          {SCALE_PRESETS.map((preset) => {
+            const active = Math.abs(scale - preset.value) < 0.01;
+            return (
+              <button
+                key={preset.value}
+                type="button"
+                className="context-menu-item"
+                style={{ justifyContent: 'space-between', fontWeight: active ? 600 : 400 }}
+                onClick={() => {
+                  onSelect(preset.value);
+                  setOpen(false);
+                }}
+              >
+                <span>{preset.label}</span>
+                {active && <Check size={13} style={{ color: 'var(--accent)' }} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function TitleBar(props: TitleBarProps) {
   const {
     section,
+    inRecognize,
     onSelectSection,
     sidebarOpen,
     onToggleSidebar,
@@ -56,6 +128,7 @@ export function TitleBar(props: TitleBarProps) {
     onAttentionAck,
     canReturnPosition,
     onReturnPosition,
+    showTocButton,
     onToggleToc,
     annotationSummaryOpen,
     onToggleAnnotationSummary,
@@ -65,7 +138,6 @@ export function TitleBar(props: TitleBarProps) {
     prefs,
     resolvedTheme,
     onUpdatePrefs,
-    showDemoBadge,
   } = props;
 
   const progressPct =
@@ -76,16 +148,6 @@ export function TitleBar(props: TitleBarProps) {
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-left" data-tauri-drag-region>
-        <div className="titlebar-brand" data-tauri-drag-region>
-          <span className="titlebar-brand-mark">∑</span>
-          <span>iCourseNotes</span>
-          {showDemoBadge && (
-            <span className="pill pill-muted" style={{ fontSize: 10, padding: '1px 6px', fontWeight: 500 }}>
-              演示数据
-            </span>
-          )}
-        </div>
-
         <AttentionPopover
           items={attention}
           onNavigate={onAttentionNavigate}
@@ -95,10 +157,10 @@ export function TitleBar(props: TitleBarProps) {
         {section === 'notes' && (
           <button
             type="button"
-            className={`icon-btn ${sidebarOpen ? 'active' : ''}`}
+            className="icon-btn"
             onClick={onToggleSidebar}
-            title="收起 / 展开笔记列表 (Ctrl+\)"
-            aria-label="收起或展开笔记列表"
+            title={sidebarOpen ? '收起课程列表 (Ctrl+\\)' : '显示课程列表 (Ctrl+\\)'}
+            aria-label={sidebarOpen ? '收起课程列表' : '显示课程列表'}
           >
             <PanelLeft size={15} />
           </button>
@@ -114,8 +176,7 @@ export function TitleBar(props: TitleBarProps) {
             className={`segmented-item ${section === 'notes' ? 'active' : ''}`}
             onClick={() => onSelectSection('notes')}
           >
-            <span>笔记</span>
-            {reviewCount > 0 && <span className="segmented-badge">{reviewCount}</span>}
+            <span>{reviewCount > 0 ? `笔记 ${reviewCount}` : '笔记'}</span>
           </button>
           <button
             type="button"
@@ -131,18 +192,16 @@ export function TitleBar(props: TitleBarProps) {
 
       <div className="titlebar-right" data-tauri-drag-region>
         <div className="titlebar-actions">
-          {runningJob && (
+          {runningJob && !inRecognize && (
             <button
               type="button"
-              className="running-chip"
+              className="running-quiet"
               onClick={onJumpToRecognize}
-              title={`正在识别：${runningJob.course_title} · ${progressPct}%${typeof gpuUtil === 'number' ? ` · GPU ${gpuUtil}%` : ''}`}
+              title={`正在识别：${runningJob.course_title} · ${progressPct}%${typeof gpuUtil === 'number' ? ` · GPU ${gpuUtil}%` : ''}（点击查看）`}
+              aria-label={`正在识别 ${runningJob.course_title} ${progressPct}%`}
             >
               <span className="pulse-dot" />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {section === 'notes' ? `${progressPct}%` : `${runningJob.course_title} ${progressPct}%`}
-              </span>
-              {typeof gpuUtil === 'number' && <span>GPU {gpuUtil}%</span>}
+              <span className="tabular">{progressPct}%</span>
             </button>
           )}
 
@@ -154,27 +213,30 @@ export function TitleBar(props: TitleBarProps) {
                   className="icon-btn"
                   onClick={onReturnPosition}
                   title="返回上次阅读位置"
+                  aria-label="返回上次阅读位置"
                 >
                   <Undo2 size={14} />
                 </button>
               )}
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={onToggleToc}
-                title="目录"
-                aria-label="目录"
-              >
-                <ListTree size={15} />
-              </button>
+              {showTocButton && !annotationSummaryOpen && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={onToggleToc}
+                  title="目录"
+                  aria-label="目录"
+                >
+                  <ListTree size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 className={`icon-btn ${annotationSummaryOpen ? 'active' : ''}`}
                 onClick={onToggleAnnotationSummary}
-                title="标记汇总"
-                aria-label="标记汇总"
+                title={annotationSummaryOpen ? '返回正文' : '标记汇总'}
+                aria-label={annotationSummaryOpen ? '返回正文' : '标记汇总'}
               >
-                <Highlighter size={14} />
+                {annotationSummaryOpen ? <FileText size={14} /> : <Highlighter size={14} />}
               </button>
               <button
                 type="button"
@@ -183,23 +245,12 @@ export function TitleBar(props: TitleBarProps) {
                 title="导出笔记 (Ctrl+Shift+E)"
                 aria-label="导出笔记"
               >
-                <Download size={14} />
-                <ArrowUpRight size={11} style={{ marginLeft: -4, opacity: 0.65 }} />
+                <Share size={14} />
               </button>
-              <select
-                className="term-select"
-                aria-label="字号"
-                title="调整正文字号"
-                value={String(prefs.scale)}
-                onChange={(e) => onUpdatePrefs({ scale: Number(e.target.value) })}
-                style={{ fontSize: 12, padding: '2px 2px', margin: '0 2px', whiteSpace: 'nowrap', flexShrink: 0, width: '64px' }}
-              >
-                {SCALE_PRESETS.map((p) => (
-                  <option key={p.value} value={String(p.value)}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
+              <FontSizeMenu
+                scale={prefs.scale}
+                onSelect={(value) => onUpdatePrefs({ scale: value })}
+              />
             </>
           )}
 

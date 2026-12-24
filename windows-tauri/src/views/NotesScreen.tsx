@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Eye,
   FolderOpen,
   RefreshCw,
   RotateCcw,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import { ReaderFrame, type ReaderFrameHandle } from '../components/ReaderFrame';
 import { courseTint } from '../lib/theme';
-import type { Accent, AnnotationItem, NoteMeta, NotePayload, RenderReport, Surface } from '../lib/types';
+import type { Accent, AnnotationItem, GithubProfile, NoteMeta, NotePayload, RenderReport, Surface } from '../lib/types';
 
 interface NotesScreenProps {
   notes: NoteMeta[];
@@ -23,6 +24,8 @@ interface NotesScreenProps {
   activeNote: NotePayload | null;
   annotations: AnnotationItem[];
   allAnnotations: AnnotationItem[];
+  profile: GithubProfile | null;
+  isDemoMode?: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   onResizeSidebar: (width: number) => void;
@@ -34,14 +37,17 @@ interface NotesScreenProps {
   onUpdateCourseOrder: (term: string, order: string[]) => void;
   onSelectNote: (id: string) => void;
   onApproveNote: (note: NoteMeta) => void;
+  onUnapproveNote: (noteId: string) => void;
   onReprocess: (noteId: string, stage: 'summary' | 'figures' | 'review') => void;
   onRestoreOriginal: (noteId: string) => void;
   onGoToSync: () => void;
+  onOpenWorkspace: () => void;
   onOpenMaterials: (courseId: string) => void;
   onAnnotationUpsert: (item: AnnotationItem) => void;
   onAnnotationDelete: (id: string) => void;
   onSummaryViewChanged: (open: boolean) => void;
   onAnnotationsVisibility: (hidden: boolean) => void;
+  onTocDrawerChange: (active: boolean, open: boolean) => void;
   onPosition: (noteId: string, pos: unknown) => void;
   onLookupRelated: (payload: Record<string, unknown>) => void;
   onOpenRelatedTarget: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
@@ -69,6 +75,8 @@ export function NotesScreen(props: NotesScreenProps) {
     selectedNoteId,
     activeNote,
     annotations,
+    profile,
+    isDemoMode,
     sidebarOpen,
     sidebarWidth,
     onResizeSidebar,
@@ -80,14 +88,17 @@ export function NotesScreen(props: NotesScreenProps) {
     onUpdateCourseOrder,
     onSelectNote,
     onApproveNote,
+    onUnapproveNote,
     onReprocess,
     onRestoreOriginal,
     onGoToSync,
+    onOpenWorkspace,
     onOpenMaterials,
     onAnnotationUpsert,
     onAnnotationDelete,
     onSummaryViewChanged,
     onAnnotationsVisibility,
+    onTocDrawerChange,
     onPosition,
     onLookupRelated,
     onOpenRelatedTarget,
@@ -145,9 +156,12 @@ export function NotesScreen(props: NotesScreenProps) {
     [termNotes]
   );
 
+  // Match macOS hierarchy: published course groups exclude pending local notes
+  // so no lecture ever appears twice in the sidebar.
   const groupedCourses = useMemo(() => {
     const map = new Map<string, { courseKey: string; courseId: string; title: string; items: NoteMeta[] }>();
-    for (const note of termNotes) {
+    const sourceList = searchQuery ? termNotes : termNotes.filter((n) => !(n.source === 'local' && n.status !== 'published'));
+    for (const note of sourceList) {
       const key = String(note.course_id);
       if (!map.has(key)) {
         map.set(key, { courseKey: key, courseId: key, title: note.course_title, items: [] });
@@ -168,9 +182,12 @@ export function NotesScreen(props: NotesScreenProps) {
       });
     }
     return list;
-  }, [termNotes, courseOrder, activeTerm]);
+  }, [termNotes, searchQuery, courseOrder, activeTerm]);
 
-  const flatVisibleNotes = useMemo(() => groupedCourses.flatMap((g) => g.items), [groupedCourses]);
+  const flatVisibleNotes = useMemo(
+    () => (searchQuery ? groupedCourses.flatMap((g) => g.items) : [...localPendingNotes, ...groupedCourses.flatMap((g) => g.items)]),
+    [searchQuery, localPendingNotes, groupedCourses]
+  );
 
   const neighbors = useMemo(() => {
     const idx = flatVisibleNotes.findIndex((n) => n.id === selectedNoteId);
@@ -190,7 +207,7 @@ export function NotesScreen(props: NotesScreenProps) {
     const startX = event.clientX;
     const startWidth = sidebarWidth;
     const onMove = (e: MouseEvent) => {
-      onResizeSidebar(Math.max(200, Math.min(320, startWidth + (e.clientX - startX))));
+      onResizeSidebar(Math.max(200, Math.min(300, startWidth + (e.clientX - startX))));
     };
     const onUp = () => {
       setResizing(false);
@@ -231,18 +248,22 @@ export function NotesScreen(props: NotesScreenProps) {
         aria-label="课程与笔记列表"
       >
         <div className="sidebar-top">
-          <select
-            className="term-select"
-            value={activeTerm}
-            onChange={(e) => setActiveTerm(e.target.value)}
-            aria-label="选择学期"
-          >
-            {terms.map((term) => (
-              <option key={term} value={term}>
-                {term}
-              </option>
-            ))}
-          </select>
+          <div className="sidebar-brand">iCourseNotes</div>
+
+          {!searchQuery && terms.length > 0 && (
+            <select
+              className="term-select"
+              value={activeTerm}
+              onChange={(e) => setActiveTerm(e.target.value)}
+              aria-label="选择学期"
+            >
+              {terms.map((term) => (
+                <option key={term} value={term}>
+                  {term}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="search-box">
             <Search size={13} />
@@ -275,22 +296,31 @@ export function NotesScreen(props: NotesScreenProps) {
         <div className="sidebar-scroll">
           {localPendingNotes.length > 0 && !searchQuery && (
             <div style={{ marginBottom: 12 }}>
-              <div className="eyebrow" style={{ padding: '4px 8px 6px' }}>
-                本机新结果
-              </div>
-              {localPendingNotes.map((note) => (
-                <button
-                  key={`pending-${note.id}`}
-                  type="button"
-                  className={`note-row ${note.id === selectedNoteId ? 'active' : ''}`}
-                  onClick={() => onSelectNote(note.id)}
-                >
-                  <span className="note-row-title">{note.title}</span>
-                  <span className={`pill ${note.status === 'approved' ? 'pill-accent' : 'pill-warn'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
-                    {note.status === 'approved' ? '待推送' : '待审核'}
-                  </span>
-                </button>
-              ))}
+              <div className="sidebar-section-label">本机新结果</div>
+              {localPendingNotes.map((note) => {
+                const dot = courseTint(note.course_title, theme === 'dark');
+                return (
+                  <button
+                    key={`pending-${note.id}`}
+                    type="button"
+                    className={`note-row local-card ${note.id === selectedNoteId ? 'active' : ''}`}
+                    onClick={() => onSelectNote(note.id)}
+                  >
+                    <div className="row" style={{ gap: 6, width: '100%', minWidth: 0 }}>
+                      <span className="course-dot" style={{ background: dot, width: 5.5, height: 5.5 }} />
+                      <span style={{ fontSize: 12.5, fontWeight: note.id === selectedNoteId ? 600 : 500, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {note.course_title}
+                      </span>
+                      <span className="status-dot-label">
+                        {note.status === 'approved' ? '待推送' : '待审核'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: note.id === selectedNoteId ? 'var(--accent)' : 'var(--text-muted)', opacity: note.id === selectedNoteId ? 0.82 : 1, paddingLeft: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {note.lecture_date.slice(5)} · {note.title}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -351,9 +381,9 @@ export function NotesScreen(props: NotesScreenProps) {
                         onClick={() => onSelectNote(note.id)}
                       >
                         <span className="note-row-title">{note.title}</span>
-                        {note.source === 'local' && note.status === 'awaiting_review' ? (
-                          <span className="pill pill-warn" style={{ fontSize: 9.5, padding: '0 5px' }}>
-                            待审
+                        {note.source === 'local' && note.status !== 'published' ? (
+                          <span className="status-dot-label">
+                            {note.status === 'approved' ? '待推送' : '待审核'}
                           </span>
                         ) : (
                           <span className="note-row-meta">{note.lecture_date.slice(5)}</span>
@@ -366,12 +396,32 @@ export function NotesScreen(props: NotesScreenProps) {
             );
           })}
 
-          {groupedCourses.length === 0 && (
+          {groupedCourses.length === 0 && localPendingNotes.length === 0 && (
             <div style={{ padding: '24px 12px', textAlign: 'center', color: 'var(--text-faint)', fontSize: 12.5 }}>
               没有找到匹配的笔记
             </div>
           )}
         </div>
+
+        <button type="button" className="account-footer" onClick={onOpenWorkspace} title="管理账号与工作区">
+          <div className="avatar-circle" style={{ width: 24, height: 24, fontSize: 11 }}>
+            {profile?.avatar_data_url ? (
+              <img src={profile.avatar_data_url} alt={profile.name} />
+            ) : (
+              (profile?.name || 'I').slice(0, 1).toUpperCase()
+            )}
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {profile?.name || '项目工作区'}
+            </div>
+            {isDemoMode && (
+              <div style={{ fontSize: 10.5, color: 'var(--text-faint)', lineHeight: 1.2 }}>
+                合成演示数据
+              </div>
+            )}
+          </div>
+        </button>
       </aside>
 
       {sidebarOpen && (
@@ -387,27 +437,32 @@ export function NotesScreen(props: NotesScreenProps) {
       <section className="reader-pane">
         {showReviewBanner && activeNote && (
           <div className="review-banner">
-            <div className="row" style={{ gap: 10, minWidth: 0 }}>
+            <div className="row" style={{ gap: 8, minWidth: 0 }}>
               {activeNote.status === 'approved' ? (
-                <span className="pill pill-accent">
-                  <CheckCircle2 size={12} /> 已审核 · 待推送
-                </span>
+                <>
+                  <CheckCircle2 size={14} style={{ color: 'var(--status-ok)', flexShrink: 0 }} />
+                  <span style={{ fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap' }}>
+                    已审核通过，等待推送至云端
+                  </span>
+                </>
               ) : (
-                <span className="pill pill-warn">
-                  <AlertTriangle size={12} /> 本机结果 · 待审核
-                </span>
+                <>
+                  <Eye size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  <span style={{ fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap' }}>
+                    本机新结果 · 读完后请审核
+                  </span>
+                </>
               )}
               {activeNote.handout_edition && (
-                <span className="pill pill-muted">
+                <span className="row" style={{ gap: 3, fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                   <Sparkles size={11} /> 讲义补充版
                 </span>
               )}
               {renderReport && renderReport.katexErrors > 0 && (
-                <span className="pill pill-danger">KaTeX 错误 {renderReport.katexErrors} 处</span>
+                <span className="row" style={{ gap: 3, fontSize: 11.5, color: 'var(--status-warn)', whiteSpace: 'nowrap' }}>
+                  <AlertTriangle size={12} /> {renderReport.katexErrors} 处公式异常
+                </span>
               )}
-              <span style={{ color: 'var(--text-muted)', fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeNote.summary_model || '请核对正文公式与作业提醒'}
-              </span>
             </div>
 
             <div className="row" style={{ gap: 6, flexShrink: 0 }}>
@@ -421,58 +476,68 @@ export function NotesScreen(props: NotesScreenProps) {
                 </button>
               )}
 
-              <div className="popover-anchor" ref={reprocessRef}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setReprocessOpen((v) => !v)}
-                >
-                  <RefreshCw size={12} /> 重新处理
-                </button>
-                {reprocessOpen && (
-                  <div className="popover-panel" style={{ width: 170, padding: 4 }}>
-                    <button
-                      type="button"
-                      className="context-menu-item"
-                      onClick={() => {
-                        setReprocessOpen(false);
-                        onReprocess(activeNote.id, 'summary');
-                      }}
-                    >
-                      重新生成摘要
-                    </button>
-                    <button
-                      type="button"
-                      className="context-menu-item"
-                      onClick={() => {
-                        setReprocessOpen(false);
-                        onReprocess(activeNote.id, 'figures');
-                      }}
-                    >
-                      重新配图
-                    </button>
-                    <button
-                      type="button"
-                      className="context-menu-item"
-                      onClick={() => {
-                        setReprocessOpen(false);
-                        onReprocess(activeNote.id, 'review');
-                      }}
-                    >
-                      重新理论核验
-                    </button>
-                  </div>
-                )}
-              </div>
-
               {activeNote.status === 'approved' ? (
-                <button type="button" className="btn btn-sm btn-primary" onClick={onGoToSync}>
-                  前往工作台同步
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => onUnapproveNote(activeNote.id)}
+                  >
+                    撤回审核
+                  </button>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={onGoToSync}>
+                    前往同步
+                  </button>
+                </>
               ) : (
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => onApproveNote(activeNote)}>
-                  审核通过…
-                </button>
+                <>
+                  <div className="popover-anchor" ref={reprocessRef}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => setReprocessOpen((v) => !v)}
+                    >
+                      <RefreshCw size={12} /> 重新处理
+                    </button>
+                    {reprocessOpen && (
+                      <div className="popover-panel" style={{ width: 164, padding: 4 }}>
+                        <button
+                          type="button"
+                          className="context-menu-item"
+                          onClick={() => {
+                            setReprocessOpen(false);
+                            onReprocess(activeNote.id, 'summary');
+                          }}
+                        >
+                          重新生成摘要
+                        </button>
+                        <button
+                          type="button"
+                          className="context-menu-item"
+                          onClick={() => {
+                            setReprocessOpen(false);
+                            onReprocess(activeNote.id, 'figures');
+                          }}
+                        >
+                          重新配图
+                        </button>
+                        <button
+                          type="button"
+                          className="context-menu-item"
+                          onClick={() => {
+                            setReprocessOpen(false);
+                            onReprocess(activeNote.id, 'review');
+                          }}
+                        >
+                          重新理论核验
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => onApproveNote(activeNote)}>
+                    审核通过…
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -497,6 +562,7 @@ export function NotesScreen(props: NotesScreenProps) {
           onAnnotationDelete={onAnnotationDelete}
           onSummaryViewChanged={onSummaryViewChanged}
           onAnnotationsVisibility={onAnnotationsVisibility}
+          onTocDrawerChange={onTocDrawerChange}
           onLookupRelated={onLookupRelated}
           onOpenRelatedTarget={onOpenRelatedTarget}
           onOpenAnnotationTarget={onOpenAnnotationTarget}

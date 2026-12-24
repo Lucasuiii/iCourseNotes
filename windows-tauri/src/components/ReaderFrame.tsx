@@ -36,6 +36,7 @@ interface ReaderFrameProps {
   onLookupRelated?: (payload: Record<string, unknown>) => void;
   onOpenRelatedTarget?: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
   onOpenAnnotationTarget?: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
+  onTocDrawerChange?: (active: boolean, open: boolean) => void;
 }
 
 interface ReaderWindow extends Window {
@@ -151,6 +152,9 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
                 break;
               case 'summaryViewChanged':
                 h.onSummaryViewChanged?.(Boolean(msg.open));
+                break;
+              case 'tocDrawer':
+                h.onTocDrawerChange?.(Boolean(msg.active), Boolean(msg.open));
                 break;
               case 'annotationsVisibility':
                 h.onAnnotationsVisibility?.(Boolean(msg.hidden));

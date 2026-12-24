@@ -116,6 +116,11 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       demoState.attention = demoState.attention.filter((a) => !(a.kind === 'review' && a.note_id === params.note_id));
       return { ok: true };
     }
+    case 'notes.unapprove': {
+      const target = demoState.notes.find((n) => n.id === params.note_id);
+      if (target && target.source === 'local') target.status = 'awaiting_review';
+      return { ok: true };
+    }
     case 'notes.approve_many': {
       const versions = (params.versions as Record<string, string>) || {};
       Object.keys(versions).forEach((id) => {

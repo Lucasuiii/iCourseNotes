@@ -1,0 +1,183 @@
+import { useState } from 'react';
+import { Check, CheckCircle2, CloudDownload, Edit3, GitCompare, Upload } from 'lucide-react';
+import type { NoteMeta, QueueStatus } from '../lib/types';
+
+interface SyncViewProps {
+  repository: string;
+  queue: QueueStatus;
+  notes: NoteMeta[];
+  syncing: boolean;
+  onSyncNotes: () => void;
+  onOpenBatchReview: () => void;
+  onOpenCompare: (noteId: string) => void;
+  onOpenLocalTitles: () => void;
+  onGoToNote: (noteId: string) => void;
+}
+
+export function SyncView({
+  repository,
+  queue,
+  notes,
+  syncing,
+  onSyncNotes,
+  onOpenBatchReview,
+  onOpenCompare,
+  onOpenLocalTitles,
+  onGoToNote,
+}: SyncViewProps) {
+  const unapproved = notes.filter((n) => n.source === 'local' && n.status === 'awaiting_review');
+  const pushable = notes.filter((n) => n.source === 'local' && n.status === 'approved');
+  const published = notes.filter((n) => n.source === 'remote' || n.status === 'published').slice(0, 6);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(pushable.map((n) => n.id)));
+
+  const upToDate = Boolean(queue.sync_local_sha && queue.sync_local_sha === queue.sync_remote_sha);
+
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">同步</h1>
+          <p className="page-subtitle">与 GitHub 加密笔记库（data 分支）双向同步正文、批注与共享课次标题</p>
+        </div>
+      </div>
+
+      <section className="card">
+        <div className="row-between">
+          <div>
+            <div className="row" style={{ gap: 8 }}>
+              <h3 className="section-heading">GitHub</h3>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{repository}</span>
+              {upToDate ? (
+                <span className="pill pill-ok"><CheckCircle2 size={11} /> 已是最新</span>
+              ) : (
+                <span className="pill pill-accent">有云端更新</span>
+              )}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+              本地提交 <span className="mono">{queue.sync_local_sha || '—'}</span> · 远端提交 <span className="mono">{queue.sync_remote_sha || '—'}</span>
+            </div>
+          </div>
+
+          <div className="row">
+            <button type="button" className="btn btn-sm" onClick={onOpenLocalTitles}>
+              <Edit3 size={13} /> 编辑课次标题
+            </button>
+            <button type="button" className="btn btn-primary" disabled={syncing} onClick={onSyncNotes}>
+              <CloudDownload size={14} /> {syncing ? '正在同步…' : '同步笔记与批注'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="row-between" style={{ marginBottom: 12 }}>
+          <div>
+            <h3 className="section-heading">推送</h3>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+              待审核 {unapproved.length} 讲 · 已审核待推送 {pushable.length} 讲
+            </div>
+          </div>
+          <div className="row">
+            {unapproved.length > 0 && (
+              <button type="button" className="btn btn-sm" onClick={onOpenBatchReview}>
+                <Check size={13} /> 批量审核 ({unapproved.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {pushable.length === 0 && unapproved.length === 0 ? (
+          <div style={{ padding: '18px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            所有本机笔记均已推送到云端。
+          </div>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {pushable.map((note) => (
+              <div key={note.id} className="card-subtle row-between">
+                <div className="row" style={{ gap: 10 }}>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(note.id)}
+                    onChange={() =>
+                      setSelected((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(note.id)) next.delete(note.id);
+                        else next.add(note.id);
+                        return next;
+                      })
+                    }
+                  />
+                  <div>
+                    <button
+                      type="button"
+                      style={{ border: 'none', background: 'none', padding: 0, fontWeight: 600, fontSize: 13, color: 'var(--text)' }}
+                      onClick={() => onGoToNote(note.id)}
+                    >
+                      {note.course_title} · {note.title}
+                    </button>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      {note.lecture_date} · {note.summary_model || '本机结果'}
+                    </div>
+                  </div>
+                </div>
+                <div className="row">
+                  <span className="pill pill-accent">已审核</span>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenCompare(note.id)}>
+                    <GitCompare size={12} /> 检查并推送…
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {unapproved.map((note) => (
+              <div key={note.id} className="card-subtle row-between">
+                <div>
+                  <button
+                    type="button"
+                    style={{ border: 'none', background: 'none', padding: 0, fontWeight: 600, fontSize: 13, color: 'var(--text)' }}
+                    onClick={() => onGoToNote(note.id)}
+                  >
+                    {note.course_title} · {note.title}
+                  </button>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    {note.lecture_date} · 请先在阅读器核对公式与作业提醒
+                  </div>
+                </div>
+                <button type="button" className="btn btn-sm" onClick={() => onGoToNote(note.id)}>
+                  前往核对
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="row-between" style={{ marginBottom: 10 }}>
+          <h3 className="section-heading">最近同步</h3>
+          <span style={{ fontSize: 12, color: 'var(--text-faint)' }}>{published.length} 讲</span>
+        </div>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>课程</th>
+              <th>课次</th>
+              <th>日期</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {published.map((n) => (
+              <tr key={n.id}>
+                <td>{n.course_title}</td>
+                <td>{n.title}</td>
+                <td className="tabular">{n.lecture_date}</td>
+                <td><span className="pill pill-muted"><Upload size={10} /> 已在云端</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </>
+  );
+}

@@ -1,20 +1,305 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ApprovalModal,
+  BatchReviewModal,
+  CoursePickerModal,
+  EnrollmentModal,
+  ExportModal,
+  LocalTitlesModal,
+  OnboardingModal,
+  PublishModal,
+  ServiceEditorModal,
+} from './components/Modals';
+import type { ReaderFrameHandle } from './components/ReaderFrame';
 import { TitleBar } from './components/TitleBar';
 import { ToastStack } from './components/ToastStack';
-import { rpc } from './lib/ipc';
+import { useShortcuts } from './hooks/useShortcuts';
+import { DEMO_HARDWARE_HISTORY } from './lib/demoData';
+import { native, rpc } from './lib/ipc';
 import { applyThemeToDocument, DEFAULT_PREFERENCES } from './lib/theme';
-import type { AppSection, ToastMessage, UiPreferences } from './lib/types';
+import type {
+  AccountInfo,
+  AIServiceProfile,
+  AITaskKey,
+  AnnotationItem,
+  AppSection,
+  AttentionItem,
+  CourseItem,
+  GithubProfile,
+  HardwareSample,
+  MaterialFile,
+  NoteMeta,
+  NotePayload,
+  QueueStatus,
+  ReaderState,
+  RemoteComparison,
+  SettingsSnapshot,
+  SummaryPromptsSnapshot,
+  ToastMessage,
+  UiPreferences,
+  WorkbenchTab,
+} from './lib/types';
+import { AboutFeaturesView } from './views/AboutFeaturesView';
+import { AccountWorkspaceView } from './views/AccountWorkspaceView';
+import { AIServicesView } from './views/AIServicesView';
+import { CampusAccountView } from './views/CampusAccountView';
+import { CourseSubscriptionsView } from './views/CourseSubscriptionsView';
+import { LocalEnvView } from './views/LocalEnvView';
+import { MaterialsView } from './views/MaterialsView';
+import { NotesScreen } from './views/NotesScreen';
+import { RecognizeView } from './views/RecognizeView';
+import { SummaryStylesView } from './views/SummaryStylesView';
+import { SyncView } from './views/SyncView';
+import { WorkbenchScreen } from './views/WorkbenchScreen';
+
+const EMPTY_QUEUE: QueueStatus = { jobs: [], paused: false, ready: [] };
 
 export default function App() {
   const [section, setSection] = useState<AppSection>('notes');
+  const [wbTab, setWbTab] = useState<WorkbenchTab>('recognize');
   const [prefs, setPrefs] = useState<UiPreferences>(DEFAULT_PREFERENCES);
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [toasts] = useState<ToastMessage[]>([]);
+  const [sidebarWidth, setSidebarWidth] = useState(252);
+
+  const [notes, setNotes] = useState<NoteMeta[]>([]);
+  const [selectedNoteId, setSelectedNoteId] = useState('');
+  const [activeNote, setActiveNote] = useState<NotePayload | null>(null);
+  const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatchIds, setSearchMatchIds] = useState<Set<string> | null>(null);
+  const [courseOrder, setCourseOrder] = useState<Record<string, string[]>>({});
+  const [annotationSummaryOpen, setAnnotationSummaryOpen] = useState(false);
+  const [annotationsHidden, setAnnotationsHidden] = useState(false);
+
+  const [queue, setQueue] = useState<QueueStatus>(EMPTY_QUEUE);
+  const [hardwareHistory, setHardwareHistory] = useState<HardwareSample[]>([]);
+  const [attention, setAttention] = useState<AttentionItem[]>([]);
+  const [materials, setMaterials] = useState<Record<string, MaterialFile[]>>({});
+  const [materialsCourseId, setMaterialsCourseId] = useState<string | undefined>(undefined);
+  const [courses, setCourses] = useState<CourseItem[]>([]);
+  const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
+  const [prompts, setPrompts] = useState<SummaryPromptsSnapshot | null>(null);
+  const [profile, setProfile] = useState<GithubProfile | null>(null);
+  const [accounts, setAccounts] = useState<AccountInfo[]>([]);
+
+  const [scanning, setScanning] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const [approvalTarget, setApprovalTarget] = useState<NoteMeta | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [publishCompare, setPublishCompare] = useState<RemoteComparison | null>(null);
+  const [batchReviewOpen, setBatchReviewOpen] = useState(false);
+  const [localTitles, setLocalTitles] = useState<Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }> | null>(null);
+  const [coursePickerTarget, setCoursePickerTarget] = useState<'scan' | 'local' | 'cloud' | null>(null);
+  const [serviceEditor, setServiceEditor] = useState<{ open: boolean; initial?: AIServiceProfile }>({ open: false });
+  const [enrollmentStuid, setEnrollmentStuid] = useState<string | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+
+  const readerRef = useRef<ReaderFrameHandle | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const toastSeq = useRef(1);
+
+  const toast = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
+    const id = toastSeq.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, kind === 'error' ? 5200 : 3200);
+  }, []);
+
+  const refreshCore = useCallback(async () => {
+    try {
+      const [noteList, queueState, attList, anns] = await Promise.all([
+        rpc.call<NoteMeta[]>('notes.list'),
+        rpc.call<QueueStatus>('status.get'),
+        rpc.call<AttentionItem[]>('attention.list'),
+        rpc.call<AnnotationItem[]>('annotations.list'),
+      ]);
+      setNotes(noteList);
+      setQueue(queueState);
+      setAttention(attList);
+      setAnnotations(anns);
+      if (rpc.mode === 'demo') {
+        setHardwareHistory((prev) => (prev.length === 0 ? DEMO_HARDWARE_HISTORY : prev));
+      }
+      setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
+    } catch (err) {
+      toast(String(err), 'error');
+    }
+  }, [toast]);
 
   useEffect(() => {
-    setResolvedTheme(applyThemeToDocument(prefs));
+    let active = true;
+    (async () => {
+      try {
+        const savedPrefs = await rpc.call<UiPreferences>('ui.get_preferences');
+        if (active && savedPrefs) setPrefs({ ...DEFAULT_PREFERENCES, ...savedPrefs });
+        const readerState = await rpc.call<ReaderState>('ui.get_reader_state');
+        if (active && readerState) {
+          setCourseOrder(readerState.course_order || {});
+          if (readerState.last_note) setSelectedNoteId(readerState.last_note);
+          if (!readerState.setup_seen) setShowOnboarding(true);
+        }
+        await refreshCore();
+        const [crs, mats, cfg, prm, prof, accs] = await Promise.all([
+          rpc.call<CourseItem[]>('courses.list'),
+          rpc.call<Record<string, MaterialFile[]>>('materials.references'),
+          rpc.call<SettingsSnapshot>('settings.get'),
+          rpc.call<SummaryPromptsSnapshot>('prompts.get'),
+          rpc.call<GithubProfile | null>('profile.github'),
+          rpc.call<{ accounts: AccountInfo[] }>('accounts.list'),
+        ]);
+        if (!active) return;
+        setCourses(crs || []);
+        setMaterials(mats || {});
+        setSettings(cfg);
+        setPrompts(prm);
+        setProfile(prof);
+        setAccounts(accs?.accounts || []);
+      } catch (err) {
+        if (active) toast(String(err), 'error');
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [refreshCore, toast]);
+
+  useEffect(() => {
+    const mode = applyThemeToDocument(prefs);
+    setResolvedTheme(mode);
+    void native.applyMaterial(prefs.material, mode === 'dark');
   }, [prefs]);
+
+  useEffect(() => {
+    if (!selectedNoteId) {
+      setActiveNote(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const payload = await rpc.call<NotePayload>('notes.display', { note_id: selectedNoteId });
+        if (!cancelled) {
+          setActiveNote(payload);
+          void rpc.call('ui.save_reader_state', { last_note: selectedNoteId });
+        }
+      } catch (err) {
+        if (!cancelled) toast(String(err), 'error');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedNoteId, toast]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchMatchIds(null);
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await rpc.call<{ ids: string[] }>('notes.search', { query: trimmed });
+        setSearchMatchIds(new Set(res.ids || []));
+      } catch {
+        setSearchMatchIds(new Set());
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const runningJob = queue.jobs.find((j) => j.status === 'running');
+  useEffect(() => {
+    if (!runningJob) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const sample = await rpc.call<HardwareSample | null>('hardware.sample');
+        if (sample) {
+          setHardwareHistory((prev) => [...prev.slice(-119), sample]);
+        }
+      } catch {
+        // Ignore transient telemetry errors.
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [runningJob]);
+
+  const updatePrefs = useCallback(async (patch: Partial<UiPreferences>) => {
+    setPrefs((prev) => ({ ...prev, ...patch }));
+    try {
+      const saved = await rpc.call<UiPreferences>('ui.save_preferences', patch);
+      if (saved) setPrefs(saved);
+    } catch (err) {
+      toast(String(err), 'error');
+    }
+  }, [toast]);
+
+  const handleUpdateCourseOrder = useCallback(async (term: string, order: string[]) => {
+    setCourseOrder((prev) => ({ ...prev, [term]: order }));
+    await rpc.call('ui.save_reader_state', { course_order: { [term]: order } });
+  }, []);
+
+  const handleScan = useCallback(async () => {
+    setScanning(true);
+    try {
+      await rpc.call('queue.scan');
+      await refreshCore();
+      toast('已检查最新课程回放', 'success');
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setScanning(false);
+    }
+  }, [refreshCore, toast]);
+
+  const handleSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await rpc.call('sync.notes');
+      await refreshCore();
+      toast('已同步最新笔记与批注', 'success');
+    } catch (err) {
+      toast(String(err), 'error');
+    } finally {
+      setSyncing(false);
+    }
+  }, [refreshCore, toast]);
+
+  useShortcuts({
+    onSectionNotes: () => setSection('notes'),
+    onSectionWorkbench: () => setSection('workbench'),
+    onFocusSearch: () => {
+      setSection('notes');
+      setSidebarOpen(true);
+      window.setTimeout(() => searchInputRef.current?.focus(), 60);
+    },
+    onToggleSidebar: () => setSidebarOpen((v) => !v),
+    onOpenSettings: () => {
+      setSection('workbench');
+      setWbTab('workspace');
+    },
+    onScan: () => {
+      setSection('workbench');
+      setWbTab('recognize');
+      void handleScan();
+    },
+    onSync: () => {
+      setSection('workbench');
+      setWbTab('sync');
+      void handleSync();
+    },
+    onBatchExport: () => setExportOpen(true),
+  });
+
+  const reviewCount = notes.filter((n) => n.source === 'local' && n.status === 'awaiting_review').length;
+  const unpushedCount = notes.filter((n) => n.source === 'local' && n.status === 'approved').length;
+  const noteAnnotations = annotations.filter((a) => a.note_id === selectedNoteId);
+  const latestSample = hardwareHistory[hardwareHistory.length - 1];
+  const primaryService = settings?.ai.services.find((s) => s.id === settings.ai.primary);
 
   return (
     <div className="app-shell">
@@ -23,25 +308,541 @@ export default function App() {
         onSelectSection={setSection}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
-        reviewCount={0}
-        onJumpToRecognize={() => setSection('workbench')}
-        attention={[]}
-        onAttentionNavigate={() => {}}
-        onAttentionAck={() => {}}
+        reviewCount={reviewCount}
+        runningJob={runningJob}
+        gpuUtil={latestSample?.gpu_util}
+        onJumpToRecognize={() => {
+          setSection('workbench');
+          setWbTab('recognize');
+        }}
+        attention={attention}
+        onAttentionNavigate={(item) => {
+          setSection(item.target_section);
+          if (item.target_tab) setWbTab(item.target_tab);
+          if (item.note_id) setSelectedNoteId(item.note_id);
+        }}
+        onAttentionAck={async (ids) => {
+          await rpc.call('attention.acknowledge', { ids });
+          await refreshCore();
+        }}
         canReturnPosition={false}
         onReturnPosition={() => {}}
-        onToggleToc={() => {}}
-        annotationSummaryOpen={false}
-        onToggleAnnotationSummary={() => {}}
-        annotationsHidden={false}
-        onToggleAnnotationsVisible={() => {}}
-        onOpenExport={() => {}}
+        onToggleToc={() => readerRef.current?.toggleToc()}
+        annotationSummaryOpen={annotationSummaryOpen}
+        onToggleAnnotationSummary={() => readerRef.current?.toggleAnnotationsSummary(annotations, '全部标记汇总')}
+        annotationsHidden={annotationsHidden}
+        onToggleAnnotationsVisible={() => {
+          const hidden = readerRef.current?.toggleAnnotationsVisible() ?? false;
+          setAnnotationsHidden(hidden);
+        }}
+        onOpenExport={() => setExportOpen(true)}
         prefs={prefs}
         resolvedTheme={resolvedTheme}
-        onUpdatePrefs={(patch) => setPrefs((p) => ({ ...p, ...patch }))}
-        showDemoBadge={rpc.detectInitialMode() === 'demo'}
+        onUpdatePrefs={(p) => void updatePrefs(p)}
+        showDemoBadge={rpc.mode === 'demo'}
       />
-      <main className="app-body" />
+
+      <main className="app-body">
+        <div className={`section-layer ${section === 'notes' ? '' : 'hidden'}`} aria-hidden={section !== 'notes'}>
+          <NotesScreen
+            notes={notes}
+            selectedNoteId={selectedNoteId}
+            activeNote={activeNote}
+            annotations={noteAnnotations}
+            allAnnotations={annotations}
+            sidebarOpen={sidebarOpen}
+            sidebarWidth={sidebarWidth}
+            onResizeSidebar={setSidebarWidth}
+            searchInputRef={searchInputRef}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchMatchIds={searchMatchIds}
+            courseOrder={courseOrder}
+            onUpdateCourseOrder={(term, order) => void handleUpdateCourseOrder(term, order)}
+            onSelectNote={setSelectedNoteId}
+            onApproveNote={setApprovalTarget}
+            onReprocess={async (noteId, stage) => {
+              await rpc.call('notes.reprocess', { note_id: noteId, stage });
+              toast(`已提交「${stage === 'summary' ? '重新生成摘要' : stage === 'figures' ? '重新配图' : '重新理论核验'}」`, 'success');
+            }}
+            onRestoreOriginal={async (noteId) => {
+              await rpc.call('materials.restore', { note_id: noteId });
+              const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: noteId });
+              setActiveNote(refreshed);
+              await refreshCore();
+              toast('已恢复原始笔记版本', 'success');
+            }}
+            onGoToSync={() => {
+              setSection('workbench');
+              setWbTab('sync');
+            }}
+            onOpenMaterials={(courseId) => {
+              setMaterialsCourseId(courseId);
+              setSection('workbench');
+              setWbTab('materials');
+            }}
+            onAnnotationUpsert={async (item) => {
+              await rpc.call('annotations.upsert', { payload: { ...item, note_id: item.note_id || selectedNoteId } });
+              const next = await rpc.call<AnnotationItem[]>('annotations.list');
+              setAnnotations(next);
+            }}
+            onAnnotationDelete={async (id) => {
+              await rpc.call('annotations.delete', { id });
+              const next = await rpc.call<AnnotationItem[]>('annotations.list');
+              setAnnotations(next);
+            }}
+            onSummaryViewChanged={setAnnotationSummaryOpen}
+            onAnnotationsVisibility={setAnnotationsHidden}
+            onPosition={(noteId, position) => {
+              void rpc.call('ui.save_reader_state', { positions: { [noteId]: position } });
+            }}
+            theme={resolvedTheme}
+            surface={prefs.surface}
+            accent={prefs.accent}
+            scale={prefs.scale}
+            readerRef={readerRef}
+          />
+        </div>
+
+        {section === 'workbench' && (
+          <div className="section-layer">
+            <WorkbenchScreen
+              activeTab={wbTab}
+              onSelectTab={setWbTab}
+              readyCount={queue.ready.length}
+              unpushedCount={unpushedCount}
+              profile={profile}
+            >
+              {wbTab === 'recognize' && (
+                <RecognizeView
+                  queue={queue}
+                  hardwareHistory={hardwareHistory}
+                  primaryModelName={primaryService?.model || '未配置默认模型'}
+                  scanning={scanning}
+                  onScan={() => void handleScan()}
+                  onOpenCoursePicker={() => setCoursePickerTarget('scan')}
+                  onImportAudio={async () => {
+                    const files = await native.pickFiles({
+                      title: '选择本地音视频文件',
+                      extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'mp4', 'mkv'],
+                    });
+                    const path = files[0] || (rpc.mode === 'demo' ? 'demo-lecture.mp3' : '');
+                    if (!path) return;
+                    await rpc.call('queue.enqueue_file', { path, title: path.split(/[\\/]/).pop() || '本地音频' });
+                    await refreshCore();
+                    toast('已加入本地识别队列', 'success');
+                  }}
+                  onEnqueue={async (lectureIds) => {
+                    await rpc.call('queue.enqueue', { lecture_ids: lectureIds });
+                    await refreshCore();
+                    toast(`已将 ${lectureIds.length} 讲加入识别队列`, 'success');
+                  }}
+                  onPause={async () => {
+                    await rpc.call('queue.pause');
+                    await refreshCore();
+                    toast('已请求在当前分块完成后暂停', 'info');
+                  }}
+                  onResume={async () => {
+                    await rpc.call('queue.resume');
+                    await refreshCore();
+                    toast('识别队列已继续', 'success');
+                  }}
+                  onOpenMaterials={(cid) => {
+                    setMaterialsCourseId(cid);
+                    setWbTab('materials');
+                  }}
+                />
+              )}
+
+              {wbTab === 'sync' && (
+                <SyncView
+                  repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
+                  queue={queue}
+                  notes={notes}
+                  syncing={syncing}
+                  onSyncNotes={() => void handleSync()}
+                  onOpenBatchReview={() => setBatchReviewOpen(true)}
+                  onOpenCompare={async (noteId) => {
+                    const cmp = await rpc.call<RemoteComparison>('sync.compare_remote', { note_id: noteId });
+                    setPublishCompare(cmp);
+                  }}
+                  onOpenLocalTitles={async () => {
+                    const rows = await rpc.call<Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }>>('sync.local_titles');
+                    setLocalTitles(rows || []);
+                  }}
+                  onGoToNote={(noteId) => {
+                    setSelectedNoteId(noteId);
+                    setSection('notes');
+                  }}
+                />
+              )}
+
+              {wbTab === 'materials' && (
+                <MaterialsView
+                  courses={courses}
+                  notes={notes}
+                  materials={materials}
+                  initialCourseId={materialsCourseId}
+                  onAddPdf={async (cid) => {
+                    const files = await native.pickFiles({ title: '选择课程参考 PDF', extensions: ['pdf'] });
+                    const existing = materials[cid] || [];
+                    const filePath = files[0] || (rpc.mode === 'demo' ? `示例讲义-${existing.length + 1}.pdf` : '');
+                    if (!filePath) return;
+                    const next = [
+                      ...existing,
+                      {
+                        id: `pdf-${Date.now()}`,
+                        name: filePath.split(/[\\/]/).pop() || filePath,
+                        path: filePath,
+                        digest: Math.random().toString(16).slice(2, 14),
+                        pages: 24,
+                        status: 'ok' as const,
+                      },
+                    ];
+                    const res = await rpc.call<{ references: Record<string, MaterialFile[]> }>('materials.save', {
+                      course: cid,
+                      files: next,
+                    });
+                    setMaterials(res.references || { ...materials, [cid]: next });
+                    toast('已添加课程 PDF 引用', 'success');
+                  }}
+                  onRemovePdf={async (cid, fileId) => {
+                    const next = (materials[cid] || []).filter((f) => f.id !== fileId);
+                    const res = await rpc.call<{ references: Record<string, MaterialFile[]> }>('materials.save', {
+                      course: cid,
+                      files: next,
+                    });
+                    setMaterials(res.references || { ...materials, [cid]: next });
+                    toast('已移除 PDF 引用', 'info');
+                  }}
+                  onPolish={async (params) => {
+                    for (const nid of params.noteIds) {
+                      await rpc.call('materials.generate', { note_id: nid, plan: params });
+                    }
+                    await refreshCore();
+                    toast(`已为 ${params.noteIds.length} 讲生成讲义补充版本`, 'success');
+                  }}
+                  onRestoreNote={async (nid) => {
+                    await rpc.call('materials.restore', { note_id: nid });
+                    await refreshCore();
+                    toast('已恢复原文版本', 'success');
+                  }}
+                />
+              )}
+
+              {wbTab === 'ai' && settings && (
+                <AIServicesView
+                  ai={settings.ai}
+                  agyAvailable={settings.agy_available}
+                  onEditService={(srv) => setServiceEditor({ open: true, initial: srv })}
+                  onDeleteService={async (id) => {
+                    const nextAi = {
+                      ...settings.ai,
+                      services: settings.ai.services.filter((s) => s.id !== id),
+                    };
+                    setSettings({ ...settings, ai: nextAi });
+                    await rpc.call('settings.save', { payload: { ai_profiles: nextAi } });
+                    toast('已删除服务配置', 'info');
+                  }}
+                  onSetPrimary={async (id) => {
+                    const nextAi = { ...settings.ai, primary: id };
+                    setSettings({ ...settings, ai: nextAi });
+                    await rpc.call('settings.save', { payload: { ai_profiles: nextAi } });
+                    toast('已切换默认 AI 服务', 'success');
+                  }}
+                  onSetRoute={async (task: AITaskKey, serviceId: string) => {
+                    const nextRoutes = { ...settings.ai.routes };
+                    if (serviceId) nextRoutes[task] = serviceId;
+                    else delete nextRoutes[task];
+                    const nextAi = { ...settings.ai, routes: nextRoutes };
+                    setSettings({ ...settings, ai: nextAi });
+                    await rpc.call('settings.save', { payload: { ai_profiles: nextAi } });
+                  }}
+                />
+              )}
+
+              {wbTab === 'courses' && settings && (
+                <CourseSubscriptionsView
+                  settings={settings}
+                  onSaveLocal={async (mode, ids) => {
+                    await rpc.call('settings.save', { payload: { local_course_mode: mode, COURSE_IDS: ids } });
+                    setSettings({ ...settings, local_course_mode: mode, course_ids: ids });
+                    toast('已保存本机课程订阅', 'success');
+                  }}
+                  onSaveCloud={async (ids) => {
+                    await rpc.call('settings.update_cloud', { repo: settings.repository, ids });
+                    setSettings({ ...settings, cloud_courses: ids });
+                    toast('已同步云端 COURSE_IDS', 'success');
+                  }}
+                  onOpenCoursePicker={(target) => setCoursePickerTarget(target)}
+                />
+              )}
+
+              {wbTab === 'prompts' && prompts && (
+                <SummaryStylesView
+                  prompts={prompts}
+                  courses={courses}
+                  onSave={async (next) => {
+                    const saved = await rpc.call<SummaryPromptsSnapshot>('prompts.save', { payload: next });
+                    setPrompts(saved);
+                    toast('已保存摘要风格与课程指令', 'success');
+                  }}
+                />
+              )}
+
+              {wbTab === 'workspace' && settings && (
+                <AccountWorkspaceView
+                  settings={settings}
+                  accounts={accounts}
+                  onSaveWorkspace={async (payload) => {
+                    await rpc.call('settings.save', { payload });
+                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                    setSettings(refreshed);
+                    toast('已加密保存工作区设置', 'success');
+                  }}
+                  onImportProject={async (dir) => {
+                    await rpc.call('settings.import_project', { path: dir });
+                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                    setSettings(refreshed);
+                    toast('已导入项目配置', 'success');
+                  }}
+                  onCreateAccount={async (name) => {
+                    const acc = await rpc.call<AccountInfo>('accounts.create', { name });
+                    setAccounts((prev) => [...prev, acc]);
+                    toast(`已创建本机账号「${acc.name}」`, 'success');
+                  }}
+                />
+              )}
+
+              {wbTab === 'campus' && settings && (
+                <CampusAccountView
+                  settings={settings}
+                  onSaveCampus={async (payload) => {
+                    await rpc.call('settings.save', { payload });
+                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                    setSettings(refreshed);
+                    toast('已加密保存校园账号凭据', 'success');
+                  }}
+                  onOpenEnrollment={(stuid) => setEnrollmentStuid(stuid)}
+                />
+              )}
+
+              {wbTab === 'environment' && settings && (
+                <LocalEnvView
+                  settings={settings}
+                  onRefreshDoctor={async () => {
+                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
+                    setSettings(refreshed);
+                    toast('已完成本机环境检查', 'success');
+                  }}
+                  onPrepareModel={async () => {
+                    toast('正在后台准备 Qwen3-ASR-1.7B 权重…', 'info');
+                    await rpc.call('env.prepare_model');
+                    toast('模型权重已就绪', 'success');
+                  }}
+                  onSavePath={async (key, path) => {
+                    await rpc.call('settings.save', { payload: { [key]: path } });
+                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                    setSettings(refreshed);
+                    toast('已更新模型路径', 'success');
+                  }}
+                  onCopyReport={async () => {
+                    const report = JSON.stringify(
+                      {
+                        gpu: settings.gpu,
+                        missing: settings.missing,
+                        repository: settings.repository,
+                        mode: rpc.mode,
+                      },
+                      null,
+                      2
+                    );
+                    await navigator.clipboard?.writeText(report);
+                    toast('已复制脱敏诊断报告', 'success');
+                  }}
+                />
+              )}
+
+              {wbTab === 'about' && (
+                <AboutFeaturesView
+                  prefs={prefs}
+                  repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
+                  onUpdatePrefs={(p) => void updatePrefs(p)}
+                />
+              )}
+            </WorkbenchScreen>
+          </div>
+        )}
+      </main>
+
+      {approvalTarget && (
+        <ApprovalModal
+          note={approvalTarget}
+          onClose={() => setApprovalTarget(null)}
+          onConfirm={async () => {
+            await rpc.call('notes.approve', { note_id: approvalTarget.id, version: approvalTarget.version });
+            setApprovalTarget(null);
+            await refreshCore();
+            if (activeNote?.id === approvalTarget.id) {
+              setActiveNote({ ...activeNote, status: 'approved' });
+            }
+            toast('已审核通过，可前往工作台推送', 'success');
+          }}
+        />
+      )}
+
+      {exportOpen && (
+        <ExportModal
+          currentNote={notes.find((n) => n.id === selectedNoteId) || null}
+          notes={notes}
+          defaultIncludeAnnotations={prefs.export_annotations}
+          onClose={() => setExportOpen(false)}
+          onExport={async (opts) => {
+            setExportOpen(false);
+            if (opts.format === 'markdown' && activeNote) {
+              const target = await native.saveFile({
+                title: '导出 Markdown 笔记',
+                default_name: `${activeNote.course_title}-${activeNote.title}.md`,
+                extensions: ['md'],
+              });
+              if (target) {
+                await rpc.call('notes.export_markdown', { note_id: activeNote.id, path: target });
+                toast(`已导出至 ${target}`, 'success');
+              }
+            } else {
+              toast('PDF 原生导出依赖 Windows WebView2 PrintToPdf，当前环境已演示导出参数。', 'info');
+            }
+          }}
+        />
+      )}
+
+      {publishCompare && (
+        <PublishModal
+          comparison={publishCompare}
+          onClose={() => setPublishCompare(null)}
+          onKeepRemote={async () => {
+            await rpc.call('sync.keep_remote', { note_id: publishCompare.note_id });
+            setPublishCompare(null);
+            await refreshCore();
+            toast('已保留云端版本', 'info');
+          }}
+          onPublish={async () => {
+            await rpc.call('sync.publish', { note_id: publishCompare.note_id });
+            setPublishCompare(null);
+            await refreshCore();
+            toast('已推送到 GitHub data 分支', 'success');
+          }}
+        />
+      )}
+
+      {batchReviewOpen && (
+        <BatchReviewModal
+          notes={notes.filter((n) => n.source === 'local' && n.status === 'awaiting_review')}
+          onClose={() => setBatchReviewOpen(false)}
+          onApprove={async (ids) => {
+            const versions = Object.fromEntries(ids.map((id) => [id, notes.find((n) => n.id === id)?.version || '']));
+            await rpc.call('notes.approve_many', { versions });
+            setBatchReviewOpen(false);
+            await refreshCore();
+            toast(`已批量审核通过 ${ids.length} 讲`, 'success');
+          }}
+        />
+      )}
+
+      {localTitles && (
+        <LocalTitlesModal
+          items={localTitles}
+          onClose={() => setLocalTitles(null)}
+          onSave={async (subId, topic) => {
+            await rpc.call('sync.save_local_title', { sub_id: subId, topic });
+            await refreshCore();
+            toast('已更新本机课次标题', 'success');
+          }}
+        />
+      )}
+
+      {coursePickerTarget && settings && (
+        <CoursePickerModal
+          title={
+            coursePickerTarget === 'scan'
+              ? '本学期临时扫描课程'
+              : coursePickerTarget === 'cloud'
+              ? '选择云端订阅课程'
+              : '选择本机订阅课程'
+          }
+          courses={courses}
+          selectedIds={
+            (coursePickerTarget === 'cloud' ? settings.cloud_courses : settings.course_ids)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          }
+          onClose={() => setCoursePickerTarget(null)}
+          onConfirm={async (ids) => {
+            const joined = ids.join(',');
+            const target = coursePickerTarget;
+            setCoursePickerTarget(null);
+            if (target === 'scan') {
+              await rpc.call('queue.scan', { course_ids: ids });
+              await refreshCore();
+              toast(`已扫描 ${ids.length} 门选定课程`, 'success');
+            } else if (target === 'cloud') {
+              await rpc.call('settings.update_cloud', { repo: settings.repository, ids: joined });
+              setSettings({ ...settings, cloud_courses: joined });
+              toast('已更新云端订阅课程', 'success');
+            } else {
+              await rpc.call('settings.save', { payload: { local_course_mode: 'custom', COURSE_IDS: joined } });
+              setSettings({ ...settings, local_course_mode: 'custom', course_ids: joined });
+              toast('已更新本机订阅课程', 'success');
+            }
+          }}
+        />
+      )}
+
+      {serviceEditor.open && settings && (
+        <ServiceEditorModal
+          initial={serviceEditor.initial}
+          onClose={() => setServiceEditor({ open: false })}
+          onSave={async (srv) => {
+            const exists = settings.ai.services.some((s) => s.id === srv.id);
+            const nextServices = exists
+              ? settings.ai.services.map((s) => (s.id === srv.id ? srv : s))
+              : [...settings.ai.services, srv];
+            const nextAi = { ...settings.ai, services: nextServices };
+            setSettings({ ...settings, ai: nextAi });
+            setServiceEditor({ open: false });
+            await rpc.call('settings.save', { payload: { ai_profiles: nextAi } });
+            toast('已保存 AI 服务配置', 'success');
+          }}
+        />
+      )}
+
+      {enrollmentStuid !== null && (
+        <EnrollmentModal
+          stuid={enrollmentStuid}
+          onClose={() => setEnrollmentStuid(null)}
+          onComplete={async (secret) => {
+            await rpc.call('settings.save', { payload: { UIS_OTP_SECRET: secret } });
+            toast('动态口令已绑定', 'success');
+          }}
+        />
+      )}
+
+      {showOnboarding && (
+        <OnboardingModal
+          onFinish={async () => {
+            setShowOnboarding(false);
+            await rpc.call('ui.save_reader_state', { setup_seen: true });
+          }}
+          onGoSettings={async () => {
+            setShowOnboarding(false);
+            setSection('workbench');
+            setWbTab('workspace');
+            await rpc.call('ui.save_reader_state', { setup_seen: true });
+          }}
+        />
+      )}
+
       <ToastStack toasts={toasts} />
     </div>
   );

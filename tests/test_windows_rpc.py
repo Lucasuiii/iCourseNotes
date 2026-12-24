@@ -253,7 +253,7 @@ class RpcServerTests(unittest.TestCase):
                     'params': {'note_id': 'local:42', 'path': '/tmp/out.md', 'include_annotations': False, 'transcript': True},
                 })
                 self.assertEqual(ctrl_holder[0].calls[0], ('keep_remote', 'local:42', 'abc123'))
-                self.assertEqual(ctrl_holder[0].calls[1], ('publish', 'local:42', 'abc123', None, True, False))
+                self.assertEqual(ctrl_holder[0].calls[1], ('publish', 'local:42', 'abc123', None, False, False))
                 self.assertEqual(ctrl_holder[0].calls[2][3], False)
                 self.assertEqual(ctrl_holder[0].calls[2][4]['transcript'], True)
             finally:
@@ -405,7 +405,7 @@ class RpcServerTests(unittest.TestCase):
                 self.assertEqual(cmp['local_figures'], 2)
                 self.assertEqual(cmp['remote_figures'], 1)
                 self.assertTrue(cmp['conflict'])
-                self.assertTrue(cmp['remote_emailed'])
+                self.assertNotIn('remote_emailed', cmp)
             finally:
                 server.close()
 

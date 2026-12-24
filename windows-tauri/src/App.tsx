@@ -959,12 +959,11 @@ export default function App() {
               toast(String(err), 'error');
             }
           }}
-          onPublish={async ({ sendEmail, overwrite }) => {
+          onPublish={async ({ overwrite }) => {
             await rpc.call('sync.publish', {
               note_id: publishCompare.note_id,
               overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
               expected_sha256: publishCompare.local_sha,
-              email: sendEmail,
             });
             setPublishCompare(null);
             await refreshCore();

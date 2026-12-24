@@ -352,7 +352,6 @@ def _normalize_compare_remote(note_id: str, raw: dict[str, Any] | None) -> dict[
         'local_figures': count_figs(local_figs),
         'remote_model': str(remote.get('summary_model') or '无'),
         'local_model': str(local.get('summary_model') or '本机'),
-        'remote_emailed': bool(remote.get('emailed_at')),
         'remote_excerpt': remote_sum[:600],
         'local_excerpt': local_sum[:600],
     }
@@ -516,12 +515,12 @@ class RpcServer:
                 str(p['note_id']),
                 overwrite_sha256=p.get('overwrite_sha256'),
                 expected_sha256=p.get('expected_sha256'),
-                email=bool(p.get('email', False)),
+                email=False,
                 dry_run=bool(p.get('dry_run', False)),
             ),
             'sync.publish_many': lambda p: self.controller().publish_many(
                 list(p.get('requests') or []),
-                email=bool(p.get('email', False)),
+                email=False,
                 dry_run=bool(p.get('dry_run', False)),
             ),
             'sync.local_titles': lambda _p: self.controller().local_title_candidates(),

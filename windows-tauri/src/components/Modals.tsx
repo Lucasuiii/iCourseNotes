@@ -202,10 +202,9 @@ export function PublishModal({
   onClose: () => void;
   onKeepRemote: () => void;
   onDryRun: (opts: { overwrite: boolean }) => void;
-  onPublish: (opts: { sendEmail: boolean; overwrite: boolean }) => void;
+  onPublish: (opts: { overwrite: boolean }) => void;
 }) {
   const [overwrite, setOverwrite] = useState(false);
-  const [sendEmail, setSendEmail] = useState(false);
 
   return (
     <ModalShell
@@ -228,7 +227,7 @@ export function PublishModal({
             type="button"
             className="btn btn-primary"
             disabled={comparison.conflict && (!overwrite || Boolean(comparison.remote_deleted))}
-            onClick={() => onPublish({ sendEmail, overwrite })}
+            onClick={() => onPublish({ overwrite })}
           >
             <GitCompare size={14} /> {comparison.conflict ? '用本机覆盖云端' : '推送到云端'}
           </button>
@@ -269,18 +268,14 @@ export function PublishModal({
         </div>
       </div>
 
-      <div className="card-subtle stack" style={{ gap: 8 }}>
-        {comparison.conflict && !comparison.remote_deleted && (
+      {comparison.conflict && !comparison.remote_deleted && (
+        <div className="card-subtle">
           <label className="row" style={{ gap: 8, cursor: 'pointer', fontSize: 12.5 }}>
             <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
             <span>我已核对差异，确认用本机版本覆盖远端 <span className="mono">{comparison.remote_sha}</span></span>
           </label>
-        )}
-        <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
-          <span>推送成功后同时发送通知邮件（QQ SMTP，仅尝试一次）</span>
-          <input type="checkbox" className="switch" checked={sendEmail} onChange={(e) => setSendEmail(e.target.checked)} />
-        </label>
-      </div>
+        </div>
+      )}
     </ModalShell>
   );
 }

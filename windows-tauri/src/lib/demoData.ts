@@ -398,7 +398,6 @@ export const DEMO_REMOTE_COMPARE: RemoteComparison = {
   local_figures: 4,
   remote_model: 'DeepSeek Chat',
   local_model: 'Qwen3-ASR-1.7B + Gemini 2.5 Pro',
-  remote_emailed: false,
   remote_excerpt: '## 一、拥塞控制基础\n\nTCP 通过 cwnd 动态调节发送速率，在丢包时按乘性减原则收缩窗口。',
   local_excerpt: '## 一、拥塞控制的四个阶段\n\n新增 BBR 与 Cubic 课堂板书对比图（共 4 张原图），并补全 3 个重复 ACK 触发快重传的推导。',
 };

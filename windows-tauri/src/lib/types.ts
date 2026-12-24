@@ -210,7 +210,6 @@ export interface RemoteComparison {
   local_figures: number;
   remote_model: string;
   local_model: string;
-  remote_emailed?: boolean;
   remote_excerpt: string;
   local_excerpt: string;
 }

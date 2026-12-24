@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod commands;
+pub mod pdf;
 pub mod window;
 
 use std::path::PathBuf;

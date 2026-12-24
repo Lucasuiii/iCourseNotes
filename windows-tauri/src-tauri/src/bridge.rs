@@ -289,3 +289,22 @@ impl PythonBridge {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PythonBridge;
+    use std::time::Duration;
+
+    #[test]
+    fn timeout_scaling_matches_operation_class() {
+        assert_eq!(PythonBridge::timeout_for("rpc.ping"), Duration::from_secs(120));
+        assert_eq!(PythonBridge::timeout_for("sync.publish"), Duration::from_secs(1800));
+        assert_eq!(PythonBridge::timeout_for("queue.scan"), Duration::from_secs(1800));
+    }
+
+    #[test]
+    fn resolves_repo_root_from_tauri_crate_dir() {
+        let root = PythonBridge::resolve_repo_root();
+        assert!(root.is_some(), "expected to locate windows_app ancestor directory");
+    }
+}

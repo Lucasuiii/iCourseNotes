@@ -185,21 +185,26 @@ pub fn switch_workspace(workspace: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Placeholder bridge for native WebView2 PrintToPdf on Windows.
-/// Full COM `ICoreWebView2_7::PrintToPdf` integration requires a Windows runner
-/// to compile and verify against the installed WebView2 runtime.
 #[tauri::command]
 pub async fn export_pdf_from_html(
-    _window: WebviewWindow,
-    _html: String,
-    _output_path: String,
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    html: String,
+    output_path: String,
 ) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        Err("WebView2 原生 PrintToPdf 需在 Windows 构建机完成 COM 绑定验证；当前可先导出 Markdown 或使用旧客户端导出 PDF。".into())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("原生 WebView2 PDF 导出仅在 Windows 平台可用。".into())
+    crate::pdf::export_html_to_pdf(app, window, html, output_path).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SAFE_OPEN_EXTS;
+
+    #[test]
+    fn safe_open_extensions_exclude_executables() {
+        assert!(SAFE_OPEN_EXTS.contains(&"pdf"));
+        assert!(SAFE_OPEN_EXTS.contains(&"md"));
+        assert!(!SAFE_OPEN_EXTS.contains(&"exe"));
+        assert!(!SAFE_OPEN_EXTS.contains(&"bat"));
+        assert!(!SAFE_OPEN_EXTS.contains(&"ps1"));
     }
 }

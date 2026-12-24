@@ -129,7 +129,12 @@ jobs:
           $bundleRoot = Join-Path $installDir 'runtime-bundle'
           $bundlePy = Join-Path $bundleRoot 'runtime\python.exe'
           if (-not $appExe) { throw "Installed app executable missing in $installDir" }
-          if (-not (Test-Path $bundlePy)) { throw "Bundled python missing: $bundlePy" }
+          if (-not (Test-Path $bundlePy)) {
+            if (Test-Path $bundleRoot) {
+              Get-ChildItem -Path $bundleRoot | Select-Object -First 30 Name, Length | Format-Table -AutoSize
+            }
+            throw "Bundled python missing: $bundlePy"
+          }
           Write-Host "Installed exe: $appExe"
 
           # Strip all runner Python installations and PYTHONPATH/PYTHONHOME to prevent false positives.

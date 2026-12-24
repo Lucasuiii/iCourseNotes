@@ -23,12 +23,15 @@ def main() -> int:
     if not Path(sys.executable).resolve().is_relative_to(bundle):
         raise SystemExit(f'Wrong Python executable (expected inside {bundle}): {sys.executable}')
 
-    # Seed synthetic local note encrypted via real windows_app Store.
-    from windows_app.settings import Store, Workspace
-    work = Workspace(ws)
-    key = work.secret()
-    store = Store(ws / 'jobs' / '2026122401', key)
-    store.save('note.enc', {
+    # Seed synthetic local note encrypted via the real windows_app Store + Settings.
+    from scripts.local_history.storage import Store
+    from windows_app.settings import Settings
+
+    work = Settings(ws)
+    key = work.load()['local_key']
+
+    note_store = Store(ws / 'jobs' / '2026122401', key)
+    note_store.save('note.enc', {
         'id': 'local:2026122401',
         'course_id': '101',
         'course_title': '数据结构',
@@ -42,7 +45,8 @@ def main() -> int:
         'figures': {'figures': []},
         'summary_model': 'synthetic-test',
     })
-    (ws / 'queue.json').write_text(json.dumps({
+    queue_store = Store(ws / 'queue', key)
+    queue_store.save('queue.enc', {
         'paused': False,
         'jobs': [{
             'id': '2026122401',
@@ -52,7 +56,7 @@ def main() -> int:
             'date': '2026-12-24',
             'status': 'awaiting_content_review',
         }],
-    }, ensure_ascii=False), encoding='utf-8')
+    })
 
     # Save a remote AI service key to verify has_key parity across save / get / doctor.
     reqs = [

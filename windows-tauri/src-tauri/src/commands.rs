@@ -186,13 +186,82 @@ pub fn switch_workspace(workspace: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn export_pdf_from_html(
+pub async fn export_note_pdf(
     app: tauri::AppHandle,
-    window: WebviewWindow,
-    html: String,
+    payload: Value,
+    options: Value,
     output_path: String,
-) -> Result<(), String> {
-    crate::pdf::export_html_to_pdf(app, window, html, output_path).await
+) -> Result<String, String> {
+    let mut paths = crate::pdf::export_notes_to_pdfs(
+        app,
+        vec![crate::pdf::PdfNoteJob {
+            payload,
+            options,
+            output_path: output_path.clone(),
+        }],
+    )
+    .await?;
+    Ok(paths.pop().unwrap_or(output_path))
+}
+
+#[tauri::command]
+pub async fn export_batch_pdf(
+    app: tauri::AppHandle,
+    jobs: Vec<crate::pdf::PdfNoteJob>,
+) -> Result<Vec<String>, String> {
+    crate::pdf::export_notes_to_pdfs(app, jobs).await
+}
+
+#[tauri::command]
+pub async fn export_merged_pdf(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    entries: Vec<crate::pdf::PdfMergeEntry>,
+    output_path: String,
+) -> Result<String, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    if entries.is_empty() {
+        return Err("没有可合并的笔记。".into());
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let temp_dir = std::env::temp_dir().join(format!("icoursenotes-merge-{stamp}"));
+    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+
+    let mut jobs = Vec::with_capacity(entries.len());
+    let mut merge_items = Vec::with_capacity(entries.len());
+    for (idx, entry) in entries.into_iter().enumerate() {
+        let part_path = temp_dir.join(format!("part-{idx:04}.pdf"));
+        let part_str = part_path.to_string_lossy().to_string();
+        jobs.push(crate::pdf::PdfNoteJob {
+            payload: entry.payload,
+            options: entry.options,
+            output_path: part_str.clone(),
+        });
+        merge_items.push(serde_json::json!({
+            "note": entry.note,
+            "path": part_str,
+        }));
+    }
+
+    let render_res = crate::pdf::export_notes_to_pdfs(app, jobs).await;
+    if let Err(err) = render_res {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return Err(err);
+    }
+
+    let merge_res = state
+        .bridge
+        .call(
+            "notes.merge_pdf",
+            serde_json::json!({ "items": merge_items, "output_path": output_path }),
+        )
+        .await;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    merge_res?;
+    Ok(output_path)
 }
 
 #[cfg(test)]

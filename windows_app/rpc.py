@@ -27,7 +27,7 @@ from typing import Any, Callable, TextIO
 import urllib.request
 from uuid import uuid4
 
-from windows_app import note_features
+from windows_app import cuda_setup, note_features
 from windows_app.settings import ClientError, default_workspace
 
 PROTOCOL_VERSION = '1.1'
@@ -527,6 +527,7 @@ class RpcServer:
     """Thread-safe JSON-RPC 2.0 dispatcher wrapping Controller and workspace helpers."""
 
     def __init__(self, controller_factory: Callable[[Path], Any], workspace: Path, *, max_workers: int = 6):
+        cuda_setup.ensure_managed_paths()
         self._controller_factory = controller_factory
         self.workspace = Path(workspace)
         self._controller: Any | None = None
@@ -600,6 +601,7 @@ class RpcServer:
             'notes.reprocess': lambda p: self.controller().reprocess(
                 str(p['note_id']), str(p['stage']), p.get('version')
             ),
+            'notes.export_payload': self._handle_export_payload,
             'notes.export_markdown': self._handle_export_markdown,
             'notes.export_markdown_batch': self._handle_export_markdown_batch,
             'notes.merge_pdf': self._handle_merge_pdf,
@@ -669,7 +671,9 @@ class RpcServer:
             'prompts.save': lambda p: _normalize_prompts(
                 self.controller().save_summary_prompts(_denormalize_prompts_to_backend(dict(p.get('payload') or {})))
             ),
-            'env.prepare_model': lambda _p: self.controller().prepare_model(),
+            'env.prepare_model': self._handle_prepare_model,
+            'env.install_cuda': self._handle_install_cuda,
+            'env.install_ffmpeg': self._handle_install_ffmpeg,
             'env.doctor': self._handle_env_doctor,
 
             # Profile, UI preferences, Reader state, Accounts
@@ -772,10 +776,40 @@ class RpcServer:
             exported.append(str(target))
         return {'ok': True, 'count': len(exported), 'paths': exported}
 
+    def _handle_export_payload(self, params: dict[str, Any]) -> dict[str, Any]:
+        note_id = str(params['note_id'])
+        handouts = bool(params.get('handouts', True))
+        images = bool(params.get('images', True))
+        transcript = bool(params.get('transcript', False))
+        include_annotations = bool(params.get('include_annotations', True))
+        ctrl = self.controller()
+        note = dict(note_features.export_payload(ctrl, note_id, handouts=handouts, images=images, transcript=transcript))
+        if isinstance(note.get('figures'), list):
+            note['figures'] = {'figures': note['figures']}
+        elif 'figures' not in note and not images:
+            note['figures'] = {'figures': []}
+        anns = ctrl.annotations_for_note(note_id, note) if include_annotations else []
+        stem = f"{note.get('course_title', 'note')}-{note.get('lecture_date') or note.get('date') or ''}-{note.get('title', note_id)}"
+        safe_stem = re.sub(r'[\\/:*?"<>|]+', '_', stem).strip(' _') or note_id
+        return {
+            'note': note,
+            'annotations': anns if isinstance(anns, list) else [],
+            'stem': safe_stem,
+        }
+
     def _handle_merge_pdf(self, params: dict[str, Any]) -> dict[str, Any]:
-        items = list(params.get('items') or [])
+        raw_items = list(params.get('items') or [])
+        entries: list[tuple[dict[str, Any], str]] = []
+        for item in raw_items:
+            if isinstance(item, dict) and 'path' in item:
+                entries.append((dict(item.get('note') or {}), str(item['path'])))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                entries.append((dict(item[0] or {}), str(item[1])))
+            else:
+                raise _RpcError(INVALID_PARAMS, 'merge_pdf items 格式无效。')
         output = str(params['output_path'])
-        note_features.merge_pdf(items, output)
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        note_features.merge_pdf(entries, output)
         return {'ok': True, 'path': output}
 
     def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
@@ -859,12 +893,39 @@ class RpcServer:
             return out
         return {'ok': True}
 
+    def _handle_prepare_model(self, params: dict[str, Any]) -> Any:
+        mirror = str(params.get('mirror') or 'official')
+        prev = os.environ.get('HF_ENDPOINT')
+        try:
+            if mirror == 'cn':
+                os.environ['HF_ENDPOINT'] = cuda_setup.CN_HF_ENDPOINT
+            elif prev is not None and mirror == 'official':
+                os.environ.pop('HF_ENDPOINT', None)
+            return self.controller().prepare_model()
+        finally:
+            if prev is None:
+                os.environ.pop('HF_ENDPOINT', None)
+            else:
+                os.environ['HF_ENDPOINT'] = prev
+
+    def _handle_install_cuda(self, params: dict[str, Any]) -> dict[str, Any]:
+        mirror = str(params.get('mirror') or 'cn')
+        repair = bool(params.get('repair', False))
+        return cuda_setup.install_cuda(mirror=mirror, repair=repair)
+
+    def _handle_install_ffmpeg(self, params: dict[str, Any]) -> dict[str, Any]:
+        mirror = str(params.get('mirror') or 'cn')
+        return cuda_setup.install_ffmpeg(mirror=mirror)
+
     def _handle_env_doctor(self, _params: dict[str, Any]) -> dict[str, Any]:
         from windows_app.settings import diagnostic
+        cuda_setup.ensure_managed_paths()
         ctrl = self.controller()
         current = ctrl.work.load()
         status = diagnostic(current.get('values', {}), ai=current.get('ai'))
         status['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, current.get('ai')))
+        status['cuda_env'] = cuda_setup.cuda_status(check_gpu=True)
+        status['ffmpeg_path'] = shutil.which('ffmpeg') or ''
         return status
 
     def _prefs_path(self) -> Path:

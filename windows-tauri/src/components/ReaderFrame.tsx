@@ -8,7 +8,6 @@ export interface ReaderFrameHandle {
   openLocation: (req: unknown) => void;
   receiveRelatedResults: (payload: unknown) => void;
   currentPosition: () => unknown;
-  renderPrintHtml: (note: NotePayload, opts: { includeAnnotations: boolean; annotations: AnnotationItem[]; transcript: string }) => string;
 }
 
 interface ReaderMessage {
@@ -259,11 +258,6 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     openLocation: (req) => getWin()?.ICSApp?.openLocation(req),
     receiveRelatedResults: (payload) => getWin()?.ICSApp?.receiveRelatedResults(payload),
     currentPosition: () => getWin()?.ICSApp?.currentPosition?.() ?? null,
-    renderPrintHtml: (_n, _opts) => {
-      const doc = getWin()?.document;
-      if (!doc) return '';
-      return `<!doctype html><html lang="zh-CN">${doc.head.outerHTML}<body data-theme="light">${doc.body.innerHTML}</body></html>`;
-    },
   }));
 
   // Avoid leaking callbacks unused inside ESLint

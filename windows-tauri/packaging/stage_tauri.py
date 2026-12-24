@@ -20,18 +20,25 @@ ROOT = Path(__file__).resolve().parents[2]
 INCLUDED_DIRS = ('windows_app', 'src', 'scripts', 'prompts', 'frontend', 'requirements')
 IGNORE_PATTERNS = ('__pycache__', '*.pyc', '*.pyo', 'packaging', '.env*', '*.enc', '*.db', '*.log')
 
-SITECUSTOMIZE_CODE = '''"""Load optional user-installed CUDA/PyTorch/Qwen packages from %LOCALAPPDATA%."""
+SITECUSTOMIZE_CODE = '''"""Load optional user-installed CUDA/PyTorch/Qwen packages and managed FFmpeg from %LOCALAPPDATA%."""
 import os
 from pathlib import Path
 import sys
 
 _local_app_data = os.environ.get('LOCALAPPDATA')
 if _local_app_data:
-    _cuda_site = Path(_local_app_data) / 'iCourseNotes' / 'cuda-site'
+    _root = Path(_local_app_data) / 'iCourseNotes'
+    _cuda_site = _root / 'cuda-site'
     if _cuda_site.is_dir():
         _entry = str(_cuda_site)
         if _entry not in sys.path:
             sys.path.append(_entry)
+    _bin = _root / 'bin'
+    if _bin.is_dir():
+        _cur = os.environ.get('PATH', '')
+        _bin_str = str(_bin)
+        if _bin_str.casefold() not in _cur.casefold():
+            os.environ['PATH'] = _bin_str + os.pathsep + _cur
 '''
 
 

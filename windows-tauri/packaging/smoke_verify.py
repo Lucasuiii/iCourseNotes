@@ -1,7 +1,8 @@
-"""Seed a synthetic encrypted workspace and verify isolated bundled Python RPC.
+"""Seed encrypted synthetic notes & annotations, verify isolated RPC, and verify exported PDFs.
 
-Intended to run using the *installed* isolated Python runtime with Runner Python
-removed from PATH so any fallback to host Python fails immediately.
+Modes:
+  smoke_verify.py <workspace> <bundle_root> <python_exe>
+  smoke_verify.py --verify-pdfs <pdf_out_dir>
 """
 from __future__ import annotations
 
@@ -11,7 +12,61 @@ import subprocess
 import sys
 
 
+def verify_pdfs(pdf_dir: Path) -> int:
+    from pypdf import PdfReader
+
+    full_path = pdf_dir / 'full.pdf'
+    clean_path = pdf_dir / 'clean.pdf'
+    merged_path = pdf_dir / 'merged.pdf'
+    for p in (full_path, clean_path, merged_path):
+        if not p.is_file() or p.stat().st_size <= 1024:
+            raise SystemExit(f'Missing or tiny PDF: {p}')
+
+    full_reader = PdfReader(str(full_path))
+    clean_reader = PdfReader(str(clean_path))
+    merged_reader = PdfReader(str(merged_path))
+
+    full_text = '\n'.join(page.extract_text() or '' for page in full_reader.pages)
+    clean_text = '\n'.join(page.extract_text() or '' for page in clean_reader.pages)
+    merged_text = '\n'.join(page.extract_text() or '' for page in merged_reader.pages)
+
+    if 'LECTURE-ALPHA' not in full_text:
+        raise SystemExit(f'full.pdf missing LECTURE-ALPHA: {full_text[:300]}')
+    if 'TRANSCRIPT-ONLY-TOKEN-7741' not in full_text:
+        raise SystemExit(f'full.pdf missing transcript token: {full_text[:500]}')
+    if 'ANNOTATION-ONLY-TOKEN-9912' not in full_text:
+        raise SystemExit(f'full.pdf missing annotation token: {full_text[:500]}')
+
+    if 'LECTURE-ALPHA' not in clean_text:
+        raise SystemExit(f'clean.pdf missing LECTURE-ALPHA: {clean_text[:300]}')
+    if 'TRANSCRIPT-ONLY-TOKEN-7741' in clean_text:
+        raise SystemExit('clean.pdf unexpectedly contains transcript token')
+    if 'ANNOTATION-ONLY-TOKEN-9912' in clean_text:
+        raise SystemExit('clean.pdf unexpectedly contains annotation token')
+
+    if len(merged_reader.pages) < 2:
+        raise SystemExit(f'merged.pdf expected >=2 pages, got {len(merged_reader.pages)}')
+    if 'LECTURE-ALPHA' not in merged_text or 'SPECTRAL-BODY-MARKER-5520' not in merged_text:
+        raise SystemExit(f'merged.pdf missing expected text from both lectures: {merged_text[:500]}')
+    if len(merged_reader.outline) < 2:
+        raise SystemExit(f'merged.pdf expected >=2 bookmarks, got {len(merged_reader.outline)}')
+
+    print('PDF_CONTENT_OK', json.dumps({
+        'full_pages': len(full_reader.pages),
+        'full_bytes': full_path.stat().st_size,
+        'clean_pages': len(clean_reader.pages),
+        'clean_bytes': clean_path.stat().st_size,
+        'merged_pages': len(merged_reader.pages),
+        'merged_bytes': merged_path.stat().st_size,
+        'merged_bookmarks': len(merged_reader.outline),
+    }))
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == '--verify-pdfs':
+        return verify_pdfs(Path(sys.argv[2]).resolve())
+
     if len(sys.argv) != 4:
         print('usage: smoke_verify.py <workspace> <bundle_root> <python_exe>', file=sys.stderr)
         return 2
@@ -23,42 +78,64 @@ def main() -> int:
     if not Path(sys.executable).resolve().is_relative_to(bundle):
         raise SystemExit(f'Wrong Python executable (expected inside {bundle}): {sys.executable}')
 
-    # Seed synthetic local note encrypted via the real windows_app Store + Settings.
+    # Seed 2 synthetic local notes encrypted via the real windows_app Store + Settings.
     from scripts.local_history.storage import Store
     from windows_app.settings import Settings
 
     work = Settings(ws)
     key = work.load()['local_key']
 
-    note_store = Store(ws / 'jobs' / '2026122401', key)
-    note_store.save('note.enc', {
+    Store(ws / 'jobs' / '2026122401', key).save('note.enc', {
         'id': 'local:2026122401',
         'course_id': '101',
         'course_title': '数据结构',
         'term_label': '2026-2027 秋季学期',
-        'title': '第 08 讲 最大流与最小割',
+        'title': 'LECTURE-ALPHA 最大流与最小割',
         'date': '2026-12-24',
         'source': 'local',
         'publishable': True,
-        'summary': '## 最大流最小割定理\n\n网络最大流等于最小割容量。',
-        'transcript': '合成转录文本',
+        'summary': '## 最大流最小割定理\n\nALPHA-BODY-MARKER-1102 网络最大流等于最小割容量。\n\n$$E = mc^2$$',
+        'transcript': 'TRANSCRIPT-ONLY-TOKEN-7741 课堂口述推导过程。',
         'figures': {'figures': []},
         'summary_model': 'synthetic-test',
     })
-    queue_store = Store(ws / 'queue', key)
-    queue_store.save('queue.enc', {
+    Store(ws / 'jobs' / '2026122402', key).save('note.enc', {
+        'id': 'local:2026122402',
+        'course_id': '104',
+        'course_title': '线性代数',
+        'term_label': '2026-2027 秋季学期',
+        'title': 'LECTURE-BETA 特征值与谱分解',
+        'date': '2026-12-22',
+        'source': 'local',
+        'publishable': True,
+        'summary': '## 实对称矩阵谱定理\n\nSPECTRAL-BODY-MARKER-5520 任意实对称矩阵可正交对角化。',
+        'transcript': 'BETA-TRANSCRIPT-3304',
+        'figures': {'figures': []},
+        'summary_model': 'synthetic-test',
+    })
+    Store(ws / 'queue', key).save('queue.enc', {
         'paused': False,
-        'jobs': [{
-            'id': '2026122401',
-            'kind': 'file',
-            'title': '第 08 讲 最大流与最小割',
-            'course_title': '数据结构',
-            'date': '2026-12-24',
-            'status': 'awaiting_content_review',
-        }],
+        'jobs': [
+            {
+                'id': '2026122401',
+                'kind': 'file',
+                'title': 'LECTURE-ALPHA 最大流与最小割',
+                'course_title': '数据结构',
+                'date': '2026-12-24',
+                'status': 'awaiting_content_review',
+            },
+            {
+                'id': '2026122402',
+                'kind': 'file',
+                'title': 'LECTURE-BETA 特征值与谱分解',
+                'course_title': '线性代数',
+                'date': '2026-12-22',
+                'status': 'awaiting_content_review',
+            },
+        ],
     })
 
-    # Save a remote AI service key to verify has_key parity across save / get / doctor.
+    # Verify RPC, has_key parity, real annotation upsert, and export_payload contract.
     reqs = [
         {'jsonrpc': '2.0', 'id': 1, 'method': 'rpc.ping'},
         {'jsonrpc': '2.0', 'id': 2, 'method': 'rpc.info'},
@@ -80,7 +157,17 @@ def main() -> int:
         {'jsonrpc': '2.0', 'id': 5, 'method': 'env.doctor'},
         {'jsonrpc': '2.0', 'id': 6, 'method': 'notes.list'},
         {'jsonrpc': '2.0', 'id': 7, 'method': 'notes.read', 'params': {'note_id': 'local:2026122401'}},
-        {'jsonrpc': '2.0', 'id': 8, 'method': 'rpc.shutdown'},
+        {'jsonrpc': '2.0', 'id': 8, 'method': 'annotations.upsert', 'params': {'payload': {
+            'note_id': 'local:2026122401',
+            'lecture_key': 'local:2026122401',
+            'course_id': '101',
+            'kind': 'note',
+            'quote': 'ALPHA-BODY-MARKER-1102',
+            'text': 'ALPHA-BODY-MARKER-1102',
+            'comment': 'ANNOTATION-ONLY-TOKEN-9912',
+            'heading': '最大流最小割定理',
+        }}},
+        {'jsonrpc': '2.0', 'id': 9, 'method': 'rpc.shutdown'},
     ]
     proc = subprocess.run(
         [py, '-m', 'windows_app.rpc', '--workspace', str(ws)],
@@ -101,7 +188,7 @@ def main() -> int:
             if isinstance(obj.get('id'), int):
                 res[obj['id']] = obj
 
-    for i in range(1, 9):
+    for i in range(1, 10):
         if i not in res or 'result' not in res[i]:
             raise SystemExit(f'RPC req {i} failed: {res.get(i)}')
 
@@ -112,12 +199,20 @@ def main() -> int:
         if 'key' in svc or 'sk-ci-dummy-key' in json.dumps(res[rid]):
             raise SystemExit(f'{label} leaked secret key')
 
-    if res[6]['result'][0]['id'] != 'local:2026122401':
-        raise SystemExit(f"Unexpected notes.list result: {res[6]['result']}")
+    cuda_env = res[5]['result'].get('cuda_env') or {}
+    if cuda_env.get('state') not in ('not_installed', 'ready', 'cuda_build_no_gpu', 'cpu_torch_mismatch', 'incomplete'):
+        raise SystemExit(f'Invalid cuda_env reported by env.doctor: {cuda_env}')
+
+    if len(res[6]['result']) != 2:
+        raise SystemExit(f"Expected 2 seeded notes, got: {res[6]['result']}")
     if '最大流最小割定理' not in res[7]['result'].get('summary', ''):
         raise SystemExit(f"Unexpected notes.read summary: {res[7]['result']}")
 
-    print('ISOLATED_RPC_OK', json.dumps({'notes': len(res[6]['result']), 'rpc_python': res[2]['result']['python']}))
+    print('ISOLATED_RPC_OK', json.dumps({
+        'notes': len(res[6]['result']),
+        'rpc_python': res[2]['result']['python'],
+        'cuda_env_state': cuda_env.get('state'),
+    }))
     return 0
 
 

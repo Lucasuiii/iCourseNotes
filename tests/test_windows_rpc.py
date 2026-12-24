@@ -902,6 +902,149 @@ class RpcServerTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_cuda_setup_status_tiers_and_unified_pip_guard(self):
+        from windows_app import cuda_setup
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_installed_torch', return_value=(None, None)), \
+             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value=None):
+            st = cuda_setup.cuda_status(check_gpu=False)
+            self.assertEqual(st['state'], 'not_installed')
+            self.assertFalse(st['deps_installed'])
+            self.assertFalse(st['cuda_build'])
+            self.assertFalse(st['gpu_available'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_installed_torch', return_value=('2.11.0', None)), \
+             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value='0.0.6'):
+            st = cuda_setup.cuda_status(check_gpu=False)
+            self.assertEqual(st['state'], 'cpu_torch_mismatch')
+            self.assertTrue(st['deps_installed'])
+            self.assertFalse(st['cuda_build'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_installed_torch', return_value=('2.11.0+cu128', '12.8')), \
+             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value='0.0.6'), \
+             patch('windows_app.cuda.cuda_identity', side_effect=cuda_setup.ClientError('never')), \
+             patch('windows_app.cuda.cuda_identity', side_effect=__import__('windows_app.cuda', fromlist=['CudaUnavailable']).CudaUnavailable('no gpu')):
+            st = cuda_setup.cuda_status(check_gpu=True)
+            self.assertEqual(st['state'], 'cuda_build_no_gpu')
+            self.assertTrue(st['deps_installed'])
+            self.assertTrue(st['cuda_build'])
+            self.assertFalse(st['gpu_available'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_installed_torch', return_value=('2.11.0+cu128', '12.8')), \
+             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value='0.0.6'), \
+             patch('windows_app.cuda.cuda_identity', return_value={'name': 'RTX 4090'}):
+            st = cuda_setup.cuda_status(check_gpu=True)
+            self.assertEqual(st['state'], 'ready')
+            self.assertTrue(st['gpu_available'])
+            self.assertEqual(st['gpu_name'], 'RTX 4090')
+
+        # Verify install_cuda runs one unified pip command with pinned CUDA torch + constraint file
+        # and rejects CPU torch returned by subprocess probe.
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / 'cuda-site'
+            cache = Path(tmp) / 'pip-cache'
+            site.mkdir()
+            (site / 'torch-2.11.0.dist-info').mkdir()
+            calls = []
+
+            def fake_runner_cpu(cmd, **_kwargs):
+                calls.append(cmd)
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({'torch': '2.11.0', 'cuda': None}), stderr='')
+
+            with patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_runner_cpu)
+            self.assertIn('CPU', str(ctx.exception))
+            self.assertFalse((site / 'torch-2.11.0.dist-info').exists())
+            pip_cmd = calls[0]
+            self.assertIn('torch==2.11.0+cu128', pip_cmd)
+            self.assertIn('https://download.pytorch.org/whl/cu128', pip_cmd)
+            self.assertIn('https://pypi.tuna.tsinghua.edu.cn/simple', pip_cmd)
+            self.assertIn('-c', pip_cmd)
+            self.assertIn('only-if-needed', pip_cmd)
+
+    def test_export_payload_and_merge_pdf_rpc_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            class ExportController(FakeController):
+                def display_note(self, note_id):
+                    return {
+                        'id': note_id,
+                        'course_title': '数据结构',
+                        'title': '第 1 讲',
+                        'date': '2026-12-24',
+                        'summary': '正文内容 [图 1]\n\n讲义补充',
+                        'transcript': '转录片段',
+                        'figures': {'figures': [{'id': 'f1', 'caption': '图'}]},
+                    }
+
+                def read_note(self, note_id):
+                    return {
+                        'id': note_id,
+                        'course_title': '数据结构',
+                        'title': '第 1 讲',
+                        'date': '2026-12-24',
+                        'summary': '正文内容 [图 1]',
+                        'transcript': '转录片段',
+                        'figures': {'figures': [{'id': 'f1', 'caption': '图'}]},
+                    }
+
+                def annotations_for_note(self, note_id, _note):
+                    return [{'id': 'a1', 'note_id': note_id, 'text': '重点标记'}]
+
+            server = rpc.RpcServer(ExportController, root, max_workers=1)
+            try:
+                full = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'notes.export_payload',
+                    'params': {'note_id': 'local:1', 'handouts': True, 'images': True, 'transcript': True, 'include_annotations': True},
+                })['result']
+                self.assertIn('讲义补充', full['note']['summary'])
+                self.assertEqual(full['note']['transcript'], '转录片段')
+                self.assertEqual(len(full['note']['figures']['figures']), 1)
+                self.assertEqual(len(full['annotations']), 1)
+
+                clean = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'notes.export_payload',
+                    'params': {'note_id': 'local:1', 'handouts': False, 'images': False, 'transcript': False, 'include_annotations': False},
+                })['result']
+                self.assertNotIn('讲义补充', clean['note']['summary'])
+                self.assertNotIn('transcript', clean['note'])
+                self.assertEqual(clean['note']['figures'], {'figures': []})
+                self.assertEqual(clean['annotations'], [])
+
+                # Create two tiny valid PDFs and merge via RPC dict-item shape.
+                from pypdf import PdfReader, PdfWriter
+                p1, p2, merged = root / 'a.pdf', root / 'b.pdf', root / 'merged.pdf'
+                for p in (p1, p2):
+                    w = PdfWriter()
+                    w.add_blank_page(width=200, height=200)
+                    w.write(str(p))
+
+                res = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'notes.merge_pdf',
+                    'params': {
+                        'items': [
+                            {'note': {'title': '第一讲', 'date': '2026-12-20'}, 'path': str(p1)},
+                            {'note': {'title': '第二讲', 'date': '2026-12-22'}, 'path': str(p2)},
+                        ],
+                        'output_path': str(merged),
+                    },
+                })
+                self.assertIn('result', res, f'Expected merge success, got: {res}')
+                reader = PdfReader(str(merged))
+                self.assertEqual(len(reader.pages), 2)
+                self.assertEqual(len(reader.outline), 2)
+            finally:
+                server.close()
+
 
 if __name__ == '__main__':
     unittest.main()

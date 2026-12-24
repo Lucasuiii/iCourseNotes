@@ -904,22 +904,40 @@ export default function App() {
                     setSettings(refreshed);
                     toast('已完成本机环境检查', 'success');
                   }}
-                  onPrepareModel={async () => {
-                    toast('正在后台准备 Qwen3-ASR-1.7B 权重…', 'info');
-                    await rpc.call('env.prepare_model');
+                  onInstallCuda={async ({ mirror, repair }) => {
+                    toast(repair ? '正在修复重装 CUDA 依赖…' : '正在安装 CUDA 版 PyTorch 与 Qwen3-ASR…', 'info');
+                    await rpc.call('env.install_cuda', { mirror, repair });
+                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
+                    setSettings(refreshed);
+                    toast('CUDA 依赖安装与校验已完成', 'success');
+                  }}
+                  onInstallFfmpeg={async (mirror) => {
+                    toast('正在准备 FFmpeg…', 'info');
+                    await rpc.call('env.install_ffmpeg', { mirror });
+                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
+                    setSettings(refreshed);
+                    toast('FFmpeg 已就绪', 'success');
+                  }}
+                  onPrepareModel={async (mirror) => {
+                    toast('正在下载/校验 Qwen3-ASR-1.7B 权重…', 'info');
+                    await rpc.call('env.prepare_model', { mirror });
+                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
+                    setSettings(refreshed);
                     toast('模型权重已就绪', 'success');
                   }}
                   onSavePath={async (key, path) => {
                     await rpc.call('settings.save', { payload: { [key]: path } });
-                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
                     setSettings(refreshed);
-                    toast('已更新模型路径', 'success');
+                    toast(path ? '已更新模型路径' : '已恢复默认缓存路径', 'success');
                   }}
                   onCopyReport={async () => {
                     const report = JSON.stringify(
                       {
                         gpu: settings.gpu,
                         missing: settings.missing,
+                        cuda_env: settings.cuda_env,
+                        ffmpeg_ready: Boolean(settings.ffmpeg_path) || !settings.missing.includes('ffmpeg'),
                         repository: settings.repository,
                         mode: rpc.mode,
                       },
@@ -1019,26 +1037,111 @@ export default function App() {
                     toast(`已批量导出 ${res.count} 讲 Markdown 至 ${dir}`, 'success');
                   }
                 }
-              } else if (opts.format === 'pdf' && activeNote) {
+              } else if (opts.format === 'pdf') {
+                type ExportPayloadRes = {
+                  note: Record<string, unknown>;
+                  annotations: AnnotationItem[];
+                  stem: string;
+                };
+                if (opts.scope === 'current' && activeNote) {
+                  const target = await native.saveFile({
+                    title: '导出 PDF 笔记',
+                    default_name: `${activeNote.course_title}-${activeNote.title}.pdf`,
+                    extensions: ['pdf'],
+                  });
+                  if (!target) return;
+                  const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
+                    note_id: activeNote.id,
+                    include_annotations: opts.includeAnnotations,
+                    handouts: opts.includeHandout,
+                    images: opts.includeFigures,
+                    transcript: opts.includeTranscript,
+                  });
+                  await native.exportNotePdf(
+                    exp.note,
+                    {
+                      print: true,
+                      includeAnnotations: opts.includeAnnotations,
+                      annotations: exp.annotations,
+                      transcript: opts.includeTranscript,
+                    },
+                    target
+                  );
+                  toast(`已导出 PDF 至 ${target}`, 'success');
+                } else {
+                  const dir = await native.pickDirectory('选择批量 PDF 导出目录');
+                  if (!dir) return;
+                  const sep = dir.includes('\\') ? '\\' : '/';
+                  const used = new Set<string>();
+                  const jobs = [];
+                  for (const n of scopeNotes) {
+                    const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
+                      note_id: n.id,
+                      include_annotations: opts.includeAnnotations,
+                      handouts: opts.includeHandout,
+                      images: opts.includeFigures,
+                      transcript: opts.includeTranscript,
+                    });
+                    const baseStem = exp.stem || n.id;
+                    let candidate = `${baseStem}.pdf`;
+                    let i = 2;
+                    while (used.has(candidate.toLowerCase())) {
+                      candidate = `${baseStem}-${i}.pdf`;
+                      i += 1;
+                    }
+                    used.add(candidate.toLowerCase());
+                    jobs.push({
+                      payload: exp.note,
+                      options: {
+                        print: true,
+                        includeAnnotations: opts.includeAnnotations,
+                        annotations: exp.annotations,
+                        transcript: opts.includeTranscript,
+                      },
+                      output_path: `${dir}${dir.endsWith(sep) ? '' : sep}${candidate}`,
+                    });
+                  }
+                  const paths = await native.exportBatchPdf(jobs);
+                  toast(`已导出 ${paths.length} 份 PDF 至 ${dir}`, 'success');
+                }
+              } else {
+                type ExportPayloadRes = {
+                  note: Record<string, unknown>;
+                  annotations: AnnotationItem[];
+                  stem: string;
+                };
+                const defaultName =
+                  opts.scope === 'course' && activeNote
+                    ? `${activeNote.course_title}-合集.pdf`
+                    : 'iCourseNotes-全部笔记合集.pdf';
                 const target = await native.saveFile({
-                  title: '导出 PDF 笔记',
-                  default_name: `${activeNote.course_title}-${activeNote.title}.pdf`,
+                  title: '导出合并 PDF',
+                  default_name: defaultName,
                   extensions: ['pdf'],
                 });
                 if (!target) return;
-                const html = readerRef.current?.renderPrintHtml(activeNote, {
-                  includeAnnotations: opts.includeAnnotations,
-                  annotations: noteAnnotations,
-                  transcript: opts.includeTranscript ? activeNote.transcript || '' : '',
-                });
-                if (!html) {
-                  toast('请先打开目标笔记后再导出 PDF', 'error');
-                  return;
+                const entries = [];
+                for (const n of scopeNotes) {
+                  const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
+                    note_id: n.id,
+                    include_annotations: opts.includeAnnotations,
+                    handouts: opts.includeHandout,
+                    images: opts.includeFigures,
+                    transcript: opts.includeTranscript,
+                  });
+                  entries.push({
+                    note: exp.note,
+                    payload: exp.note,
+                    options: {
+                      print: true,
+                      includeAnnotations: opts.includeAnnotations,
+                      annotations: exp.annotations,
+                      transcript: opts.includeTranscript,
+                    },
+                  });
                 }
-                await native.exportPdfFromHtml(html, target);
-                toast(`已导出 PDF 至 ${target}`, 'success');
-              } else {
-                toast('合并多讲 PDF 需在 Windows WebView2 环境逐讲渲染后调用 notes.merge_pdf。', 'info');
+                await native.exportMergedPdf(entries, target);
+                toast(`已合并导出 ${entries.length} 讲 PDF 至 ${target}`, 'success');
               }
             } catch (err) {
               toast(String(err), 'error');

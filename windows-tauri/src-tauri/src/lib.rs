@@ -33,46 +33,138 @@ fn parse_cli_args() -> (Option<PathBuf>, Option<PathBuf>) {
 
 async fn run_smoke_test(
     app: tauri::AppHandle,
-    win: tauri::WebviewWindow,
+    _win: tauri::WebviewWindow,
     bridge: Arc<PythonBridge>,
-    pdf_path: PathBuf,
+    out_dir: PathBuf,
 ) -> Result<serde_json::Value, String> {
     use serde_json::json;
+
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建烟雾输出目录失败: {e}"))?;
 
     let ping = bridge.call("rpc.ping", json!({})).await?;
     let info = bridge.call("rpc.info", json!({})).await?;
     let settings = bridge.call("settings.get", json!({})).await?;
+    let doctor = bridge.call("env.doctor", json!({})).await?;
     let notes = bridge.call("notes.list", json!({})).await?;
-    let first_note_id = notes
-        .as_array()
-        .and_then(|arr| arr.first())
-        .and_then(|item| item.get("id"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let read_ok = if let Some(ref nid) = first_note_id {
-        let note = bridge.call("notes.read", json!({ "note_id": nid })).await?;
-        note.get("summary").is_some()
-    } else {
-        false
-    };
-
-    let sample_html = r#"<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><title>iCourseNotes Smoke Test</title>
-<style>body{font-family:"Microsoft YaHei",sans-serif;padding:32px;color:#222;}h1{font-size:20px;}</style>
-</head>
-<body>
-<h1>iCourseNotes Windows Tauri 烟雾测试</h1>
-<p>合成笔记导出验证：最大流最小割定理 &amp; 矩阵谱分解。</p>
-<p>A = Q &Lambda; Q<sup>T</sup></p>
-</body>
-</html>"#;
-    pdf::export_html_to_pdf(app, win, sample_html.to_string(), pdf_path.to_string_lossy().to_string()).await?;
-
-    let bytes = std::fs::read(&pdf_path).map_err(|e| format!("读取导出 PDF 失败: {e}"))?;
-    if bytes.len() <= 1024 || !bytes.starts_with(b"%PDF-") {
-        return Err(format!("导出 PDF 无效 (size={} bytes)", bytes.len()));
+    let note_arr = notes.as_array().ok_or_else(|| "notes.list 返回格式错误".to_string())?;
+    if note_arr.is_empty() {
+        return Err("烟雾测试工作区未找到合成笔记。".into());
     }
+    let first_id = note_arr[0]
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "首篇笔记缺少 id".to_string())?
+        .to_string();
+
+    // 1. Export full PDF (annotations + transcript + handouts + images) via real notes.export_payload.
+    let full_exp = bridge
+        .call(
+            "notes.export_payload",
+            json!({
+                "note_id": first_id,
+                "include_annotations": true,
+                "transcript": true,
+                "handouts": true,
+                "images": true,
+            }),
+        )
+        .await?;
+    let full_pdf = out_dir.join("full.pdf");
+
+    // 2. Export clean PDF (no annotations, no transcript, no images).
+    let clean_exp = bridge
+        .call(
+            "notes.export_payload",
+            json!({
+                "note_id": first_id,
+                "include_annotations": false,
+                "transcript": false,
+                "handouts": true,
+                "images": false,
+            }),
+        )
+        .await?;
+    let clean_pdf = out_dir.join("clean.pdf");
+
+    let mut jobs = vec![
+        pdf::PdfNoteJob {
+            payload: full_exp.get("note").cloned().unwrap_or(json!({})),
+            options: json!({
+                "print": true,
+                "includeAnnotations": true,
+                "annotations": full_exp.get("annotations").cloned().unwrap_or(json!([])),
+                "transcript": true,
+            }),
+            output_path: full_pdf.to_string_lossy().to_string(),
+        },
+        pdf::PdfNoteJob {
+            payload: clean_exp.get("note").cloned().unwrap_or(json!({})),
+            options: json!({
+                "print": true,
+                "includeAnnotations": false,
+                "annotations": [],
+                "transcript": false,
+            }),
+            output_path: clean_pdf.to_string_lossy().to_string(),
+        },
+    ];
+
+    // 3. Export all notes and merge into merged.pdf with real bookmarks via notes.merge_pdf.
+    let temp_dir = out_dir.join("_merge_parts");
+    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("创建合并临时目录失败: {e}"))?;
+    let mut merge_items = Vec::new();
+    for (idx, item) in note_arr.iter().enumerate() {
+        let nid = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if nid.is_empty() {
+            continue;
+        }
+        let exp = bridge
+            .call(
+                "notes.export_payload",
+                json!({
+                    "note_id": nid,
+                    "include_annotations": true,
+                    "transcript": false,
+                    "handouts": true,
+                    "images": true,
+                }),
+            )
+            .await?;
+        let part_path = temp_dir.join(format!("part-{idx:02}.pdf"));
+        let part_str = part_path.to_string_lossy().to_string();
+        jobs.push(pdf::PdfNoteJob {
+            payload: exp.get("note").cloned().unwrap_or(json!({})),
+            options: json!({
+                "print": true,
+                "includeAnnotations": true,
+                "annotations": exp.get("annotations").cloned().unwrap_or(json!([])),
+                "transcript": false,
+            }),
+            output_path: part_str.clone(),
+        });
+        merge_items.push(json!({
+            "note": exp.get("note").cloned().unwrap_or(json!({})),
+            "path": part_str,
+        }));
+    }
+
+    pdf::export_notes_to_pdfs(app, jobs).await?;
+
+    let merged_pdf = out_dir.join("merged.pdf");
+    bridge
+        .call(
+            "notes.merge_pdf",
+            json!({
+                "items": merge_items,
+                "output_path": merged_pdf.to_string_lossy(),
+            }),
+        )
+        .await?;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let full_bytes = std::fs::read(&full_pdf).map_err(|e| e.to_string())?;
+    let clean_bytes = std::fs::read(&clean_pdf).map_err(|e| e.to_string())?;
+    let merged_bytes = std::fs::read(&merged_pdf).map_err(|e| e.to_string())?;
 
     Ok(json!({
         "ok": true,
@@ -81,17 +173,17 @@ async fn run_smoke_test(
         "repo_root": PythonBridge::resolve_repo_root_path().map(|p| p.to_string_lossy().to_string()),
         "rpc_python": info.get("python"),
         "has_settings": settings.is_object(),
-        "note_count": notes.as_array().map(|a| a.len()).unwrap_or(0),
-        "first_note_id": first_note_id,
-        "read_ok": read_ok,
-        "pdf_path": pdf_path.to_string_lossy(),
-        "pdf_bytes": bytes.len(),
+        "cuda_env_state": doctor.get("cuda_env").and_then(|c| c.get("state")),
+        "note_count": note_arr.len(),
+        "full_pdf_bytes": full_bytes.len(),
+        "clean_pdf_bytes": clean_bytes.len(),
+        "merged_pdf_bytes": merged_bytes.len(),
     }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let (workspace, smoke_pdf) = parse_cli_args();
+    let (workspace, smoke_dir) = parse_cli_args();
     let bridge = Arc::new(PythonBridge::new(workspace));
     let bridge_for_setup = bridge.clone();
     let bridge_for_exit = bridge.clone();
@@ -102,12 +194,12 @@ pub fn run() {
         .manage(AppState { bridge })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
-                if let Some(pdf_path) = smoke_pdf.clone() {
+                if let Some(out_dir) = smoke_dir.clone() {
                     let _ = win.hide();
                     let handle = app.handle().clone();
                     let bridge_task = bridge_for_setup.clone();
                     tauri::async_runtime::spawn(async move {
-                        let outcome = run_smoke_test(handle.clone(), win, bridge_task.clone(), pdf_path).await;
+                        let outcome = run_smoke_test(handle.clone(), win, bridge_task.clone(), out_dir).await;
                         bridge_task.shutdown().await;
                         match outcome {
                             Ok(summary) => {
@@ -139,7 +231,9 @@ pub fn run() {
             commands::open_path,
             commands::open_external_url,
             commands::switch_workspace,
-            commands::export_pdf_from_html,
+            commands::export_note_pdf,
+            commands::export_batch_pdf,
+            commands::export_merged_pdf,
         ])
         .build(tauri::generate_context!())
         .expect("error while building iCourseNotes Tauri application");

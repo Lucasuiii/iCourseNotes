@@ -48,7 +48,7 @@ jobs:
         run: python -m pip install -r requirements/tauri-runtime.in
       - name: Compile and test JSON-RPC bridge
         run: |
-          python -m py_compile windows_app/rpc.py windows_app/materials.py windows-tauri/packaging/stage_tauri.py windows-tauri/packaging/smoke_verify.py tests/test_windows_rpc.py
+          python -m py_compile windows_app/rpc.py windows_app/cuda_setup.py windows_app/materials.py windows-tauri/packaging/stage_tauri.py windows-tauri/packaging/smoke_verify.py tests/test_windows_rpc.py
           python -m unittest tests/test_windows_rpc.py tests/test_windows_notes_features.py tests/test_windows_telemetry.py -v
 
   windows-package-and-verify:
@@ -158,18 +158,18 @@ jobs:
             if ($LASTEXITCODE) { throw "Isolated bundled Python RPC verification failed" }
 
             # 2. Launch installed Tauri binary in --smoke-test mode (no Runner Python on PATH).
-            $pdfOut = "$env:RUNNER_TEMP\smoke-export.pdf"
-            if (Test-Path $pdfOut) { Remove-Item -Force $pdfOut }
+            $pdfOutDir = "$env:RUNNER_TEMP\smoke-pdfs"
+            if (Test-Path $pdfOutDir) { Remove-Item -Recurse -Force $pdfOutDir }
             $outLog = "$env:RUNNER_TEMP\smoke-stdout.log"
             $errLog = "$env:RUNNER_TEMP\smoke-stderr.log"
-            $appProc = Start-Process -FilePath $appExe -ArgumentList @('--workspace', "`"$ws`"", '--smoke-test', "`"$pdfOut`"") -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            $appProc = Start-Process -FilePath $appExe -ArgumentList @('--workspace', "`"$ws`"", '--smoke-test', "`"$pdfOutDir`"") -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
             if (Test-Path $outLog) { Get-Content $outLog }
             if (Test-Path $errLog) { Get-Content $errLog }
             if ($appProc.ExitCode -ne 0) { throw "Installed app smoke test failed with exit $($appProc.ExitCode)" }
-            if (-not (Test-Path $pdfOut)) { throw "Exported PDF missing: $pdfOut" }
-            $pdfSize = (Get-Item $pdfOut).Length
-            Write-Host "Exported PDF size: $pdfSize bytes"
-            if ($pdfSize -le 1024) { throw "Exported PDF too small: $pdfSize bytes" }
+
+            # 2b. Verify real PDF contents, export option filtering, and merged bookmarks with pypdf.
+            & $bundlePy "$env:GITHUB_WORKSPACE\windows-tauri\packaging\smoke_verify.py" --verify-pdfs $pdfOutDir
+            if ($LASTEXITCODE) { throw "Exported PDF content verification failed" }
 
             # 3. Verify zero stray bundled python processes after app exit.
             Start-Sleep -Seconds 1

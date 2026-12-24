@@ -178,6 +178,22 @@ export interface AISettings {
   services: AIServiceProfile[];
 }
 
+export interface CudaEnvStatus {
+  state: 'ready' | 'cuda_build_no_gpu' | 'cpu_torch_mismatch' | 'incomplete' | 'not_installed';
+  deps_installed: boolean;
+  cuda_build: boolean;
+  gpu_available: boolean;
+  torch_version?: string | null;
+  cuda_version?: string | null;
+  qwen_asr_version?: string | null;
+  gpu_name?: string | null;
+  gpu_error?: string | null;
+  site_dir: string;
+  pinned_torch?: string;
+  pinned_qwen_asr?: string;
+  message: string;
+}
+
 export interface SettingsSnapshot {
   configured: string[];
   reader_missing: string[];
@@ -197,6 +213,8 @@ export interface SettingsSnapshot {
   repository: string;
   suggested_project: string | null;
   ai: AISettings;
+  cuda_env?: CudaEnvStatus;
+  ffmpeg_path?: string;
 }
 
 export interface SummaryStyleProfile {

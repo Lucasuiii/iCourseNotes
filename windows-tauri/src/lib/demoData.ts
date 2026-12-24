@@ -354,6 +354,22 @@ export const DEMO_SETTINGS: SettingsSnapshot = {
   agy_model: 'gemini-2.5-pro',
   repository: 'Lucasuiii/iCourseNotes',
   suggested_project: null,
+  ffmpeg_path: '',
+  cuda_env: {
+    state: 'not_installed',
+    deps_installed: false,
+    cuda_build: false,
+    gpu_available: false,
+    torch_version: null,
+    cuda_version: null,
+    qwen_asr_version: null,
+    gpu_name: null,
+    gpu_error: null,
+    site_dir: 'C:\\Users\\Student\\AppData\\Local\\iCourseNotes\\cuda-site',
+    pinned_torch: '2.11.0+cu128',
+    pinned_qwen_asr: '0.0.6',
+    message: '尚未安装 CUDA 版 PyTorch 与 Qwen3-ASR；阅读、同步、批注与 PDF 导出不受影响。',
+  },
   ai: {
     primary: 'srv-deepseek',
     tasks: {

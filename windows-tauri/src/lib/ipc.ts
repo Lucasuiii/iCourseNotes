@@ -229,6 +229,25 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
         title: n.title,
         summary: n.summary,
       }));
+    case 'notes.export_payload': {
+      const target = demoState.notes.find((n) => n.id === params.note_id);
+      if (!target) throw new Error('未找到该笔记。');
+      const note = structuredClone(target) as unknown as Record<string, unknown>;
+      if (!params.images) {
+        note.figures = { figures: [] };
+      } else if (Array.isArray(note.figures)) {
+        note.figures = { figures: note.figures };
+      }
+      if (!params.transcript) delete note.transcript;
+      const anns = params.include_annotations
+        ? demoState.annotations.filter((a) => a.note_id === target.id)
+        : [];
+      return {
+        note,
+        annotations: anns,
+        stem: `${target.course_title}-${target.lecture_date}-${target.title}`,
+      };
+    }
     case 'notes.export_markdown_batch':
       return { ok: true, count: ((params.note_ids as string[]) || []).length, paths: [] };
     case 'notes.merge_pdf':
@@ -355,6 +374,27 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       return structuredClone(demoState.settings);
     case 'env.prepare_model':
       return { ok: true, model_path: demoState.settings.model_path };
+    case 'env.install_cuda':
+      demoState.settings.cuda_env = {
+        state: 'cuda_build_no_gpu',
+        deps_installed: true,
+        cuda_build: true,
+        gpu_available: false,
+        torch_version: '2.11.0+cu128',
+        cuda_version: '12.8',
+        qwen_asr_version: '0.0.6',
+        gpu_name: null,
+        gpu_error: '演示环境未挂载 NVIDIA GPU',
+        site_dir: 'C:\\Users\\Student\\AppData\\Local\\iCourseNotes\\cuda-site',
+        pinned_torch: '2.11.0+cu128',
+        pinned_qwen_asr: '0.0.6',
+        message: '已安装 CUDA 版 PyTorch（演示状态），未检测到可用 NVIDIA GPU。',
+      };
+      return structuredClone(demoState.settings.cuda_env);
+    case 'env.install_ffmpeg':
+      demoState.settings.ffmpeg_path = 'C:\\Users\\Student\\AppData\\Local\\iCourseNotes\\bin\\ffmpeg.exe';
+      demoState.settings.missing = demoState.settings.missing.filter((m) => m !== 'ffmpeg');
+      return { ok: true, ffmpeg_path: demoState.settings.ffmpeg_path, already_installed: false };
     case 'profile.github':
       return DEMO_PROFILE;
     case 'accounts.list':
@@ -493,11 +533,31 @@ export const native = {
       await tauriInvoke<void>('switch_workspace', { workspace });
     }
   },
-  exportPdfFromHtml: async (html: string, outputPath: string) => {
+  exportNotePdf: async (
+    payload: Record<string, unknown>,
+    options: Record<string, unknown>,
+    outputPath: string
+  ): Promise<string> => {
     if (isTauriRuntime()) {
-      await tauriInvoke<void>('export_pdf_from_html', { html, outputPath });
-    } else {
-      throw new Error('原生 WebView2 PDF 导出仅在 Windows Tauri 桌面端可用。');
+      return tauriInvoke<string>('export_note_pdf', { payload, options, outputPath });
     }
+    throw new Error('原生 WebView2 PDF 导出仅在 Windows Tauri 桌面端可用。');
+  },
+  exportBatchPdf: async (
+    jobs: Array<{ payload: Record<string, unknown>; options: Record<string, unknown>; output_path: string }>
+  ): Promise<string[]> => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string[]>('export_batch_pdf', { jobs });
+    }
+    throw new Error('原生 WebView2 批量 PDF 导出仅在 Windows Tauri 桌面端可用。');
+  },
+  exportMergedPdf: async (
+    entries: Array<{ note: Record<string, unknown>; payload: Record<string, unknown>; options: Record<string, unknown> }>,
+    outputPath: string
+  ): Promise<string> => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string>('export_merged_pdf', { entries, outputPath });
+    }
+    throw new Error('原生 WebView2 合并 PDF 导出仅在 Windows Tauri 桌面端可用。');
   },
 };

@@ -179,7 +179,7 @@ export function ExportModal({
         </div>
         {format !== 'markdown' && (
           <span className="field-hint">
-            原生 WebView2 PrintToPdf 需在 Windows 真机验证；在 macOS 开发环境下仅演示导出流程。
+            使用共享阅读器与 WebView2 原生 PrintToPdf 渲染（保留 KaTeX 字体、分页与批注；合并 PDF 自动生成讲次书签）。
           </span>
         )}
       </div>

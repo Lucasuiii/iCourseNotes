@@ -124,7 +124,8 @@ impl PythonBridge {
     fn timeout_for(method: &str) -> Duration {
         match method {
             "queue.scan" | "sync.notes" | "sync.publish" | "sync.publish_many"
-            | "env.prepare_model" | "materials.generate" | "notes.reprocess" => {
+            | "env.prepare_model" | "env.install_cuda" | "env.install_ffmpeg"
+            | "materials.generate" | "notes.reprocess" => {
                 Duration::from_secs(1800)
             }
             _ => Duration::from_secs(120),

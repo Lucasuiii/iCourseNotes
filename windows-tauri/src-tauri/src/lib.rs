@@ -4,7 +4,7 @@ pub mod window;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 
 use bridge::PythonBridge;
 
@@ -29,26 +29,17 @@ fn parse_workspace_arg() -> Option<PathBuf> {
 pub fn run() {
     let workspace = parse_workspace_arg();
     let bridge = Arc::new(PythonBridge::new(workspace));
+    let bridge_for_exit = bridge.clone();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState {
-            bridge: bridge.clone(),
-        })
+        .manage(AppState { bridge })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = window::apply_material(&win, "mica", false);
             }
             Ok(())
-        })
-        .on_window_event(move |_win, event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
-                let b = bridge.clone();
-                tauri::async_runtime::spawn(async move {
-                    b.shutdown().await;
-                });
-            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::rpc_call,
@@ -65,6 +56,12 @@ pub fn run() {
             commands::switch_workspace,
             commands::export_pdf_from_html,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running iCourseNotes Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building iCourseNotes Tauri application");
+
+    app.run(move |_app_handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            tauri::async_runtime::block_on(bridge_for_exit.shutdown());
+        }
+    });
 }

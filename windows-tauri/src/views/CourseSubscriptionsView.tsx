@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Cloud, ListFilter } from 'lucide-react';
 import type { SettingsSnapshot } from '../lib/types';
 
@@ -18,6 +18,12 @@ export function CourseSubscriptionsView({
   const [mode, setMode] = useState<'follow' | 'custom'>(settings.local_course_mode);
   const [localIds, setLocalIds] = useState(settings.course_ids);
   const [cloudIds, setCloudIds] = useState(settings.cloud_courses);
+
+  useEffect(() => {
+    setMode(settings.local_course_mode);
+    setLocalIds(settings.course_ids);
+    setCloudIds(settings.cloud_courses);
+  }, [settings.local_course_mode, settings.course_ids, settings.cloud_courses]);
 
   const localDirty = mode !== settings.local_course_mode || localIds !== settings.course_ids;
   const cloudDirty = cloudIds !== settings.cloud_courses;

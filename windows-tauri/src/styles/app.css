@@ -70,6 +70,23 @@ button:disabled {
   overflow: hidden;
 }
 
+/* Allow Windows 11 Mica / Acrylic vibrancy to show through chrome when enabled */
+:root[data-material="mica"] body,
+:root[data-material="mica"] .app-shell,
+:root[data-material="acrylic"] body,
+:root[data-material="acrylic"] .app-shell {
+  background: transparent;
+}
+
+:root[data-material="mica"] .sidebar,
+:root[data-material="mica"] .wb-sidebar,
+:root[data-material="acrylic"] .sidebar,
+:root[data-material="acrylic"] .wb-sidebar {
+  background: var(--bg-titlebar);
+  backdrop-filter: blur(16px) saturate(135%);
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+}
+
 .app-body {
   flex: 1;
   min-height: 0;

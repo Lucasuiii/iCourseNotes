@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FolderInput, Plus, ShieldCheck } from 'lucide-react';
 import { native } from '../lib/ipc';
 import type { AccountInfo, SettingsSnapshot } from '../lib/types';
@@ -19,6 +19,9 @@ export function AccountWorkspaceView({
   onCreateAccount,
 }: AccountWorkspaceViewProps) {
   const [repo, setRepo] = useState(settings.repository);
+  useEffect(() => {
+    setRepo(settings.repository);
+  }, [settings.repository]);
   const [dbKey, setDbKey] = useState('');
   const [ghToken, setGhToken] = useState('');
   const [newAcc, setNewAcc] = useState('');

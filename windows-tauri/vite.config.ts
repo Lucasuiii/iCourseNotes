@@ -32,7 +32,7 @@ function sharedReaderPlugin(): Plugin {
         const cleanPath = (req.url || '/').split('?')[0];
         const rel = cleanPath === '/' ? 'reader.html' : cleanPath.replace(/^\/+/, '');
         const full = path.resolve(readerRoot, rel);
-        if (!full.startsWith(readerRoot) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+        if (!full.startsWith(readerRoot + path.sep) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
           next();
           return;
         }
@@ -92,6 +92,12 @@ function devRpcPlugin(): Plugin {
   return {
     name: 'ics-dev-rpc',
     configureServer(server) {
+      server.httpServer?.once('close', () => {
+        if (child) {
+          child.kill();
+          child = null;
+        }
+      });
       server.middlewares.use('/__rpc', (req, res) => {
         if (process.env.ICOURSE_DEV_RPC !== '1') {
           res.statusCode = 503;

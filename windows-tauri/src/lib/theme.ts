@@ -48,6 +48,7 @@ export function applyThemeToDocument(prefs: UiPreferences): 'light' | 'dark' {
   root.dataset.theme = theme;
   root.dataset.surface = prefs.surface;
   root.dataset.accent = prefs.accent;
+  root.dataset.material = prefs.material;
   return theme;
 }
 

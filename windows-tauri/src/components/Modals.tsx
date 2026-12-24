@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Download, FileText, GitCompare, X } from 'lucide-react';
+import { rpc } from '../lib/ipc';
 import type { CourseItem, NoteMeta, RemoteComparison, AIServiceProfile } from '../lib/types';
 
 export function ModalShell({
@@ -15,6 +16,14 @@ export function ModalShell({
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className={`modal-card ${wide ? 'wide' : ''}`} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}>
@@ -548,44 +557,167 @@ export function EnrollmentModal({
 }: {
   stuid: string;
   onClose: () => void;
-  onComplete: (secret: string) => void;
+  onComplete: () => void;
 }) {
-  const [step, setStep] = useState<'sms' | 'done'>('sms');
-  const [code, setCode] = useState('');
+  const [stage, setStage] = useState<'login' | 'captcha' | 'mobile' | 'sms' | 'done'>('login');
+  const [student, setStudent] = useState(stuid);
+  const [password, setPassword] = useState('');
+  const [captchaImage, setCaptchaImage] = useState('');
+  const [captchaCode, setCaptchaCode] = useState('');
+  const [phoneTail, setPhoneTail] = useState('');
+  const [smsCode, setSmsCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleClose = () => {
+    void rpc.call('enrollment.cancel');
+    onClose();
+  };
+
+  const applyStepResult = (res: Record<string, unknown>) => {
+    const next = String(res.stage || '');
+    if (next === 'captcha') {
+      setCaptchaImage(String(res.image || ''));
+      setStage('captcha');
+    } else if (next === 'mobile') {
+      setPhoneTail(String(res.phone || ''));
+      setStage('mobile');
+    } else if (next === 'sms') {
+      setStage('sms');
+    } else if (next === 'done' || res.bound) {
+      setStage('done');
+      onComplete();
+    } else {
+      setError('绑定状态异常，请重新开始。');
+    }
+  };
+
+  const submitLogin = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await rpc.call<Record<string, unknown>>('enrollment.start', {
+        stuid: student.trim(),
+        password,
+      });
+      setPassword('');
+      applyStepResult(res);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitStep = async (action: string, value: unknown = '') => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await rpc.call<Record<string, unknown>>('enrollment.step', { action, value });
+      applyStepResult(res);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <ModalShell
       title="校园动态口令绑定"
-      onClose={onClose}
+      onClose={handleClose}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>关闭</button>
-          {step === 'sms' && (
+          <button type="button" className="btn" onClick={handleClose}>关闭</button>
+          {stage === 'login' && (
             <button
               type="button"
               className="btn btn-primary"
-              disabled={code.trim().length < 4}
-              onClick={() => {
-                setStep('done');
-                onComplete('JBSWY3DPEHPK3PXP');
-              }}
+              disabled={busy || !student.trim() || !password}
+              onClick={() => void submitLogin()}
+            >
+              {busy ? '登录中…' : '登录并检查'}
+            </button>
+          )}
+          {stage === 'captcha' && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !captchaCode.trim()}
+              onClick={() => void submitStep('captcha', captchaCode.trim())}
             >
               提交验证码
+            </button>
+          )}
+          {stage === 'mobile' && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => void submitStep('send')}
+            >
+              发送短信验证码
+            </button>
+          )}
+          {stage === 'sms' && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || smsCode.trim().length < 4}
+              onClick={() => void submitStep('bind', smsCode.trim())}
+            >
+              完成绑定
             </button>
           )}
         </>
       }
     >
-      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-        学号：<span className="mono">{stuid || '未填写'}</span>
-      </div>
-      {step === 'sms' ? (
+      {error && (
+        <div style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--status-danger-soft)', color: 'var(--status-danger)', fontSize: 12.5 }}>
+          {error}
+        </div>
+      )}
+
+      {stage === 'login' && (
+        <div className="stack" style={{ gap: 10 }}>
+          <div className="field">
+            <span className="field-label">学号</span>
+            <input className="input mono" value={student} onChange={(e) => setStudent(e.target.value)} placeholder="请输入学号" />
+          </div>
+          <div className="field">
+            <span className="field-label">统一身份认证密码</span>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="仅在本机绑定流程中使用" />
+          </div>
+          <span className="field-hint">密钥绑定后直接由 Python 后端加密写入 DPAPI，不会明文返回给界面。</span>
+        </div>
+      )}
+
+      {stage === 'captcha' && (
+        <div className="stack" style={{ gap: 10 }}>
+          {captchaImage && (
+            <img src={`data:image/png;base64,${captchaImage}`} alt="图形验证码" style={{ maxHeight: 56, borderRadius: 6, width: 'fit-content' }} />
+          )}
+          <div className="field">
+            <span className="field-label">图形验证码</span>
+            <input className="input mono" value={captchaCode} onChange={(e) => setCaptchaCode(e.target.value)} placeholder="输入图中字符" />
+          </div>
+        </div>
+      )}
+
+      {stage === 'mobile' && (
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          将向尾号 <span className="mono">{phoneTail || '****'}</span> 的绑定手机发送一次性动态口令绑定短信。
+        </div>
+      )}
+
+      {stage === 'sms' && (
         <div className="field">
           <span className="field-label">短信验证码</span>
-          <input className="input mono" placeholder="请输入 6 位短信验证码" value={code} onChange={(e) => setCode(e.target.value)} />
-          <span className="field-hint">真实环境下会调用 `scripts.mac_otp_enrollment.Enrollment` 依次完成登录、图形校验与短信绑定，密钥自动写入 DPAPI。</span>
+          <input className="input mono" placeholder="请输入 6 位短信验证码" value={smsCode} onChange={(e) => setSmsCode(e.target.value)} />
         </div>
-      ) : (
+      )}
+
+      {stage === 'done' && (
         <div className="card-subtle row" style={{ gap: 8, color: 'var(--status-ok)' }}>
           <CheckCircle2 size={16} />
           <span>动态口令已绑定并加密保存至本机。</span>

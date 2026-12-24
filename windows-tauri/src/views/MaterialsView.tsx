@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FilePlus2, FileText, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import type { CourseItem, MaterialFile, NoteMeta } from '../lib/types';
 
@@ -32,6 +32,12 @@ export function MaterialsView({
   onRestoreNote,
 }: MaterialsViewProps) {
   const [courseId, setCourseId] = useState(initialCourseId || courses[0]?.id || '101');
+  useEffect(() => {
+    if (initialCourseId) {
+      setCourseId(initialCourseId);
+      setSelectedNotes(new Set());
+    }
+  }, [initialCourseId]);
   const [pageMode, setPageMode] = useState<'auto' | 'manual'>('auto');
   const [pageRange, setPageRange] = useState('1-8');
   const [textOnly, setTextOnly] = useState(false);

@@ -213,8 +213,9 @@ export default function App() {
   }, [searchQuery]);
 
   const runningJob = queue.jobs.find((j) => j.status === 'running');
+  const runningJobId = runningJob?.id;
   useEffect(() => {
-    if (!runningJob) return;
+    if (!runningJobId) return;
     const timer = window.setInterval(async () => {
       try {
         const sample = await rpc.call<HardwareSample | null>('hardware.sample');
@@ -226,14 +227,19 @@ export default function App() {
       }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [runningJob]);
+  }, [runningJobId]);
 
   const updatePrefs = useCallback(async (patch: Partial<UiPreferences>) => {
-    setPrefs((prev) => ({ ...prev, ...patch }));
+    let previous: UiPreferences | null = null;
+    setPrefs((prev) => {
+      previous = prev;
+      return { ...prev, ...patch };
+    });
     try {
       const saved = await rpc.call<UiPreferences>('ui.save_preferences', patch);
       if (saved) setPrefs(saved);
     } catch (err) {
+      if (previous) setPrefs(previous);
       toast(String(err), 'error');
     }
   }, [toast]);
@@ -362,7 +368,12 @@ export default function App() {
             onSelectNote={setSelectedNoteId}
             onApproveNote={setApprovalTarget}
             onReprocess={async (noteId, stage) => {
-              await rpc.call('notes.reprocess', { note_id: noteId, stage });
+              const target = notes.find((n) => n.id === noteId);
+              await rpc.call('notes.reprocess', {
+                note_id: noteId,
+                stage,
+                version: activeNote?.id === noteId ? activeNote.version : target?.version,
+              });
               toast(`已提交「${stage === 'summary' ? '重新生成摘要' : stage === 'figures' ? '重新配图' : '重新理论核验'}」`, 'success');
             }}
             onRestoreOriginal={async (noteId) => {
@@ -516,8 +527,36 @@ export default function App() {
                     toast('已移除 PDF 引用', 'info');
                   }}
                   onPolish={async (params) => {
+                    const refFile = (materials[params.courseId] || []).find((f) => f.id === params.fileId);
+                    if (!refFile) {
+                      toast('未找到所选参考 PDF', 'error');
+                      return;
+                    }
+                    const numbers =
+                      params.pageMode === 'manual'
+                        ? params.pageRange
+                            .split(/[,，]/)
+                            .flatMap((part) => {
+                              const m = part.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
+                              if (!m) return [];
+                              const start = Number(m[1]);
+                              const end = Number(m[2] || m[1]);
+                              return Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => start + i);
+                            })
+                        : [];
+                    const primary = settings?.ai.services.find((s) => s.id === (settings.ai.routes.handout || settings.ai.primary));
+                    const plan = {
+                      course: params.courseId,
+                      file: refFile,
+                      numbers,
+                      textOnly: params.textOnly,
+                      instructions: params.instructions,
+                      api: primary
+                        ? { id: primary.id, kind: primary.kind, base: primary.base, model: primary.model, effort: primary.effort }
+                        : {},
+                    };
                     for (const nid of params.noteIds) {
-                      await rpc.call('materials.generate', { note_id: nid, plan: params });
+                      await rpc.call('materials.generate', { note_id: nid, plan });
                     }
                     await refreshCore();
                     toast(`已为 ${params.noteIds.length} 讲生成讲义补充版本`, 'success');
@@ -706,7 +745,14 @@ export default function App() {
                 extensions: ['md'],
               });
               if (target) {
-                await rpc.call('notes.export_markdown', { note_id: activeNote.id, path: target });
+                await rpc.call('notes.export_markdown', {
+                  note_id: activeNote.id,
+                  path: target,
+                  include_annotations: opts.includeAnnotations,
+                  handouts: opts.includeHandout,
+                  images: opts.includeFigures,
+                  transcript: opts.includeTranscript,
+                });
                 toast(`已导出至 ${target}`, 'success');
               }
             } else {
@@ -721,13 +767,21 @@ export default function App() {
           comparison={publishCompare}
           onClose={() => setPublishCompare(null)}
           onKeepRemote={async () => {
-            await rpc.call('sync.keep_remote', { note_id: publishCompare.note_id });
+            await rpc.call('sync.keep_remote', {
+              note_id: publishCompare.note_id,
+              remote_sha256: publishCompare.remote_sha,
+            });
             setPublishCompare(null);
             await refreshCore();
             toast('已保留云端版本', 'info');
           }}
-          onPublish={async () => {
-            await rpc.call('sync.publish', { note_id: publishCompare.note_id });
+          onPublish={async ({ sendEmail, overwrite }) => {
+            await rpc.call('sync.publish', {
+              note_id: publishCompare.note_id,
+              overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
+              expected_sha256: publishCompare.remote_sha,
+              email: sendEmail,
+            });
             setPublishCompare(null);
             await refreshCore();
             toast('已推送到 GitHub data 分支', 'success');
@@ -821,9 +875,10 @@ export default function App() {
         <EnrollmentModal
           stuid={enrollmentStuid}
           onClose={() => setEnrollmentStuid(null)}
-          onComplete={async (secret) => {
-            await rpc.call('settings.save', { payload: { UIS_OTP_SECRET: secret } });
-            toast('动态口令已绑定', 'success');
+          onComplete={async () => {
+            const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+            setSettings(refreshed);
+            toast('动态口令已绑定并加密保存', 'success');
           }}
         />
       )}

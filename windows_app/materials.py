@@ -94,7 +94,10 @@ def render_page(path, number):
 
     if pdfium is not None:
         from io import BytesIO
-        doc = pdfium.PdfDocument(path)
+        try:
+            doc = pdfium.PdfDocument(path)
+        except Exception:
+            raise ClientError('无法打开 PDF。') from None
         try:
             if number < 1 or number > len(doc):
                 raise ClientError('PDF 页面编号无效。')
@@ -105,12 +108,21 @@ def render_page(path, number):
                     raise ClientError('PDF 页面尺寸无效。')
                 scale = 1800 / max(width, height)
                 bitmap = page.render(scale=scale)
-                image = bitmap.to_pil().convert('RGB')
+                try:
+                    image = bitmap.to_pil().convert('RGB')
+                finally:
+                    close_bmp = getattr(bitmap, 'close', None)
+                    if callable(close_bmp):
+                        close_bmp()
                 buf = BytesIO()
                 image.save(buf, format='JPEG', quality=85)
                 return buf.getvalue()
             finally:
                 page.close()
+        except ClientError:
+            raise
+        except Exception:
+            raise ClientError('无法渲染讲义页。') from None
         finally:
             doc.close()
 

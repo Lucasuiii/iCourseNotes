@@ -186,30 +186,37 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
       win.ICSApp.clear();
       return;
     }
+    const matchingAnns = annotations.filter((a) => a.note_id === note.id);
     const payload = {
       ...note,
-      figures: note.figures || [],
+      figures: { figures: Array.isArray(note.figures) ? note.figures : [] },
     };
     win.ICSApp.load(payload, {
       readerID: note.id,
       includeAnnotations: true,
-      annotations,
+      annotations: matchingAnns,
       transcript: note.transcript || '',
-    });
-    win.ICSApp.setNeighbors({
-      previous: neighbors.previous ? { title: neighbors.previous.title } : null,
-      next: neighbors.next ? { title: neighbors.next.title } : null,
     });
     applyReaderTheme(win);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, note?.id, note?.handout_edition, note?.summary, note?.status]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !note) return;
     const win = getWin();
     if (!win?.ICSApp) return;
-    win.ICSApp.setAnnotations(annotations);
-  }, [ready, annotations]);
+    win.ICSApp.setNeighbors({
+      previous: neighbors.previous ? { title: neighbors.previous.title } : null,
+      next: neighbors.next ? { title: neighbors.next.title } : null,
+    });
+  }, [ready, note, neighbors.previous, neighbors.next]);
+
+  useEffect(() => {
+    if (!ready || !note) return;
+    const win = getWin();
+    if (!win?.ICSApp) return;
+    win.ICSApp.setAnnotations(annotations.filter((a) => a.note_id === note.id));
+  }, [ready, note, annotations]);
 
   useImperativeHandle(ref, () => ({
     toggleToc: () => getWin()?.ICSApp?.toggleToc(),

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,6 +19,7 @@ struct Inner {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     pending: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+    shutting_down: bool,
 }
 
 pub struct PythonBridge {
@@ -35,6 +37,7 @@ impl PythonBridge {
                 child: None,
                 stdin: None,
                 pending: HashMap::new(),
+                shutting_down: false,
             })),
         }
     }
@@ -46,7 +49,6 @@ impl PythonBridge {
                 return p;
             }
         }
-        // Relocated installer layout: <app_dir>/runtime/python.exe
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let bundled = dir.join("runtime").join(if cfg!(target_os = "windows") {
@@ -67,31 +69,59 @@ impl PythonBridge {
     }
 
     fn resolve_repo_root() -> Option<PathBuf> {
+        if let Ok(explicit) = std::env::var("ICOURSE_REPO_ROOT") {
+            let p = PathBuf::from(explicit);
+            if p.join("windows_app").is_dir() {
+                return Some(p);
+            }
+        }
         if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join("windows_app").is_dir() {
-                    return Some(dir.to_path_buf());
+            let mut cur = exe.parent();
+            for _ in 0..4 {
+                if let Some(dir) = cur {
+                    if dir.join("windows_app").is_dir() {
+                        return Some(dir.to_path_buf());
+                    }
+                    cur = dir.parent();
+                } else {
+                    break;
                 }
             }
         }
         let cwd = std::env::current_dir().ok()?;
-        if cwd.join("windows_app").is_dir() {
-            return Some(cwd);
-        }
-        let parent = cwd.parent()?;
-        if parent.join("windows_app").is_dir() {
-            return Some(parent.to_path_buf());
+        let mut cur = Some(cwd.as_path());
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                if dir.join("windows_app").is_dir() {
+                    return Some(dir.to_path_buf());
+                }
+                cur = dir.parent();
+            } else {
+                break;
+            }
         }
         None
     }
 
+    fn timeout_for(method: &str) -> Duration {
+        match method {
+            "queue.scan" | "sync.notes" | "sync.publish" | "sync.publish_many"
+            | "env.prepare_model" | "materials.generate" | "notes.reprocess" => {
+                Duration::from_secs(1800)
+            }
+            _ => Duration::from_secs(120),
+        }
+    }
+
     async fn ensure_started(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().await;
+        if inner.shutting_down {
+            return Err("应用正在退出。".into());
+        }
         if let Some(child) = inner.child.as_mut() {
             if matches!(child.try_wait(), Ok(None)) {
                 return Ok(());
             }
-            // Previous child exited unexpectedly; clear stale pending calls.
             inner.child = None;
             inner.stdin = None;
             for (_, tx) in inner.pending.drain() {
@@ -133,7 +163,6 @@ impl PythonBridge {
         inner.stdin = Some(stdin);
         inner.child = Some(child);
 
-        // Background stdout reader demultiplexing JSON-RPC responses by id.
         let inner_for_stdout = self.inner.clone();
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -167,7 +196,6 @@ impl PythonBridge {
                     }
                 }
             }
-            // Stream closed: fail any waiting requests.
             let mut guard = inner_for_stdout.lock().await;
             guard.stdin = None;
             for (_, tx) in guard.pending.drain() {
@@ -175,7 +203,6 @@ impl PythonBridge {
             }
         });
 
-        // Drain stderr so child never blocks on a full pipe.
         if let Some(err_stream) = stderr {
             tauri::async_runtime::spawn(async move {
                 let mut lines = BufReader::new(err_stream).lines();
@@ -204,6 +231,9 @@ impl PythonBridge {
         let (tx, rx) = oneshot::channel();
         {
             let mut inner = self.inner.lock().await;
+            if inner.shutting_down {
+                return Err("应用正在退出。".into());
+            }
             inner.pending.insert(id, tx);
             let stdin = match inner.stdin.as_mut() {
                 Some(s) => s,
@@ -219,16 +249,43 @@ impl PythonBridge {
             let _ = stdin.flush().await;
         }
 
-        rx.await.map_err(|_| "等待后端响应被中断。".to_string())?
+        match tokio::time::timeout(Self::timeout_for(method), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("等待后端响应被中断。".into()),
+            Err(_) => {
+                let mut inner = self.inner.lock().await;
+                inner.pending.remove(&id);
+                Err(format!("后端请求超时: {method}"))
+            }
+        }
     }
 
+    /// Gracefully stops the Python child only if it was actually spawned.
     pub async fn shutdown(&self) {
-        let _ = self.call("rpc.shutdown", json!({})).await;
-        let mut inner = self.inner.lock().await;
-        inner.stdin = None;
-        if let Some(mut child) = inner.child.take() {
-            let _ = child.wait().await;
+        let maybe_child = {
+            let mut inner = self.inner.lock().await;
+            inner.shutting_down = true;
+            if let Some(mut stdin) = inner.stdin.take() {
+                let msg = json!({"jsonrpc": "2.0", "method": "rpc.shutdown", "params": {}});
+                if let Ok(mut line) = serde_json::to_string(&msg) {
+                    line.push('\n');
+                    let _ = stdin.write_all(line.as_bytes()).await;
+                    let _ = stdin.flush().await;
+                }
+            }
+            for (_, tx) in inner.pending.drain() {
+                let _ = tx.send(Err("应用正在退出。".into()));
+            }
+            inner.child.take()
+        };
+
+        if let Some(mut child) = maybe_child {
+            if tokio::time::timeout(Duration::from_secs(3), child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+            }
         }
-        inner.pending.clear();
     }
 }

@@ -304,9 +304,9 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       return next;
     }
     case 'enrollment.start':
-      return { stage: 'sms', message: '演示模式：已向绑定手机号发送 6 位验证码。' };
-    case 'enrollment.submit_sms':
-      return { stage: 'done', secret: 'JBSWY3DPEHPK3PXP' };
+      return { stage: 'sms', phone: '8888', message: '演示模式：已向绑定手机号发送 6 位验证码。' };
+    case 'enrollment.step':
+      return params.action === 'bind' ? { stage: 'done', bound: true } : { stage: 'sms', wait: 60 };
     case 'enrollment.cancel':
       return { ok: true };
     default:

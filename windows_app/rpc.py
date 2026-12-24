@@ -3,14 +3,16 @@
 Protocol:
   - One JSON object per line on stdin (JSON-RPC 2.0 request).
   - One JSON object per line on stdout (JSON-RPC 2.0 response).
-  - All incidental logging from Python libraries is redirected to stderr so
-    stdout stays strictly framed.
+  - Native OS fd 1 is redirected to fd 2 at startup so accidental C/DLL output
+    never corrupts JSON-RPC framing.
+  - This module is the single normalization boundary between existing
+    ``windows_app`` Python return shapes and the Tauri frontend contract.
 """
 from __future__ import annotations
 
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 import json
 import os
 from pathlib import Path
@@ -27,15 +29,16 @@ from uuid import uuid4
 from windows_app import note_features
 from windows_app.settings import ClientError, default_workspace
 
-PROTOCOL_VERSION = '1.0'
+PROTOCOL_VERSION = '1.1'
 
-# Standard JSON-RPC 2.0 error codes
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 APP_ERROR = -32000
 REVIEW_BLOCKED = -32010
+
+MAX_STATE_ENTRIES = 2000
 
 DEFAULT_UI_PREFERENCES: dict[str, Any] = {
     'appearance': 'system',
@@ -130,6 +133,153 @@ class _RpcError(Exception):
         self.data = data
 
 
+# --- Schema normalizers (single source of truth between Python core & Tauri UI) ---
+
+def _normalize_note_status(raw_status: Any, approved: bool, source: Any) -> str:
+    s = str(raw_status or '')
+    if source == 'remote' or s in ('published', 'complete', 'superseded'):
+        return 'published'
+    if s in ('awaiting_publication',) or approved:
+        return 'approved'
+    if s in ('failed', 'blocked'):
+        return 'failed'
+    if s in ('awaiting_content_review', 'awaiting_review'):
+        return 'awaiting_review'
+    return 'published' if source != 'local' else 'awaiting_review'
+
+
+def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    out = dict(row)
+    note_id = str(out.get('id') or '')
+    source = 'local' if note_id.startswith('local:') or out.get('source') == 'local' else 'remote'
+    out['source'] = source
+    out['lecture_date'] = str(out.get('lecture_date') or out.get('date') or '')
+    out['term'] = str(out.get('term') or out.get('term_label') or '')
+    out['version'] = out.get('version') or out.get('review_version') or ''
+    out['status'] = _normalize_note_status(out.get('status'), bool(out.get('approved')), source)
+    raw_figs = out.get('figures')
+    if isinstance(raw_figs, dict) and isinstance(raw_figs.get('figures'), list):
+        out['figures'] = raw_figs['figures']
+    elif not isinstance(raw_figs, list):
+        out['figures'] = []
+    return out
+
+
+def _normalize_hardware(sample: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not sample or not isinstance(sample, dict):
+        return None
+    if 'gpu_util' in sample:
+        return sample
+    return {
+        'ts': sample.get('time', time.time()),
+        'gpu_util': round(float(sample.get('gpu_percent') or 0)),
+        'gpu_power_w': round(float(sample.get('gpu_watts') or 0), 1),
+        'vram_used_gb': round(float(sample.get('vram_used') or 0), 1),
+        'vram_total_gb': round(float(sample.get('vram_total') or 0), 1),
+        'ram_used_gb': round(float(sample.get('ram_used') or 0), 1),
+        'ram_total_gb': round(float(sample.get('ram_total') or 0), 1),
+        'cpu_util': round(float(sample.get('cpu_percent') or 0)),
+        'temp_c': round(float(sample.get('gpu_temp') or 0)),
+        'gpu_name': sample.get('gpu_name'),
+        'gpu_state': sample.get('gpu_state'),
+    }
+
+
+def _normalize_attention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        raw_kind = str(item.get('kind') or 'review')
+        if 'target_section' in item:
+            normalized.append(item)
+            continue
+        if raw_kind == 'publication':
+            kind, target_section, target_tab = 'push', 'workbench', 'sync'
+        elif raw_kind == 'recognition':
+            kind, target_section, target_tab = 'failed', 'workbench', 'recognize'
+        elif raw_kind == 'sync':
+            kind, target_section, target_tab = 'cloud', 'workbench', 'sync'
+        else:
+            kind, target_section, target_tab = 'review', 'notes', None
+        normalized.append({
+            'id': item.get('id', ''),
+            'kind': kind,
+            'title': item.get('title', ''),
+            'subtitle': item.get('subtitle') or item.get('detail') or '',
+            'target_section': target_section,
+            'target_tab': target_tab,
+            'note_id': item.get('note_id'),
+            'created_at': item.get('created_at') or '',
+        })
+    return normalized
+
+
+def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
+    if 'active_profile_id' in snap and 'courses' in snap:
+        return snap
+    raw_profiles = snap.get('profiles') or []
+    profiles = []
+    if isinstance(raw_profiles, list):
+        for p in raw_profiles:
+            if isinstance(p, dict):
+                profiles.append({
+                    'id': str(p.get('id') or 'default'),
+                    'name': str(p.get('name') or '未命名'),
+                    'instructions': str(p.get('instructions') or p.get('content') or ''),
+                    'builtin': bool(p.get('builtin')),
+                })
+    if not profiles:
+        profiles = [{
+            'id': 'default',
+            'name': '默认风格',
+            'instructions': str(snap.get('effective_profile') or snap.get('default_profile') or ''),
+            'builtin': True,
+        }]
+    courses: dict[str, str] = {}
+    for cid, entry in (snap.get('course_instructions') or {}).items():
+        if isinstance(entry, dict):
+            courses[str(cid)] = str(entry.get('instructions') or '')
+        elif isinstance(entry, str):
+            courses[str(cid)] = entry
+    return {
+        'active_profile_id': str(snap.get('active_profile') or profiles[0]['id']),
+        'profiles': profiles,
+        'courses': courses,
+    }
+
+
+def _normalize_ai_from_backend(ai: dict[str, Any] | None) -> dict[str, Any]:
+    ai = ai or {}
+    services = list(ai.get('services') or [])
+    routes: dict[str, str] = {}
+    for task, choice in (ai.get('tasks') or {}).items():
+        if isinstance(choice, dict) and choice.get('service'):
+            routes[str(task)] = str(choice['service'])
+    if isinstance(ai.get('routes'), dict):
+        for task, sid in ai['routes'].items():
+            if sid:
+                routes[str(task)] = str(sid)
+    return {
+        'primary': str(ai.get('primary') or ''),
+        'routes': routes,
+        'services': services,
+    }
+
+
+def _denormalize_ai_to_backend(ai: dict[str, Any]) -> dict[str, Any]:
+    out = dict(ai)
+    if 'routes' in out and 'tasks' not in out:
+        tasks = {}
+        for task, sid in (out.get('routes') or {}).items():
+            if sid:
+                tasks[str(task)] = {'service': str(sid)}
+        out['tasks'] = tasks
+    return out
+
+
 class RpcServer:
     """Thread-safe JSON-RPC 2.0 dispatcher wrapping Controller and workspace helpers."""
 
@@ -138,11 +288,14 @@ class RpcServer:
         self.workspace = Path(workspace)
         self._controller: Any | None = None
         self._controller_lock = threading.Lock()
+        self._materials_lock = threading.Lock()
         self._shutdown_event = threading.Event()
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='icn-rpc')
         self._enrollment_lock = threading.Lock()
         self._enrollment: Any | None = None
         self._state_lock = threading.Lock()
+        self._last_ready: list[dict[str, Any]] = []
+        self._last_scan: str = ''
         self._handlers: dict[str, Callable[[dict[str, Any]], Any]] = self._build_handlers()
 
     def controller(self) -> Any:
@@ -153,7 +306,7 @@ class RpcServer:
 
     def close(self) -> None:
         self._shutdown_event.set()
-        self._executor.shutdown(wait=True, cancel_futures=False)
+        self._executor.shutdown(wait=False, cancel_futures=True)
         with self._enrollment_lock:
             self._close_enrollment_locked()
         with self._controller_lock:
@@ -165,7 +318,8 @@ class RpcServer:
 
     def _close_enrollment_locked(self) -> None:
         if self._enrollment is not None:
-            close = getattr(self._enrollment, 'close', None)
+            session = getattr(self._enrollment, 'session', None)
+            close = getattr(session, 'close', None)
             if callable(close):
                 try:
                     close()
@@ -187,15 +341,15 @@ class RpcServer:
             'rpc.shutdown': self._handle_shutdown,
 
             # Status & Telemetry
-            'status.get': lambda _p: self.controller().status(),
-            'hardware.sample': lambda _p: self.controller().hardware_sample(),
-            'attention.list': lambda _p: self.controller().attention(),
+            'status.get': self._handle_status,
+            'hardware.sample': lambda _p: _normalize_hardware(self.controller().hardware_sample()),
+            'attention.list': lambda _p: _normalize_attention(self.controller().attention()),
             'attention.acknowledge': lambda p: self.controller().acknowledge_attention(list(p.get('ids') or [])),
 
             # Notes & Reader
-            'notes.list': lambda _p: self.controller().list_notes(),
-            'notes.read': lambda p: self.controller().read_note(str(p['note_id'])),
-            'notes.display': lambda p: self.controller().display_note(str(p['note_id'])),
+            'notes.list': lambda _p: [_normalize_note(n) for n in (self.controller().list_notes() or [])],
+            'notes.read': lambda p: _normalize_note(self.controller().read_note(str(p['note_id']))),
+            'notes.display': lambda p: _normalize_note(self.controller().display_note(str(p['note_id']))),
             'notes.related_corpus': lambda p: self.controller().related_corpus(p.get('catalog') or []),
             'notes.search': self._handle_notes_search,
             'notes.approve': lambda p: self.controller().approve(str(p['note_id']), p.get('version')),
@@ -203,52 +357,70 @@ class RpcServer:
             'notes.reprocess': lambda p: self.controller().reprocess(
                 str(p['note_id']), str(p['stage']), p.get('version')
             ),
-            'notes.export_markdown': lambda p: self.controller().export_markdown(str(p['note_id']), str(p['path'])),
+            'notes.export_markdown': self._handle_export_markdown,
 
             # Annotations
             'annotations.list': lambda _p: self.controller().list_annotations(),
             'annotations.for_note': lambda p: self.controller().annotations_for_note(
                 str(p['note_id']), p.get('note')
             ),
-            'annotations.upsert': lambda p: self.controller().upsert_annotation(dict(p.get('payload') or p)),
+            'annotations.upsert': self._handle_annotation_upsert,
             'annotations.delete': lambda p: self.controller().delete_annotation(str(p['id'])),
             'annotations.export_markdown': lambda p: self.controller().export_annotations_markdown(str(p['path'])),
 
             # Recognition & Queue
             'courses.list': lambda p: self.controller().courses(p.get('campus')),
-            'queue.scan': lambda p: self.controller().scan(p.get('course_ids')),
-            'queue.enqueue': lambda p: self.controller().enqueue(list(p.get('lecture_ids') or [])),
+            'queue.scan': self._handle_scan,
+            'queue.enqueue': self._handle_enqueue,
             'queue.enqueue_file': lambda p: self.controller().enqueue_file(
                 str(p['path']), p.get('title', ''), p.get('course_title', '')
             ),
             'queue.pause': lambda _p: self.controller().pause(),
-            'queue.resume': lambda p: self.controller().resume(p.get('confirmed_review_ids')),
+            'queue.resume': lambda p: self.controller().resume(p.get('confirmed_review_ids') or ()),
 
             # Sync & Publication
-            'sync.notes': lambda _p: self.controller().sync_notes(),
+            'sync.notes': lambda p: self.controller().sync_notes(
+                share_titles=bool(p.get('share_titles', False)),
+                update_shared_titles=bool(p.get('update_shared_titles', False)),
+            ),
             'sync.compare_remote': lambda p: self.controller().compare_remote(str(p['note_id'])),
-            'sync.keep_remote': lambda p: self.controller().keep_remote(str(p['note_id'])),
-            'sync.publish': lambda p: self.controller().publish(str(p['note_id'])),
-            'sync.publish_many': lambda p: self.controller().publish_many(list(p.get('requests') or [])),
+            'sync.keep_remote': lambda p: self.controller().keep_remote(
+                str(p['note_id']),
+                remote_sha256=str(p['remote_sha256']),
+            ),
+            'sync.publish': lambda p: self.controller().publish(
+                str(p['note_id']),
+                overwrite_sha256=p.get('overwrite_sha256'),
+                expected_sha256=p.get('expected_sha256'),
+                email=bool(p.get('email', False)),
+                dry_run=bool(p.get('dry_run', False)),
+            ),
+            'sync.publish_many': lambda p: self.controller().publish_many(
+                list(p.get('requests') or []),
+                email=bool(p.get('email', False)),
+                dry_run=bool(p.get('dry_run', False)),
+            ),
             'sync.local_titles': lambda _p: self.controller().local_title_candidates(),
             'sync.save_local_title': lambda p: self.controller().save_local_title(
                 str(p['sub_id']), str(p.get('topic', ''))
             ),
 
             # Course Materials
-            'materials.references': lambda _p: self.controller().materials.references(),
+            'materials.references': self._handle_materials_references,
             'materials.save': self._handle_materials_save,
             'materials.generate': self._handle_materials_generate,
             'materials.restore': self._handle_materials_restore,
 
             # Settings, AI & Prompts
-            'settings.get': lambda _p: self.controller().settings(),
-            'settings.save': lambda p: self.controller().save_settings(dict(p.get('payload') or {})),
+            'settings.get': self._handle_settings_get,
+            'settings.save': self._handle_settings_save,
             'settings.import_project': lambda p: self.controller().import_project(str(p['path'])),
             'settings.update_cloud': lambda p: self.controller().update_cloud(str(p['repo']), str(p.get('ids', ''))),
             'ai.list_models': lambda p: self.controller().list_models(dict(p.get('service') or {})),
-            'prompts.get': lambda _p: self.controller().summary_prompts(),
-            'prompts.save': lambda p: self.controller().save_summary_prompts(dict(p.get('payload') or {})),
+            'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
+            'prompts.save': lambda p: _normalize_prompts(
+                self.controller().save_summary_prompts(dict(p.get('payload') or {}))
+            ),
             'env.prepare_model': lambda _p: self.controller().prepare_model(),
             'env.doctor': self._handle_env_doctor,
 
@@ -261,10 +433,9 @@ class RpcServer:
             'accounts.list': self._handle_accounts_list,
             'accounts.create': self._handle_accounts_create,
 
-            # Campus TOTP Enrollment
+            # Campus TOTP Enrollment (maps to scripts.mac_otp_enrollment.Enrollment.step)
             'enrollment.start': self._handle_enrollment_start,
-            'enrollment.submit_captcha': self._handle_enrollment_captcha,
-            'enrollment.submit_sms': self._handle_enrollment_sms,
+            'enrollment.step': self._handle_enrollment_step,
             'enrollment.cancel': self._handle_enrollment_cancel,
         }
 
@@ -274,39 +445,116 @@ class RpcServer:
         self._shutdown_event.set()
         return {'ok': True}
 
+    def _handle_status(self, _params: dict[str, Any]) -> dict[str, Any]:
+        raw = self.controller().status() or {}
+        if not isinstance(raw, dict):
+            return {'jobs': [], 'paused': False, 'ready': []}
+        return {
+            **raw,
+            'jobs': list(raw.get('jobs') or []),
+            'paused': bool(raw.get('paused')),
+            'ready': list(raw.get('ready') if 'ready' in raw else self._last_ready),
+            'last_scan': raw.get('last_scan') or self._last_scan,
+        }
+
+    def _handle_scan(self, params: dict[str, Any]) -> dict[str, Any]:
+        rows = self.controller().scan(params.get('course_ids')) or []
+        with self._state_lock:
+            self._last_ready = list(rows)
+            self._last_scan = time.strftime('%H:%M:%S')
+        return {'found': list(rows)}
+
+    def _handle_enqueue(self, params: dict[str, Any]) -> Any:
+        lecture_ids = list(params.get('lecture_ids') or [])
+        plans = params.get('plans')
+        result = self.controller().enqueue(lecture_ids, plans=plans)
+        chosen = set(lecture_ids)
+        with self._state_lock:
+            self._last_ready = [r for r in self._last_ready if r.get('id') not in chosen]
+        return result
+
     def _handle_notes_search(self, params: dict[str, Any]) -> dict[str, Any]:
         query = str(params.get('query') or '')
         items = params.get('items')
         ctrl = self.controller()
         if items is None:
             items = ctrl.list_notes()
-        return note_features.search_notes(ctrl, items, query)
+        raw = note_features.search_notes(ctrl, items, query)
+        if isinstance(raw, tuple) and len(raw) == 2:
+            found, omitted = raw
+            return {'ids': [row[0] for row in found], 'matches': found, 'unreadable': omitted}
+        if isinstance(raw, dict):
+            return raw
+        return {'ids': [], 'matches': [], 'unreadable': 0}
+
+    def _handle_export_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.controller().export_markdown(
+            str(params['note_id']),
+            str(params['path']),
+            include_annotations=bool(params.get('include_annotations', True)),
+            handouts=bool(params.get('handouts', True)),
+            images=bool(params.get('images', True)),
+            transcript=bool(params.get('transcript', False)),
+        )
+        return {'ok': True, 'path': str(params['path'])}
+
+    def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
+        payload = params['payload'] if 'payload' in params else params
+        if not isinstance(payload, dict):
+            raise _RpcError(INVALID_PARAMS, 'annotation payload 必须为对象。')
+        return self.controller().upsert_annotation(dict(payload))
+
+    def _handle_materials_references(self, _params: dict[str, Any]) -> Any:
+        with self._materials_lock:
+            return self.controller().materials.references()
 
     def _handle_materials_save(self, params: dict[str, Any]) -> dict[str, Any]:
         course = str(params['course'])
         files = list(params.get('files') or [])
-        ctrl = self.controller()
-        ctrl.materials.save(course, files)
-        return {'ok': True, 'references': ctrl.materials.references()}
+        with self._materials_lock:
+            ctrl = self.controller()
+            ctrl.materials.save(course, files)
+            return {'ok': True, 'references': ctrl.materials.references()}
 
     def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
         note_id = str(params['note_id'])
         plan = dict(params['plan'])
-        ctrl = self.controller()
-        ctrl.materials.generate(ctrl, note_id, plan)
-        return {'ok': True, 'note': ctrl.display_note(note_id)}
+        with self._materials_lock:
+            ctrl = self.controller()
+            ctrl.materials.generate(ctrl, note_id, plan)
+            return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
 
     def _handle_materials_restore(self, params: dict[str, Any]) -> dict[str, Any]:
         note_id = str(params['note_id'])
-        ctrl = self.controller()
-        ctrl.materials.restore(note_id)
-        return {'ok': True, 'note': ctrl.display_note(note_id)}
+        with self._materials_lock:
+            ctrl = self.controller()
+            ctrl.materials.restore(note_id)
+            return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+
+    def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
+        status = dict(self.controller().settings() or {})
+        status['ai'] = _normalize_ai_from_backend(status.get('ai'))
+        return status
+
+    def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(params.get('payload') or {})
+        if isinstance(payload.get('ai_profiles'), dict):
+            payload['ai_profiles'] = _denormalize_ai_to_backend(payload['ai_profiles'])
+        result = self.controller().save_settings(payload)
+        if isinstance(result, dict):
+            out = dict(result)
+            if 'ai' in out:
+                out['ai'] = _normalize_ai_from_backend(out.get('ai'))
+            return out
+        return {'ok': True}
 
     def _handle_env_doctor(self, _params: dict[str, Any]) -> dict[str, Any]:
         from windows_app.settings import diagnostic
         ctrl = self.controller()
         current = ctrl.work.load()
-        return diagnostic(current.get('values', {}), ai=current.get('ai'))
+        status = diagnostic(current.get('values', {}), ai=current.get('ai'))
+        status['ai'] = _normalize_ai_from_backend(current.get('ai'))
+        return status
 
     def _prefs_path(self) -> Path:
         return self.workspace / 'ui-preferences.json'
@@ -326,7 +574,7 @@ class RpcServer:
             return merged
 
     def _handle_save_preferences(self, params: dict[str, Any]) -> dict[str, Any]:
-        updates = params.get('preferences') if 'preferences' in params else params
+        updates = params['preferences'] if 'preferences' in params else params
         if not isinstance(updates, dict):
             raise _RpcError(INVALID_PARAMS, 'preferences 必须为对象。')
         with self._state_lock:
@@ -350,7 +598,7 @@ class RpcServer:
             return state
 
     def _handle_save_reader_state(self, params: dict[str, Any]) -> dict[str, Any]:
-        updates = params.get('state') if 'state' in params else params
+        updates = params['state'] if 'state' in params else params
         if not isinstance(updates, dict):
             raise _RpcError(INVALID_PARAMS, 'state 必须为对象。')
         with self._state_lock:
@@ -359,16 +607,20 @@ class RpcServer:
             if isinstance(saved, dict):
                 current.update(saved)
             if 'last_note' in updates and isinstance(updates['last_note'], str):
-                current['last_note'] = updates['last_note']
+                current['last_note'] = updates['last_note'][:256]
             if 'setup_seen' in updates:
                 current['setup_seen'] = bool(updates['setup_seen'])
             if isinstance(updates.get('positions'), dict):
                 positions = dict(current.get('positions') or {})
-                positions.update(updates['positions'])
+                for k, v in updates['positions'].items():
+                    if isinstance(k, str) and len(positions) < MAX_STATE_ENTRIES:
+                        positions[k[:256]] = v
                 current['positions'] = positions
             if isinstance(updates.get('course_order'), dict):
                 order = dict(current.get('course_order') or {})
-                order.update(updates['course_order'])
+                for k, v in updates['course_order'].items():
+                    if isinstance(k, str) and isinstance(v, list) and len(order) < MAX_STATE_ENTRIES:
+                        order[k[:128]] = [str(x)[:128] for x in v[:200]]
                 current['course_order'] = order
             _atomic_write_json(self._reader_state_path(), current)
             return current
@@ -407,25 +659,28 @@ class RpcServer:
             raise _RpcError(INVALID_PARAMS, '请填写学号和密码。')
         with self._enrollment_lock:
             self._close_enrollment_locked()
-            self._enrollment = Enrollment(stuid, password)
-            return self._enrollment.start()
+            self._enrollment = Enrollment()
+            result = self._enrollment.step('login', {'student': stuid, 'password': password})
+            return dict(result) if isinstance(result, dict) else {'stage': 'unknown'}
 
-    def _handle_enrollment_captcha(self, params: dict[str, Any]) -> dict[str, Any]:
+    def _handle_enrollment_step(self, params: dict[str, Any]) -> dict[str, Any]:
+        action = str(params.get('action') or '').strip()
+        value = params.get('value', '')
         with self._enrollment_lock:
             if self._enrollment is None:
                 raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
-            return self._enrollment.submit_captcha(params.get('answer'))
-
-    def _handle_enrollment_sms(self, params: dict[str, Any]) -> dict[str, Any]:
-        code = str(params.get('code') or '').strip()
-        with self._enrollment_lock:
-            if self._enrollment is None:
-                raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
-            result = self._enrollment.submit_sms(code)
-            secret = result.get('secret') if isinstance(result, dict) else None
+            result = self._enrollment.step(action, value)
+            if not isinstance(result, dict):
+                return {'stage': 'unknown'}
+            secret = result.get('secret')
             if secret:
                 self.controller().save_settings({'UIS_OTP_SECRET': secret})
                 self._close_enrollment_locked()
+                # Never send raw OTP secret back over IPC once persisted.
+                sanitized = {k: v for k, v in result.items() if k != 'secret'}
+                sanitized['stage'] = 'done'
+                sanitized['bound'] = True
+                return sanitized
             return result
 
     def _handle_enrollment_cancel(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -462,10 +717,10 @@ class RpcServer:
             text = str(err)
             code = REVIEW_BLOCKED if 'SummaryReviewBlocked' in text else APP_ERROR
             return _error_response(req_id, code, text, {'error_type': type(err).__name__})
-        except KeyError as err:
+        except KeyError:
             if is_notification:
                 return None
-            return _error_response(req_id, INVALID_PARAMS, f'缺少必要参数: {err}')
+            return _error_response(req_id, INVALID_PARAMS, '缺少必要参数。')
         except Exception as err:
             # Never leak internal exception bodies, secrets, or URLs.
             if is_notification:
@@ -504,7 +759,6 @@ class RpcServer:
                 line = raw.strip()
                 if not line:
                     continue
-                # Fast-path shutdown synchronously so the loop exits immediately.
                 try:
                     preview = json.loads(line)
                     if isinstance(preview, dict) and preview.get('method') == 'rpc.shutdown':
@@ -518,11 +772,8 @@ class RpcServer:
                 futures.append(self._executor.submit(handle_line, line))
                 futures = [f for f in futures if not f.done()]
         finally:
-            for future in futures:
-                try:
-                    future.result(timeout=30)
-                except Exception:
-                    pass
+            if futures:
+                wait_futures(futures, timeout=15)
             self.close()
 
 
@@ -538,14 +789,20 @@ def _default_controller_factory(workspace: Path) -> Any:
     return Controller(workspace)
 
 
+def _redirect_native_stdout_to_stderr() -> TextIO:
+    """Duplicate OS fd 1 for JSON-RPC and point native fd 1 to stderr (fd 2)."""
+    proto_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return os.fdopen(proto_fd, 'w', encoding='utf-8', buffering=1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='iCourseNotes JSON-RPC 2.0 stdio bridge')
     parser.add_argument('--workspace', type=Path, default=default_workspace())
     args = parser.parse_args(argv)
 
-    # Preserve real protocol stdout before redirecting Python stdout to stderr.
-    protocol_out = sys.stdout
-    sys.stdout = sys.stderr
+    protocol_out = _redirect_native_stdout_to_stderr()
 
     workspace = args.workspace.resolve()
     if workspace.parent.name == 'Accounts' and re.fullmatch(r'[0-9a-f]{32}', workspace.name):
@@ -556,6 +813,11 @@ def main(argv: list[str] | None = None) -> int:
         server.serve(sys.stdin, protocol_out)
     except KeyboardInterrupt:
         server.close()
+    finally:
+        try:
+            protocol_out.close()
+        except OSError:
+            pass
     return 0
 
 

@@ -10,6 +10,10 @@ use tauri_plugin_opener::OpenerExt;
 use crate::window::apply_material;
 use crate::AppState;
 
+const SAFE_OPEN_EXTS: &[&str] = &[
+    "pdf", "md", "txt", "png", "jpg", "jpeg", "webp", "json", "csv",
+];
+
 #[tauri::command]
 pub async fn rpc_call(
     state: State<'_, AppState>,
@@ -65,29 +69,33 @@ pub async fn pick_files(
     extensions: Option<Vec<String>>,
     multiple: Option<bool>,
 ) -> Result<Vec<String>, String> {
-    let mut dialog = app.dialog().file();
-    if let Some(t) = title {
-        dialog = dialog.set_title(&t);
-    }
-    if let Some(exts) = extensions {
-        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        dialog = dialog.add_filter("Supported files", &refs);
-    }
-    let result = if multiple.unwrap_or(false) {
-        dialog
-            .blocking_pick_files()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.to_string())
-            .collect()
-    } else {
-        dialog
-            .blocking_pick_file()
-            .into_iter()
-            .map(|p| p.to_string())
-            .collect()
-    };
-    Ok(result)
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(t) = title {
+            dialog = dialog.set_title(&t);
+        }
+        if let Some(exts) = extensions {
+            let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+            dialog = dialog.add_filter("Supported files", &refs);
+        }
+        let result = if multiple.unwrap_or(false) {
+            dialog
+                .blocking_pick_files()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.to_string())
+                .collect()
+        } else {
+            dialog
+                .blocking_pick_file()
+                .into_iter()
+                .map(|p| p.to_string())
+                .collect()
+        };
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -95,11 +103,15 @@ pub async fn pick_directory(
     app: tauri::AppHandle,
     title: Option<String>,
 ) -> Result<Option<String>, String> {
-    let mut dialog = app.dialog().file();
-    if let Some(t) = title {
-        dialog = dialog.set_title(&t);
-    }
-    Ok(dialog.blocking_pick_folder().map(|p| p.to_string()))
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(t) = title {
+            dialog = dialog.set_title(&t);
+        }
+        Ok(dialog.blocking_pick_folder().map(|p| p.to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -109,18 +121,22 @@ pub async fn save_file(
     default_name: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
-    let mut dialog = app.dialog().file();
-    if let Some(t) = title {
-        dialog = dialog.set_title(&t);
-    }
-    if let Some(name) = default_name {
-        dialog = dialog.set_file_name(&name);
-    }
-    if let Some(exts) = extensions {
-        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        dialog = dialog.add_filter("Export", &refs);
-    }
-    Ok(dialog.blocking_save_file().map(|p| p.to_string()))
+    tokio::task::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(t) = title {
+            dialog = dialog.set_title(&t);
+        }
+        if let Some(name) = default_name {
+            dialog = dialog.set_file_name(&name);
+        }
+        if let Some(exts) = extensions {
+            let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+            dialog = dialog.add_filter("Export", &refs);
+        }
+        Ok(dialog.blocking_save_file().map(|p| p.to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -128,6 +144,16 @@ pub fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let target = PathBuf::from(&path);
     if !target.exists() {
         return Err("文件或目录不存在。".into());
+    }
+    if target.is_file() {
+        let ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !SAFE_OPEN_EXTS.contains(&ext.as_str()) {
+            return Err("出于安全考虑，仅允许打开文档或图片类型文件。".into());
+        }
     }
     app.opener()
         .open_path(path, None::<&str>)
@@ -146,10 +172,14 @@ pub fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), Strin
 
 #[tauri::command]
 pub fn switch_workspace(workspace: String) -> Result<(), String> {
+    let target = PathBuf::from(&workspace);
+    if !target.is_absolute() || (target.exists() && !target.is_dir()) {
+        return Err("无效的工作区目录路径。".into());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::process::Command::new(exe)
         .arg("--workspace")
-        .arg(workspace)
+        .arg(target)
         .spawn()
         .map_err(|e| format!("未能启动独立工作区窗口: {e}"))?;
     Ok(())
@@ -166,7 +196,7 @@ pub async fn export_pdf_from_html(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        return Err("WebView2 原生 PrintToPdf 需在 Windows 构建机完成 COM 绑定验证；当前可先导出 Markdown 或使用旧客户端导出 PDF。".into());
+        Err("WebView2 原生 PrintToPdf 需在 Windows 构建机完成 COM 绑定验证；当前可先导出 Markdown 或使用旧客户端导出 PDF。".into())
     }
     #[cfg(not(target_os = "windows"))]
     {

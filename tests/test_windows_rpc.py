@@ -99,7 +99,7 @@ class RpcServerTests(unittest.TestCase):
             started = threading.Event()
 
             class SlowController(FakeController):
-                def sync_notes(self):
+                def sync_notes(self, *, share_titles=False, update_shared_titles=False):
                     started.set()
                     time.sleep(0.15)
                     return {'synced': True}
@@ -155,6 +155,136 @@ class RpcServerTests(unittest.TestCase):
             with self.assertRaises(ClientError) as ctx:
                 materials.render_page('/nonexistent.pdf', 1)
             self.assertIn('pypdfium2', str(ctx.exception))
+
+    def test_schema_normalizers_and_forwarded_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class ContractController(FakeController):
+                def list_notes(self):
+                    return [{
+                        'id': 'local:42',
+                        'title': '图论',
+                        'course_title': '数据结构',
+                        'term_label': '2026 秋',
+                        'date': '2026-12-22',
+                        'review_version': 'rv1',
+                        'status': 'awaiting_content_review',
+                        'approved': False,
+                    }]
+
+                def hardware_sample(self):
+                    return {
+                        'time': 123.0,
+                        'gpu_percent': 77.4,
+                        'gpu_watts': 182.6,
+                        'vram_used': 6.42,
+                        'vram_total': 12.0,
+                        'ram_used': 10.5,
+                        'ram_total': 32.0,
+                        'cpu_percent': 23.1,
+                        'gpu_temp': 61.2,
+                    }
+
+                def attention(self):
+                    return [{'id': 'a1', 'kind': 'publication', 'title': '待推送', 'detail': '第 9 讲'}]
+
+                def summary_prompts(self):
+                    return {
+                        'active_profile': 'default',
+                        'profiles': [{'id': 'default', 'name': '默认', 'instructions': '严谨', 'builtin': True}],
+                        'course_instructions': {'101': {'course_title': '数据结构', 'instructions': '重证明'}},
+                    }
+
+                def keep_remote(self, note_id, *, remote_sha256):
+                    self.calls.append(('keep_remote', note_id, remote_sha256))
+                    return {'ok': True}
+
+                def publish(self, note_id, *, overwrite_sha256=None, expected_sha256=None, email=False, dry_run=False):
+                    self.calls.append(('publish', note_id, overwrite_sha256, expected_sha256, email, dry_run))
+                    return {'ok': True}
+
+                def export_markdown(self, note_id, path, *, include_annotations=True, **options):
+                    self.calls.append(('export_markdown', note_id, path, include_annotations, options))
+
+            ctrl_holder = []
+
+            def factory(ws):
+                c = ContractController(ws)
+                ctrl_holder.append(c)
+                return c
+
+            server = rpc.RpcServer(factory, Path(tmp), max_workers=2)
+            try:
+                notes = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']
+                self.assertEqual(notes[0]['source'], 'local')
+                self.assertEqual(notes[0]['lecture_date'], '2026-12-22')
+                self.assertEqual(notes[0]['term'], '2026 秋')
+                self.assertEqual(notes[0]['version'], 'rv1')
+                self.assertEqual(notes[0]['status'], 'awaiting_review')
+
+                hw = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'hardware.sample'})['result']
+                self.assertEqual(hw['gpu_util'], 77)
+                self.assertEqual(hw['gpu_power_w'], 182.6)
+                self.assertEqual(hw['vram_used_gb'], 6.4)
+                self.assertEqual(hw['temp_c'], 61)
+
+                att = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'attention.list'})['result']
+                self.assertEqual(att[0]['kind'], 'push')
+                self.assertEqual(att[0]['target_section'], 'workbench')
+                self.assertEqual(att[0]['target_tab'], 'sync')
+                self.assertEqual(att[0]['subtitle'], '第 9 讲')
+
+                prm = server.dispatch({'jsonrpc': '2.0', 'id': 4, 'method': 'prompts.get'})['result']
+                self.assertEqual(prm['active_profile_id'], 'default')
+                self.assertEqual(prm['courses']['101'], '重证明')
+
+                status = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'status.get'})['result']
+                self.assertIn('ready', status)
+
+                server.dispatch({
+                    'jsonrpc': '2.0', 'id': 6, 'method': 'sync.keep_remote',
+                    'params': {'note_id': 'local:42', 'remote_sha256': 'abc123'},
+                })
+                server.dispatch({
+                    'jsonrpc': '2.0', 'id': 7, 'method': 'sync.publish',
+                    'params': {'note_id': 'local:42', 'overwrite_sha256': 'abc123', 'email': True},
+                })
+                server.dispatch({
+                    'jsonrpc': '2.0', 'id': 8, 'method': 'notes.export_markdown',
+                    'params': {'note_id': 'local:42', 'path': '/tmp/out.md', 'include_annotations': False, 'transcript': True},
+                })
+                self.assertEqual(ctrl_holder[0].calls[0], ('keep_remote', 'local:42', 'abc123'))
+                self.assertEqual(ctrl_holder[0].calls[1], ('publish', 'local:42', 'abc123', None, True, False))
+                self.assertEqual(ctrl_holder[0].calls[2][3], False)
+                self.assertEqual(ctrl_holder[0].calls[2][4]['transcript'], True)
+            finally:
+                server.close()
+
+    def test_enrollment_strips_secret_after_saving(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = []
+
+            class SavingController(FakeController):
+                def save_settings(self, payload):
+                    saved.append(payload)
+
+            class FakeEnrollment:
+                session = types.SimpleNamespace(close=lambda: None)
+                def step(self, action, value=''):
+                    return {'stage': 'done', 'secret': 'TOPSECRETBASE32'}
+
+            server = rpc.RpcServer(SavingController, Path(tmp), max_workers=1)
+            try:
+                server._enrollment = FakeEnrollment()
+                resp = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'enrollment.step',
+                    'params': {'action': 'bind', 'value': '123456'},
+                })
+                self.assertTrue(resp['result']['bound'])
+                self.assertNotIn('secret', resp['result'])
+                self.assertNotIn('TOPSECRETBASE32', json.dumps(resp))
+                self.assertEqual(saved, [{'UIS_OTP_SECRET': 'TOPSECRETBASE32'}])
+            finally:
+                server.close()
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ Modes:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -172,10 +173,12 @@ def main() -> int:
         }}},
         {'jsonrpc': '2.0', 'id': 9, 'method': 'rpc.shutdown'},
     ]
+    rpc_env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     proc = subprocess.run(
         [py, '-m', 'windows_app.rpc', '--workspace', str(ws)],
         cwd=str(bundle),
-        input='\n'.join(json.dumps(r, ensure_ascii=False) for r in reqs) + '\n',
+        env=rpc_env,
+        input='\n'.join(json.dumps(r, ensure_ascii=True) for r in reqs) + '\n',
         text=True,
         encoding='utf-8',
         capture_output=True,
@@ -193,7 +196,7 @@ def main() -> int:
 
     for i in range(1, 10):
         if i not in res or 'result' not in res[i]:
-            raise SystemExit(f'RPC req {i} failed: {res.get(i)}')
+            raise SystemExit(f'RPC req {i} failed: {res.get(i)} stderr={proc.stderr}')
 
     for label, rid in (('save', 3), ('get', 4), ('doctor', 5)):
         svc = res[rid]['result']['ai']['services'][0]

@@ -1183,6 +1183,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--workspace', type=Path, default=default_workspace())
     args = parser.parse_args(argv)
 
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
     protocol_out = _redirect_native_stdout_to_stderr()
 
     workspace = args.workspace.resolve()

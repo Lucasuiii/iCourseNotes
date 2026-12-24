@@ -516,6 +516,160 @@ class RpcServerTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_materials_add_to_generate_end_to_end(self):
+        """Exercise real Materials.generate reference/digest/model checks with enriched UI refs."""
+        from windows_app.materials import Materials, destination
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_path = root / 'lecture.pdf'
+            pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+
+            class PlainStore:
+                def __init__(self, store_root, _key):
+                    self.root = Path(store_root)
+                    self.root.mkdir(parents=True, exist_ok=True)
+                    self._data: dict[str, dict] = {}
+
+                def exists(self, name):
+                    return (self.root / name).is_file()
+
+                def read(self, name):
+                    return json.loads((self.root / name).read_text(encoding='utf-8'))
+
+                def save(self, name, payload):
+                    (self.root / name).write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+
+            service = {
+                'id': 'srv1',
+                'kind': 'openai',
+                'base': 'https://api.example.com/v1',
+                'model': 'm1',
+                'effort': 'medium',
+                'maxTokens': 4096,
+                'key': 'sk-test',
+            }
+            base_note = {
+                'id': 'local:10',
+                'course_id': '101',
+                'sub_id': 'sub-10',
+                'title': '图论基础',
+                'date': '2026-12-22',
+                'summary': '# Original',
+                'transcript': 'hello',
+                'figures': {'figures': []},
+                'summary_model': 'm0',
+                'status': 'awaiting_content_review',
+                'publishable': True,
+            }
+
+            class RealMatController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    with patch('windows_app.materials.Store', PlainStore):
+                        self.materials = Materials(ws, 'k' * 64)
+                    self.work = types.SimpleNamespace(load=lambda: {
+                        'ai': {'primary': 'srv1', 'services': [service], 'tasks': {'handout': {'service': 'srv1'}}}
+                    })
+
+                def read_note(self, note_id):
+                    return dict(base_note, id=note_id)
+
+                def display_note(self, note_id):
+                    return self.materials.display(self.read_note(note_id))
+
+            def fake_supplement(note, plan, _files, _turn):
+                from src.ai.handouts import identity
+                return dict(
+                    identity(note),
+                    summary='# Supplemented',
+                    summary_model=plan['model'],
+                    citations=plan['pages'],
+                )
+
+            server = rpc.RpcServer(RealMatController, root, max_workers=1)
+            try:
+                added = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.add',
+                    'params': {'course': '101', 'path': str(pdf_path)},
+                })['result']
+                enriched_ref = added['references']['101'][0]
+                self.assertIn('name', enriched_ref)
+                self.assertIn('status', enriched_ref)
+
+                # Pass enriched UI reference straight back into materials.generate.
+                plan = {
+                    'course': '101',
+                    'file': enriched_ref,
+                    'numbers': [1],
+                    'textOnly': True,
+                    'api': destination(service),
+                }
+                with patch('windows_app.materials.extract', return_value=([{'id': enriched_ref['id'], 'number': 1, 'digest': enriched_ref['digest']}], {'page-1.txt': b'text'})), \
+                     patch('windows_app.materials.supplement', side_effect=fake_supplement):
+                    gen = server.dispatch({
+                        'jsonrpc': '2.0', 'id': 2, 'method': 'materials.generate',
+                        'params': {'note_id': 'local:10', 'plan': plan},
+                    })
+                self.assertIn('result', gen, f'Expected success, got: {gen}')
+                self.assertTrue(gen['result']['note']['handout_edition'])
+                self.assertEqual(gen['result']['note']['summary'], '# Supplemented')
+
+                # Restore original note.
+                restored = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'materials.restore',
+                    'params': {'note_id': 'local:10'},
+                })['result']['note']
+                self.assertFalse(restored.get('handout_edition', False))
+                self.assertEqual(restored['summary'], '# Original')
+            finally:
+                server.close()
+
+    def test_prompts_real_save_config_preserves_default_profile(self):
+        from src.ai import summary_prompts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / 'summary-prompts.json'
+
+            class RealPromptsController(FakeController):
+                def summary_prompts(self):
+                    return summary_prompts.prompt_snapshot(cfg_file)
+
+                def save_summary_prompts(self, payload):
+                    summary_prompts.save_config(payload, cfg_file)
+                    return summary_prompts.prompt_snapshot(cfg_file)
+
+            server = rpc.RpcServer(RealPromptsController, Path(tmp), max_workers=1)
+            try:
+                initial = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'prompts.get'})['result']
+                self.assertEqual(initial['profiles'][0]['id'], 'default')
+                self.assertTrue(initial['profiles'][0]['builtin'])
+
+                # Add custom profile and activate it.
+                initial['profiles'].append({'id': 'exam', 'name': '考前速览', 'instructions': '突出定理'})
+                initial['active_profile_id'] = 'exam'
+                initial['courses']['101'] = '强调复杂度'
+                saved = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'prompts.save',
+                    'params': {'payload': initial},
+                })['result']
+                ids = [p['id'] for p in saved['profiles']]
+                self.assertEqual(ids[0], 'default')
+                self.assertIn('exam', ids)
+                self.assertEqual(saved['active_profile_id'], 'exam')
+
+                # Switch back to default while keeping custom profile.
+                saved['active_profile_id'] = 'default'
+                reloaded = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'prompts.save',
+                    'params': {'payload': saved},
+                })['result']
+                self.assertEqual(reloaded['active_profile_id'], 'default')
+                self.assertEqual([p['id'] for p in reloaded['profiles']], ['default', 'exam'])
+                self.assertEqual(reloaded['courses']['101'], '强调复杂度')
+            finally:
+                server.close()
+
 
 if __name__ == '__main__':
     unittest.main()

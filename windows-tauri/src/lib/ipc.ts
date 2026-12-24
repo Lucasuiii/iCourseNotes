@@ -125,11 +125,18 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
     }
     case 'notes.approve_many': {
       const versions = (params.versions as Record<string, string>) || {};
-      Object.keys(versions).forEach((id) => {
+      const skipped: string[] = [];
+      Object.entries(versions).forEach(([id, ver]) => {
         const target = demoState.notes.find((n) => n.id === id);
-        if (target) target.status = 'approved';
+        if (!target || !target.publishable || target.status !== 'awaiting_review' || !ver || target.version !== ver) {
+          skipped.push(id);
+          return;
+        }
+        target.status = 'approved';
+        target.approved = true;
+        target.can_reprocess = false;
       });
-      return { ok: true, count: Object.keys(versions).length };
+      return skipped;
     }
     case 'notes.reprocess':
       return { ok: true, stage: params.stage };
@@ -232,14 +239,25 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       return { ...DEMO_REMOTE_COMPARE, note_id: String(params.note_id || DEMO_REMOTE_COMPARE.note_id) };
     case 'sync.keep_remote':
       return { ok: true };
-    case 'sync.publish':
-    case 'sync.publish_many': {
+    case 'sync.publish': {
       const targetId = params.note_id as string | undefined;
       if (targetId) {
         const n = demoState.notes.find((x) => x.id === targetId);
         if (n) n.status = 'published';
       }
-      return { ok: true };
+      return { status: 'published', message: '已推送并核对云端笔记。' };
+    }
+    case 'sync.publish_many': {
+      const requests = (params.requests as Array<{ note_id: string }>) || [];
+      const results = requests.map((req) => {
+        const n = demoState.notes.find((x) => x.id === req.note_id);
+        if (!n || n.status !== 'approved') {
+          return { note_id: req.note_id, status: 'failed', message: '请先审核通过' };
+        }
+        n.status = 'published';
+        return { note_id: req.note_id, status: 'published', message: '已推送' };
+      });
+      return { results };
     }
     case 'sync.local_titles':
       return demoState.notes

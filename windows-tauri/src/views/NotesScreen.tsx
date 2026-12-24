@@ -18,6 +18,7 @@ import { ReaderFrame, type ReaderFrameHandle } from '../components/ReaderFrame';
 import {
   canReorderCourses,
   getReviewBannerState,
+  getSidebarStatusBadge,
   moveCourseKey,
   reorderCourseKeys,
 } from '../lib/notesUtils';
@@ -311,6 +312,7 @@ export function NotesScreen(props: NotesScreenProps) {
               <div className="sidebar-section-label">本机新结果</div>
               {localPendingNotes.map((note) => {
                 const dot = courseTint(note.course_title, theme === 'dark');
+                const badge = getSidebarStatusBadge(note);
                 return (
                   <button
                     key={`pending-${note.id}`}
@@ -323,9 +325,11 @@ export function NotesScreen(props: NotesScreenProps) {
                       <span style={{ fontSize: 12.5, fontWeight: note.id === selectedNoteId ? 600 : 500, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {note.course_title}
                       </span>
-                      <span className="status-dot-label">
-                        {note.status === 'approved' ? '待推送' : '待审核'}
-                      </span>
+                      {badge && (
+                        <span className={`status-dot-label ${badge.tone}`}>
+                          {badge.label}
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 11.5, color: note.id === selectedNoteId ? 'var(--accent)' : 'var(--text-muted)', opacity: note.id === selectedNoteId ? 0.82 : 1, paddingLeft: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {note.lecture_date.slice(5)} · {note.title}
@@ -388,23 +392,26 @@ export function NotesScreen(props: NotesScreenProps) {
 
                 {!collapsed && (
                   <div className="course-children">
-                    {group.items.map((note) => (
-                      <button
-                        key={note.id}
-                        type="button"
-                        className={`note-row ${note.id === selectedNoteId ? 'active' : ''}`}
-                        onClick={() => onSelectNote(note.id)}
-                      >
-                        <span className="note-row-title">{note.title}</span>
-                        {note.source === 'local' && note.status !== 'published' ? (
-                          <span className="status-dot-label">
-                            {note.status === 'approved' ? '待推送' : '待审核'}
-                          </span>
-                        ) : (
-                          <span className="note-row-meta">{note.lecture_date.slice(5)}</span>
-                        )}
-                      </button>
-                    ))}
+                    {group.items.map((note) => {
+                      const badge = getSidebarStatusBadge(note);
+                      return (
+                        <button
+                          key={note.id}
+                          type="button"
+                          className={`note-row ${note.id === selectedNoteId ? 'active' : ''}`}
+                          onClick={() => onSelectNote(note.id)}
+                        >
+                          <span className="note-row-title">{note.title}</span>
+                          {badge ? (
+                            <span className={`status-dot-label ${badge.tone}`}>
+                              {badge.label}
+                            </span>
+                          ) : (
+                            <span className="note-row-meta">{note.lecture_date.slice(5)}</span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>

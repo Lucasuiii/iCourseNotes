@@ -40,4 +40,17 @@ describe('rpc demo transport', () => {
     expect(res.added).toBe(true);
     expect(res.references['101'].some((f) => f.name === 'sample-handout.pdf')).toBe(true);
   });
+
+  it('returns skipped ids from approve_many and per-item results from publish_many', async () => {
+    rpc.mode = 'demo';
+    const skipped = await rpc.call<string[]>('notes.approve_many', {
+      versions: { 'local-ds-08': 'wrong-version', 'missing-id': 'v1' },
+    });
+    expect(skipped).toEqual(['local-ds-08', 'missing-id']);
+
+    const pub = await rpc.call<{ results: Array<{ note_id: string; status: string }> }>('sync.publish_many', {
+      requests: [{ note_id: 'remote-ds-07' }],
+    });
+    expect(pub.results[0]).toMatchObject({ note_id: 'remote-ds-07', status: 'failed' });
+  });
 });

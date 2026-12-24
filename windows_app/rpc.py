@@ -230,35 +230,53 @@ def _normalize_attention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return normalized
 
 
+PERSISTED_MATERIAL_KEYS = ('path', 'id', 'digest')
+
+
+def _canonical_material_ref(item: dict[str, Any]) -> dict[str, Any]:
+    """Strip UI-only display fields so references match Materials.generate's stored schema."""
+    return {k: item[k] for k in PERSISTED_MATERIAL_KEYS if k in item}
+
+
 def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
     if 'active_profile_id' in snap and 'courses' in snap:
         return snap
     raw_profiles = snap.get('profiles') or []
-    profiles = []
+    default_text = str(snap.get('default_profile') or snap.get('effective_profile') or '')
+    profiles: list[dict[str, Any]] = []
+    seen_default = False
     if isinstance(raw_profiles, list):
         for p in raw_profiles:
-            if isinstance(p, dict):
-                profiles.append({
-                    'id': str(p.get('id') or 'default'),
-                    'name': str(p.get('name') or '未命名'),
-                    'instructions': str(p.get('instructions') or p.get('content') or ''),
-                    'builtin': bool(p.get('builtin')),
-                })
-    if not profiles:
-        profiles = [{
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get('id') or 'default')
+            is_default = pid == 'default' or bool(p.get('builtin'))
+            if is_default:
+                seen_default = True
+            profiles.append({
+                'id': pid,
+                'name': str(p.get('name') or ('默认笔记' if is_default else '未命名')),
+                'instructions': str(p.get('instructions') if 'instructions' in p else (p.get('content') or (default_text if is_default else ''))),
+                'builtin': is_default,
+            })
+    if not seen_default:
+        profiles.insert(0, {
             'id': 'default',
-            'name': '默认风格',
-            'instructions': str(snap.get('effective_profile') or snap.get('default_profile') or ''),
+            'name': '默认笔记',
+            'instructions': default_text,
             'builtin': True,
-        }]
+        })
     courses: dict[str, str] = {}
     for cid, entry in (snap.get('course_instructions') or {}).items():
         if isinstance(entry, dict):
             courses[str(cid)] = str(entry.get('instructions') or '')
         elif isinstance(entry, str):
             courses[str(cid)] = entry
+    active_id = str(snap.get('active_profile') or 'default')
+    if not any(p['id'] == active_id for p in profiles):
+        active_id = 'default'
     return {
-        'active_profile_id': str(snap.get('active_profile') or profiles[0]['id']),
+        'active_profile_id': active_id,
         'profiles': profiles,
         'courses': courses,
     }
@@ -754,11 +772,11 @@ class RpcServer:
 
     def _handle_materials_save(self, params: dict[str, Any]) -> dict[str, Any]:
         course = str(params['course'])
-        files = []
-        for item in (params.get('files') or []):
-            if isinstance(item, dict):
-                # Persist only the canonical backend reference keys.
-                files.append({k: item[k] for k in ('path', 'id', 'digest') if k in item})
+        files = [
+            _canonical_material_ref(item)
+            for item in (params.get('files') or [])
+            if isinstance(item, dict)
+        ]
         with self._materials_lock:
             ctrl = self.controller()
             ctrl.materials.save(course, files)
@@ -767,6 +785,8 @@ class RpcServer:
     def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
         note_id = str(params['note_id'])
         plan = dict(params['plan'])
+        if isinstance(plan.get('file'), dict):
+            plan['file'] = _canonical_material_ref(plan['file'])
         with self._materials_lock:
             ctrl = self.controller()
             ctrl.materials.generate(ctrl, note_id, plan)

@@ -631,7 +631,19 @@ button:disabled {
   width: 5.5px;
   height: 5.5px;
   border-radius: 50%;
-  background: var(--status-warn);
+  background: currentColor;
+}
+
+.status-dot-label.danger {
+  color: var(--status-danger);
+}
+
+.status-dot-label.accent {
+  color: var(--accent);
+}
+
+.status-dot-label.muted {
+  color: var(--text-faint);
 }
 
 .term-select {

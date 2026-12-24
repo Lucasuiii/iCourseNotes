@@ -17,7 +17,13 @@ import { ToastStack } from './components/ToastStack';
 import { useShortcuts } from './hooks/useShortcuts';
 import { DEMO_HARDWARE_HISTORY } from './lib/demoData';
 import { native, rpc } from './lib/ipc';
-import { createLatestRequestGuard, isReviewableNote } from './lib/notesUtils';
+import {
+  createLatestRequestGuard,
+  isReviewableNote,
+  summarizeApproveMany,
+  summarizePublishMany,
+  type PublishManyItemResult,
+} from './lib/notesUtils';
 import { applyThemeToDocument, DEFAULT_PREFERENCES } from './lib/theme';
 import type {
   AccountInfo,
@@ -106,6 +112,8 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchGuardRef = useRef(createLatestRequestGuard());
   const noteLoadGuardRef = useRef(createLatestRequestGuard());
+  const selectedNoteIdRef = useRef(selectedNoteId);
+  selectedNoteIdRef.current = selectedNoteId;
   const toastSeq = useRef(1);
 
   const toast = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
@@ -430,12 +438,18 @@ export default function App() {
             onApproveNote={async (note) => {
               // Match reader_view.py: approving while viewing a handout edition first switches back to the original note.
               if (note.handout_edition) {
+                const targetId = note.id;
+                const token = noteLoadGuardRef.current.next();
                 try {
-                  const original = await rpc.call<NotePayload>('notes.read', { note_id: note.id });
-                  setActiveNote(original);
-                  toast('已切换回原始笔记，请核对后再审核通过', 'info');
+                  const original = await rpc.call<NotePayload>('notes.read', { note_id: targetId });
+                  if (selectedNoteIdRef.current === targetId && noteLoadGuardRef.current.isCurrent(token)) {
+                    setActiveNote(original);
+                    toast('已切换回原始笔记，请核对后再审核通过', 'info');
+                  }
                 } catch (err) {
-                  toast(String(err), 'error');
+                  if (selectedNoteIdRef.current === targetId && noteLoadGuardRef.current.isCurrent(token)) {
+                    toast(String(err), 'error');
+                  }
                 }
                 return;
               }
@@ -454,11 +468,18 @@ export default function App() {
               toast(`已提交「${stage === 'summary' ? '重新生成摘要' : stage === 'figures' ? '重新配图' : '重新理论核验'}」`, 'success');
             }}
             onRestoreOriginal={async (noteId) => {
-              await rpc.call('materials.restore', { note_id: noteId });
-              const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: noteId });
-              setActiveNote(refreshed);
-              await refreshCore();
-              toast('已恢复原始笔记版本', 'success');
+              const token = noteLoadGuardRef.current.next();
+              try {
+                await rpc.call('materials.restore', { note_id: noteId });
+                const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: noteId });
+                if (selectedNoteIdRef.current === noteId && noteLoadGuardRef.current.isCurrent(token)) {
+                  setActiveNote(refreshed);
+                }
+                await refreshCore();
+                toast('已恢复原始笔记版本', 'success');
+              } catch (err) {
+                toast(String(err), 'error');
+              }
             }}
             onGoToSync={() => {
               setSection('workbench');
@@ -626,9 +647,18 @@ export default function App() {
                         note_id: c.note_id,
                         expected_sha256: c.local_sha,
                       }));
-                      await rpc.call('sync.publish_many', { requests });
+                      const res = await rpc.call<{ results?: PublishManyItemResult[] }>('sync.publish_many', { requests });
+                      const summary = summarizePublishMany(res?.results, notes);
                       await refreshCore();
-                      toast(`已提交批量推送 (${requests.length} 讲)`, 'success');
+                      const currentId = selectedNoteIdRef.current;
+                      if (currentId && summary.succeededIds.includes(currentId)) {
+                        const token = noteLoadGuardRef.current.next();
+                        const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: currentId });
+                        if (selectedNoteIdRef.current === currentId && noteLoadGuardRef.current.isCurrent(token)) {
+                          setActiveNote(refreshed);
+                        }
+                      }
+                      toast(summary.message, summary.kind);
                     } catch (err) {
                       toast(String(err), 'error');
                     }
@@ -692,7 +722,7 @@ export default function App() {
                     const primary = settings?.ai.services.find((s) => s.id === (settings.ai.routes.handout || settings.ai.primary));
                     const plan = {
                       course: params.courseId,
-                      file: refFile,
+                      file: { id: refFile.id, path: refFile.path, digest: refFile.digest },
                       numbers,
                       textOnly: params.textOnly,
                       instructions: params.instructions,
@@ -886,13 +916,23 @@ export default function App() {
           note={approvalTarget}
           onClose={() => setApprovalTarget(null)}
           onConfirm={async () => {
-            await rpc.call('notes.approve', { note_id: approvalTarget.id, version: approvalTarget.version });
-            setApprovalTarget(null);
-            await refreshCore();
-            if (activeNote?.id === approvalTarget.id) {
-              setActiveNote({ ...activeNote, status: 'approved' });
+            const approvedId = approvalTarget.id;
+            const approvedVersion = approvalTarget.version;
+            try {
+              await rpc.call('notes.approve', { note_id: approvedId, version: approvedVersion });
+              setApprovalTarget(null);
+              await refreshCore();
+              if (selectedNoteIdRef.current === approvedId) {
+                const token = noteLoadGuardRef.current.next();
+                const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: approvedId });
+                if (selectedNoteIdRef.current === approvedId && noteLoadGuardRef.current.isCurrent(token)) {
+                  setActiveNote(refreshed);
+                }
+              }
+              toast('已审核通过，可前往工作台推送', 'success');
+            } catch (err) {
+              toast(String(err), 'error');
             }
-            toast('已审核通过，可前往工作台推送', 'success');
           }}
         />
       )}
@@ -1019,10 +1059,23 @@ export default function App() {
           onClose={() => setBatchReviewOpen(false)}
           onApprove={async (ids) => {
             const versions = Object.fromEntries(ids.map((id) => [id, notes.find((n) => n.id === id)?.version || '']));
-            await rpc.call('notes.approve_many', { versions });
-            setBatchReviewOpen(false);
-            await refreshCore();
-            toast(`已批量审核通过 ${ids.length} 讲`, 'success');
+            try {
+              const skipped = await rpc.call<string[]>('notes.approve_many', { versions });
+              const summary = summarizeApproveMany(ids, skipped, notes);
+              setBatchReviewOpen(false);
+              await refreshCore();
+              const currentId = selectedNoteIdRef.current;
+              if (currentId && summary.succeededIds.includes(currentId)) {
+                const token = noteLoadGuardRef.current.next();
+                const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: currentId });
+                if (selectedNoteIdRef.current === currentId && noteLoadGuardRef.current.isCurrent(token)) {
+                  setActiveNote(refreshed);
+                }
+              }
+              toast(summary.message, summary.kind);
+            } catch (err) {
+              toast(String(err), 'error');
+            }
           }}
         />
       )}

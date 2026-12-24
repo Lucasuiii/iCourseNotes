@@ -3,9 +3,12 @@ import {
   canReorderCourses,
   createLatestRequestGuard,
   getReviewBannerState,
+  getSidebarStatusBadge,
   isReviewableNote,
   moveCourseKey,
   reorderCourseKeys,
+  summarizeApproveMany,
+  summarizePublishMany,
 } from './notesUtils';
 import type { NotePayload } from './types';
 
@@ -114,5 +117,38 @@ describe('async search latest-request guard', () => {
     const t3 = guard.next();
     expect(guard.isCurrent(t3)).toBe(true);
     expect(guard.isCurrent(t2)).toBe(false);
+  });
+});
+
+describe('unified sidebar status badge and batch summaries', () => {
+  it('never labels failed, running, or local_only notes as 待审核', () => {
+    expect(getSidebarStatusBadge(makeNote({ status: 'failed', publishable: false }))).toEqual({ label: '失败', tone: 'danger' });
+    expect(getSidebarStatusBadge(makeNote({ status: 'running', publishable: false }))).toEqual({ label: '处理中', tone: 'accent' });
+    expect(getSidebarStatusBadge(makeNote({ status: 'local_only', publishable: false }))).toEqual({ label: '仅本机', tone: 'muted' });
+    expect(getSidebarStatusBadge(makeNote({ status: 'approved', approved: true }))).toEqual({ label: '待推送', tone: 'warn' });
+    expect(getSidebarStatusBadge(makeNote({ status: 'awaiting_review', publishable: true, version: 'v1' }))).toEqual({ label: '待审核', tone: 'warn' });
+    expect(getSidebarStatusBadge(makeNote({ source: 'remote', status: 'published' }))).toBeNull();
+  });
+
+  it('summarizes approve_many all-success, partial failure, and total failure accurately', () => {
+    const notes = [makeNote({ id: 'n1', title: '第 1 讲' }), makeNote({ id: 'n2', title: '第 2 讲' })];
+    expect(summarizeApproveMany(['n1', 'n2'], [], notes)).toMatchObject({ kind: 'success', succeededIds: ['n1', 'n2'], failedIds: [] });
+    expect(summarizeApproveMany(['n1', 'n2'], ['n2'], notes)).toMatchObject({ kind: 'info', succeededIds: ['n1'], failedIds: ['n2'] });
+    expect(summarizeApproveMany(['n1', 'n2'], ['n1', 'n2'], notes)).toMatchObject({ kind: 'error', succeededIds: [], failedIds: ['n1', 'n2'] });
+  });
+
+  it('summarizes publish_many per-item results accurately', () => {
+    const notes = [makeNote({ id: 'n1', title: '第 1 讲' }), makeNote({ id: 'n2', title: '第 2 讲' })];
+    const partial = summarizePublishMany(
+      [
+        { note_id: 'n1', status: 'published' },
+        { note_id: 'n2', status: 'failed', message: '远端已变化' },
+      ],
+      notes
+    );
+    expect(partial.kind).toBe('info');
+    expect(partial.succeededIds).toEqual(['n1']);
+    expect(partial.failedIds).toEqual(['n2']);
+    expect(partial.message).toContain('远端已变化');
   });
 });

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Check, CheckCircle2, CloudDownload, Edit3, GitCompare, Upload } from 'lucide-react';
+import { isReviewableNote } from '../lib/notesUtils';
 import type { NoteMeta, QueueStatus } from '../lib/types';
 
 interface SyncViewProps {
@@ -27,7 +28,7 @@ export function SyncView({
   onOpenLocalTitles,
   onGoToNote,
 }: SyncViewProps) {
-  const unapproved = notes.filter((n) => n.source === 'local' && n.status === 'awaiting_review');
+  const unapproved = notes.filter((n) => isReviewableNote(n));
   const pushable = notes.filter((n) => n.source === 'local' && n.status === 'approved');
   const published = notes.filter((n) => n.source === 'remote' || n.status === 'published').slice(0, 6);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(pushable.map((n) => n.id)));

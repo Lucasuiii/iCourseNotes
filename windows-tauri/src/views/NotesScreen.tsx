@@ -15,6 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { ReaderFrame, type ReaderFrameHandle } from '../components/ReaderFrame';
+import {
+  canReorderCourses,
+  getReviewBannerState,
+  moveCourseKey,
+  reorderCourseKeys,
+} from '../lib/notesUtils';
 import { courseTint } from '../lib/theme';
 import type { Accent, AnnotationItem, GithubProfile, NoteMeta, NotePayload, RenderReport, Surface } from '../lib/types';
 
@@ -37,9 +43,9 @@ interface NotesScreenProps {
   onUpdateCourseOrder: (term: string, order: string[]) => void;
   onSelectNote: (id: string) => void;
   onApproveNote: (note: NoteMeta) => void;
-  onUnapproveNote: (noteId: string) => void;
   onReprocess: (noteId: string, stage: 'summary' | 'figures' | 'review') => void;
   onRestoreOriginal: (noteId: string) => void;
+  onTermChange?: (term: string) => void;
   onGoToSync: () => void;
   onOpenWorkspace: () => void;
   onOpenMaterials: (courseId: string) => void;
@@ -88,9 +94,9 @@ export function NotesScreen(props: NotesScreenProps) {
     onUpdateCourseOrder,
     onSelectNote,
     onApproveNote,
-    onUnapproveNote,
     onReprocess,
     onRestoreOriginal,
+    onTermChange,
     onGoToSync,
     onOpenWorkspace,
     onOpenMaterials,
@@ -218,27 +224,30 @@ export function NotesScreen(props: NotesScreenProps) {
     window.addEventListener('mouseup', onUp);
   };
 
+  const isSearching = !canReorderCourses(searchQuery);
+
   const reorderCourses = (source: string, target: string) => {
-    if (!source || !target || source === target) return;
-    const keys = groupedCourses.map((g) => g.courseKey);
-    const from = keys.indexOf(source);
-    const to = keys.indexOf(target);
-    if (from < 0 || to < 0) return;
-    keys.splice(from, 1);
-    keys.splice(to, 0, source);
-    onUpdateCourseOrder(activeTerm, keys);
+    const next = reorderCourseKeys(
+      groupedCourses.map((g) => g.courseKey),
+      source,
+      target,
+      searchQuery
+    );
+    if (next) onUpdateCourseOrder(activeTerm, next);
   };
 
   const moveCourse = (courseKey: string, delta: -1 | 1) => {
-    const keys = groupedCourses.map((g) => g.courseKey);
-    const idx = keys.indexOf(courseKey);
-    const next = idx + delta;
-    if (idx < 0 || next < 0 || next >= keys.length) return;
-    [keys[idx], keys[next]] = [keys[next], keys[idx]];
-    onUpdateCourseOrder(activeTerm, keys);
+    const next = moveCourseKey(
+      groupedCourses.map((g) => g.courseKey),
+      courseKey,
+      delta,
+      searchQuery
+    );
+    if (next) onUpdateCourseOrder(activeTerm, next);
   };
 
-  const showReviewBanner = activeNote && activeNote.source === 'local' && activeNote.status !== 'published';
+  const reviewState = getReviewBannerState(activeNote);
+  const showReviewBanner = reviewState.kind !== 'none';
 
   return (
     <div className="notes-layout">
@@ -254,7 +263,10 @@ export function NotesScreen(props: NotesScreenProps) {
             <select
               className="term-select"
               value={activeTerm}
-              onChange={(e) => setActiveTerm(e.target.value)}
+              onChange={(e) => {
+                setActiveTerm(e.target.value);
+                onTermChange?.(e.target.value);
+              }}
               aria-label="选择学期"
             >
               {terms.map((term) => (
@@ -331,20 +343,23 @@ export function NotesScreen(props: NotesScreenProps) {
               <div key={group.courseKey} className="course-group">
                 <button
                   type="button"
-                  draggable
+                  draggable={!isSearching}
                   className={`course-header ${dragOverKey === group.courseKey ? 'drag-over' : ''}`}
                   onClick={() =>
                     setCollapsedCourses((prev) => ({ ...prev, [group.courseKey]: !prev[group.courseKey] }))
                   }
-                  onDragStart={() => setDragKey(group.courseKey)}
+                  onDragStart={() => {
+                    if (!isSearching) setDragKey(group.courseKey);
+                  }}
                   onDragOver={(e) => {
+                    if (isSearching) return;
                     e.preventDefault();
                     if (dragKey && dragKey !== group.courseKey) setDragOverKey(group.courseKey);
                   }}
                   onDragLeave={() => setDragOverKey((k) => (k === group.courseKey ? null : k))}
                   onDrop={(e) => {
                     e.preventDefault();
-                    if (dragKey) reorderCourses(dragKey, group.courseKey);
+                    if (!isSearching && dragKey) reorderCourses(dragKey, group.courseKey);
                     setDragKey(null);
                     setDragOverKey(null);
                   }}
@@ -438,11 +453,25 @@ export function NotesScreen(props: NotesScreenProps) {
         {showReviewBanner && activeNote && (
           <div className="review-banner">
             <div className="row" style={{ gap: 8, minWidth: 0 }}>
-              {activeNote.status === 'approved' ? (
+              {reviewState.kind === 'approved' ? (
                 <>
                   <CheckCircle2 size={14} style={{ color: 'var(--status-ok)', flexShrink: 0 }} />
                   <span style={{ fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap' }}>
                     已审核通过，等待推送至云端
+                  </span>
+                </>
+              ) : reviewState.kind === 'failed' ? (
+                <>
+                  <AlertTriangle size={14} style={{ color: 'var(--status-danger)', flexShrink: 0 }} />
+                  <span style={{ fontWeight: 500, color: 'var(--status-danger)', whiteSpace: 'nowrap' }}>
+                    处理未完成，请在工作台检查或重试
+                  </span>
+                </>
+              ) : reviewState.kind === 'unpublishable' ? (
+                <>
+                  <Eye size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                  <span style={{ fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                    本机结果 · 仅本机阅读，暂不可审核推送
                   </span>
                 </>
               ) : (
@@ -476,69 +505,64 @@ export function NotesScreen(props: NotesScreenProps) {
                 </button>
               )}
 
-              {activeNote.status === 'approved' ? (
+              {reviewState.kind === 'approved' ? (
+                <button type="button" className="btn btn-sm btn-primary" onClick={onGoToSync}>
+                  前往同步
+                </button>
+              ) : reviewState.kind === 'awaiting_review' ? (
                 <>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => onUnapproveNote(activeNote.id)}
-                  >
-                    撤回审核
-                  </button>
-                  <button type="button" className="btn btn-sm btn-primary" onClick={onGoToSync}>
-                    前往同步
-                  </button>
-                </>
-              ) : (
-                <>
-                  <div className="popover-anchor" ref={reprocessRef}>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => setReprocessOpen((v) => !v)}
-                    >
-                      <RefreshCw size={12} /> 重新处理
+                  {reviewState.canReprocess && (
+                    <div className="popover-anchor" ref={reprocessRef}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setReprocessOpen((v) => !v)}
+                      >
+                        <RefreshCw size={12} /> 重新处理
+                      </button>
+                      {reprocessOpen && (
+                        <div className="popover-panel" style={{ width: 164, padding: 4 }}>
+                          <button
+                            type="button"
+                            className="context-menu-item"
+                            onClick={() => {
+                              setReprocessOpen(false);
+                              onReprocess(activeNote.id, 'summary');
+                            }}
+                          >
+                            重新生成摘要
+                          </button>
+                          <button
+                            type="button"
+                            className="context-menu-item"
+                            onClick={() => {
+                              setReprocessOpen(false);
+                              onReprocess(activeNote.id, 'figures');
+                            }}
+                          >
+                            重新配图
+                          </button>
+                          <button
+                            type="button"
+                            className="context-menu-item"
+                            onClick={() => {
+                              setReprocessOpen(false);
+                              onReprocess(activeNote.id, 'review');
+                            }}
+                          >
+                            重新理论核验
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {reviewState.canApprove && (
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => onApproveNote(activeNote)}>
+                      {reviewState.approveLabel}
                     </button>
-                    {reprocessOpen && (
-                      <div className="popover-panel" style={{ width: 164, padding: 4 }}>
-                        <button
-                          type="button"
-                          className="context-menu-item"
-                          onClick={() => {
-                            setReprocessOpen(false);
-                            onReprocess(activeNote.id, 'summary');
-                          }}
-                        >
-                          重新生成摘要
-                        </button>
-                        <button
-                          type="button"
-                          className="context-menu-item"
-                          onClick={() => {
-                            setReprocessOpen(false);
-                            onReprocess(activeNote.id, 'figures');
-                          }}
-                        >
-                          重新配图
-                        </button>
-                        <button
-                          type="button"
-                          className="context-menu-item"
-                          onClick={() => {
-                            setReprocessOpen(false);
-                            onReprocess(activeNote.id, 'review');
-                          }}
-                        >
-                          重新理论核验
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => onApproveNote(activeNote)}>
-                    审核通过…
-                  </button>
+                  )}
                 </>
-              )}
+              ) : null}
             </div>
           </div>
         )}
@@ -592,6 +616,8 @@ export function NotesScreen(props: NotesScreenProps) {
           <button
             type="button"
             className="context-menu-item"
+            disabled={isSearching}
+            title={isSearching ? '搜索期间不可调整学期排序' : undefined}
             onClick={() => {
               moveCourse(contextMenu.courseKey, -1);
               setContextMenu(null);
@@ -602,6 +628,8 @@ export function NotesScreen(props: NotesScreenProps) {
           <button
             type="button"
             className="context-menu-item"
+            disabled={isSearching}
+            title={isSearching ? '搜索期间不可调整学期排序' : undefined}
             onClick={() => {
               moveCourse(contextMenu.courseKey, 1);
               setContextMenu(null);
@@ -612,8 +640,10 @@ export function NotesScreen(props: NotesScreenProps) {
           <button
             type="button"
             className="context-menu-item"
+            disabled={isSearching}
+            title={isSearching ? '搜索期间不可重置学期排序' : undefined}
             onClick={() => {
-              onUpdateCourseOrder(contextMenu.term, []);
+              if (!isSearching) onUpdateCourseOrder(contextMenu.term, []);
               setContextMenu(null);
             }}
           >

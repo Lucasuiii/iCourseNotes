@@ -36,7 +36,11 @@ export interface ReaderState {
 export interface NoteMeta {
   id: string;
   source: 'remote' | 'local';
-  status?: 'awaiting_review' | 'approved' | 'published' | 'failed';
+  status?: 'awaiting_review' | 'approved' | 'published' | 'failed' | 'local_only' | 'running';
+  raw_status?: string;
+  publishable?: boolean;
+  can_reprocess?: boolean;
+  approved?: boolean;
   course_id: string | number;
   course_title: string;
   term: string;

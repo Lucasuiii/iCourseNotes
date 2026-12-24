@@ -29,4 +29,15 @@ describe('rpc demo transport', () => {
     rpc.mode = 'demo';
     await expect(rpc.call('notes.read', { note_id: 'does-not-exist' })).rejects.toThrow('未找到该笔记');
   });
+
+  it('supports materials.add without fabricating fake frontend hashes', async () => {
+    rpc.mode = 'demo';
+    const res = await rpc.call<{ ok: boolean; added: boolean; references: Record<string, Array<{ name: string }>> }>(
+      'materials.add',
+      { course: '101', path: '/tmp/sample-handout.pdf' }
+    );
+    expect(res.ok).toBe(true);
+    expect(res.added).toBe(true);
+    expect(res.references['101'].some((f) => f.name === 'sample-handout.pdf')).toBe(true);
+  });
 });

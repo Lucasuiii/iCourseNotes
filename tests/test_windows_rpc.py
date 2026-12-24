@@ -409,6 +409,113 @@ class RpcServerTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_note_capabilities_and_strict_status_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class MixedNotesController(FakeController):
+                def list_notes(self):
+                    return [
+                        {'id': 'local:1', 'status': 'failed', 'publishable': False, 'approved': False},
+                        {'id': 'local:2', 'status': 'blocked', 'publishable': False, 'approved': False},
+                        {'id': 'local:3', 'status': 'complete', 'publishable': False, 'approved': False},
+                        {'id': 'local:4', 'status': 'awaiting_content_review', 'publishable': True, 'can_reprocess': True, 'review_version': 'v4'},
+                        {'id': 'local:5', 'status': 'awaiting_publication', 'publishable': True, 'approved': True, 'review_version': 'v5'},
+                    ]
+
+            server = rpc.RpcServer(MixedNotesController, Path(tmp), max_workers=1)
+            try:
+                rows = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']
+                by_id = {r['id']: r for r in rows}
+                self.assertEqual(by_id['local:1']['status'], 'failed')
+                self.assertFalse(by_id['local:1']['publishable'])
+                self.assertEqual(by_id['local:2']['status'], 'failed')
+                self.assertEqual(by_id['local:3']['status'], 'local_only')
+                self.assertFalse(by_id['local:3']['publishable'])
+                self.assertEqual(by_id['local:4']['status'], 'awaiting_review')
+                self.assertTrue(by_id['local:4']['can_reprocess'])
+                self.assertTrue(by_id['local:4']['publishable'])
+                self.assertEqual(by_id['local:5']['status'], 'approved')
+                self.assertTrue(by_id['local:5']['approved'])
+            finally:
+                server.close()
+
+    def test_prompts_round_trip_matches_normalize_config(self):
+        from src.ai.summary_prompts import normalize_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stored = []
+
+            class PromptsController(FakeController):
+                def summary_prompts(self):
+                    return {
+                        'active_profile': 'default',
+                        'profiles': [{'id': 'default', 'name': '默认笔记', 'content': '', 'builtin': True}],
+                        'course_instructions': {'101': {'course_title': '数据结构', 'instructions': '重证明'}},
+                    }
+
+                def save_summary_prompts(self, payload):
+                    normalized = normalize_config(payload)
+                    stored.append(normalized)
+                    return {
+                        'active_profile': normalized['active_profile'],
+                        'profiles': [{'id': 'default', 'name': '默认笔记', 'content': '', 'builtin': True}, *normalized['profiles']],
+                        'course_instructions': normalized['course_instructions'],
+                    }
+
+            server = rpc.RpcServer(PromptsController, Path(tmp), max_workers=1)
+            try:
+                ui_snap = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'prompts.get'})['result']
+                ui_snap['profiles'].append({'id': 'exam', 'name': '考前速览', 'instructions': '突出定理结论'})
+                ui_snap['active_profile_id'] = 'exam'
+                ui_snap['courses']['103'] = '强调协议状态机'
+                res = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'prompts.save', 'params': {'payload': ui_snap}})
+                self.assertIn('result', res)
+                self.assertEqual(stored[0]['active_profile'], 'exam')
+                self.assertEqual(stored[0]['profiles'], [{'id': 'exam', 'name': '考前速览', 'content': '突出定理结论'}])
+                self.assertEqual(stored[0]['course_instructions']['103']['instructions'], '强调协议状态机')
+                self.assertEqual(res['result']['active_profile_id'], 'exam')
+            finally:
+                server.close()
+
+    def test_materials_add_computes_real_digest_and_enriches_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / 'handout.pdf'
+            pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+            refs_db: dict[str, list[dict]] = {}
+
+            class MatController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.materials = types.SimpleNamespace(
+                        references=lambda: {k: list(v) for k, v in refs_db.items()},
+                        save=lambda course, files: refs_db.__setitem__(course, list(files)),
+                        generate=lambda *_a: None,
+                        restore=lambda *_a: None,
+                    )
+
+            server = rpc.RpcServer(MatController, Path(tmp), max_workers=1)
+            try:
+                added = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.add',
+                    'params': {'course': '101', 'path': str(pdf_path)},
+                })['result']
+                self.assertTrue(added['added'])
+                item = added['references']['101'][0]
+                self.assertEqual(item['name'], 'handout.pdf')
+                self.assertEqual(item['status'], 'ok')
+                self.assertEqual(len(item['digest']), 64)
+
+                # Mutate file on disk -> status reports changed.
+                pdf_path.write_bytes(b'%PDF-1.4\n%modified\n%%EOF\n')
+                listed = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'materials.references'})['result']
+                self.assertEqual(listed['101'][0]['status'], 'changed')
+
+                # Remove file -> status reports missing.
+                pdf_path.unlink()
+                listed2 = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'materials.references'})['result']
+                self.assertEqual(listed2['101'][0]['status'], 'missing')
+            finally:
+                server.close()
+
 
 if __name__ == '__main__':
     unittest.main()

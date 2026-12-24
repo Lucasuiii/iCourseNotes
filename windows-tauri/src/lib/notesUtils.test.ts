@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import {
+  canReorderCourses,
+  createLatestRequestGuard,
+  getReviewBannerState,
+  isReviewableNote,
+  moveCourseKey,
+  reorderCourseKeys,
+} from './notesUtils';
+import type { NotePayload } from './types';
+
+function makeNote(patch: Partial<NotePayload> = {}): NotePayload {
+  return {
+    id: 'local:1',
+    source: 'local',
+    status: 'awaiting_review',
+    publishable: true,
+    can_reprocess: true,
+    approved: false,
+    version: 'sha256:abc',
+    course_id: '101',
+    course_title: '数据结构',
+    term: '2026-2027 秋季学期',
+    title: '第 08 讲',
+    lecture_date: '2026-12-22',
+    summary: '# test',
+    ...patch,
+  };
+}
+
+describe('course reorder search guard', () => {
+  it('blocks drag and move reordering while a search query is active', () => {
+    const keys = ['101', '102', '103'];
+    expect(canReorderCourses('网络流')).toBe(false);
+    expect(reorderCourseKeys(keys, '103', '101', '网络流')).toBeNull();
+    expect(moveCourseKey(keys, '102', -1, '  图论  ')).toBeNull();
+  });
+
+  it('allows drag and move reordering when search is empty', () => {
+    const keys = ['101', '102', '103'];
+    expect(canReorderCourses('   ')).toBe(true);
+    expect(reorderCourseKeys(keys, '103', '101', '')).toEqual(['103', '101', '102']);
+    expect(moveCourseKey(keys, '102', -1, '')).toEqual(['102', '101', '103']);
+  });
+});
+
+describe('review banner strict capability mapping', () => {
+  it('hides banner for published remote notes', () => {
+    const note = makeNote({ source: 'remote', status: 'published' });
+    expect(getReviewBannerState(note)).toEqual({
+      kind: 'none',
+      canApprove: false,
+      canReprocess: false,
+      approveLabel: '审核通过…',
+    });
+    expect(isReviewableNote(note)).toBe(false);
+  });
+
+  it('shows approve and reprocess only when backend allows both', () => {
+    const full = makeNote({ status: 'awaiting_review', publishable: true, can_reprocess: true });
+    expect(getReviewBannerState(full)).toEqual({
+      kind: 'awaiting_review',
+      canApprove: true,
+      canReprocess: true,
+      approveLabel: '审核通过…',
+    });
+
+    const noReprocess = makeNote({ status: 'awaiting_review', publishable: true, can_reprocess: false });
+    expect(getReviewBannerState(noReprocess).canReprocess).toBe(false);
+    expect(getReviewBannerState(noReprocess).canApprove).toBe(true);
+  });
+
+  it('labels approve button 审核原文 when viewing a handout edition', () => {
+    const note = makeNote({ handout_edition: true });
+    expect(getReviewBannerState(note).approveLabel).toBe('审核原文');
+  });
+
+  it('never exposes approve for failed, unpublishable, local_only, or versionless notes', () => {
+    const failed = makeNote({ status: 'failed', publishable: false });
+    expect(getReviewBannerState(failed)).toMatchObject({ kind: 'failed', canApprove: false, canReprocess: false });
+    expect(isReviewableNote(failed)).toBe(false);
+
+    const unpublishable = makeNote({ status: 'awaiting_review', publishable: false });
+    expect(getReviewBannerState(unpublishable)).toMatchObject({ kind: 'unpublishable', canApprove: false, canReprocess: false });
+    expect(isReviewableNote(unpublishable)).toBe(false);
+
+    const localOnly = makeNote({ status: 'local_only', publishable: false });
+    expect(getReviewBannerState(localOnly)).toMatchObject({ kind: 'unpublishable', canApprove: false, canReprocess: false });
+
+    const missingVer = makeNote({ status: 'awaiting_review', publishable: true, version: '' });
+    expect(getReviewBannerState(missingVer)).toMatchObject({ kind: 'unpublishable', canApprove: false, canReprocess: false });
+    expect(isReviewableNote(missingVer)).toBe(false);
+  });
+
+  it('shows approved state without any unapprove capability', () => {
+    const approved = makeNote({ status: 'approved', approved: true, can_reprocess: false });
+    expect(getReviewBannerState(approved)).toMatchObject({ kind: 'approved', canApprove: false, canReprocess: false });
+    expect(isReviewableNote(approved)).toBe(false);
+  });
+});
+
+describe('async search latest-request guard', () => {
+  it('invalidates stale responses after rapid input, clear, or term switch', () => {
+    const guard = createLatestRequestGuard();
+    const t1 = guard.next();
+    const t2 = guard.next();
+    expect(guard.isCurrent(t1)).toBe(false);
+    expect(guard.isCurrent(t2)).toBe(true);
+
+    // Clearing search or switching term invalidates in-flight t2.
+    guard.invalidate();
+    expect(guard.isCurrent(t2)).toBe(false);
+
+    const t3 = guard.next();
+    expect(guard.isCurrent(t3)).toBe(true);
+    expect(guard.isCurrent(t2)).toBe(false);
+  });
+});

@@ -17,6 +17,7 @@ import { ToastStack } from './components/ToastStack';
 import { useShortcuts } from './hooks/useShortcuts';
 import { DEMO_HARDWARE_HISTORY } from './lib/demoData';
 import { native, rpc } from './lib/ipc';
+import { createLatestRequestGuard, isReviewableNote } from './lib/notesUtils';
 import { applyThemeToDocument, DEFAULT_PREFERENCES } from './lib/theme';
 import type {
   AccountInfo,
@@ -103,6 +104,8 @@ export default function App() {
 
   const readerRef = useRef<ReaderFrameHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchGuardRef = useRef(createLatestRequestGuard());
+  const noteLoadGuardRef = useRef(createLatestRequestGuard());
   const toastSeq = useRef(1);
 
   const toast = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
@@ -183,19 +186,21 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedNoteId) {
+      noteLoadGuardRef.current.invalidate();
       setActiveNote(null);
       return;
     }
+    const token = noteLoadGuardRef.current.next();
     let cancelled = false;
     (async () => {
       try {
         const payload = await rpc.call<NotePayload>('notes.display', { note_id: selectedNoteId });
-        if (!cancelled) {
+        if (!cancelled && noteLoadGuardRef.current.isCurrent(token)) {
           setActiveNote(payload);
           void rpc.call('ui.save_reader_state', { last_note: selectedNoteId });
         }
       } catch (err) {
-        if (!cancelled) toast(String(err), 'error');
+        if (!cancelled && noteLoadGuardRef.current.isCurrent(token)) toast(String(err), 'error');
       }
     })();
     return () => {
@@ -205,19 +210,29 @@ export default function App() {
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
+    const token = searchGuardRef.current.next();
     if (!trimmed) {
       setSearchMatchIds(null);
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const res = await rpc.call<{ ids: string[] }>('notes.search', { query: trimmed });
-        setSearchMatchIds(new Set(res.ids || []));
+        if (!cancelled && searchGuardRef.current.isCurrent(token)) {
+          setSearchMatchIds(new Set(res.ids || []));
+        }
       } catch {
-        setSearchMatchIds(new Set());
+        if (!cancelled && searchGuardRef.current.isCurrent(token)) {
+          setSearchMatchIds(new Set());
+        }
       }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      searchGuardRef.current.invalidate();
+      window.clearTimeout(timer);
+    };
   }, [searchQuery]);
 
   const runningJob = queue.jobs.find((j) => j.status === 'running');
@@ -338,7 +353,7 @@ export default function App() {
     onBatchExport: () => setExportOpen(true),
   });
 
-  const reviewCount = notes.filter((n) => n.source === 'local' && n.status === 'awaiting_review').length;
+  const reviewCount = notes.filter((n) => isReviewableNote(n)).length;
   const unpushedCount = notes.filter((n) => n.source === 'local' && n.status === 'approved').length;
   const noteAnnotations = annotations.filter((a) => a.note_id === selectedNoteId);
   const latestSample = hardwareHistory[hardwareHistory.length - 1];
@@ -412,18 +427,22 @@ export default function App() {
             courseOrder={courseOrder}
             onUpdateCourseOrder={(term, order) => void handleUpdateCourseOrder(term, order)}
             onSelectNote={setSelectedNoteId}
-            onApproveNote={setApprovalTarget}
-            onUnapproveNote={async (noteId) => {
-              if (rpc.mode !== 'demo') {
-                toast('当前后端暂不支持撤回审核，请前往旧客户端操作', 'info');
+            onApproveNote={async (note) => {
+              // Match reader_view.py: approving while viewing a handout edition first switches back to the original note.
+              if (note.handout_edition) {
+                try {
+                  const original = await rpc.call<NotePayload>('notes.read', { note_id: note.id });
+                  setActiveNote(original);
+                  toast('已切换回原始笔记，请核对后再审核通过', 'info');
+                } catch (err) {
+                  toast(String(err), 'error');
+                }
                 return;
               }
-              await rpc.call('notes.unapprove', { note_id: noteId });
-              await refreshCore();
-              if (activeNote?.id === noteId) {
-                setActiveNote({ ...activeNote, status: 'awaiting_review' });
-              }
-              toast('已撤回审核状态', 'info');
+              setApprovalTarget(note);
+            }}
+            onTermChange={() => {
+              searchGuardRef.current.invalidate();
             }}
             onReprocess={async (noteId, stage) => {
               const target = notes.find((n) => n.id === noteId);
@@ -594,10 +613,22 @@ export default function App() {
                   }}
                   onBatchPublish={async (noteIds) => {
                     try {
-                      const requests = noteIds.map((nid) => ({ note_id: nid }));
+                      const comparisons = await Promise.all(
+                        noteIds.map((nid) => rpc.call<RemoteComparison>('sync.compare_remote', { note_id: nid }))
+                      );
+                      const conflicted = comparisons.find((c) => c.conflict || c.remote_deleted);
+                      if (conflicted) {
+                        toast(`「${conflicted.title}」存在远端冲突，请先逐条检查对比`, 'error');
+                        setPublishCompare(conflicted);
+                        return;
+                      }
+                      const requests = comparisons.map((c) => ({
+                        note_id: c.note_id,
+                        expected_sha256: c.local_sha,
+                      }));
                       await rpc.call('sync.publish_many', { requests });
                       await refreshCore();
-                      toast(`已提交批量推送 (${noteIds.length} 讲)`, 'success');
+                      toast(`已提交批量推送 (${requests.length} 讲)`, 'success');
                     } catch (err) {
                       toast(String(err), 'error');
                     }
@@ -624,23 +655,12 @@ export default function App() {
                     const existing = materials[cid] || [];
                     const filePath = files[0] || (rpc.mode === 'demo' ? `示例讲义-${existing.length + 1}.pdf` : '');
                     if (!filePath) return;
-                    const next = [
-                      ...existing,
-                      {
-                        id: `pdf-${Date.now()}`,
-                        name: filePath.split(/[\\/]/).pop() || filePath,
-                        path: filePath,
-                        digest: Math.random().toString(16).slice(2, 14),
-                        pages: 24,
-                        status: 'ok' as const,
-                      },
-                    ];
-                    const res = await rpc.call<{ references: Record<string, MaterialFile[]> }>('materials.save', {
+                    const res = await rpc.call<{ references: Record<string, MaterialFile[]>; added?: boolean }>('materials.add', {
                       course: cid,
-                      files: next,
+                      path: filePath,
                     });
-                    setMaterials(res.references || { ...materials, [cid]: next });
-                    toast('已添加课程 PDF 引用', 'success');
+                    setMaterials(res.references || materials);
+                    toast(res.added === false ? '该 PDF 已在课程资料列表中' : '已添加课程 PDF 引用', res.added === false ? 'info' : 'success');
                   }}
                   onRemovePdf={async (cid, fileId) => {
                     const next = (materials[cid] || []).filter((f) => f.id !== fileId);
@@ -995,7 +1015,7 @@ export default function App() {
 
       {batchReviewOpen && (
         <BatchReviewModal
-          notes={notes.filter((n) => n.source === 'local' && n.status === 'awaiting_review')}
+          notes={notes.filter((n) => isReviewableNote(n))}
           onClose={() => setBatchReviewOpen(false)}
           onApprove={async (ids) => {
             const versions = Object.fromEntries(ids.map((id) => [id, notes.find((n) => n.id === id)?.version || '']));

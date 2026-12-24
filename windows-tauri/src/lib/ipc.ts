@@ -112,13 +112,15 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
     }
     case 'notes.approve': {
       const target = demoState.notes.find((n) => n.id === params.note_id);
-      if (target) target.status = 'approved';
+      if (target) {
+        if (!target.publishable || target.status !== 'awaiting_review') {
+          throw new Error('此笔记尚不能进入发布。');
+        }
+        target.status = 'approved';
+        target.approved = true;
+        target.can_reprocess = false;
+      }
       demoState.attention = demoState.attention.filter((a) => !(a.kind === 'review' && a.note_id === params.note_id));
-      return { ok: true };
-    }
-    case 'notes.unapprove': {
-      const target = demoState.notes.find((n) => n.id === params.note_id);
-      if (target && target.source === 'local') target.status = 'awaiting_review';
       return { ok: true };
     }
     case 'notes.approve_many': {
@@ -250,6 +252,21 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
     }
     case 'materials.references':
       return structuredClone(demoState.materials);
+    case 'materials.add': {
+      const course = String(params.course);
+      const filePath = String(params.path || '');
+      const existing = demoState.materials[course] || [];
+      const item = {
+        id: `pdf-${Date.now()}`,
+        name: filePath.split(/[\\/]/).pop() || filePath,
+        path: filePath,
+        digest: 'demo000000000000000000000000000000000000000000000000000000000000',
+        pages: 24,
+        status: 'ok' as const,
+      };
+      demoState.materials[course] = [...existing, item];
+      return { ok: true, references: structuredClone(demoState.materials), added: true };
+    }
     case 'materials.save':
       demoState.materials[String(params.course)] = (params.files as typeof demoState.materials[string]) || [];
       return { ok: true, references: structuredClone(demoState.materials) };

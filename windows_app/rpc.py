@@ -136,17 +136,22 @@ class _RpcError(Exception):
 
 # --- Schema normalizers (single source of truth between Python core & Tauri UI) ---
 
-def _normalize_note_status(raw_status: Any, approved: bool, source: Any) -> str:
+def _normalize_note_status(raw_status: Any, approved: bool, source: Any, publishable: bool) -> str:
     s = str(raw_status or '')
-    if source == 'remote' or s in ('published', 'complete', 'superseded'):
+    if source == 'remote' or s in ('published', 'superseded'):
         return 'published'
-    if s in ('awaiting_publication',) or approved:
+    if s == 'awaiting_publication' or (approved and publishable):
         return 'approved'
     if s in ('failed', 'blocked'):
         return 'failed'
+    if s in ('queued', 'running', 'paused'):
+        return 'running'
     if s in ('awaiting_content_review', 'awaiting_review'):
         return 'awaiting_review'
-    return 'published' if source != 'local' else 'awaiting_review'
+    if s == 'complete' and not publishable:
+        return 'local_only'
+    # Never coerce unknown/unpublishable local states into awaiting_review.
+    return 'local_only'
 
 
 def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
@@ -155,11 +160,18 @@ def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
     out = dict(row)
     note_id = str(out.get('id') or '')
     source = 'local' if note_id.startswith('local:') or out.get('source') == 'local' else 'remote'
+    publishable = bool(out.get('publishable'))
+    approved = bool(out.get('approved'))
+    raw_status = str(out.get('status') or '')
     out['source'] = source
+    out['raw_status'] = raw_status
+    out['publishable'] = publishable
+    out['can_reprocess'] = bool(out.get('can_reprocess'))
+    out['approved'] = approved
     out['lecture_date'] = str(out.get('lecture_date') or out.get('date') or '')
     out['term'] = str(out.get('term') or out.get('term_label') or '')
     out['version'] = out.get('version') or out.get('review_version') or ''
-    out['status'] = _normalize_note_status(out.get('status'), bool(out.get('approved')), source)
+    out['status'] = _normalize_note_status(raw_status, approved, source, publishable)
     raw_figs = out.get('figures')
     if isinstance(raw_figs, dict) and isinstance(raw_figs.get('figures'), list):
         out['figures'] = raw_figs['figures']
@@ -250,6 +262,67 @@ def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
         'profiles': profiles,
         'courses': courses,
     }
+
+
+def _denormalize_prompts_to_backend(payload: dict[str, Any]) -> dict[str, Any]:
+    """Convert UI SummaryPromptsSnapshot into src.ai.summary_prompts.normalize_config shape."""
+    if 'course_instructions' in payload and 'active_profile' in payload:
+        return payload
+    active_id = str(payload.get('active_profile_id') or payload.get('active_profile') or 'default')
+    custom_profiles: list[dict[str, str]] = []
+    for p in (payload.get('profiles') or []):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get('id') or '').strip()
+        if not pid or pid == 'default' or p.get('builtin'):
+            continue
+        custom_profiles.append({
+            'id': pid,
+            'name': str(p.get('name') or '').strip(),
+            'content': str(p.get('content') if 'content' in p else p.get('instructions') or ''),
+        })
+    course_instructions: dict[str, str] = {}
+    for cid, text in (payload.get('courses') or {}).items():
+        if isinstance(text, str) and text.strip():
+            course_instructions[str(cid)] = text
+    return {
+        'active_profile': active_id,
+        'profiles': custom_profiles,
+        'course_instructions': course_instructions,
+    }
+
+
+def _enrich_material_references(refs: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Decorate stored PDF references with basename, page count, and SHA-256 status."""
+    from windows_app.materials import digest as file_digest
+    enriched: dict[str, list[dict[str, Any]]] = {}
+    for course, items in (refs or {}).items():
+        out_items: list[dict[str, Any]] = []
+        for item in (items or []):
+            if not isinstance(item, dict):
+                continue
+            row = dict(item)
+            raw_path = str(row.get('path') or '')
+            p = Path(raw_path) if raw_path else None
+            row['name'] = row.get('name') or (p.name if p else raw_path)
+            if p is None or not p.is_file():
+                row['status'] = 'missing'
+            else:
+                try:
+                    actual = file_digest(p)
+                    row['status'] = 'ok' if (not row.get('digest') or actual == row['digest']) else 'changed'
+                except OSError:
+                    row['status'] = 'missing'
+                if 'pages' not in row:
+                    try:
+                        from pypdf import PdfReader
+                        with open(p, 'rb') as stream:
+                            row['pages'] = len(PdfReader(stream).pages)
+                    except Exception:
+                        row['pages'] = None
+            out_items.append(row)
+        enriched[str(course)] = out_items
+    return enriched
 
 
 def _sanitize_ai_public(ai: dict[str, Any] | None) -> dict[str, Any]:
@@ -530,6 +603,7 @@ class RpcServer:
 
             # Course Materials
             'materials.references': self._handle_materials_references,
+            'materials.add': self._handle_materials_add,
             'materials.save': self._handle_materials_save,
             'materials.generate': self._handle_materials_generate,
             'materials.restore': self._handle_materials_restore,
@@ -542,7 +616,7 @@ class RpcServer:
             'ai.list_models': lambda p: self.controller().list_models(dict(p.get('service') or {})),
             'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
             'prompts.save': lambda p: _normalize_prompts(
-                self.controller().save_summary_prompts(dict(p.get('payload') or {}))
+                self.controller().save_summary_prompts(_denormalize_prompts_to_backend(dict(p.get('payload') or {})))
             ),
             'env.prepare_model': lambda _p: self.controller().prepare_model(),
             'env.doctor': self._handle_env_doctor,
@@ -661,15 +735,34 @@ class RpcServer:
 
     def _handle_materials_references(self, _params: dict[str, Any]) -> Any:
         with self._materials_lock:
-            return self.controller().materials.references()
+            return _enrich_material_references(self.controller().materials.references())
+
+    def _handle_materials_add(self, params: dict[str, Any]) -> dict[str, Any]:
+        from windows_app.materials import reference as build_reference
+        course = str(params['course'])
+        path = str(params['path'])
+        ref = build_reference(path)
+        with self._materials_lock:
+            ctrl = self.controller()
+            refs = ctrl.materials.references()
+            existing = list(refs.get(course) or [])
+            if any(item.get('digest') == ref['digest'] for item in existing if isinstance(item, dict)):
+                return {'ok': True, 'references': _enrich_material_references(refs), 'added': False}
+            existing.append(ref)
+            ctrl.materials.save(course, existing)
+            return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references()), 'added': True}
 
     def _handle_materials_save(self, params: dict[str, Any]) -> dict[str, Any]:
         course = str(params['course'])
-        files = list(params.get('files') or [])
+        files = []
+        for item in (params.get('files') or []):
+            if isinstance(item, dict):
+                # Persist only the canonical backend reference keys.
+                files.append({k: item[k] for k in ('path', 'id', 'digest') if k in item})
         with self._materials_lock:
             ctrl = self.controller()
             ctrl.materials.save(course, files)
-            return {'ok': True, 'references': ctrl.materials.references()}
+            return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references())}
 
     def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
         note_id = str(params['note_id'])

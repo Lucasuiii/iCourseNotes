@@ -7,6 +7,8 @@ export interface ReaderFrameHandle {
   toggleAnnotationsVisible: () => boolean;
   openLocation: (req: unknown) => void;
   receiveRelatedResults: (payload: unknown) => void;
+  currentPosition: () => unknown;
+  renderPrintHtml: (note: NotePayload, opts: { includeAnnotations: boolean; annotations: AnnotationItem[]; transcript: string }) => string;
 }
 
 interface ReaderMessage {
@@ -31,6 +33,9 @@ interface ReaderFrameProps {
   onAnnotationsVisibility?: (hidden: boolean) => void;
   onHandoutClick?: (index: number, page: number) => void;
   onExportAnnotationSummary?: (payload: { format: string; title: string; items: AnnotationItem[] }) => void;
+  onLookupRelated?: (payload: Record<string, unknown>) => void;
+  onOpenRelatedTarget?: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
+  onOpenAnnotationTarget?: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
 }
 
 interface ReaderWindow extends Window {
@@ -54,6 +59,7 @@ interface ReaderWindow extends Window {
     toggleAnnotationsVisible: () => boolean;
     openLocation: (req: unknown) => void;
     receiveRelatedResults: (payload: unknown) => void;
+    currentPosition?: () => unknown;
   };
 }
 
@@ -159,6 +165,29 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
                   items: (msg.items as AnnotationItem[]) || [],
                 });
                 break;
+              case 'lookupRelated':
+                h.onLookupRelated?.(msg);
+                break;
+              case 'openRelatedTarget':
+                if (typeof msg.noteId === 'string') {
+                  h.onOpenRelatedTarget?.({
+                    noteId: msg.noteId,
+                    heading: typeof msg.heading === 'string' ? msg.heading : undefined,
+                    anchor: typeof msg.anchor === 'string' ? msg.anchor : undefined,
+                    returnPosition: msg.returnPosition,
+                  });
+                }
+                break;
+              case 'openAnnotationTarget':
+                if (typeof msg.noteId === 'string') {
+                  h.onOpenAnnotationTarget?.({
+                    noteId: msg.noteId,
+                    heading: typeof msg.heading === 'string' ? msg.heading : undefined,
+                    anchor: typeof msg.anchor === 'string' ? msg.anchor : undefined,
+                    returnPosition: msg.returnPosition,
+                  });
+                }
+                break;
               default:
                 break;
             }
@@ -225,6 +254,12 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     toggleAnnotationsVisible: () => getWin()?.ICSApp?.toggleAnnotationsVisible() ?? false,
     openLocation: (req) => getWin()?.ICSApp?.openLocation(req),
     receiveRelatedResults: (payload) => getWin()?.ICSApp?.receiveRelatedResults(payload),
+    currentPosition: () => getWin()?.ICSApp?.currentPosition?.() ?? null,
+    renderPrintHtml: (_n, _opts) => {
+      const doc = getWin()?.document;
+      if (!doc) return '';
+      return `<!doctype html><html lang="zh-CN">${doc.head.outerHTML}<body data-theme="light">${doc.body.innerHTML}</body></html>`;
+    },
   }));
 
   // Avoid leaking callbacks unused inside ESLint

@@ -205,6 +205,22 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
     case 'sync.notes':
       demoState.queue.sync_local_sha = demoState.queue.sync_remote_sha;
       return { ok: true, updated: 2, annotations_merged: 3 };
+    case 'notes.related_corpus':
+      return demoState.notes.map((n) => ({
+        id: n.id,
+        course_id: String(n.course_id),
+        term: n.term,
+        date: n.lecture_date,
+        course_title: n.course_title,
+        title: n.title,
+        summary: n.summary,
+      }));
+    case 'notes.export_markdown_batch':
+      return { ok: true, count: ((params.note_ids as string[]) || []).length, paths: [] };
+    case 'notes.merge_pdf':
+      return { ok: true, path: params.output_path };
+    case 'annotations.export_markdown':
+      return { ok: true, path: params.path };
     case 'sync.compare_remote':
       return { ...DEMO_REMOTE_COMPARE, note_id: String(params.note_id || DEMO_REMOTE_COMPARE.note_id) };
     case 'sync.keep_remote':
@@ -410,6 +426,13 @@ export const native = {
   switchWorkspace: async (workspace: string) => {
     if (isTauriRuntime()) {
       await tauriInvoke<void>('switch_workspace', { workspace });
+    }
+  },
+  exportPdfFromHtml: async (html: string, outputPath: string) => {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('export_pdf_from_html', { html, outputPath });
+    } else {
+      throw new Error('原生 WebView2 PDF 导出仅在 Windows Tauri 桌面端可用。');
     }
   },
 };

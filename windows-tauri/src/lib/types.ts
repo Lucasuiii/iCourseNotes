@@ -158,6 +158,7 @@ export type AITaskKey = 'summary' | 'review' | 'revision' | 'vision' | 'transcri
 
 export interface AISettings {
   primary: string;
+  tasks?: Partial<Record<AITaskKey, { service?: string; model?: string }>>;
   routes: Partial<Record<AITaskKey, string>>;
   services: AIServiceProfile[];
 }

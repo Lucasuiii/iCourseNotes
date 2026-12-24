@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FolderInput, Plus, ShieldCheck } from 'lucide-react';
+import { FolderInput, Mail, Plus, ShieldCheck } from 'lucide-react';
 import { native } from '../lib/ipc';
 import type { AccountInfo, SettingsSnapshot } from '../lib/types';
 
@@ -19,14 +19,35 @@ export function AccountWorkspaceView({
   onCreateAccount,
 }: AccountWorkspaceViewProps) {
   const [repo, setRepo] = useState(settings.repository);
+  const [dbKey, setDbKey] = useState('');
+  const [ghToken, setGhToken] = useState('');
+  const [smtpSender, setSmtpSender] = useState('');
+  const [smtpPass, setSmtpPass] = useState('');
+  const [receiverEmail, setReceiverEmail] = useState('');
+  const [newAcc, setNewAcc] = useState('');
+
   useEffect(() => {
     setRepo(settings.repository);
   }, [settings.repository]);
-  const [dbKey, setDbKey] = useState('');
-  const [ghToken, setGhToken] = useState('');
-  const [newAcc, setNewAcc] = useState('');
 
-  const dirty = repo !== settings.repository || Boolean(dbKey.trim()) || Boolean(ghToken.trim());
+  const dirty =
+    repo !== settings.repository ||
+    Boolean(dbKey.trim() || ghToken.trim() || smtpSender.trim() || smtpPass.trim() || receiverEmail.trim());
+
+  const save = () => {
+    const payload: Record<string, unknown> = { GITHUB_REPOSITORY: repo };
+    if (dbKey.trim()) payload.DB_ENCRYPTION_KEY = dbKey.trim();
+    if (ghToken.trim()) payload.GH_TOKEN = ghToken.trim();
+    if (smtpSender.trim()) payload.SMTP_USER = smtpSender.trim();
+    if (smtpPass.trim()) payload.SMTP_PASS = smtpPass.trim();
+    if (receiverEmail.trim()) payload.RECEIVER_EMAIL = receiverEmail.trim();
+    onSaveWorkspace(payload);
+    setDbKey('');
+    setGhToken('');
+    setSmtpSender('');
+    setSmtpPass('');
+    setReceiverEmail('');
+  };
 
   return (
     <>
@@ -46,6 +67,21 @@ export function AccountWorkspaceView({
           <FolderInput size={14} /> 导入已有项目…
         </button>
       </div>
+
+      {settings.suggested_project && (
+        <div className="scoped-save-bar">
+          <div style={{ fontSize: 12.5 }}>
+            检测到本机已有项目：<span className="mono">{settings.suggested_project}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => onImportProject(settings.suggested_project!)}
+          >
+            一键导入配置
+          </button>
+        </div>
+      )}
 
       <section className="card stack" style={{ gap: 12 }}>
         <div className="row-between">
@@ -69,6 +105,25 @@ export function AccountWorkspaceView({
           <input className="input mono" type="password" value={ghToken} onChange={(e) => setGhToken(e.target.value)} placeholder="留空保持不变" />
         </div>
 
+        <div className="row" style={{ gap: 6, marginTop: 6, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+          <Mail size={14} style={{ color: 'var(--text-muted)' }} />
+          <span className="field-label">QQ SMTP 推送邮件通知（可选）</span>
+        </div>
+        <div className="form-grid">
+          <div className="field">
+            <span className="field-label">发件邮箱（SMTP_USER）</span>
+            <input className="input mono" value={smtpSender} onChange={(e) => setSmtpSender(e.target.value)} placeholder="留空保持不变" />
+          </div>
+          <div className="field">
+            <span className="field-label">SMTP 授权码（SMTP_PASS）</span>
+            <input className="input" type="password" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} placeholder="留空保持不变" />
+          </div>
+        </div>
+        <div className="field">
+          <span className="field-label">收件邮箱（RECEIVER_EMAIL）</span>
+          <input className="input mono" value={receiverEmail} onChange={(e) => setReceiverEmail(e.target.value)} placeholder="留空保持不变" />
+        </div>
+
         {dirty && (
           <div className="scoped-save-bar">
             <span style={{ fontSize: 12.5 }}>工作区凭据有未保存更改</span>
@@ -80,22 +135,14 @@ export function AccountWorkspaceView({
                   setRepo(settings.repository);
                   setDbKey('');
                   setGhToken('');
+                  setSmtpSender('');
+                  setSmtpPass('');
+                  setReceiverEmail('');
                 }}
               >
                 还原
               </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => {
-                  const payload: Record<string, unknown> = { GITHUB_REPOSITORY: repo };
-                  if (dbKey.trim()) payload.DB_ENCRYPTION_KEY = dbKey.trim();
-                  if (ghToken.trim()) payload.GH_TOKEN = ghToken.trim();
-                  onSaveWorkspace(payload);
-                  setDbKey('');
-                  setGhToken('');
-                }}
-              >
+              <button type="button" className="btn btn-sm btn-primary" onClick={save}>
                 保存工作区配置
               </button>
             </div>
@@ -104,7 +151,10 @@ export function AccountWorkspaceView({
       </section>
 
       <section className="card stack" style={{ gap: 12 }}>
-        <h3 className="section-heading">本机多账号工作区</h3>
+        <div className="row-between">
+          <h3 className="section-heading">本机多账号工作区</h3>
+          <span className="field-hint">自动发现旧版 PySide6 LocalAccounts</span>
+        </div>
         <div className="stack" style={{ gap: 6 }}>
           {accounts.map((acc) => (
             <div key={acc.id} className="card-subtle row-between">

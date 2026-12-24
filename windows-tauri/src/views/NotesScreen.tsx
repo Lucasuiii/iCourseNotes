@@ -43,6 +43,11 @@ interface NotesScreenProps {
   onSummaryViewChanged: (open: boolean) => void;
   onAnnotationsVisibility: (hidden: boolean) => void;
   onPosition: (noteId: string, pos: unknown) => void;
+  onLookupRelated: (payload: Record<string, unknown>) => void;
+  onOpenRelatedTarget: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
+  onOpenAnnotationTarget: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
+  onHandoutClick: (index: number, page: number) => void;
+  onExportAnnotationSummary: (payload: { format: string; title: string; items: AnnotationItem[] }) => void;
   theme: 'light' | 'dark';
   surface: Surface;
   accent: Accent;
@@ -84,6 +89,11 @@ export function NotesScreen(props: NotesScreenProps) {
     onSummaryViewChanged,
     onAnnotationsVisibility,
     onPosition,
+    onLookupRelated,
+    onOpenRelatedTarget,
+    onOpenAnnotationTarget,
+    onHandoutClick,
+    onExportAnnotationSummary,
     theme,
     surface,
     accent,
@@ -487,6 +497,11 @@ export function NotesScreen(props: NotesScreenProps) {
           onAnnotationDelete={onAnnotationDelete}
           onSummaryViewChanged={onSummaryViewChanged}
           onAnnotationsVisibility={onAnnotationsVisibility}
+          onLookupRelated={onLookupRelated}
+          onOpenRelatedTarget={onOpenRelatedTarget}
+          onOpenAnnotationTarget={onOpenAnnotationTarget}
+          onHandoutClick={onHandoutClick}
+          onExportAnnotationSummary={onExportAnnotationSummary}
         />
       </section>
 

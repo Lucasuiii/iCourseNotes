@@ -195,11 +195,13 @@ export function PublishModal({
   comparison,
   onClose,
   onKeepRemote,
+  onDryRun,
   onPublish,
 }: {
   comparison: RemoteComparison;
   onClose: () => void;
   onKeepRemote: () => void;
+  onDryRun: (opts: { overwrite: boolean }) => void;
   onPublish: (opts: { sendEmail: boolean; overwrite: boolean }) => void;
 }) {
   const [overwrite, setOverwrite] = useState(false);
@@ -213,6 +215,14 @@ export function PublishModal({
       footer={
         <>
           <button type="button" className="btn" onClick={onKeepRemote}>保留云端版本</button>
+          <button
+            type="button"
+            className="btn"
+            disabled={comparison.conflict && (!overwrite || Boolean(comparison.remote_deleted))}
+            onClick={() => onDryRun({ overwrite })}
+          >
+            仅检查
+          </button>
           <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
           <button
             type="button"
@@ -460,8 +470,33 @@ export function ServiceEditorModal({
   const [effort, setEffort] = useState<'low' | 'medium' | 'high'>(initial?.effort || 'medium');
   const [maxTokens, setMaxTokens] = useState(String(initial?.max_tokens || 8192));
   const [key, setKey] = useState('');
+  const [models, setModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelError, setModelError] = useState('');
 
   const isCli = kind === 'agy' || kind === 'claude' || kind === 'codex';
+
+  const fetchModels = async () => {
+    setLoadingModels(true);
+    setModelError('');
+    try {
+      const list = await rpc.call<string[]>('ai.list_models', {
+        service: {
+          id: initial?.id || 'draft',
+          name: name.trim() || 'draft',
+          kind,
+          base: isCli ? '' : base.trim(),
+          model: model.trim() || 'default',
+          key: key.trim() || undefined,
+        },
+      });
+      setModels(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setModelError(String(err));
+    } finally {
+      setLoadingModels(false);
+    }
+  };
 
   return (
     <ModalShell
@@ -522,7 +557,26 @@ export function ServiceEditorModal({
       <div className="form-grid">
         <div className="field">
           <span className="field-label">模型名称</span>
-          <input className="input mono" value={model} onChange={(e) => setModel(e.target.value)} placeholder="gpt-4.1 / deepseek-reasoner" />
+          <div className="row" style={{ gap: 6 }}>
+            <input
+              className="input mono"
+              list="ics-fetched-models"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder="gpt-4.1 / deepseek-reasoner"
+            />
+            <button type="button" className="btn btn-sm" disabled={loadingModels} onClick={() => void fetchModels()}>
+              {loadingModels ? '获取中…' : '获取模型'}
+            </button>
+          </div>
+          {models.length > 0 && (
+            <datalist id="ics-fetched-models">
+              {models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          )}
+          {modelError && <span style={{ fontSize: 11.5, color: 'var(--status-danger)' }}>{modelError}</span>}
         </div>
         <div className="field">
           <span className="field-label">推理强度</span>
@@ -559,11 +613,14 @@ export function EnrollmentModal({
   onClose: () => void;
   onComplete: () => void;
 }) {
-  const [stage, setStage] = useState<'login' | 'captcha' | 'mobile' | 'sms' | 'done'>('login');
+  const [stage, setStage] = useState<'login' | 'captcha' | 'puzzle' | 'mobile' | 'sms' | 'done'>('login');
   const [student, setStudent] = useState(stuid);
   const [password, setPassword] = useState('');
   const [captchaImage, setCaptchaImage] = useState('');
   const [captchaCode, setCaptchaCode] = useState('');
+  const [puzzleImage, setPuzzleImage] = useState('');
+  const [puzzlePiece, setPuzzlePiece] = useState('');
+  const [puzzleX, setPuzzleX] = useState(120);
   const [phoneTail, setPhoneTail] = useState('');
   const [smsCode, setSmsCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -579,6 +636,11 @@ export function EnrollmentModal({
     if (next === 'captcha') {
       setCaptchaImage(String(res.image || ''));
       setStage('captcha');
+    } else if (next === 'puzzle') {
+      setPuzzleImage(String(res.image || ''));
+      setPuzzlePiece(String(res.piece || ''));
+      if (res.message) setError(String(res.message));
+      setStage('puzzle');
     } else if (next === 'mobile') {
       setPhoneTail(String(res.phone || ''));
       setStage('mobile');
@@ -649,6 +711,16 @@ export function EnrollmentModal({
               提交验证码
             </button>
           )}
+          {stage === 'puzzle' && (
+            <>
+              <button type="button" className="btn" disabled={busy} onClick={() => void submitStep('refresh')}>
+                换一张
+              </button>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submitStep('solve', puzzleX)}>
+                确认拼图位置 ({puzzleX}px)
+              </button>
+            </>
+          )}
           {stage === 'mobile' && (
             <button
               type="button"
@@ -704,6 +776,30 @@ export function EnrollmentModal({
         </div>
       )}
 
+      {stage === 'puzzle' && (
+        <div className="stack" style={{ gap: 10 }}>
+          <div style={{ position: 'relative', width: 310, height: 155, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)' }}>
+            {puzzleImage && <img src={`data:image/png;base64,${puzzleImage}`} alt="滑块背景" style={{ width: '100%', height: '100%', display: 'block' }} />}
+            {puzzlePiece && (
+              <img
+                src={`data:image/png;base64,${puzzlePiece}`}
+                alt="滑块拼图"
+                style={{ position: 'absolute', top: 0, left: `${puzzleX}px`, height: '100%', pointerEvents: 'none' }}
+              />
+            )}
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={260}
+            value={puzzleX}
+            onChange={(e) => setPuzzleX(Number(e.target.value))}
+            aria-label="拖动对齐滑块拼图"
+          />
+          <span className="field-hint">拖动滑块使拼图与缺口对齐，然后点击「确认拼图位置」。</span>
+        </div>
+      )}
+
       {stage === 'mobile' && (
         <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
           将向尾号 <span className="mono">{phoneTail || '****'}</span> 的绑定手机发送一次性动态口令绑定短信。
@@ -723,6 +819,38 @@ export function EnrollmentModal({
           <span>动态口令已绑定并加密保存至本机。</span>
         </div>
       )}
+    </ModalShell>
+  );
+}
+
+export function ReviewBlockedModal({
+  jobIds,
+  onClose,
+  onConfirm,
+}: {
+  jobIds: string[];
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <ModalShell
+      title="确认重新运行摘要审查"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button type="button" className="btn btn-primary" onClick={onConfirm}>
+            我已知晓，继续重试 ({jobIds.length})
+          </button>
+        </>
+      }
+    >
+      <div style={{ fontSize: 13, lineHeight: 1.65, color: 'var(--text-secondary)' }}>
+        以下课次上次在摘要审查或修订阶段状态未明确（<span className="mono">SummaryReviewBlocked</span>），为防止重复调用外部模型产生非预期费用，请确认后再继续重试：
+      </div>
+      <div className="card-subtle mono" style={{ fontSize: 12 }}>
+        {jobIds.join(', ')}
+      </div>
     </ModalShell>
   );
 }

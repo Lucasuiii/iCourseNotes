@@ -13,38 +13,79 @@ const TASK_LABELS: Array<{ key: AITaskKey; label: string; desc: string }> = [
 interface AIServicesViewProps {
   ai: AISettings;
   agyAvailable: boolean;
+  agyEnabled: boolean;
+  agyModel: string;
+  onToggleAgy: (enabled: boolean) => void;
+  onChangeAgyModel: (model: string) => void;
   onEditService: (service?: AIServiceProfile) => void;
   onDeleteService: (id: string) => void;
   onSetPrimary: (id: string) => void;
-  onSetRoute: (task: AITaskKey, serviceId: string) => void;
+  onSetTaskRoute: (task: AITaskKey, patch: { service?: string; model?: string }) => void;
 }
 
 export function AIServicesView({
   ai,
   agyAvailable,
+  agyEnabled,
+  agyModel,
+  onToggleAgy,
+  onChangeAgyModel,
   onEditService,
   onDeleteService,
   onSetPrimary,
-  onSetRoute,
+  onSetTaskRoute,
 }: AIServicesViewProps) {
   return (
     <>
       <div className="page-header">
         <div>
           <h1 className="page-title">AI 服务</h1>
-          <p className="page-subtitle">配置命名的 API 或本机命令行服务，并按任务精细分配模型路由（修改自动保存）</p>
+          <p className="page-subtitle">配置命名的 API 或本机命令行服务，并按任务精细分配服务与独立模型覆盖（自动保存）</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => onEditService()}>
           <Plus size={14} /> 添加服务
         </button>
       </div>
 
+      <section className="card stack" style={{ gap: 12 }}>
+        <div className="row-between">
+          <div>
+            <h3 className="section-heading">Antigravity 本机成稿</h3>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+              免 API Key 复用本机 Antigravity CLI，仅传递脱敏文本与合规路径
+            </div>
+          </div>
+          <div className="row" style={{ gap: 10 }}>
+            <span className={`pill ${agyAvailable ? 'pill-ok' : 'pill-muted'}`}>
+              {agyAvailable ? 'CLI 已就绪' : '未检测到'}
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={agyEnabled}
+              onChange={(e) => onToggleAgy(e.target.checked)}
+              aria-label="启用 Antigravity 本机成稿"
+            />
+          </div>
+        </div>
+        {agyEnabled && (
+          <div className="row" style={{ gap: 10 }}>
+            <span className="field-label" style={{ whiteSpace: 'nowrap' }}>默认模型档位</span>
+            <input
+              className="input mono"
+              style={{ maxWidth: 320 }}
+              value={agyModel}
+              onChange={(e) => onChangeAgyModel(e.target.value)}
+              placeholder="gemini-2.5-pro"
+            />
+          </div>
+        )}
+      </section>
+
       <section className="card">
         <div className="row-between" style={{ marginBottom: 12 }}>
           <h3 className="section-heading">已配置服务</h3>
-          <span className={`pill ${agyAvailable ? 'pill-ok' : 'pill-muted'}`}>
-            Antigravity CLI {agyAvailable ? '已就绪' : '未检测到'}
-          </span>
+          <span className="field-hint">{ai.services.length} 个服务</span>
         </div>
 
         <div className="stack" style={{ gap: 8 }}>
@@ -107,31 +148,46 @@ export function AIServicesView({
           <thead>
             <tr>
               <th>任务</th>
-              <th>说明</th>
-              <th style={{ width: 240 }}>使用服务</th>
+              <th style={{ width: 230 }}>使用服务</th>
+              <th style={{ width: 210 }}>独立模型覆盖（可选）</th>
             </tr>
           </thead>
           <tbody>
-            {TASK_LABELS.map((task) => (
-              <tr key={task.key}>
-                <td style={{ fontWeight: 600 }}>{task.label}</td>
-                <td style={{ color: 'var(--text-muted)' }}>{task.desc}</td>
-                <td>
-                  <select
-                    className="select"
-                    value={ai.routes[task.key] || ''}
-                    onChange={(e) => onSetRoute(task.key, e.target.value)}
-                  >
-                    <option value="">跟随默认服务</option>
-                    {ai.services.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.model})
-                      </option>
-                    ))}
-                  </select>
-                </td>
-              </tr>
-            ))}
+            {TASK_LABELS.map((task) => {
+              const entry = ai.tasks?.[task.key];
+              const serviceId = entry?.service || ai.routes[task.key] || '';
+              const modelOverride = entry?.model || '';
+              return (
+                <tr key={task.key}>
+                  <td>
+                    <div style={{ fontWeight: 600 }}>{task.label}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{task.desc}</div>
+                  </td>
+                  <td>
+                    <select
+                      className="select"
+                      value={serviceId}
+                      onChange={(e) => onSetTaskRoute(task.key, { service: e.target.value, model: modelOverride })}
+                    >
+                      <option value="">跟随默认服务</option>
+                      {ai.services.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <input
+                      className="input mono"
+                      placeholder="留空沿用服务默认模型"
+                      value={modelOverride}
+                      onChange={(e) => onSetTaskRoute(task.key, { service: serviceId, model: e.target.value })}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </section>

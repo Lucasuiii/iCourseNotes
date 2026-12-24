@@ -8,6 +8,7 @@ import {
   LocalTitlesModal,
   OnboardingModal,
   PublishModal,
+  ReviewBlockedModal,
   ServiceEditorModal,
 } from './components/Modals';
 import type { ReaderFrameHandle } from './components/ReaderFrame';
@@ -96,6 +97,8 @@ export default function App() {
   const [serviceEditor, setServiceEditor] = useState<{ open: boolean; initial?: AIServiceProfile }>({ open: false });
   const [enrollmentStuid, setEnrollmentStuid] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [returnTarget, setReturnTarget] = useState<{ noteId: string; position: unknown } | null>(null);
+  const [blockedReviewIds, setBlockedReviewIds] = useState<string[] | null>(null);
 
   const readerRef = useRef<ReaderFrameHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -143,8 +146,9 @@ export default function App() {
           if (!readerState.setup_seen) setShowOnboarding(true);
         }
         await refreshCore();
-        const [crs, mats, cfg, prm, prof, accs] = await Promise.all([
-          rpc.call<CourseItem[]>('courses.list'),
+        // Do not eagerly invoke courses.list on startup because the real Python
+        // worker contacts Fudan WebVPN. Derive initial courses from local data.
+        const [mats, cfg, prm, prof, accs] = await Promise.all([
           rpc.call<Record<string, MaterialFile[]>>('materials.references'),
           rpc.call<SettingsSnapshot>('settings.get'),
           rpc.call<SummaryPromptsSnapshot>('prompts.get'),
@@ -152,12 +156,15 @@ export default function App() {
           rpc.call<{ accounts: AccountInfo[] }>('accounts.list'),
         ]);
         if (!active) return;
-        setCourses(crs || []);
         setMaterials(mats || {});
         setSettings(cfg);
         setPrompts(prm);
         setProfile(prof);
         setAccounts(accs?.accounts || []);
+        if (rpc.mode === 'demo') {
+          const crs = await rpc.call<CourseItem[]>('courses.list');
+          if (active) setCourses(crs || []);
+        }
       } catch (err) {
         if (active) toast(String(err), 'error');
       }
@@ -262,10 +269,39 @@ export default function App() {
     }
   }, [refreshCore, toast]);
 
-  const handleSync = useCallback(async () => {
+  // Keep course list populated from local notes when WebVPN courses aren't fetched yet.
+  useEffect(() => {
+    if (notes.length === 0) return;
+    setCourses((prev) => {
+      if (prev.length > 0) return prev;
+      const map = new Map<string, CourseItem>();
+      for (const n of notes) {
+        const cid = String(n.course_id);
+        if (!map.has(cid)) {
+          map.set(cid, { id: cid, title: n.course_title, term: n.term });
+        }
+      }
+      return Array.from(map.values());
+    });
+  }, [notes]);
+
+  const openCoursePicker = useCallback(async (target: 'scan' | 'local' | 'cloud') => {
+    setCoursePickerTarget(target);
+    try {
+      const fresh = await rpc.call<CourseItem[]>('courses.list');
+      if (Array.isArray(fresh) && fresh.length > 0) setCourses(fresh);
+    } catch (err) {
+      toast(`加载课表失败，已显示本地课程：${String(err)}`, 'info');
+    }
+  }, [toast]);
+
+  const handleSync = useCallback(async (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => {
     setSyncing(true);
     try {
-      await rpc.call('sync.notes');
+      await rpc.call('sync.notes', {
+        share_titles: Boolean(opts?.shareTitles),
+        update_shared_titles: Boolean(opts?.updateSharedTitles),
+      });
       await refreshCore();
       toast('已同步最新笔记与批注', 'success');
     } catch (err) {
@@ -331,8 +367,14 @@ export default function App() {
           await rpc.call('attention.acknowledge', { ids });
           await refreshCore();
         }}
-        canReturnPosition={false}
-        onReturnPosition={() => {}}
+        canReturnPosition={Boolean(returnTarget)}
+        onReturnPosition={() => {
+          if (!returnTarget) return;
+          const prev = returnTarget;
+          setReturnTarget(null);
+          setSelectedNoteId(prev.noteId);
+          window.setTimeout(() => readerRef.current?.openLocation({ position: prev.position }), 140);
+        }}
         onToggleToc={() => readerRef.current?.toggleToc()}
         annotationSummaryOpen={annotationSummaryOpen}
         onToggleAnnotationSummary={() => readerRef.current?.toggleAnnotationsSummary(annotations, '全部标记汇总')}
@@ -407,6 +449,46 @@ export default function App() {
             onPosition={(noteId, position) => {
               void rpc.call('ui.save_reader_state', { positions: { [noteId]: position } });
             }}
+            onLookupRelated={async (payload) => {
+              try {
+                const corpus = await rpc.call<unknown[]>('notes.related_corpus', { catalog: notes });
+                readerRef.current?.receiveRelatedResults({ requestId: payload.requestId, results: corpus });
+              } catch {
+                readerRef.current?.receiveRelatedResults({ requestId: payload.requestId, results: [] });
+              }
+            }}
+            onOpenRelatedTarget={({ noteId, heading, anchor, returnPosition }) => {
+              if (selectedNoteId) {
+                setReturnTarget({ noteId: selectedNoteId, position: returnPosition ?? readerRef.current?.currentPosition() });
+              }
+              setSelectedNoteId(noteId);
+              window.setTimeout(() => readerRef.current?.openLocation({ heading, anchor }), 160);
+            }}
+            onOpenAnnotationTarget={({ noteId, heading, anchor, returnPosition }) => {
+              if (selectedNoteId) {
+                setReturnTarget({ noteId: selectedNoteId, position: returnPosition ?? readerRef.current?.currentPosition() });
+              }
+              setSelectedNoteId(noteId);
+              window.setTimeout(() => readerRef.current?.openLocation({ heading, anchor }), 160);
+            }}
+            onHandoutClick={(index) => {
+              if (!activeNote) return;
+              const refs = materials[String(activeNote.course_id)] || [];
+              const file = refs[index] || refs[0];
+              if (file?.path) void native.openPath(file.path);
+              else toast('未找到对应的本地讲义 PDF 引用', 'info');
+            }}
+            onExportAnnotationSummary={async ({ title }) => {
+              const target = await native.saveFile({
+                title: '导出标记汇总',
+                default_name: `${title || '标记汇总'}.md`,
+                extensions: ['md'],
+              });
+              if (target) {
+                await rpc.call('annotations.export_markdown', { path: target });
+                toast(`已导出标记汇总至 ${target}`, 'success');
+              }
+            }}
             theme={resolvedTheme}
             surface={prefs.surface}
             accent={prefs.accent}
@@ -431,7 +513,7 @@ export default function App() {
                   primaryModelName={primaryService?.model || '未配置默认模型'}
                   scanning={scanning}
                   onScan={() => void handleScan()}
-                  onOpenCoursePicker={() => setCoursePickerTarget('scan')}
+                  onOpenCoursePicker={() => void openCoursePicker('scan')}
                   onImportAudio={async () => {
                     const files = await native.pickFiles({
                       title: '选择本地音视频文件',
@@ -454,9 +536,21 @@ export default function App() {
                     toast('已请求在当前分块完成后暂停', 'info');
                   }}
                   onResume={async () => {
-                    await rpc.call('queue.resume');
-                    await refreshCore();
-                    toast('识别队列已继续', 'success');
+                    try {
+                      await rpc.call('queue.resume');
+                      await refreshCore();
+                      toast('识别队列已继续', 'success');
+                    } catch (err) {
+                      const msg = String(err);
+                      if (msg.includes('SummaryReviewBlocked')) {
+                        const blocked = queue.jobs
+                          .filter((j) => j.status === 'failed' && String(j.error || '').includes('SummaryReviewBlocked'))
+                          .map((j) => j.id);
+                        setBlockedReviewIds(blocked.length > 0 ? blocked : queue.jobs.filter((j) => j.status === 'failed').map((j) => j.id));
+                      } else {
+                        toast(msg, 'error');
+                      }
+                    }
                   }}
                   onOpenMaterials={(cid) => {
                     setMaterialsCourseId(cid);
@@ -471,11 +565,21 @@ export default function App() {
                   queue={queue}
                   notes={notes}
                   syncing={syncing}
-                  onSyncNotes={() => void handleSync()}
+                  onSyncNotes={(opts) => void handleSync(opts)}
                   onOpenBatchReview={() => setBatchReviewOpen(true)}
                   onOpenCompare={async (noteId) => {
                     const cmp = await rpc.call<RemoteComparison>('sync.compare_remote', { note_id: noteId });
                     setPublishCompare(cmp);
+                  }}
+                  onBatchPublish={async (noteIds) => {
+                    try {
+                      const requests = noteIds.map((nid) => ({ note_id: nid }));
+                      await rpc.call('sync.publish_many', { requests });
+                      await refreshCore();
+                      toast(`已提交批量推送 (${noteIds.length} 讲)`, 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
                   }}
                   onOpenLocalTitles={async () => {
                     const rows = await rpc.call<Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }>>('sync.local_titles');
@@ -573,6 +677,16 @@ export default function App() {
                 <AIServicesView
                   ai={settings.ai}
                   agyAvailable={settings.agy_available}
+                  agyEnabled={settings.agy_enabled}
+                  agyModel={settings.agy_model}
+                  onToggleAgy={async (enabled) => {
+                    setSettings({ ...settings, agy_enabled: enabled });
+                    await rpc.call('settings.save', { payload: { agy_enabled: enabled } });
+                  }}
+                  onChangeAgyModel={async (model) => {
+                    setSettings({ ...settings, agy_model: model });
+                    await rpc.call('settings.save', { payload: { agy_model: model } });
+                  }}
                   onEditService={(srv) => setServiceEditor({ open: true, initial: srv })}
                   onDeleteService={async (id) => {
                     const nextAi = {
@@ -589,11 +703,23 @@ export default function App() {
                     await rpc.call('settings.save', { payload: { ai_profiles: nextAi } });
                     toast('已切换默认 AI 服务', 'success');
                   }}
-                  onSetRoute={async (task: AITaskKey, serviceId: string) => {
+                  onSetTaskRoute={async (task: AITaskKey, patch: { service?: string; model?: string }) => {
+                    const nextTasks = { ...(settings.ai.tasks || {}) };
                     const nextRoutes = { ...settings.ai.routes };
-                    if (serviceId) nextRoutes[task] = serviceId;
-                    else delete nextRoutes[task];
-                    const nextAi = { ...settings.ai, routes: nextRoutes };
+                    const cleanService = patch.service?.trim() || '';
+                    const cleanModel = patch.model?.trim() || '';
+                    if (!cleanService && !cleanModel) {
+                      delete nextTasks[task];
+                      delete nextRoutes[task];
+                    } else {
+                      nextTasks[task] = {
+                        ...(cleanService ? { service: cleanService } : {}),
+                        ...(cleanModel ? { model: cleanModel } : {}),
+                      };
+                      if (cleanService) nextRoutes[task] = cleanService;
+                      else delete nextRoutes[task];
+                    }
+                    const nextAi = { ...settings.ai, tasks: nextTasks, routes: nextRoutes };
                     setSettings({ ...settings, ai: nextAi });
                     await rpc.call('settings.save', { payload: { ai_profiles: nextAi } });
                   }}
@@ -613,7 +739,7 @@ export default function App() {
                     setSettings({ ...settings, cloud_courses: ids });
                     toast('已同步云端 COURSE_IDS', 'success');
                   }}
-                  onOpenCoursePicker={(target) => setCoursePickerTarget(target)}
+                  onOpenCoursePicker={(target) => void openCoursePicker(target)}
                 />
               )}
 
@@ -738,25 +864,70 @@ export default function App() {
           onClose={() => setExportOpen(false)}
           onExport={async (opts) => {
             setExportOpen(false);
-            if (opts.format === 'markdown' && activeNote) {
-              const target = await native.saveFile({
-                title: '导出 Markdown 笔记',
-                default_name: `${activeNote.course_title}-${activeNote.title}.md`,
-                extensions: ['md'],
-              });
-              if (target) {
-                await rpc.call('notes.export_markdown', {
-                  note_id: activeNote.id,
-                  path: target,
-                  include_annotations: opts.includeAnnotations,
-                  handouts: opts.includeHandout,
-                  images: opts.includeFigures,
-                  transcript: opts.includeTranscript,
+            const scopeNotes =
+              opts.scope === 'current'
+                ? activeNote ? [activeNote] : []
+                : opts.scope === 'course' && activeNote
+                ? notes.filter((n) => n.course_id === activeNote.course_id)
+                : notes;
+            if (scopeNotes.length === 0) return;
+
+            try {
+              if (opts.format === 'markdown') {
+                if (opts.scope === 'current' && activeNote) {
+                  const target = await native.saveFile({
+                    title: '导出 Markdown 笔记',
+                    default_name: `${activeNote.course_title}-${activeNote.title}.md`,
+                    extensions: ['md'],
+                  });
+                  if (target) {
+                    await rpc.call('notes.export_markdown', {
+                      note_id: activeNote.id,
+                      path: target,
+                      include_annotations: opts.includeAnnotations,
+                      handouts: opts.includeHandout,
+                      images: opts.includeFigures,
+                      transcript: opts.includeTranscript,
+                    });
+                    toast(`已导出至 ${target}`, 'success');
+                  }
+                } else {
+                  const dir = await native.pickDirectory('选择批量导出目录');
+                  if (dir) {
+                    const res = await rpc.call<{ count: number }>('notes.export_markdown_batch', {
+                      note_ids: scopeNotes.map((n) => n.id),
+                      directory: dir,
+                      include_annotations: opts.includeAnnotations,
+                      handouts: opts.includeHandout,
+                      images: opts.includeFigures,
+                      transcript: opts.includeTranscript,
+                    });
+                    toast(`已批量导出 ${res.count} 讲 Markdown 至 ${dir}`, 'success');
+                  }
+                }
+              } else if (opts.format === 'pdf' && activeNote) {
+                const target = await native.saveFile({
+                  title: '导出 PDF 笔记',
+                  default_name: `${activeNote.course_title}-${activeNote.title}.pdf`,
+                  extensions: ['pdf'],
                 });
-                toast(`已导出至 ${target}`, 'success');
+                if (!target) return;
+                const html = readerRef.current?.renderPrintHtml(activeNote, {
+                  includeAnnotations: opts.includeAnnotations,
+                  annotations: noteAnnotations,
+                  transcript: opts.includeTranscript ? activeNote.transcript || '' : '',
+                });
+                if (!html) {
+                  toast('请先打开目标笔记后再导出 PDF', 'error');
+                  return;
+                }
+                await native.exportPdfFromHtml(html, target);
+                toast(`已导出 PDF 至 ${target}`, 'success');
+              } else {
+                toast('合并多讲 PDF 需在 Windows WebView2 环境逐讲渲染后调用 notes.merge_pdf。', 'info');
               }
-            } else {
-              toast('PDF 原生导出依赖 Windows WebView2 PrintToPdf，当前环境已演示导出参数。', 'info');
+            } catch (err) {
+              toast(String(err), 'error');
             }
           }}
         />
@@ -775,11 +946,24 @@ export default function App() {
             await refreshCore();
             toast('已保留云端版本', 'info');
           }}
+          onDryRun={async ({ overwrite }) => {
+            try {
+              const res = await rpc.call<{ message?: string }>('sync.publish', {
+                note_id: publishCompare.note_id,
+                overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
+                expected_sha256: publishCompare.local_sha,
+                dry_run: true,
+              });
+              toast(res?.message || '推送前检查通过', 'success');
+            } catch (err) {
+              toast(String(err), 'error');
+            }
+          }}
           onPublish={async ({ sendEmail, overwrite }) => {
             await rpc.call('sync.publish', {
               note_id: publishCompare.note_id,
               overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
-              expected_sha256: publishCompare.remote_sha,
+              expected_sha256: publishCompare.local_sha,
               email: sendEmail,
             });
             setPublishCompare(null);
@@ -879,6 +1063,20 @@ export default function App() {
             const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
             setSettings(refreshed);
             toast('动态口令已绑定并加密保存', 'success');
+          }}
+        />
+      )}
+
+      {blockedReviewIds && (
+        <ReviewBlockedModal
+          jobIds={blockedReviewIds}
+          onClose={() => setBlockedReviewIds(null)}
+          onConfirm={async () => {
+            const ids = blockedReviewIds;
+            setBlockedReviewIds(null);
+            await rpc.call('queue.resume', { confirmed_review_ids: ids });
+            await refreshCore();
+            toast('已确认并继续队列', 'success');
           }}
         />
       )}

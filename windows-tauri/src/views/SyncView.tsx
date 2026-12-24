@@ -7,9 +7,10 @@ interface SyncViewProps {
   queue: QueueStatus;
   notes: NoteMeta[];
   syncing: boolean;
-  onSyncNotes: () => void;
+  onSyncNotes: (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => void;
   onOpenBatchReview: () => void;
   onOpenCompare: (noteId: string) => void;
+  onBatchPublish: (noteIds: string[]) => void;
   onOpenLocalTitles: () => void;
   onGoToNote: (noteId: string) => void;
 }
@@ -22,6 +23,7 @@ export function SyncView({
   onSyncNotes,
   onOpenBatchReview,
   onOpenCompare,
+  onBatchPublish,
   onOpenLocalTitles,
   onGoToNote,
 }: SyncViewProps) {
@@ -31,6 +33,7 @@ export function SyncView({
   const [selected, setSelected] = useState<Set<string>>(() => new Set(pushable.map((n) => n.id)));
 
   const upToDate = Boolean(queue.sync_local_sha && queue.sync_local_sha === queue.sync_remote_sha);
+  const selectedPushable = pushable.filter((n) => selected.has(n.id)).map((n) => n.id);
 
   return (
     <>
@@ -41,7 +44,7 @@ export function SyncView({
         </div>
       </div>
 
-      <section className="card">
+      <section className="card stack" style={{ gap: 12 }}>
         <div className="row-between">
           <div>
             <div className="row" style={{ gap: 8 }}>
@@ -62,10 +65,30 @@ export function SyncView({
             <button type="button" className="btn btn-sm" onClick={onOpenLocalTitles}>
               <Edit3 size={13} /> 编辑课次标题
             </button>
-            <button type="button" className="btn btn-primary" disabled={syncing} onClick={onSyncNotes}>
+            <button type="button" className="btn btn-primary" disabled={syncing} onClick={() => onSyncNotes()}>
               <CloudDownload size={14} /> {syncing ? '正在同步…' : '同步笔记与批注'}
             </button>
           </div>
+        </div>
+
+        <div className="row" style={{ gap: 8, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>共享标题：</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            disabled={syncing}
+            onClick={() => onSyncNotes({ shareTitles: true })}
+          >
+            同步并共享新标题
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            disabled={syncing}
+            onClick={() => onSyncNotes({ shareTitles: true, updateSharedTitles: true })}
+          >
+            同步并更新已有共享标题
+          </button>
         </div>
       </section>
 
@@ -81,6 +104,15 @@ export function SyncView({
             {unapproved.length > 0 && (
               <button type="button" className="btn btn-sm" onClick={onOpenBatchReview}>
                 <Check size={13} /> 批量审核 ({unapproved.length})
+              </button>
+            )}
+            {selectedPushable.length > 1 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onBatchPublish(selectedPushable)}
+              >
+                <Upload size={13} /> 批量推送 ({selectedPushable.length})
               </button>
             )}
           </div>

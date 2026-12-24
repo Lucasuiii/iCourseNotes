@@ -1,0 +1,1355 @@
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+from windows_app import materials, rpc
+from windows_app.settings import ClientError
+
+
+class FakeController:
+    def __init__(self, workspace: Path):
+        self.workspace = workspace
+        self.closed = False
+        self.calls: list[tuple] = []
+        self.materials = types.SimpleNamespace(
+            references=lambda: {'101': [{'id': 'f1', 'path': '/tmp/a.pdf', 'digest': 'abc'}]},
+            save=lambda course, files: self.calls.append(('materials.save', course, files)),
+            generate=lambda ctrl, note_id, plan: self.calls.append(('materials.generate', note_id, plan)),
+            restore=lambda note_id: self.calls.append(('materials.restore', note_id)),
+        )
+
+    def close(self):
+        self.closed = True
+
+    def status(self):
+        return {'jobs': [], 'paused': False, 'ready': []}
+
+    def hardware_sample(self):
+        return {'gpu_util': 42, 'power_w': 115.0}
+
+    def list_notes(self):
+        return [{'id': 'n1', 'course_title': '数据结构', 'title': '图与网络流'}]
+
+    def read_note(self, note_id):
+        if note_id == 'missing':
+            raise ClientError('未找到该笔记。')
+        if note_id == 'boom':
+            raise RuntimeError('secret-token-should-not-leak')
+        return {'id': note_id, 'summary': '# Hello'}
+
+    def display_note(self, note_id):
+        return self.read_note(note_id)
+
+    def resume(self, confirmed=None):
+        if not confirmed:
+            raise ClientError('SummaryReviewBlocked: 请确认')
+        return {'ok': True}
+
+
+class RpcServerTests(unittest.TestCase):
+    def _make_server(self, tmpdir: str):
+        return rpc.RpcServer(FakeController, Path(tmpdir), max_workers=4)
+
+    def test_ping_info_and_method_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self._make_server(tmp)
+            try:
+                ping = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'rpc.ping'})
+                self.assertTrue(ping['result']['pong'])
+                info = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'rpc.info'})
+                self.assertEqual(info['result']['protocol'], rpc.PROTOCOL_VERSION)
+                notes = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'notes.list'})
+                self.assertEqual(notes['result'][0]['id'], 'n1')
+            finally:
+                server.close()
+
+    def test_error_handling_and_secret_sanitization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self._make_server(tmp)
+            try:
+                unknown = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'no.such.method'})
+                self.assertEqual(unknown['error']['code'], rpc.METHOD_NOT_FOUND)
+
+                bad_req = server.dispatch({'id': 2, 'method': 'rpc.ping'})
+                self.assertEqual(bad_req['error']['code'], rpc.INVALID_REQUEST)
+
+                client_err = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'notes.read', 'params': {'note_id': 'missing'}})
+                self.assertEqual(client_err['error']['code'], rpc.APP_ERROR)
+                self.assertEqual(client_err['error']['message'], '未找到该笔记。')
+
+                review_err = server.dispatch({'jsonrpc': '2.0', 'id': 4, 'method': 'queue.resume'})
+                self.assertEqual(review_err['error']['code'], rpc.REVIEW_BLOCKED)
+
+                leaked = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'notes.read', 'params': {'note_id': 'boom'}})
+                self.assertEqual(leaked['error']['code'], rpc.APP_ERROR)
+                self.assertNotIn('secret-token', json.dumps(leaked))
+                self.assertEqual(leaked['error']['data']['error_type'], 'RuntimeError')
+            finally:
+                server.close()
+
+    def test_concurrent_dispatch_and_stdio_framing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            started = threading.Event()
+
+            class SlowController(FakeController):
+                def sync_notes(self, *, share_titles=False, update_shared_titles=False):
+                    started.set()
+                    time.sleep(0.15)
+                    return {'synced': True}
+
+            server = rpc.RpcServer(SlowController, Path(tmp), max_workers=4)
+            lines = [
+                json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'sync.notes'}),
+                'not-valid-json',
+                json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'rpc.ping'}),
+                json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'rpc.shutdown'}),
+            ]
+            out = io.StringIO()
+            server.serve(io.StringIO('\n'.join(lines) + '\n'), out)
+            responses = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+            by_id = {r['id']: r for r in responses}
+            self.assertEqual(by_id[None]['error']['code'], rpc.PARSE_ERROR)
+            self.assertTrue(by_id[2]['result']['pong'])
+            self.assertTrue(by_id[3]['result']['ok'])
+            self.assertTrue(by_id[1]['result']['synced'])
+            self.assertTrue(started.is_set())
+
+    def test_preferences_and_reader_state_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self._make_server(tmp)
+            try:
+                saved = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'ui.save_preferences',
+                    'params': {'appearance': 'dark', 'accent': 'linear', 'unknown_key': 'ignored'},
+                })
+                self.assertEqual(saved['result']['appearance'], 'dark')
+                self.assertEqual(saved['result']['accent'], 'linear')
+                self.assertNotIn('unknown_key', saved['result'])
+
+                loaded = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'ui.get_preferences'})
+                self.assertEqual(loaded['result']['accent'], 'linear')
+
+                state = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'ui.save_reader_state',
+                    'params': {'last_note': 'n1', 'positions': {'n1': {'scrollY': 120}}, 'course_order': {'2026': ['c1']}},
+                })
+                self.assertEqual(state['result']['last_note'], 'n1')
+                self.assertEqual(state['result']['positions']['n1']['scrollY'], 120)
+                self.assertEqual(state['result']['course_order']['2026'], ['c1'])
+            finally:
+                server.close()
+
+    def test_materials_render_page_graceful_error_without_backends(self):
+        with patch.dict(sys.modules, {'pypdfium2': None, 'PySide6': None, 'PySide6.QtCore': None, 'PySide6.QtPdf': None}):
+            with self.assertRaises(ClientError) as ctx:
+                materials.render_page('/nonexistent.pdf', 1)
+            self.assertIn('pypdfium2', str(ctx.exception))
+
+    def test_schema_normalizers_and_forwarded_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class ContractController(FakeController):
+                def list_notes(self):
+                    return [{
+                        'id': 'local:42',
+                        'title': '图论',
+                        'course_title': '数据结构',
+                        'term_label': '2026 秋',
+                        'date': '2026-12-22',
+                        'review_version': 'rv1',
+                        'status': 'awaiting_content_review',
+                        'approved': False,
+                    }]
+
+                def hardware_sample(self):
+                    return {
+                        'time': 123.0,
+                        'gpu_percent': 77.4,
+                        'gpu_watts': 182.6,
+                        'vram_used': 6.42,
+                        'vram_total': 12.0,
+                        'ram_used': 10.5,
+                        'ram_total': 32.0,
+                        'cpu_percent': 23.1,
+                        'gpu_temp': 61.2,
+                    }
+
+                def attention(self):
+                    return [{'id': 'a1', 'kind': 'publication', 'title': '待推送', 'detail': '第 9 讲'}]
+
+                def summary_prompts(self):
+                    return {
+                        'active_profile': 'default',
+                        'profiles': [{'id': 'default', 'name': '默认', 'instructions': '严谨', 'builtin': True}],
+                        'course_instructions': {'101': {'course_title': '数据结构', 'instructions': '重证明'}},
+                    }
+
+                def keep_remote(self, note_id, *, remote_sha256):
+                    self.calls.append(('keep_remote', note_id, remote_sha256))
+                    return {'ok': True}
+
+                def publish(self, note_id, *, overwrite_sha256=None, expected_sha256=None, email=False, dry_run=False):
+                    self.calls.append(('publish', note_id, overwrite_sha256, expected_sha256, email, dry_run))
+                    return {'ok': True}
+
+                def export_markdown(self, note_id, path, *, include_annotations=True, **options):
+                    self.calls.append(('export_markdown', note_id, path, include_annotations, options))
+
+            ctrl_holder = []
+
+            def factory(ws):
+                c = ContractController(ws)
+                ctrl_holder.append(c)
+                return c
+
+            server = rpc.RpcServer(factory, Path(tmp), max_workers=2)
+            try:
+                notes = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']
+                self.assertEqual(notes[0]['source'], 'local')
+                self.assertEqual(notes[0]['lecture_date'], '2026-12-22')
+                self.assertEqual(notes[0]['term'], '2026 秋')
+                self.assertEqual(notes[0]['version'], 'rv1')
+                self.assertEqual(notes[0]['status'], 'awaiting_review')
+
+                hw = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'hardware.sample'})['result']
+                self.assertEqual(hw['gpu_util'], 77)
+                self.assertEqual(hw['gpu_power_w'], 182.6)
+                self.assertEqual(hw['vram_used_gb'], 6.4)
+                self.assertEqual(hw['temp_c'], 61)
+
+                att = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'attention.list'})['result']
+                self.assertEqual(att[0]['kind'], 'push')
+                self.assertEqual(att[0]['target_section'], 'workbench')
+                self.assertEqual(att[0]['target_tab'], 'sync')
+                self.assertEqual(att[0]['subtitle'], '第 9 讲')
+
+                prm = server.dispatch({'jsonrpc': '2.0', 'id': 4, 'method': 'prompts.get'})['result']
+                self.assertEqual(prm['active_profile_id'], 'default')
+                self.assertEqual(prm['courses']['101'], '重证明')
+
+                status = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'status.get'})['result']
+                self.assertIn('ready', status)
+
+                server.dispatch({
+                    'jsonrpc': '2.0', 'id': 6, 'method': 'sync.keep_remote',
+                    'params': {'note_id': 'local:42', 'remote_sha256': 'abc123'},
+                })
+                server.dispatch({
+                    'jsonrpc': '2.0', 'id': 7, 'method': 'sync.publish',
+                    'params': {'note_id': 'local:42', 'overwrite_sha256': 'abc123', 'email': True},
+                })
+                server.dispatch({
+                    'jsonrpc': '2.0', 'id': 8, 'method': 'notes.export_markdown',
+                    'params': {'note_id': 'local:42', 'path': '/tmp/out.md', 'include_annotations': False, 'transcript': True},
+                })
+                self.assertEqual(ctrl_holder[0].calls[0], ('keep_remote', 'local:42', 'abc123'))
+                self.assertEqual(ctrl_holder[0].calls[1], ('publish', 'local:42', 'abc123', None, False, False))
+                self.assertEqual(ctrl_holder[0].calls[2][3], False)
+                self.assertEqual(ctrl_holder[0].calls[2][4]['transcript'], True)
+            finally:
+                server.close()
+
+    def test_enrollment_strips_secret_after_saving(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = []
+
+            class SavingController(FakeController):
+                def save_settings(self, payload):
+                    saved.append(payload)
+
+            class FakeEnrollment:
+                session = types.SimpleNamespace(close=lambda: None)
+                def step(self, action, value=''):
+                    return {'stage': 'done', 'secret': 'TOPSECRETBASE32'}
+
+            server = rpc.RpcServer(SavingController, Path(tmp), max_workers=1)
+            try:
+                server._enrollment = FakeEnrollment()
+                resp = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'enrollment.step',
+                    'params': {'action': 'bind', 'value': '123456'},
+                })
+                self.assertTrue(resp['result']['bound'])
+                self.assertNotIn('secret', resp['result'])
+                self.assertNotIn('TOPSECRETBASE32', json.dumps(resp))
+                self.assertEqual(saved, [{'UIS_OTP_SECRET': 'TOPSECRETBASE32'}])
+            finally:
+                server.close()
+
+    def test_env_doctor_and_settings_sanitize_ai_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_key = 'sk-super-secret-value-12345'
+            ai_cfg = {
+                'primary': 'srv1',
+                'services': [
+                    {'id': 'srv1', 'name': 'DeepSeek', 'kind': 'deepseek', 'model': 'deepseek-chat', 'key': secret_key},
+                ],
+                'tasks': {
+                    'summary': {'service': 'srv1', 'model': 'deepseek-reasoner'},
+                    'review': {'service': 'srv1'},
+                },
+            }
+
+            class SecretController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {'values': {}, 'ai': ai_cfg})
+
+                def settings(self):
+                    return {'missing': [], 'repository': 'Lucasuiii/iCourseNotes', 'ai': ai_cfg}
+
+            fake_diag = lambda _values, ai=None: {'missing': ['cuda'], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+            server = rpc.RpcServer(SecretController, Path(tmp), max_workers=1)
+            try:
+                with patch('windows_app.settings.diagnostic', fake_diag):
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertNotIn(secret_key, json.dumps(doc))
+                self.assertNotIn('key', doc['ai']['services'][0])
+                self.assertTrue(doc['ai']['services'][0]['has_key'])
+
+                stg = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'settings.get'})['result']
+                self.assertNotIn(secret_key, json.dumps(stg))
+                self.assertNotIn('key', stg['ai']['services'][0])
+                self.assertTrue(stg['ai']['services'][0]['has_key'])
+                self.assertEqual(stg['ai']['tasks']['summary']['model'], 'deepseek-reasoner')
+            finally:
+                server.close()
+
+    def test_ai_tasks_model_override_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved_ai = []
+
+            class RoundTripController(FakeController):
+                def settings(self):
+                    return {
+                        'ai': {
+                            'primary': 's1',
+                            'services': [{'id': 's1', 'name': 'Main', 'kind': 'openai', 'model': 'gpt-4.1', 'key': 'sk-x'}],
+                            'tasks': {
+                                'summary': {'service': 's1', 'model': 'deepseek-reasoner'},
+                                'vision': {'service': 's2', 'model': 'gemini-2.5-pro'},
+                            },
+                        }
+                    }
+
+                def save_settings(self, payload):
+                    saved_ai.append(payload['ai_profiles'])
+                    return {'ai': payload['ai_profiles']}
+
+            server = rpc.RpcServer(RoundTripController, Path(tmp), max_workers=1)
+            try:
+                loaded = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'settings.get'})['result']['ai']
+                # User edits another task's service without touching summary's model override.
+                edited = dict(loaded, tasks={**loaded['tasks'], 'review': {'service': 's2'}})
+                resp = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': edited}},
+                })['result']['ai']
+                self.assertEqual(saved_ai[0]['tasks']['summary'], {'service': 's1', 'model': 'deepseek-reasoner'})
+                self.assertEqual(saved_ai[0]['tasks']['vision'], {'service': 's2', 'model': 'gemini-2.5-pro'})
+                self.assertEqual(saved_ai[0]['tasks']['review'], {'service': 's2'})
+                self.assertEqual(resp['tasks']['summary']['model'], 'deepseek-reasoner')
+                self.assertNotIn('routes', resp)
+            finally:
+                server.close()
+
+    def test_legacy_accounts_discovery_and_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'ws'
+            uid_reg = '0123456789abcdef0123456789abcdef'
+            uid_disk = 'fedcba9876543210fedcba9876543210'
+            (root / 'Accounts' / uid_disk).mkdir(parents=True)
+            (root / 'accounts.json').write_text(json.dumps({uid_reg: '已编辑名称'}), encoding='utf-8')
+
+            server = rpc.RpcServer(FakeController, root, max_workers=1)
+            try:
+                with patch('windows_app.rpc.default_workspace', return_value=root), \
+                     patch('windows_app.rpc._discover_legacy_accounts', return_value={uid_reg: '旧名称', uid_disk: f'账号 · {uid_disk[:6]}'}):
+                    res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'accounts.list'})['result']
+                by_id = {a['id']: a for a in res['accounts']}
+                self.assertTrue(res['legacy_migrated'])
+                self.assertEqual(by_id[uid_reg]['name'], '已编辑名称')
+                self.assertIn(uid_disk, by_id)
+                persisted = json.loads((root / 'accounts.json').read_text(encoding='utf-8'))
+                self.assertIn(uid_disk, persisted)
+            finally:
+                server.close()
+
+    def test_compare_remote_normalization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class CompareController(FakeController):
+                def compare_remote(self, note_id):
+                    return {
+                        'local': {'course_title': '数据结构', 'title': '第 8 讲', 'summary': '本地摘要', 'summary_model': 'm-local', 'figures': {'figures': [{}, {}]}},
+                        'remote': {'summary': '云端', 'summary_model': 'm-remote', 'figures': [{}], 'emailed_at': '2026-12-20'},
+                        'local_sha256': 'local-sha-1',
+                        'remote_sha256': 'remote-sha-1',
+                        'blocked': False,
+                        'conflict': True,
+                    }
+
+            server = rpc.RpcServer(CompareController, Path(tmp), max_workers=1)
+            try:
+                cmp = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'sync.compare_remote', 'params': {'note_id': 'local:1'}})['result']
+                self.assertEqual(cmp['local_sha'], 'local-sha-1')
+                self.assertEqual(cmp['remote_sha'], 'remote-sha-1')
+                self.assertEqual(cmp['local_figures'], 2)
+                self.assertEqual(cmp['remote_figures'], 1)
+                self.assertTrue(cmp['conflict'])
+                self.assertNotIn('remote_emailed', cmp)
+            finally:
+                server.close()
+
+    def test_note_capabilities_and_strict_status_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class MixedNotesController(FakeController):
+                def list_notes(self):
+                    return [
+                        {'id': 'local:1', 'status': 'failed', 'publishable': False, 'approved': False},
+                        {'id': 'local:2', 'status': 'blocked', 'publishable': False, 'approved': False},
+                        {'id': 'local:3', 'status': 'complete', 'publishable': False, 'approved': False},
+                        {'id': 'local:4', 'status': 'awaiting_content_review', 'publishable': True, 'can_reprocess': True, 'review_version': 'v4'},
+                        {'id': 'local:5', 'status': 'awaiting_publication', 'publishable': True, 'approved': True, 'review_version': 'v5'},
+                    ]
+
+            server = rpc.RpcServer(MixedNotesController, Path(tmp), max_workers=1)
+            try:
+                rows = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']
+                by_id = {r['id']: r for r in rows}
+                self.assertEqual(by_id['local:1']['status'], 'failed')
+                self.assertFalse(by_id['local:1']['publishable'])
+                self.assertEqual(by_id['local:2']['status'], 'failed')
+                self.assertEqual(by_id['local:3']['status'], 'local_only')
+                self.assertFalse(by_id['local:3']['publishable'])
+                self.assertEqual(by_id['local:4']['status'], 'awaiting_review')
+                self.assertTrue(by_id['local:4']['can_reprocess'])
+                self.assertTrue(by_id['local:4']['publishable'])
+                self.assertEqual(by_id['local:5']['status'], 'approved')
+                self.assertTrue(by_id['local:5']['approved'])
+            finally:
+                server.close()
+
+    def test_prompts_round_trip_matches_normalize_config(self):
+        from src.ai.summary_prompts import normalize_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stored = []
+
+            class PromptsController(FakeController):
+                def summary_prompts(self):
+                    return {
+                        'active_profile': 'default',
+                        'profiles': [{'id': 'default', 'name': '默认笔记', 'content': '', 'builtin': True}],
+                        'course_instructions': {'101': {'course_title': '数据结构', 'instructions': '重证明'}},
+                    }
+
+                def save_summary_prompts(self, payload):
+                    normalized = normalize_config(payload)
+                    stored.append(normalized)
+                    return {
+                        'active_profile': normalized['active_profile'],
+                        'profiles': [{'id': 'default', 'name': '默认笔记', 'content': '', 'builtin': True}, *normalized['profiles']],
+                        'course_instructions': normalized['course_instructions'],
+                    }
+
+            server = rpc.RpcServer(PromptsController, Path(tmp), max_workers=1)
+            try:
+                ui_snap = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'prompts.get'})['result']
+                ui_snap['profiles'].append({'id': 'exam', 'name': '考前速览', 'instructions': '突出定理结论'})
+                ui_snap['active_profile_id'] = 'exam'
+                ui_snap['courses']['103'] = '强调协议状态机'
+                res = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'prompts.save', 'params': {'payload': ui_snap}})
+                self.assertIn('result', res)
+                self.assertEqual(stored[0]['active_profile'], 'exam')
+                self.assertEqual(stored[0]['profiles'], [{'id': 'exam', 'name': '考前速览', 'content': '突出定理结论'}])
+                self.assertEqual(stored[0]['course_instructions']['103']['instructions'], '强调协议状态机')
+                self.assertEqual(res['result']['active_profile_id'], 'exam')
+            finally:
+                server.close()
+
+    def test_materials_add_computes_real_digest_and_enriches_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / 'handout.pdf'
+            pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+            refs_db: dict[str, list[dict]] = {}
+
+            class MatController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.materials = types.SimpleNamespace(
+                        references=lambda: {k: list(v) for k, v in refs_db.items()},
+                        save=lambda course, files: refs_db.__setitem__(course, list(files)),
+                        generate=lambda *_a: None,
+                        restore=lambda *_a: None,
+                    )
+
+            server = rpc.RpcServer(MatController, Path(tmp), max_workers=1)
+            try:
+                added = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.add',
+                    'params': {'course': '101', 'path': str(pdf_path)},
+                })['result']
+                self.assertTrue(added['added'])
+                item = added['references']['101'][0]
+                self.assertEqual(item['name'], 'handout.pdf')
+                self.assertEqual(item['status'], 'ok')
+                self.assertEqual(len(item['digest']), 64)
+
+                # Mutate file on disk -> status reports changed.
+                pdf_path.write_bytes(b'%PDF-1.4\n%modified\n%%EOF\n')
+                listed = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'materials.references'})['result']
+                self.assertEqual(listed['101'][0]['status'], 'changed')
+
+                # Remove file -> status reports missing.
+                pdf_path.unlink()
+                listed2 = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'materials.references'})['result']
+                self.assertEqual(listed2['101'][0]['status'], 'missing')
+            finally:
+                server.close()
+
+    def test_materials_add_to_generate_end_to_end(self):
+        """Exercise real Materials.generate reference/digest/model checks with enriched UI refs."""
+        from windows_app.materials import Materials, destination
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_path = root / 'lecture.pdf'
+            pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+
+            class PlainStore:
+                def __init__(self, store_root, _key):
+                    self.root = Path(store_root)
+                    self.root.mkdir(parents=True, exist_ok=True)
+                    self._data: dict[str, dict] = {}
+
+                def exists(self, name):
+                    return (self.root / name).is_file()
+
+                def read(self, name):
+                    return json.loads((self.root / name).read_text(encoding='utf-8'))
+
+                def save(self, name, payload):
+                    (self.root / name).write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+
+            service = {
+                'id': 'srv1',
+                'kind': 'openai',
+                'base': 'https://api.example.com/v1',
+                'model': 'm1',
+                'effort': 'medium',
+                'maxTokens': 4096,
+                'key': 'sk-test',
+            }
+            base_note = {
+                'id': 'local:10',
+                'course_id': '101',
+                'sub_id': 'sub-10',
+                'title': '图论基础',
+                'date': '2026-12-22',
+                'summary': '# Original',
+                'transcript': 'hello',
+                'figures': {'figures': []},
+                'summary_model': 'm0',
+                'status': 'awaiting_content_review',
+                'publishable': True,
+            }
+
+            class RealMatController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    with patch('windows_app.materials.Store', PlainStore):
+                        self.materials = Materials(ws, 'k' * 64)
+                    self.work = types.SimpleNamespace(load=lambda: {
+                        'ai': {'primary': 'srv1', 'services': [service], 'tasks': {'handout': {'service': 'srv1'}}}
+                    })
+
+                def read_note(self, note_id):
+                    return dict(base_note, id=note_id)
+
+                def display_note(self, note_id):
+                    return self.materials.display(self.read_note(note_id))
+
+            def fake_supplement(note, plan, _files, _turn):
+                from src.ai.handouts import identity
+                return dict(
+                    identity(note),
+                    summary='# Supplemented',
+                    summary_model=plan['model'],
+                    citations=plan['pages'],
+                )
+
+            server = rpc.RpcServer(RealMatController, root, max_workers=1)
+            try:
+                added = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.add',
+                    'params': {'course': '101', 'path': str(pdf_path)},
+                })['result']
+                enriched_ref = added['references']['101'][0]
+                self.assertIn('name', enriched_ref)
+                self.assertIn('status', enriched_ref)
+
+                # Pass enriched UI reference straight back into materials.generate.
+                plan = {
+                    'course': '101',
+                    'file': enriched_ref,
+                    'numbers': [1],
+                    'textOnly': True,
+                    'api': destination(service),
+                }
+                with patch('windows_app.materials.extract', return_value=([{'id': enriched_ref['id'], 'number': 1, 'digest': enriched_ref['digest']}], {'page-1.txt': b'text'})), \
+                     patch('windows_app.materials.supplement', side_effect=fake_supplement):
+                    gen = server.dispatch({
+                        'jsonrpc': '2.0', 'id': 2, 'method': 'materials.generate',
+                        'params': {'note_id': 'local:10', 'plan': plan},
+                    })
+                self.assertIn('result', gen, f'Expected success, got: {gen}')
+                self.assertTrue(gen['result']['note']['handout_edition'])
+                self.assertEqual(gen['result']['note']['summary'], '# Supplemented')
+
+                # Restore original note.
+                restored = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'materials.restore',
+                    'params': {'note_id': 'local:10'},
+                })['result']['note']
+                self.assertFalse(restored.get('handout_edition', False))
+                self.assertEqual(restored['summary'], '# Original')
+            finally:
+                server.close()
+
+    def test_prompts_real_save_config_preserves_default_profile(self):
+        from src.ai import summary_prompts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / 'summary-prompts.json'
+
+            class RealPromptsController(FakeController):
+                def summary_prompts(self):
+                    return summary_prompts.prompt_snapshot(cfg_file)
+
+                def save_summary_prompts(self, payload):
+                    summary_prompts.save_config(payload, cfg_file)
+                    return summary_prompts.prompt_snapshot(cfg_file)
+
+            server = rpc.RpcServer(RealPromptsController, Path(tmp), max_workers=1)
+            try:
+                initial = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'prompts.get'})['result']
+                self.assertEqual(initial['profiles'][0]['id'], 'default')
+                self.assertTrue(initial['profiles'][0]['builtin'])
+
+                # Add custom profile and activate it.
+                initial['profiles'].append({'id': 'exam', 'name': '考前速览', 'instructions': '突出定理'})
+                initial['active_profile_id'] = 'exam'
+                initial['courses']['101'] = '强调复杂度'
+                saved = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'prompts.save',
+                    'params': {'payload': initial},
+                })['result']
+                ids = [p['id'] for p in saved['profiles']]
+                self.assertEqual(ids[0], 'default')
+                self.assertIn('exam', ids)
+                self.assertEqual(saved['active_profile_id'], 'exam')
+
+                # Switch back to default while keeping custom profile.
+                saved['active_profile_id'] = 'default'
+                reloaded = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'prompts.save',
+                    'params': {'payload': saved},
+                })['result']
+                self.assertEqual(reloaded['active_profile_id'], 'default')
+                self.assertEqual([p['id'] for p in reloaded['profiles']], ['default', 'exam'])
+                self.assertEqual(reloaded['courses']['101'], '强调复杂度')
+            finally:
+                server.close()
+
+    def test_ai_services_full_lifecycle_all_six_kinds(self):
+        """Exercise real windows_app.ai_services + src.ai.desktop_api validators across all 6 kinds."""
+        from windows_app import ai_services
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {'ai': {'primary': None, 'services': [], 'tasks': {}}}
+
+            class RealAIController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {'values': {}, 'ai': state['ai']})
+
+                def settings(self):
+                    return {'missing': [], 'repository': 'Lucasuiii/iCourseNotes', 'ai': ai_services.public_profiles(state['ai'])}
+
+                def save_settings(self, payload):
+                    if 'ai_profiles' in payload:
+                        state['ai'] = ai_services.profiles(payload['ai_profiles'], state['ai'])
+                    return {'ok': True, 'ai': ai_services.public_profiles(state['ai'])}
+
+                def list_models(self, draft):
+                    return ai_services.available_models(draft, state['ai'])
+
+            server = rpc.RpcServer(RealAIController, Path(tmp), max_workers=1)
+            try:
+                all_six = [
+                    {'id': 's-openai', 'name': 'OpenAI', 'kind': 'openai', 'base': 'https://api.openai.com/v1', 'model': 'gpt-4.1', 'effort': None, 'maxTokens': 8192, 'key': 'sk-openai-1'},
+                    {'id': 's-anth', 'name': 'Anthropic', 'kind': 'anthropic', 'base': 'https://api.anthropic.com', 'model': 'claude-sonnet-4-20250514', 'effort': None, 'maxTokens': 16384, 'key': 'sk-anth-1'},
+                    {'id': 's-ds', 'name': 'DeepSeek', 'kind': 'deepseek', 'base': 'https://api.deepseek.com/v1', 'model': 'deepseek-reasoner', 'effort': 'high', 'maxTokens': 8192, 'key': 'sk-ds-1'},
+                    {'id': 's-agy', 'name': 'Antigravity', 'kind': 'antigravity', 'base': '', 'model': 'gemini-4-neon-medium', 'effort': None, 'maxTokens': 8192, 'key': ''},
+                    {'id': 's-claude', 'name': 'Claude Code', 'kind': 'claude', 'base': '', 'model': 'claude-sonnet-4', 'effort': 'medium', 'maxTokens': 8192, 'key': ''},
+                    {'id': 's-codex', 'name': 'Codex', 'kind': 'codex', 'base': '', 'model': 'gpt-5-codex', 'effort': 'high', 'maxTokens': 8192, 'key': ''},
+                ]
+                saved = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {
+                        'primary': 's-ds',
+                        'services': all_six,
+                        'tasks': {'handout': {'service': 's-ds', 'model': 'deepseek-chat'}},
+                    }}},
+                })
+                self.assertIn('result', saved, f'Expected save success, got: {saved}')
+                ai_pub = saved['result']['ai']
+                self.assertEqual(len(ai_pub['services']), 6)
+                self.assertNotIn('routes', ai_pub)
+                self.assertEqual(ai_pub['tasks']['handout'], {'service': 's-ds', 'model': 'deepseek-chat'})
+                for svc in ai_pub['services']:
+                    self.assertNotIn('key', svc)
+                self.assertNotIn('sk-ds-1', json.dumps(saved))
+
+                # settings.get, settings.save, and env.doctor MUST agree on has_key even though
+                # controller.settings() returns ai_services.public_profiles() (which strips 'key').
+                got = server.dispatch({'jsonrpc': '2.0', 'id': 11, 'method': 'settings.get'})['result']['ai']
+                with patch('windows_app.settings.diagnostic', return_value={'missing': []}):
+                    doc_initial = server.dispatch({'jsonrpc': '2.0', 'id': 12, 'method': 'env.doctor'})['result']['ai']
+                for label, snapshot in (('save', ai_pub), ('get', got), ('doctor', doc_initial)):
+                    by_id = {s['id']: s for s in snapshot['services']}
+                    self.assertTrue(by_id['s-openai']['has_key'], f'{label} lost has_key for openai')
+                    self.assertTrue(by_id['s-anth']['has_key'], f'{label} lost has_key for anthropic')
+                    self.assertTrue(by_id['s-ds']['has_key'], f'{label} lost has_key for deepseek')
+                    self.assertFalse(by_id['s-agy']['has_key'], f'{label} should not report key for local agy')
+                    self.assertNotIn('sk-openai-1', json.dumps(snapshot))
+                    self.assertNotIn('sk-ds-1', json.dumps(snapshot))
+
+                # DeepSeek rejects 'medium' effort.
+                bad_ds = [dict(s, effort='medium') if s['id'] == 's-ds' else s for s in ai_pub['services']]
+                err_effort = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': bad_ds}}},
+                })
+                self.assertIn('error', err_effort)
+
+                # DeepSeek rejects wrong base URL.
+                bad_base = [dict(s, base='https://api.deepseek.com', key='sk-ds-1') if s['id'] == 's-ds' else s for s in ai_pub['services']]
+                err_base = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': bad_base}}},
+                })
+                self.assertIn('error', err_base)
+
+                # Rejects out-of-range maxTokens.
+                bad_tok = [dict(s, maxTokens=100) if s['id'] == 's-openai' else s for s in ai_pub['services']]
+                err_tok = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 4, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': bad_tok}}},
+                })
+                self.assertIn('error', err_tok)
+
+                # Edit without key preserves secret when kind & base unchanged.
+                edited_openai = [dict(s, name='OpenAI Renamed', maxTokens=12288) if s['id'] == 's-openai' else s for s in ai_pub['services']]
+                res_edit = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 5, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**ai_pub, 'services': edited_openai}}},
+                })
+                self.assertIn('result', res_edit)
+                stored_openai = next(s for s in state['ai']['services'] if s['id'] == 's-openai')
+                self.assertEqual(stored_openai['key'], 'sk-openai-1')
+                self.assertEqual(stored_openai['maxTokens'], 12288)
+
+                # Changing base without key must fail.
+                moved_openai = [dict(s, base='https://proxy.example.com/v1') if s['id'] == 's-openai' else s for s in res_edit['result']['ai']['services']]
+                err_moved = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 6, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {**res_edit['result']['ai'], 'services': moved_openai}}},
+                })
+                self.assertIn('error', err_moved)
+
+                # ai.list_models normalizes backend dict[str, str] into [{id, label}].
+                with patch('src.ai.desktop_api.model_catalog', return_value={'deepseek-chat': 'DeepSeek Chat', 'deepseek-reasoner': 'DeepSeek Reasoner'}):
+                    models = server.dispatch({
+                        'jsonrpc': '2.0', 'id': 7, 'method': 'ai.list_models',
+                        'params': {'service': next(s for s in ai_pub['services'] if s['id'] == 's-ds')},
+                    })['result']
+                self.assertEqual(models, [
+                    {'id': 'deepseek-chat', 'label': 'DeepSeek Chat'},
+                    {'id': 'deepseek-reasoner', 'label': 'DeepSeek Reasoner'},
+                ])
+
+                # Delete service + switch primary cleanly.
+                remaining = [s for s in res_edit['result']['ai']['services'] if s['id'] != 's-codex']
+                res_del = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 8, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': {'primary': 's-agy', 'services': remaining, 'tasks': {'handout': {'service': 's-ds', 'model': 'deepseek-chat'}}}}},
+                })
+                self.assertIn('result', res_del)
+                self.assertEqual(len(res_del['result']['ai']['services']), 5)
+                self.assertEqual(res_del['result']['ai']['primary'], 's-agy')
+                self.assertEqual(ai_services.task_service(state['ai'], 'handout')['model'], 'deepseek-chat')
+
+                # env.doctor must also sanitize keys.
+                with patch('windows_app.settings.diagnostic', return_value={'missing': []}):
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 9, 'method': 'env.doctor'})['result']
+                self.assertNotIn('sk-ds-1', json.dumps(doc))
+                self.assertNotIn('sk-openai-1', json.dumps(doc))
+            finally:
+                server.close()
+
+    def test_materials_generate_uses_handout_task_model_override(self):
+        """Verify plan.api built with tasks.handout.model override passes real Materials.generate."""
+        from windows_app import ai_services
+        from windows_app.materials import Materials, destination
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_path = root / 'slides.pdf'
+            pdf_path.write_bytes(b'%PDF-1.4\n%%EOF\n')
+
+            class PlainStore:
+                def __init__(self, store_root, _key):
+                    self.root = Path(store_root)
+                    self.root.mkdir(parents=True, exist_ok=True)
+                def exists(self, name):
+                    return (self.root / name).is_file()
+                def read(self, name):
+                    return json.loads((self.root / name).read_text(encoding='utf-8'))
+                def save(self, name, payload):
+                    (self.root / name).write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+
+            ai_cfg = {
+                'primary': 'srv1',
+                'services': [{
+                    'id': 'srv1',
+                    'name': 'DeepSeek',
+                    'kind': 'deepseek',
+                    'base': 'https://api.deepseek.com/v1',
+                    'model': 'deepseek-reasoner',
+                    'effort': 'high',
+                    'maxTokens': 8192,
+                    'key': 'sk-test',
+                }],
+                'tasks': {'handout': {'service': 'srv1', 'model': 'deepseek-chat'}},
+            }
+            base_note = {
+                'id': 'local:22',
+                'course_id': '101',
+                'sub_id': 'sub-22',
+                'title': '图论',
+                'date': '2026-12-22',
+                'summary': '# Orig',
+                'transcript': 'text',
+                'figures': {'figures': []},
+                'summary_model': 'm0',
+                'status': 'awaiting_content_review',
+                'publishable': True,
+            }
+
+            class OverrideController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    with patch('windows_app.materials.Store', PlainStore):
+                        self.materials = Materials(ws, 'k' * 64)
+                    self.work = types.SimpleNamespace(load=lambda: {'ai': ai_cfg})
+                def read_note(self, note_id):
+                    return dict(base_note, id=note_id)
+                def display_note(self, note_id):
+                    return self.materials.display(self.read_note(note_id))
+
+            used_models = []
+            def fake_supplement(note, plan, _files, _turn):
+                from src.ai.handouts import identity
+                used_models.append(plan['model'])
+                return dict(identity(note), summary='# With Override', summary_model=plan['model'], citations=plan['pages'])
+
+            server = rpc.RpcServer(OverrideController, root, max_workers=1)
+            try:
+                added = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.add',
+                    'params': {'course': '101', 'path': str(pdf_path)},
+                })['result']
+                ref = added['references']['101'][0]
+                # Same shape produced by frontend resolveHandoutDestination(ai).
+                handout_api = {
+                    'id': 'srv1',
+                    'kind': 'deepseek',
+                    'base': 'https://api.deepseek.com/v1',
+                    'model': 'deepseek-chat',
+                    'effort': 'high',
+                }
+                self.assertEqual(handout_api, destination(ai_services.task_service(ai_cfg, 'handout')))
+                with patch('windows_app.materials.extract', return_value=([{'id': ref['id'], 'number': 1, 'digest': ref['digest']}], {'page-1.txt': b't'})), \
+                     patch('windows_app.materials.supplement', side_effect=fake_supplement):
+                    gen = server.dispatch({
+                        'jsonrpc': '2.0', 'id': 2, 'method': 'materials.generate',
+                        'params': {'note_id': 'local:22', 'plan': {'course': '101', 'file': ref, 'numbers': [1], 'textOnly': True, 'api': handout_api}},
+                    })
+                self.assertIn('result', gen, f'Expected success, got: {gen}')
+                self.assertEqual(used_models, ['deepseek-chat'])
+                self.assertEqual(gen['result']['note']['summary_model'], 'deepseek-chat')
+            finally:
+                server.close()
+
+    def test_cuda_setup_status_tiers_and_unified_pip_guard(self):
+        from windows_app import cuda_setup
+
+        def fake_probe(values):
+            return lambda _site, **_kw: values
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': None, 'cuda_version': None, 'qwen_asr_version': None, 'gpu_name': None, 'gpu_error': None,
+             })):
+            st = cuda_setup.cuda_status(check_gpu=False)
+            self.assertEqual(st['state'], 'not_installed')
+            self.assertFalse(st['deps_installed'])
+            self.assertFalse(st['cuda_build'])
+            self.assertFalse(st['gpu_available'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0', 'cuda_version': None, 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': None,
+             })):
+            st = cuda_setup.cuda_status(check_gpu=False)
+            self.assertEqual(st['state'], 'cpu_torch_mismatch')
+            self.assertFalse(st['cuda_build'])
+
+        # Strict version check: cu126 or qwen-asr 0.0.1 MUST NOT be treated as ready even if GPU is present.
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0+cu126', 'cuda_version': '12.6', 'qwen_asr_version': '0.0.1', 'gpu_name': 'RTX 4090', 'gpu_error': None,
+             })):
+            st = cuda_setup.cuda_status(check_gpu=True)
+            self.assertEqual(st['state'], 'incomplete')
+            self.assertFalse(st['deps_installed'])
+            self.assertFalse(st['cuda_build'])
+            self.assertFalse(st['gpu_available'])
+            self.assertIn('12.6', st['message'])
+            self.assertIn('0.0.1', st['message'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': 'no gpu',
+             })):
+            st = cuda_setup.cuda_status(check_gpu=True)
+            self.assertEqual(st['state'], 'cuda_build_no_gpu')
+            self.assertTrue(st['deps_installed'])
+            self.assertTrue(st['cuda_build'])
+            self.assertFalse(st['gpu_available'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': 'RTX 4090', 'gpu_error': None,
+             })):
+            st = cuda_setup.cuda_status(check_gpu=True)
+            self.assertEqual(st['state'], 'ready')
+            self.assertTrue(st['gpu_available'])
+            self.assertEqual(st['gpu_name'], 'RTX 4090')
+
+    def test_cuda_setup_repair_failure_preserves_existing_env_and_locks(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'app'
+            site = root / 'cuda-site'
+            cache = root / 'pip-cache'
+            site.mkdir(parents=True)
+            sentinel = site / 'existing-torch.txt'
+            sentinel.write_text('keep-me', encoding='utf-8')
+            calls = []
+
+            # 1. Network failure during repair=True MUST leave existing cuda-site untouched.
+            def fake_fail(cmd, **_kwargs):
+                calls.append(cmd)
+                return types.SimpleNamespace(returncode=1, stdout='', stderr='network down')
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.time.sleep'):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_fail)
+            self.assertIn('原有环境已保留', str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+            pip_cmd = calls[0]
+            self.assertIn('torch==2.11.0+cu128', pip_cmd)
+            self.assertIn('https://download.pytorch.org/whl/cu128', pip_cmd)
+            self.assertIn('https://pypi.tuna.tsinghua.edu.cn/simple', pip_cmd)
+            self.assertIn('-c', pip_cmd)
+            self.assertIn('only-if-needed', pip_cmd)
+
+            # 2. CPU torch returned by subprocess probe MUST be rejected without replacing old env.
+            def fake_cpu(cmd, **_kwargs):
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        'torch_version': '2.11.0',
+                        'cuda_version': None,
+                        'torch_from_staging': True,
+                        'qwen_asr_version': '0.0.6',
+                        'qwen_from_staging': True,
+                        'qwen_import_ok': True,
+                        'error': None,
+                    }),
+                    stderr='',
+                )
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_cpu)
+            self.assertIn('CPU', str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+
+            # 3. Simulated Windows PermissionError during swap MUST preserve old env.
+            def fake_ok(cmd, **_kwargs):
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        'torch_version': '2.11.0+cu128',
+                        'cuda_version': '12.8',
+                        'torch_from_staging': True,
+                        'qwen_asr_version': '0.0.6',
+                        'qwen_from_staging': True,
+                        'qwen_import_ok': True,
+                        'gpu_name': 'RTX 4090',
+                        'gpu_error': None,
+                        'error': None,
+                    }),
+                    stderr='',
+                )
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.os.replace', side_effect=PermissionError('file locked')):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_ok)
+            self.assertIn('被占用', str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+
+            # 4. Active lock file from another alive PID rejects overlapping install.
+            lock_path = root / 'cuda-setup.lock'
+            import os
+            lock_path.write_text(str(os.getpid()), encoding='ascii')
+            try:
+                with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                     patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                     patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                    with self.assertRaises(ClientError) as ctx:
+                        cuda_setup.install_cuda(mirror='cn', repair=False, runner=fake_ok)
+                self.assertIn('正在安装', str(ctx.exception))
+            finally:
+                lock_path.unlink(missing_ok=True)
+
+            # 5. Successful swap replaces old env cleanly.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                res = cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_ok)
+            self.assertEqual(res['state'], 'ready')
+            self.assertFalse(sentinel.exists())
+
+    def test_plan_export_paths_protects_existing_files_and_reserved_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            # Pre-existing PDF matching the first note's name.
+            (out_dir / '2026-12-24 · 数据结构 · 第 1 讲.pdf').write_bytes(b'%PDF-existing')
+            server = rpc.RpcServer(FakeController, out_dir, max_workers=1)
+            try:
+                res = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'notes.plan_export_paths',
+                    'params': {
+                        'directory': str(out_dir),
+                        'suffix': '.pdf',
+                        'notes': [
+                            {'date': '2026-12-24', 'course_title': '数据结构', 'title': '第 1 讲'},
+                            {'date': '2026-12-24', 'course_title': '数据结构', 'title': '第 1 讲'},
+                            {'title': 'CON'},
+                        ],
+                    },
+                })['result']
+                names = [Path(p).name for p in res['paths']]
+                self.assertEqual(names[0], '2026-12-24 · 数据结构 · 第 1 讲 (2).pdf')
+                self.assertEqual(names[1], '2026-12-24 · 数据结构 · 第 1 讲 (3).pdf')
+                self.assertEqual(names[2], '_CON.pdf')
+            finally:
+                server.close()
+
+    def test_env_doctor_preserves_subscription_and_settings_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class SubController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {
+                        'values': {'GITHUB_REPOSITORY': 'owner/notes', 'COURSE_IDS': '101,102'},
+                        'local_course_mode': 'custom',
+                        'cloud_courses': {'owner/notes': '101'},
+                        'ai': {'primary': 's1', 'services': [{'id': 's1', 'name': 'DS', 'kind': 'deepseek', 'model': 'deepseek-chat', 'key': 'sk-1'}], 'tasks': {}},
+                    })
+
+            fake_diag = lambda _values, ai=None: {
+                'missing': [], 'gpu': None, 'repository': 'owner/notes', 'course_ids': '101,102',
+            }
+            fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': '/tmp', 'message': 'none'}
+            server = rpc.RpcServer(SubController, Path(tmp), max_workers=1)
+            try:
+                with patch('windows_app.settings.diagnostic', fake_diag), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=fake_cuda):
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertEqual(doc['local_course_mode'], 'custom')
+                self.assertEqual(doc['cloud_courses'], '101')
+                self.assertEqual(doc['course_ids'], '101,102')
+                self.assertTrue(doc['ai']['services'][0]['has_key'])
+                self.assertNotIn('key', doc['ai']['services'][0])
+                self.assertEqual(doc['cuda_env']['state'], 'not_installed')
+                self.assertIn('ffmpeg_path', doc)
+            finally:
+                server.close()
+
+    def test_cuda_staging_verification_real_subprocess_isolation(self):
+        """Real subprocess + real SITECUSTOMIZE_CODE regression tests (never mocks verification)."""
+        import importlib.util
+        import os
+        import subprocess as real_subprocess
+        from windows_app import cuda_setup
+
+        stage_path = Path(__file__).resolve().parents[1] / 'windows-tauri' / 'packaging' / 'stage_tauri.py'
+        spec = importlib.util.spec_from_file_location('stage_tauri_mod', stage_path)
+        stage_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage_mod)
+
+        def write_synth_site(target: Path, *, marker: str, torch_ver: str = '2.11.0+cu128', cuda_ver: str = '12.8', qwen_ver: str = '0.0.6', qwen_broken: bool = False):
+            target.mkdir(parents=True, exist_ok=True)
+            (target / marker).write_text(marker, encoding='utf-8')
+            torch_dir = target / 'torch'
+            torch_dir.mkdir(exist_ok=True)
+            (torch_dir / '__init__.py').write_text(
+                f'import types\n__version__ = {torch_ver!r}\nversion = types.SimpleNamespace(cuda={cuda_ver!r})\n',
+                encoding='utf-8',
+            )
+            qwen_dir = target / 'qwen_asr'
+            qwen_dir.mkdir(exist_ok=True)
+            if qwen_broken:
+                (qwen_dir / '__init__.py').write_text('raise RuntimeError("corrupt qwen_asr module")\n', encoding='utf-8')
+            else:
+                (qwen_dir / '__init__.py').write_text(f'__version__ = {qwen_ver!r}\n', encoding='utf-8')
+            dist_dir = target / f'qwen_asr-{qwen_ver}.dist-info'
+            dist_dir.mkdir(exist_ok=True)
+            (dist_dir / 'METADATA').write_text(
+                f'Metadata-Version: 2.1\nName: qwen-asr\nVersion: {qwen_ver}\n',
+                encoding='utf-8',
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local_appdata = Path(tmp) / 'localappdata'
+            root = local_appdata / 'iCourseNotes'
+            site = root / 'cuda-site'
+            cache = root / 'pip-cache'
+            bootstrap = Path(tmp) / 'site_bootstrap'
+            bootstrap.mkdir(parents=True)
+            # Write the exact SITECUSTOMIZE_CODE shipped in the Windows installer.
+            (bootstrap / 'sitecustomize.py').write_text(stage_mod.SITECUSTOMIZE_CODE, encoding='utf-8')
+            write_synth_site(site, marker='old-env-marker.txt')
+
+            def make_runner(populate_staging):
+                def runner(cmd, **kwargs):
+                    if '-m' in cmd and 'pip' in cmd:
+                        target_idx = cmd.index('--target') + 1
+                        populate_staging(Path(cmd[target_idx]))
+                        return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                    env = dict(kwargs.pop('env', None) or os.environ)
+                    env['LOCALAPPDATA'] = str(local_appdata)
+                    existing_pp = env.get('PYTHONPATH', '')
+                    env['PYTHONPATH'] = str(bootstrap) + (os.pathsep + existing_pp if existing_pp else '')
+                    return real_subprocess.run(cmd, env=env, **kwargs)
+                return runner
+
+            # 1. Empty staging MUST fail even though sitecustomize.py auto-mounts valid old cuda-site.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError):
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=make_runner(lambda _s: None))
+            self.assertTrue((site / 'old-env-marker.txt').is_file())
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+            self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
+
+            # 2. Valid metadata + broken qwen_asr module MUST fail and preserve old cuda-site.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(
+                        mirror='cn',
+                        repair=True,
+                        runner=make_runner(lambda s: write_synth_site(s, marker='bad-new.txt', qwen_broken=True)),
+                    )
+            self.assertIn('qwen_asr', str(ctx.exception))
+            self.assertTrue((site / 'old-env-marker.txt').is_file())
+            self.assertFalse((site / 'bad-new.txt').exists())
+
+            # 3. Valid staging, second os.replace fails -> rollback restores old cuda-site.
+            real_replace = cuda_setup.os.replace
+            replace_calls = []
+
+            def fail_second_replace(src, dst):
+                replace_calls.append((src, dst))
+                if len(replace_calls) == 2:
+                    raise OSError('disk busy on second move')
+                return real_replace(src, dst)
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.os.replace', side_effect=fail_second_replace):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(
+                        mirror='cn',
+                        repair=True,
+                        runner=make_runner(lambda s: write_synth_site(s, marker='rollback-new.txt')),
+                    )
+            self.assertIn('回滚', str(ctx.exception))
+            self.assertTrue((site / 'old-env-marker.txt').is_file())
+            self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
+
+            # 4. Both second os.replace AND rollback fail -> backup preserved & path reported!
+            rb_calls = []
+
+            def fail_swap_and_rollback(src, dst):
+                rb_calls.append((str(src), str(dst)))
+                if len(rb_calls) >= 2:
+                    raise OSError('simulated rollback error')
+                return real_replace(src, dst)
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.os.replace', side_effect=fail_swap_and_rollback):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(
+                        mirror='cn',
+                        repair=True,
+                        runner=make_runner(lambda s: write_synth_site(s, marker='rb-fail-new.txt')),
+                    )
+            backups = list(root.glob('cuda-site.backup-*'))
+            self.assertEqual(len(backups), 1)
+            self.assertIn(str(backups[0]), str(ctx.exception))
+            self.assertTrue((backups[0] / 'old-env-marker.txt').is_file())
+            # Restore manually for test 5.
+            real_replace(backups[0], site)
+
+            # 5. Valid staging install succeeds cleanly without requiring a GPU.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                res = cuda_setup.install_cuda(
+                    mirror='cn',
+                    repair=True,
+                    runner=make_runner(lambda s: write_synth_site(s, marker='new-env-marker.txt')),
+                )
+            self.assertTrue((site / 'new-env-marker.txt').is_file())
+            self.assertFalse((site / 'old-env-marker.txt').exists())
+            self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+            self.assertTrue(res['deps_installed'])
+            self.assertTrue(res['cuda_build'])
+            self.assertEqual(res['state'], 'cuda_build_no_gpu')
+
+    def test_export_payload_and_merge_pdf_rpc_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            class ExportController(FakeController):
+                def display_note(self, note_id):
+                    return {
+                        'id': note_id,
+                        'course_title': '数据结构',
+                        'title': '第 1 讲',
+                        'date': '2026-12-24',
+                        'summary': '正文内容 [图 1]\n\n讲义补充',
+                        'transcript': '转录片段',
+                        'figures': {'figures': [{'id': 'f1', 'caption': '图'}]},
+                    }
+
+                def read_note(self, note_id):
+                    return {
+                        'id': note_id,
+                        'course_title': '数据结构',
+                        'title': '第 1 讲',
+                        'date': '2026-12-24',
+                        'summary': '正文内容 [图 1]',
+                        'transcript': '转录片段',
+                        'figures': {'figures': [{'id': 'f1', 'caption': '图'}]},
+                    }
+
+                def annotations_for_note(self, note_id, _note):
+                    return [{'id': 'a1', 'note_id': note_id, 'text': '重点标记'}]
+
+            server = rpc.RpcServer(ExportController, root, max_workers=1)
+            try:
+                full = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'notes.export_payload',
+                    'params': {'note_id': 'local:1', 'handouts': True, 'images': True, 'transcript': True, 'include_annotations': True},
+                })['result']
+                self.assertIn('讲义补充', full['note']['summary'])
+                self.assertEqual(full['note']['transcript'], '转录片段')
+                self.assertEqual(len(full['note']['figures']['figures']), 1)
+                self.assertEqual(len(full['annotations']), 1)
+
+                clean = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'notes.export_payload',
+                    'params': {'note_id': 'local:1', 'handouts': False, 'images': False, 'transcript': False, 'include_annotations': False},
+                })['result']
+                self.assertNotIn('讲义补充', clean['note']['summary'])
+                self.assertNotIn('transcript', clean['note'])
+                self.assertEqual(clean['note']['figures'], {'figures': []})
+                self.assertEqual(clean['annotations'], [])
+
+                # Create two tiny valid PDFs and merge via RPC dict-item shape.
+                from pypdf import PdfReader, PdfWriter
+                p1, p2, merged = root / 'a.pdf', root / 'b.pdf', root / 'merged.pdf'
+                for p in (p1, p2):
+                    w = PdfWriter()
+                    w.add_blank_page(width=200, height=200)
+                    w.write(str(p))
+
+                res = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'notes.merge_pdf',
+                    'params': {
+                        'items': [
+                            {'note': {'title': '第一讲', 'date': '2026-12-20'}, 'path': str(p1)},
+                            {'note': {'title': '第二讲', 'date': '2026-12-22'}, 'path': str(p2)},
+                        ],
+                        'output_path': str(merged),
+                    },
+                })
+                self.assertIn('result', res, f'Expected merge success, got: {res}')
+                reader = PdfReader(str(merged))
+                self.assertEqual(len(reader.pages), 2)
+                self.assertEqual(len(reader.outline), 2)
+            finally:
+                server.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

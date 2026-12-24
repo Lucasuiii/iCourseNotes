@@ -1,0 +1,1257 @@
+"""Pure-Python JSON-RPC 2.0 over stdio server for the Tauri 2 Windows host.
+
+Protocol:
+  - One JSON object per line on stdin (JSON-RPC 2.0 request).
+  - One JSON object per line on stdout (JSON-RPC 2.0 response).
+  - Native OS fd 1 is redirected to fd 2 at startup so accidental C/DLL output
+    never corrupts JSON-RPC framing.
+  - This module is the single normalization boundary between existing
+    ``windows_app`` Python return shapes and the Tauri frontend contract.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Callable, TextIO
+import urllib.request
+from uuid import uuid4
+
+from windows_app import cuda_setup, note_features
+from windows_app.settings import ClientError, default_workspace
+
+PROTOCOL_VERSION = '1.1'
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+APP_ERROR = -32000
+REVIEW_BLOCKED = -32010
+
+MAX_STATE_ENTRIES = 2000
+
+DEFAULT_UI_PREFERENCES: dict[str, Any] = {
+    'appearance': 'system',
+    'surface': 'paper',
+    'accent': 'clay',
+    'scale': 1.0,
+    'export_annotations': True,
+    'material': 'mica',
+    'low_memory_asr': False,
+}
+
+DEFAULT_READER_STATE: dict[str, Any] = {
+    'last_note': '',
+    'positions': {},
+    'course_order': {},
+    'setup_seen': False,
+}
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp')
+    raw = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _read_json(path: Path, fallback: Any) -> Any:
+    if not path.is_file():
+        return fallback
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return fallback
+
+
+def _github_profile() -> dict[str, Any] | None:
+    gh = shutil.which('gh')
+    if not gh:
+        return None
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    try:
+        result = subprocess.run(
+            [gh, 'api', '--hostname', 'github.com', 'user', '--jq', '{login, name, id}'],
+            creationflags=flags,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+        )
+        if result.returncode != 0:
+            return None
+        user = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    name = (user.get('name') or '').strip() or user.get('login') or ''
+    login = user.get('login') or ''
+    avatar_data_url = ''
+    try:
+        user_id = int(user['id'])
+        url = f'https://avatars.githubusercontent.com/u/{user_id}?s=64'
+        with urllib.request.urlopen(url, timeout=5) as response:
+            raw = response.read(256 * 1024)
+            if raw:
+                mime = response.headers.get_content_type() or 'image/png'
+                avatar_data_url = f'data:{mime};base64,' + base64.b64encode(raw).decode('ascii')
+    except (KeyError, ValueError, OSError):
+        pass
+    return {'name': name, 'login': login, 'avatar_data_url': avatar_data_url}
+
+
+def _params_dict(params: Any) -> dict[str, Any]:
+    if params is None:
+        return {}
+    if isinstance(params, dict):
+        return params
+    raise _RpcError(INVALID_PARAMS, '请求参数必须为 JSON 对象。')
+
+
+class _RpcError(Exception):
+    def __init__(self, code: int, message: str, data: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+# --- Schema normalizers (single source of truth between Python core & Tauri UI) ---
+
+def _normalize_note_status(raw_status: Any, approved: bool, source: Any, publishable: bool) -> str:
+    s = str(raw_status or '')
+    if source == 'remote' or s in ('published', 'superseded'):
+        return 'published'
+    if s == 'awaiting_publication' or (approved and publishable):
+        return 'approved'
+    if s in ('failed', 'blocked'):
+        return 'failed'
+    if s in ('queued', 'running', 'paused'):
+        return 'running'
+    if s in ('awaiting_content_review', 'awaiting_review'):
+        return 'awaiting_review'
+    if s == 'complete' and not publishable:
+        return 'local_only'
+    # Never coerce unknown/unpublishable local states into awaiting_review.
+    return 'local_only'
+
+
+def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    out = dict(row)
+    note_id = str(out.get('id') or '')
+    source = 'local' if note_id.startswith('local:') or out.get('source') == 'local' else 'remote'
+    publishable = bool(out.get('publishable'))
+    approved = bool(out.get('approved'))
+    raw_status = str(out.get('status') or '')
+    out['source'] = source
+    out['raw_status'] = raw_status
+    out['publishable'] = publishable
+    out['can_reprocess'] = bool(out.get('can_reprocess'))
+    out['approved'] = approved
+    out['lecture_date'] = str(out.get('lecture_date') or out.get('date') or '')
+    out['term'] = str(out.get('term') or out.get('term_label') or '')
+    out['version'] = out.get('version') or out.get('review_version') or ''
+    out['status'] = _normalize_note_status(raw_status, approved, source, publishable)
+    raw_figs = out.get('figures')
+    if isinstance(raw_figs, dict) and isinstance(raw_figs.get('figures'), list):
+        out['figures'] = raw_figs['figures']
+    elif not isinstance(raw_figs, list):
+        out['figures'] = []
+    return out
+
+
+def _normalize_hardware(sample: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not sample or not isinstance(sample, dict):
+        return None
+    if 'gpu_util' in sample:
+        return sample
+    return {
+        'ts': sample.get('time', time.time()),
+        'gpu_util': round(float(sample.get('gpu_percent') or 0)),
+        'gpu_power_w': round(float(sample.get('gpu_watts') or 0), 1),
+        'vram_used_gb': round(float(sample.get('vram_used') or 0), 1),
+        'vram_total_gb': round(float(sample.get('vram_total') or 0), 1),
+        'ram_used_gb': round(float(sample.get('ram_used') or 0), 1),
+        'ram_total_gb': round(float(sample.get('ram_total') or 0), 1),
+        'cpu_util': round(float(sample.get('cpu_percent') or 0)),
+        'temp_c': round(float(sample.get('gpu_temp') or 0)),
+        'gpu_name': sample.get('gpu_name'),
+        'gpu_state': sample.get('gpu_state'),
+    }
+
+
+def _normalize_attention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        raw_kind = str(item.get('kind') or 'review')
+        if 'target_section' in item:
+            normalized.append(item)
+            continue
+        if raw_kind == 'publication':
+            kind, target_section, target_tab = 'push', 'workbench', 'sync'
+        elif raw_kind == 'recognition':
+            kind, target_section, target_tab = 'failed', 'workbench', 'recognize'
+        elif raw_kind == 'sync':
+            kind, target_section, target_tab = 'cloud', 'workbench', 'sync'
+        else:
+            kind, target_section, target_tab = 'review', 'notes', None
+        normalized.append({
+            'id': item.get('id', ''),
+            'kind': kind,
+            'title': item.get('title', ''),
+            'subtitle': item.get('subtitle') or item.get('detail') or '',
+            'target_section': target_section,
+            'target_tab': target_tab,
+            'note_id': item.get('note_id'),
+            'created_at': item.get('created_at') or '',
+        })
+    return normalized
+
+
+PERSISTED_MATERIAL_KEYS = ('path', 'id', 'digest')
+
+
+def _canonical_material_ref(item: dict[str, Any]) -> dict[str, Any]:
+    """Strip UI-only display fields so references match Materials.generate's stored schema."""
+    return {k: item[k] for k in PERSISTED_MATERIAL_KEYS if k in item}
+
+
+def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
+    if 'active_profile_id' in snap and 'courses' in snap:
+        return snap
+    raw_profiles = snap.get('profiles') or []
+    default_text = str(snap.get('default_profile') or snap.get('effective_profile') or '')
+    profiles: list[dict[str, Any]] = []
+    seen_default = False
+    if isinstance(raw_profiles, list):
+        for p in raw_profiles:
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get('id') or 'default')
+            is_default = pid == 'default' or bool(p.get('builtin'))
+            if is_default:
+                seen_default = True
+            profiles.append({
+                'id': pid,
+                'name': str(p.get('name') or ('默认笔记' if is_default else '未命名')),
+                'instructions': str(p.get('instructions') if 'instructions' in p else (p.get('content') or (default_text if is_default else ''))),
+                'builtin': is_default,
+            })
+    if not seen_default:
+        profiles.insert(0, {
+            'id': 'default',
+            'name': '默认笔记',
+            'instructions': default_text,
+            'builtin': True,
+        })
+    courses: dict[str, str] = {}
+    for cid, entry in (snap.get('course_instructions') or {}).items():
+        if isinstance(entry, dict):
+            courses[str(cid)] = str(entry.get('instructions') or '')
+        elif isinstance(entry, str):
+            courses[str(cid)] = entry
+    active_id = str(snap.get('active_profile') or 'default')
+    if not any(p['id'] == active_id for p in profiles):
+        active_id = 'default'
+    return {
+        'active_profile_id': active_id,
+        'profiles': profiles,
+        'courses': courses,
+    }
+
+
+def _denormalize_prompts_to_backend(payload: dict[str, Any]) -> dict[str, Any]:
+    """Convert UI SummaryPromptsSnapshot into src.ai.summary_prompts.normalize_config shape."""
+    if 'course_instructions' in payload and 'active_profile' in payload:
+        return payload
+    active_id = str(payload.get('active_profile_id') or payload.get('active_profile') or 'default')
+    custom_profiles: list[dict[str, str]] = []
+    for p in (payload.get('profiles') or []):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get('id') or '').strip()
+        if not pid or pid == 'default' or p.get('builtin'):
+            continue
+        custom_profiles.append({
+            'id': pid,
+            'name': str(p.get('name') or '').strip(),
+            'content': str(p.get('content') if 'content' in p else p.get('instructions') or ''),
+        })
+    course_instructions: dict[str, str] = {}
+    for cid, text in (payload.get('courses') or {}).items():
+        if isinstance(text, str) and text.strip():
+            course_instructions[str(cid)] = text
+    return {
+        'active_profile': active_id,
+        'profiles': custom_profiles,
+        'course_instructions': course_instructions,
+    }
+
+
+def _enrich_material_references(refs: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Decorate stored PDF references with basename, page count, and SHA-256 status."""
+    from windows_app.materials import digest as file_digest
+    enriched: dict[str, list[dict[str, Any]]] = {}
+    for course, items in (refs or {}).items():
+        out_items: list[dict[str, Any]] = []
+        for item in (items or []):
+            if not isinstance(item, dict):
+                continue
+            row = dict(item)
+            raw_path = str(row.get('path') or '')
+            p = Path(raw_path) if raw_path else None
+            row['name'] = row.get('name') or (p.name if p else raw_path)
+            if p is None or not p.is_file():
+                row['status'] = 'missing'
+            else:
+                try:
+                    actual = file_digest(p)
+                    row['status'] = 'ok' if (not row.get('digest') or actual == row['digest']) else 'changed'
+                except OSError:
+                    row['status'] = 'missing'
+                if 'pages' not in row:
+                    try:
+                        from pypdf import PdfReader
+                        with open(p, 'rb') as stream:
+                            row['pages'] = len(PdfReader(stream).pages)
+                    except Exception:
+                        row['pages'] = None
+            out_items.append(row)
+        enriched[str(course)] = out_items
+    return enriched
+
+
+def _normalize_model_catalog(raw: Any) -> list[dict[str, str]]:
+    """Normalize dict/list model catalogs from ai_services.available_models into [{id, label}]."""
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if isinstance(raw, dict):
+        for mid, label in raw.items():
+            clean_id = str(mid or '').strip()
+            if not clean_id or clean_id in seen:
+                continue
+            seen.add(clean_id)
+            clean_label = str(label or '').strip() or clean_id
+            items.append({'id': clean_id, 'label': clean_label})
+    elif isinstance(raw, (list, tuple)):
+        for entry in raw:
+            if isinstance(entry, dict):
+                clean_id = str(entry.get('id') or '').strip()
+                clean_label = str(entry.get('label') or entry.get('name') or '').strip() or clean_id
+            else:
+                clean_id = str(entry or '').strip()
+                clean_label = clean_id
+            if not clean_id or clean_id in seen:
+                continue
+            seen.add(clean_id)
+            items.append({'id': clean_id, 'label': clean_label})
+    return items
+
+
+def _normalize_ai_tasks(ai: dict[str, Any]) -> dict[str, dict[str, str]]:
+    tasks: dict[str, dict[str, str]] = {}
+    for task, choice in (ai.get('tasks') or {}).items():
+        if isinstance(choice, dict):
+            entry: dict[str, str] = {}
+            if choice.get('service'):
+                entry['service'] = str(choice['service'])
+            if choice.get('model'):
+                entry['model'] = str(choice['model'])
+            if entry:
+                tasks[str(task)] = entry
+    return tasks
+
+
+def _load_raw_ai(ctrl: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read raw AI config (including stored keys) from the authoritative workspace store when available."""
+    work = getattr(ctrl, 'work', None)
+    loader = getattr(work, 'load', None)
+    if callable(loader):
+        try:
+            loaded = loader()
+            if isinstance(loaded, dict) and isinstance(loaded.get('ai'), dict):
+                return loaded['ai']
+        except Exception:
+            pass
+    return fallback if isinstance(fallback, dict) else {}
+
+
+def _sanitize_ai_public(ai: dict[str, Any] | None) -> dict[str, Any]:
+    """Single authoritative AI config sanitizer matching windows_app.ai_services.
+
+    Strips every service's raw ``key`` while preserving ``has_key``, ``maxTokens``,
+    ``effort``, extra persisted fields, and per-task ``model`` overrides in ``tasks``.
+    """
+    ai = ai or {}
+    services: list[dict[str, Any]] = []
+    for raw in (ai.get('services') or []):
+        if not isinstance(raw, dict):
+            continue
+        clean = {k: v for k, v in raw.items() if k not in ('key', 'max_tokens')}
+        if 'maxTokens' not in clean and 'max_tokens' in raw:
+            clean['maxTokens'] = raw['max_tokens']
+        clean['has_key'] = bool(raw.get('key') or raw.get('has_key'))
+        services.append(clean)
+
+    return {
+        'primary': str(ai.get('primary') or ''),
+        'tasks': _normalize_ai_tasks(ai),
+        'services': services,
+    }
+
+
+def _denormalize_ai_to_backend(ai: dict[str, Any]) -> dict[str, Any]:
+    """Prepare UI AI config for windows_app.ai_services.profiles() without losing fields."""
+    out = {k: v for k, v in ai.items() if k not in ('routes', 'services', 'tasks')}
+    services: list[dict[str, Any]] = []
+    for raw in (ai.get('services') or []):
+        if not isinstance(raw, dict):
+            continue
+        clean = {k: v for k, v in raw.items() if k not in ('has_key', 'max_tokens')}
+        if 'maxTokens' not in clean and 'max_tokens' in raw:
+            clean['maxTokens'] = int(raw['max_tokens'])
+        services.append(clean)
+    out['services'] = services
+    out['primary'] = str(ai.get('primary') or '') or None
+    tasks = _normalize_ai_tasks(ai)
+    # Fold legacy routes-only payloads if a caller still passes them.
+    if isinstance(ai.get('routes'), dict):
+        for task, sid in ai['routes'].items():
+            key = str(task)
+            if not sid:
+                tasks.pop(key, None)
+            elif key in tasks:
+                tasks[key]['service'] = str(sid)
+            else:
+                tasks[key] = {'service': str(sid)}
+    out['tasks'] = tasks
+    return out
+
+
+def _normalize_compare_remote(note_id: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+    if not raw or not isinstance(raw, dict):
+        return {}
+    if 'local_sha' in raw and 'local' not in raw:
+        return raw
+    local = raw.get('local') or {}
+    remote = raw.get('remote') or {}
+    local_figs = local.get('figures')
+    remote_figs = remote.get('figures')
+    count_figs = lambda f: len(f.get('figures', [])) if isinstance(f, dict) else len(f) if isinstance(f, list) else 0
+    local_sum = str(local.get('summary') or '')
+    remote_sum = str(remote.get('summary') or '')
+    title = ' · '.join(p for p in (local.get('course_title'), local.get('title')) if p) or note_id
+    return {
+        'note_id': note_id,
+        'title': title,
+        'conflict': bool(raw.get('conflict')),
+        'remote_deleted': bool(raw.get('blocked')),
+        'remote_sha': str(raw.get('remote_sha256') or ''),
+        'local_sha': str(raw.get('local_sha256') or ''),
+        'remote_chars': len(remote_sum),
+        'local_chars': len(local_sum),
+        'remote_figures': count_figs(remote_figs),
+        'local_figures': count_figs(local_figs),
+        'remote_model': str(remote.get('summary_model') or '无'),
+        'local_model': str(local.get('summary_model') or '本机'),
+        'remote_excerpt': remote_sum[:600],
+        'local_excerpt': local_sum[:600],
+    }
+
+
+def _discover_legacy_accounts(root: Path) -> dict[str, str]:
+    """Read legacy QSettings('iCourseNotes', 'LocalAccounts') and Accounts/ dirs without Qt."""
+    found: dict[str, str] = {}
+
+    if sys.platform == 'win32':
+        try:
+            import winreg  # type: ignore
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\iCourseNotes\LocalAccounts') as key:
+                idx = 0
+                while True:
+                    try:
+                        name, value, _ = winreg.EnumValue(key, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    if isinstance(name, str) and re.fullmatch(r'[0-9a-f]{32}', name):
+                        found[name] = str(value or f'账号 · {name[:6]}')[:60]
+        except OSError:
+            pass
+    elif sys.platform == 'darwin':
+        plist = Path.home() / 'Library/Preferences/com.icoursenotes.LocalAccounts.plist'
+        if plist.is_file():
+            try:
+                data = plistlib.loads(plist.read_bytes())
+                if isinstance(data, dict):
+                    for uid, val in data.items():
+                        if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
+                            found[uid] = str(val or f'账号 · {uid[:6]}')[:60]
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                pass
+
+    accounts_dir = root / 'Accounts'
+    if accounts_dir.is_dir():
+        try:
+            for entry in accounts_dir.iterdir():
+                if entry.is_dir() and re.fullmatch(r'[0-9a-f]{32}', entry.name):
+                    found.setdefault(entry.name, f'账号 · {entry.name[:6]}')
+        except OSError:
+            pass
+    return found
+
+
+class RpcServer:
+    """Thread-safe JSON-RPC 2.0 dispatcher wrapping Controller and workspace helpers."""
+
+    def __init__(self, controller_factory: Callable[[Path], Any], workspace: Path, *, max_workers: int = 6):
+        cuda_setup.ensure_managed_paths()
+        self._controller_factory = controller_factory
+        self.workspace = Path(workspace)
+        self._controller: Any | None = None
+        self._controller_lock = threading.Lock()
+        self._materials_lock = threading.Lock()
+        self._shutdown_event = threading.Event()
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='icn-rpc')
+        self._enrollment_lock = threading.Lock()
+        self._enrollment: Any | None = None
+        self._state_lock = threading.Lock()
+        self._last_ready: list[dict[str, Any]] = []
+        self._last_scan: str = ''
+        self._handlers: dict[str, Callable[[dict[str, Any]], Any]] = self._build_handlers()
+
+    def controller(self) -> Any:
+        with self._controller_lock:
+            if self._controller is None:
+                self._controller = self._controller_factory(self.workspace)
+            return self._controller
+
+    def close(self) -> None:
+        self._shutdown_event.set()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        with self._enrollment_lock:
+            self._close_enrollment_locked()
+        with self._controller_lock:
+            if self._controller is not None:
+                try:
+                    self._controller.close()
+                finally:
+                    self._controller = None
+
+    def _close_enrollment_locked(self) -> None:
+        if self._enrollment is not None:
+            session = getattr(self._enrollment, 'session', None)
+            close = getattr(session, 'close', None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+            self._enrollment = None
+
+    def _build_handlers(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
+        return {
+            # Lifecycle
+            'rpc.ping': lambda _p: {'pong': True, 'ts': time.time()},
+            'rpc.info': lambda _p: {
+                'protocol': PROTOCOL_VERSION,
+                'workspace': str(self.workspace),
+                'platform': sys.platform,
+                'python': sys.version.split()[0],
+                'pid': os.getpid(),
+            },
+            'rpc.shutdown': self._handle_shutdown,
+
+            # Status & Telemetry
+            'status.get': self._handle_status,
+            'hardware.sample': lambda _p: _normalize_hardware(self.controller().hardware_sample()),
+            'attention.list': lambda _p: _normalize_attention(self.controller().attention()),
+            'attention.acknowledge': lambda p: self.controller().acknowledge_attention(list(p.get('ids') or [])),
+
+            # Notes & Reader
+            'notes.list': lambda _p: [_normalize_note(n) for n in (self.controller().list_notes() or [])],
+            'notes.read': lambda p: _normalize_note(self.controller().read_note(str(p['note_id']))),
+            'notes.display': lambda p: _normalize_note(self.controller().display_note(str(p['note_id']))),
+            'notes.related_corpus': lambda p: self.controller().related_corpus(p.get('catalog') or []),
+            'notes.search': self._handle_notes_search,
+            'notes.approve': lambda p: self.controller().approve(str(p['note_id']), p.get('version')),
+            'notes.approve_many': lambda p: self.controller().approve_many(dict(p.get('versions') or {})),
+            'notes.reprocess': lambda p: self.controller().reprocess(
+                str(p['note_id']), str(p['stage']), p.get('version')
+            ),
+            'notes.export_payload': self._handle_export_payload,
+            'notes.plan_export_paths': self._handle_plan_export_paths,
+            'notes.export_markdown': self._handle_export_markdown,
+            'notes.export_markdown_batch': self._handle_export_markdown_batch,
+            'notes.merge_pdf': self._handle_merge_pdf,
+
+            # Annotations
+            'annotations.list': lambda _p: self.controller().list_annotations(),
+            'annotations.for_note': lambda p: self.controller().annotations_for_note(
+                str(p['note_id']), p.get('note')
+            ),
+            'annotations.upsert': self._handle_annotation_upsert,
+            'annotations.delete': lambda p: self.controller().delete_annotation(str(p['id'])),
+            'annotations.export_markdown': lambda p: self.controller().export_annotations_markdown(str(p['path'])),
+
+            # Recognition & Queue
+            'courses.list': lambda p: self.controller().courses(p.get('campus')),
+            'queue.scan': self._handle_scan,
+            'queue.enqueue': self._handle_enqueue,
+            'queue.enqueue_file': lambda p: self.controller().enqueue_file(
+                str(p['path']), p.get('title', ''), p.get('course_title', '')
+            ),
+            'queue.pause': lambda _p: self.controller().pause(),
+            'queue.resume': lambda p: self.controller().resume(p.get('confirmed_review_ids') or ()),
+
+            # Sync & Publication
+            'sync.notes': lambda p: self.controller().sync_notes(
+                share_titles=bool(p.get('share_titles', False)),
+                update_shared_titles=bool(p.get('update_shared_titles', False)),
+            ),
+            'sync.compare_remote': lambda p: _normalize_compare_remote(
+                str(p['note_id']), self.controller().compare_remote(str(p['note_id']))
+            ),
+            'sync.keep_remote': lambda p: self.controller().keep_remote(
+                str(p['note_id']),
+                remote_sha256=str(p['remote_sha256']),
+            ),
+            'sync.publish': lambda p: self.controller().publish(
+                str(p['note_id']),
+                overwrite_sha256=p.get('overwrite_sha256'),
+                expected_sha256=p.get('expected_sha256'),
+                email=False,
+                dry_run=bool(p.get('dry_run', False)),
+            ),
+            'sync.publish_many': lambda p: self.controller().publish_many(
+                list(p.get('requests') or []),
+                email=False,
+                dry_run=bool(p.get('dry_run', False)),
+            ),
+            'sync.local_titles': lambda _p: self.controller().local_title_candidates(),
+            'sync.save_local_title': lambda p: self.controller().save_local_title(
+                str(p['sub_id']), str(p.get('topic', ''))
+            ),
+
+            # Course Materials
+            'materials.references': self._handle_materials_references,
+            'materials.add': self._handle_materials_add,
+            'materials.save': self._handle_materials_save,
+            'materials.generate': self._handle_materials_generate,
+            'materials.restore': self._handle_materials_restore,
+
+            # Settings, AI & Prompts
+            'settings.get': self._handle_settings_get,
+            'settings.save': self._handle_settings_save,
+            'settings.import_project': lambda p: self.controller().import_project(str(p['path'])),
+            'settings.update_cloud': lambda p: self.controller().update_cloud(str(p['repo']), str(p.get('ids', ''))),
+            'ai.list_models': self._handle_ai_list_models,
+            'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
+            'prompts.save': lambda p: _normalize_prompts(
+                self.controller().save_summary_prompts(_denormalize_prompts_to_backend(dict(p.get('payload') or {})))
+            ),
+            'env.prepare_model': self._handle_prepare_model,
+            'env.install_cuda': self._handle_install_cuda,
+            'env.install_ffmpeg': self._handle_install_ffmpeg,
+            'env.doctor': self._handle_env_doctor,
+
+            # Profile, UI preferences, Reader state, Accounts
+            'profile.github': lambda _p: _github_profile(),
+            'ui.get_preferences': self._handle_get_preferences,
+            'ui.save_preferences': self._handle_save_preferences,
+            'ui.get_reader_state': self._handle_get_reader_state,
+            'ui.save_reader_state': self._handle_save_reader_state,
+            'accounts.list': self._handle_accounts_list,
+            'accounts.create': self._handle_accounts_create,
+
+            # Campus TOTP Enrollment (maps to scripts.mac_otp_enrollment.Enrollment.step)
+            'enrollment.start': self._handle_enrollment_start,
+            'enrollment.step': self._handle_enrollment_step,
+            'enrollment.cancel': self._handle_enrollment_cancel,
+        }
+
+    # --- Handlers ---
+
+    def _handle_shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self._shutdown_event.set()
+        return {'ok': True}
+
+    def _handle_status(self, _params: dict[str, Any]) -> dict[str, Any]:
+        raw = self.controller().status() or {}
+        if not isinstance(raw, dict):
+            return {'jobs': [], 'paused': False, 'ready': []}
+        return {
+            **raw,
+            'jobs': list(raw.get('jobs') or []),
+            'paused': bool(raw.get('paused')),
+            'ready': list(raw.get('ready') if 'ready' in raw else self._last_ready),
+            'last_scan': raw.get('last_scan') or self._last_scan,
+        }
+
+    def _handle_scan(self, params: dict[str, Any]) -> dict[str, Any]:
+        rows = self.controller().scan(params.get('course_ids')) or []
+        with self._state_lock:
+            self._last_ready = list(rows)
+            self._last_scan = time.strftime('%H:%M:%S')
+        return {'found': list(rows)}
+
+    def _handle_enqueue(self, params: dict[str, Any]) -> Any:
+        lecture_ids = list(params.get('lecture_ids') or [])
+        plans = params.get('plans')
+        result = self.controller().enqueue(lecture_ids, plans=plans)
+        chosen = set(lecture_ids)
+        with self._state_lock:
+            self._last_ready = [r for r in self._last_ready if r.get('id') not in chosen]
+        return result
+
+    def _handle_notes_search(self, params: dict[str, Any]) -> dict[str, Any]:
+        query = str(params.get('query') or '')
+        items = params.get('items')
+        ctrl = self.controller()
+        if items is None:
+            items = ctrl.list_notes()
+        raw = note_features.search_notes(ctrl, items, query)
+        if isinstance(raw, tuple) and len(raw) == 2:
+            found, omitted = raw
+            return {'ids': [row[0] for row in found], 'matches': found, 'unreadable': omitted}
+        if isinstance(raw, dict):
+            return raw
+        return {'ids': [], 'matches': [], 'unreadable': 0}
+
+    def _handle_plan_export_paths(self, params: dict[str, Any]) -> dict[str, Any]:
+        directory = Path(str(params['directory']))
+        notes = list(params.get('notes') or [])
+        suffix = str(params.get('suffix') or '.pdf')
+        if not suffix.startswith('.'):
+            suffix = '.' + suffix
+        used: set[str] = set()
+        paths = [
+            str(note_features.unique_path(directory, dict(note or {}), suffix, used))
+            for note in notes
+        ]
+        return {'paths': paths}
+
+    def _handle_export_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.controller().export_markdown(
+            str(params['note_id']),
+            str(params['path']),
+            include_annotations=bool(params.get('include_annotations', True)),
+            handouts=bool(params.get('handouts', True)),
+            images=bool(params.get('images', True)),
+            transcript=bool(params.get('transcript', False)),
+        )
+        return {'ok': True, 'path': str(params['path'])}
+
+    def _handle_export_markdown_batch(self, params: dict[str, Any]) -> dict[str, Any]:
+        note_ids = list(params.get('note_ids') or [])
+        out_dir = Path(str(params['directory']))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        include_annotations = bool(params.get('include_annotations', True))
+        handouts = bool(params.get('handouts', True))
+        images = bool(params.get('images', True))
+        transcript = bool(params.get('transcript', False))
+        ctrl = self.controller()
+        exported: list[str] = []
+        for nid in note_ids:
+            note = note_features.export_payload(ctrl, str(nid), handouts=handouts, images=images, transcript=transcript)
+            stem = f"{note.get('course_title', 'note')}-{note.get('lecture_date') or note.get('date') or ''}-{note.get('title', nid)}"
+            safe_stem = re.sub(r'[\\/:*?"<>|]+', '_', stem).strip(' _') or str(nid)
+            target = note_features.unique_path(out_dir, safe_stem, '.md')
+            anns = ctrl.annotations_for_note(str(nid), note) if include_annotations else []
+            note_features.write_markdown(
+                note,
+                target,
+                annotations=anns,
+                include_annotations=include_annotations,
+                include_transcript=transcript,
+            )
+            exported.append(str(target))
+        return {'ok': True, 'count': len(exported), 'paths': exported}
+
+    def _handle_export_payload(self, params: dict[str, Any]) -> dict[str, Any]:
+        note_id = str(params['note_id'])
+        handouts = bool(params.get('handouts', True))
+        images = bool(params.get('images', True))
+        transcript = bool(params.get('transcript', False))
+        include_annotations = bool(params.get('include_annotations', True))
+        ctrl = self.controller()
+        note = dict(note_features.export_payload(ctrl, note_id, handouts=handouts, images=images, transcript=transcript))
+        if isinstance(note.get('figures'), list):
+            note['figures'] = {'figures': note['figures']}
+        elif 'figures' not in note and not images:
+            note['figures'] = {'figures': []}
+        anns = ctrl.annotations_for_note(note_id, note) if include_annotations else []
+        stem = f"{note.get('course_title', 'note')}-{note.get('lecture_date') or note.get('date') or ''}-{note.get('title', note_id)}"
+        safe_stem = re.sub(r'[\\/:*?"<>|]+', '_', stem).strip(' _') or note_id
+        return {
+            'note': note,
+            'annotations': anns if isinstance(anns, list) else [],
+            'stem': safe_stem,
+        }
+
+    def _handle_merge_pdf(self, params: dict[str, Any]) -> dict[str, Any]:
+        raw_items = list(params.get('items') or [])
+        entries: list[tuple[dict[str, Any], str]] = []
+        for item in raw_items:
+            if isinstance(item, dict) and 'path' in item:
+                entries.append((dict(item.get('note') or {}), str(item['path'])))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                entries.append((dict(item[0] or {}), str(item[1])))
+            else:
+                raise _RpcError(INVALID_PARAMS, 'merge_pdf items 格式无效。')
+        output = str(params['output_path'])
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        note_features.merge_pdf(entries, output)
+        return {'ok': True, 'path': output}
+
+    def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
+        payload = params['payload'] if 'payload' in params else params
+        if not isinstance(payload, dict):
+            raise _RpcError(INVALID_PARAMS, 'annotation payload 必须为对象。')
+        return self.controller().upsert_annotation(dict(payload))
+
+    def _handle_materials_references(self, _params: dict[str, Any]) -> Any:
+        with self._materials_lock:
+            return _enrich_material_references(self.controller().materials.references())
+
+    def _handle_materials_add(self, params: dict[str, Any]) -> dict[str, Any]:
+        from windows_app.materials import reference as build_reference
+        course = str(params['course'])
+        path = str(params['path'])
+        ref = build_reference(path)
+        with self._materials_lock:
+            ctrl = self.controller()
+            refs = ctrl.materials.references()
+            existing = list(refs.get(course) or [])
+            if any(item.get('digest') == ref['digest'] for item in existing if isinstance(item, dict)):
+                return {'ok': True, 'references': _enrich_material_references(refs), 'added': False}
+            existing.append(ref)
+            ctrl.materials.save(course, existing)
+            return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references()), 'added': True}
+
+    def _handle_materials_save(self, params: dict[str, Any]) -> dict[str, Any]:
+        course = str(params['course'])
+        files = [
+            _canonical_material_ref(item)
+            for item in (params.get('files') or [])
+            if isinstance(item, dict)
+        ]
+        with self._materials_lock:
+            ctrl = self.controller()
+            ctrl.materials.save(course, files)
+            return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references())}
+
+    def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
+        note_id = str(params['note_id'])
+        plan = dict(params['plan'])
+        if isinstance(plan.get('file'), dict):
+            plan['file'] = _canonical_material_ref(plan['file'])
+        with self._materials_lock:
+            ctrl = self.controller()
+            ctrl.materials.generate(ctrl, note_id, plan)
+            return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+
+    def _handle_materials_restore(self, params: dict[str, Any]) -> dict[str, Any]:
+        note_id = str(params['note_id'])
+        with self._materials_lock:
+            ctrl = self.controller()
+            ctrl.materials.restore(note_id)
+            return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+
+    def _handle_ai_list_models(self, params: dict[str, Any]) -> list[dict[str, str]]:
+        raw_service = dict(params.get('service') or {})
+        clean_service = {k: v for k, v in raw_service.items() if k not in ('has_key', 'max_tokens')}
+        if 'maxTokens' not in clean_service and 'max_tokens' in raw_service:
+            clean_service['maxTokens'] = int(raw_service['max_tokens'])
+        raw = self.controller().list_models(clean_service)
+        return _normalize_model_catalog(raw)
+
+    def _enrich_settings_snapshot(
+        self,
+        ctrl: Any,
+        status: dict[str, Any],
+        current: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        out = dict(status or {})
+        if current is None:
+            work = getattr(ctrl, 'work', None)
+            loader = getattr(work, 'load', None)
+            if callable(loader):
+                try:
+                    loaded = loader()
+                    if isinstance(loaded, dict):
+                        current = loaded
+                except Exception:
+                    current = None
+        if isinstance(current, dict):
+            out.setdefault('local_course_mode', current.get('local_course_mode', 'follow'))
+            repo = out.get('repository')
+            if 'cloud_courses' not in out:
+                out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
+        out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
+        out['cuda_env'] = cuda_setup.cuda_status(check_gpu=True)
+        out['ffmpeg_path'] = shutil.which('ffmpeg') or ''
+        return out
+
+    def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
+        ctrl = self.controller()
+        return self._enrich_settings_snapshot(ctrl, dict(ctrl.settings() or {}))
+
+    def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(params.get('payload') or {})
+        if isinstance(payload.get('ai_profiles'), dict):
+            payload['ai_profiles'] = _denormalize_ai_to_backend(payload['ai_profiles'])
+        ctrl = self.controller()
+        result = ctrl.save_settings(payload)
+        if isinstance(result, dict):
+            out = dict(result)
+            if 'ai' in out:
+                out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
+            return out
+        return {'ok': True}
+
+    def _handle_prepare_model(self, params: dict[str, Any]) -> Any:
+        mirror = str(params.get('mirror') or 'official')
+        prev = os.environ.get('HF_ENDPOINT')
+        try:
+            if mirror == 'cn':
+                os.environ['HF_ENDPOINT'] = cuda_setup.CN_HF_ENDPOINT
+            elif prev is not None and mirror == 'official':
+                os.environ.pop('HF_ENDPOINT', None)
+            return self.controller().prepare_model()
+        finally:
+            if prev is None:
+                os.environ.pop('HF_ENDPOINT', None)
+            else:
+                os.environ['HF_ENDPOINT'] = prev
+
+    def _handle_install_cuda(self, params: dict[str, Any]) -> dict[str, Any]:
+        mirror = str(params.get('mirror') or 'cn')
+        repair = bool(params.get('repair', False))
+        ctrl = self.controller()
+        idle_op = getattr(ctrl, '_idle_operation', None)
+        if callable(idle_op):
+            with idle_op('cuda_setup'):
+                return cuda_setup.install_cuda(mirror=mirror, repair=repair)
+        return cuda_setup.install_cuda(mirror=mirror, repair=repair)
+
+    def _handle_install_ffmpeg(self, params: dict[str, Any]) -> dict[str, Any]:
+        mirror = str(params.get('mirror') or 'cn')
+        ctrl = self.controller()
+        idle_op = getattr(ctrl, '_idle_operation', None)
+        if callable(idle_op):
+            with idle_op('ffmpeg_setup'):
+                return cuda_setup.install_ffmpeg(mirror=mirror)
+        return cuda_setup.install_ffmpeg(mirror=mirror)
+
+    def _handle_env_doctor(self, _params: dict[str, Any]) -> dict[str, Any]:
+        from windows_app.settings import diagnostic
+        cuda_setup.ensure_managed_paths()
+        ctrl = self.controller()
+        current = ctrl.work.load()
+        status = diagnostic(current.get('values', {}), ai=current.get('ai'))
+        return self._enrich_settings_snapshot(ctrl, status, current=current)
+
+    def _prefs_path(self) -> Path:
+        return self.workspace / 'ui-preferences.json'
+
+    def _reader_state_path(self) -> Path:
+        return self.workspace / 'reader-state.json'
+
+    def _accounts_path(self) -> Path:
+        return default_workspace() / 'accounts.json'
+
+    def _handle_get_preferences(self, _params: dict[str, Any]) -> dict[str, Any]:
+        with self._state_lock:
+            saved = _read_json(self._prefs_path(), {})
+            merged = dict(DEFAULT_UI_PREFERENCES)
+            if isinstance(saved, dict):
+                merged.update(saved)
+            return merged
+
+    def _handle_save_preferences(self, params: dict[str, Any]) -> dict[str, Any]:
+        updates = params['preferences'] if 'preferences' in params else params
+        if not isinstance(updates, dict):
+            raise _RpcError(INVALID_PARAMS, 'preferences 必须为对象。')
+        with self._state_lock:
+            current = dict(DEFAULT_UI_PREFERENCES)
+            saved = _read_json(self._prefs_path(), {})
+            if isinstance(saved, dict):
+                current.update(saved)
+            allowed = set(DEFAULT_UI_PREFERENCES.keys())
+            for key, value in updates.items():
+                if key in allowed:
+                    current[key] = value
+            _atomic_write_json(self._prefs_path(), current)
+            return current
+
+    def _handle_get_reader_state(self, _params: dict[str, Any]) -> dict[str, Any]:
+        with self._state_lock:
+            saved = _read_json(self._reader_state_path(), {})
+            state = dict(DEFAULT_READER_STATE)
+            if isinstance(saved, dict):
+                state.update(saved)
+            return state
+
+    def _handle_save_reader_state(self, params: dict[str, Any]) -> dict[str, Any]:
+        updates = params['state'] if 'state' in params else params
+        if not isinstance(updates, dict):
+            raise _RpcError(INVALID_PARAMS, 'state 必须为对象。')
+        with self._state_lock:
+            current = dict(DEFAULT_READER_STATE)
+            saved = _read_json(self._reader_state_path(), {})
+            if isinstance(saved, dict):
+                current.update(saved)
+            if 'last_note' in updates and isinstance(updates['last_note'], str):
+                current['last_note'] = updates['last_note'][:256]
+            if 'setup_seen' in updates:
+                current['setup_seen'] = bool(updates['setup_seen'])
+            if isinstance(updates.get('positions'), dict):
+                positions = dict(current.get('positions') or {})
+                for k, v in updates['positions'].items():
+                    if isinstance(k, str) and len(positions) < MAX_STATE_ENTRIES:
+                        positions[k[:256]] = v
+                current['positions'] = positions
+            if isinstance(updates.get('course_order'), dict):
+                order = dict(current.get('course_order') or {})
+                for k, v in updates['course_order'].items():
+                    if isinstance(k, str) and isinstance(v, list) and len(order) < MAX_STATE_ENTRIES:
+                        order[k[:128]] = [str(x)[:128] for x in v[:200]]
+                current['course_order'] = order
+            _atomic_write_json(self._reader_state_path(), current)
+            return current
+
+    def _handle_accounts_list(self, _params: dict[str, Any]) -> dict[str, Any]:
+        root = default_workspace()
+        with self._state_lock:
+            raw = _read_json(self._accounts_path(), {})
+            if not isinstance(raw, dict):
+                raw = {}
+            legacy = _discover_legacy_accounts(root)
+            migrated = False
+            for uid, name in legacy.items():
+                if uid not in raw:
+                    raw[uid] = name
+                    migrated = True
+            if migrated:
+                _atomic_write_json(self._accounts_path(), raw)
+        items = [{'id': 'default', 'name': '默认账号', 'path': str(root)}]
+        for uid, name in raw.items():
+            if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
+                items.append({'id': uid, 'name': str(name)[:60], 'path': str(root / 'Accounts' / uid)})
+        return {'accounts': items, 'current': str(self.workspace), 'legacy_migrated': migrated}
+
+    def _handle_accounts_create(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = str(params.get('name') or '').strip()[:60]
+        if not name:
+            raise _RpcError(INVALID_PARAMS, '请输入账号显示名称。')
+        uid = uuid4().hex
+        root = default_workspace()
+        path = root / 'Accounts' / uid
+        with self._state_lock:
+            raw = _read_json(self._accounts_path(), {})
+            if not isinstance(raw, dict):
+                raw = {}
+            raw[uid] = name
+            _atomic_write_json(self._accounts_path(), raw)
+        return {'id': uid, 'name': name, 'path': str(path)}
+
+    def _handle_enrollment_start(self, params: dict[str, Any]) -> dict[str, Any]:
+        from scripts.mac_otp_enrollment import Enrollment
+        stuid = str(params.get('stuid') or '').strip()
+        password = str(params.get('password') or '')
+        if not stuid or not password:
+            raise _RpcError(INVALID_PARAMS, '请填写学号和密码。')
+        with self._enrollment_lock:
+            self._close_enrollment_locked()
+            self._enrollment = Enrollment()
+            result = self._enrollment.step('login', {'student': stuid, 'password': password})
+            return dict(result) if isinstance(result, dict) else {'stage': 'unknown'}
+
+    def _handle_enrollment_step(self, params: dict[str, Any]) -> dict[str, Any]:
+        action = str(params.get('action') or '').strip()
+        value = params.get('value', '')
+        with self._enrollment_lock:
+            if self._enrollment is None:
+                raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
+            result = self._enrollment.step(action, value)
+            if not isinstance(result, dict):
+                return {'stage': 'unknown'}
+            secret = result.get('secret')
+            if secret:
+                self.controller().save_settings({'UIS_OTP_SECRET': secret})
+                self._close_enrollment_locked()
+                # Never send raw OTP secret back over IPC once persisted.
+                sanitized = {k: v for k, v in result.items() if k != 'secret'}
+                sanitized['stage'] = 'done'
+                sanitized['bound'] = True
+                return sanitized
+            return result
+
+    def _handle_enrollment_cancel(self, _params: dict[str, Any]) -> dict[str, Any]:
+        with self._enrollment_lock:
+            self._close_enrollment_locked()
+        return {'ok': True}
+
+    # --- Dispatch ---
+
+    def dispatch(self, request: Any) -> dict[str, Any] | None:
+        if not isinstance(request, dict) or request.get('jsonrpc') != '2.0':
+            return _error_response(None, INVALID_REQUEST, '无效的 JSON-RPC 2.0 请求。')
+        req_id = request.get('id')
+        is_notification = 'id' not in request
+        method = request.get('method')
+        if not isinstance(method, str) or not method:
+            return None if is_notification else _error_response(req_id, INVALID_REQUEST, '缺少 method 字段。')
+        handler = self._handlers.get(method)
+        if handler is None:
+            return None if is_notification else _error_response(req_id, METHOD_NOT_FOUND, f'未知方法: {method}')
+        try:
+            params = _params_dict(request.get('params'))
+            result = handler(params)
+            if is_notification:
+                return None
+            return {'jsonrpc': '2.0', 'id': req_id, 'result': result}
+        except _RpcError as err:
+            if is_notification:
+                return None
+            return _error_response(req_id, err.code, err.message, err.data)
+        except ClientError as err:
+            if is_notification:
+                return None
+            text = str(err)
+            code = REVIEW_BLOCKED if 'SummaryReviewBlocked' in text else APP_ERROR
+            return _error_response(req_id, code, text, {'error_type': type(err).__name__})
+        except KeyError:
+            if is_notification:
+                return None
+            return _error_response(req_id, INVALID_PARAMS, '缺少必要参数。')
+        except Exception as err:
+            # Never leak internal exception bodies, secrets, or URLs.
+            if is_notification:
+                return None
+            return _error_response(
+                req_id,
+                APP_ERROR,
+                '后端处理失败，请查看运行日志或重试。',
+                {'error_type': type(err).__name__},
+            )
+
+    def serve(self, inp: TextIO, out: TextIO) -> None:
+        write_lock = threading.Lock()
+        futures = []
+
+        def emit(payload: dict[str, Any]) -> None:
+            line = json.dumps(payload, ensure_ascii=False, separators=(',', ':')) + '\n'
+            with write_lock:
+                out.write(line)
+                out.flush()
+
+        def handle_line(raw_line: str) -> None:
+            try:
+                request = json.loads(raw_line)
+            except ValueError:
+                emit(_error_response(None, PARSE_ERROR, 'JSON 解析失败。'))
+                return
+            response = self.dispatch(request)
+            if response is not None:
+                emit(response)
+
+        try:
+            for raw in inp:
+                if self._shutdown_event.is_set():
+                    break
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    preview = json.loads(line)
+                    if isinstance(preview, dict) and preview.get('method') == 'rpc.shutdown':
+                        response = self.dispatch(preview)
+                        if response is not None:
+                            emit(response)
+                        break
+                except ValueError:
+                    emit(_error_response(None, PARSE_ERROR, 'JSON 解析失败。'))
+                    continue
+                futures.append(self._executor.submit(handle_line, line))
+                futures = [f for f in futures if not f.done()]
+        finally:
+            if futures:
+                wait_futures(futures, timeout=15)
+            self.close()
+
+
+def _error_response(req_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    error: dict[str, Any] = {'code': code, 'message': message}
+    if data:
+        error['data'] = data
+    return {'jsonrpc': '2.0', 'id': req_id, 'error': error}
+
+
+def _default_controller_factory(workspace: Path) -> Any:
+    from windows_app.controller import Controller
+    return Controller(workspace)
+
+
+def _redirect_native_stdout_to_stderr() -> TextIO:
+    """Duplicate OS fd 1 for JSON-RPC and point native fd 1 to stderr (fd 2)."""
+    proto_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return os.fdopen(proto_fd, 'w', encoding='utf-8', buffering=1)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='iCourseNotes JSON-RPC 2.0 stdio bridge')
+    parser.add_argument('--workspace', type=Path, default=default_workspace())
+    args = parser.parse_args(argv)
+
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8')
+    if hasattr(sys.stderr, 'reconfigure'):
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
+    protocol_out = _redirect_native_stdout_to_stderr()
+
+    workspace = args.workspace.resolve()
+    if workspace.parent.name == 'Accounts' and re.fullmatch(r'[0-9a-f]{32}', workspace.name):
+        os.environ['ICOURSE_SUMMARY_PROMPTS_FILE'] = str(workspace / 'summary-prompts.json')
+
+    server = RpcServer(_default_controller_factory, workspace)
+    try:
+        server.serve(sys.stdin, protocol_out)
+    except KeyboardInterrupt:
+        server.close()
+    finally:
+        try:
+            protocol_out.close()
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

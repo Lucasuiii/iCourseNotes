@@ -86,8 +86,51 @@ def _extract_pages(reader, note, plan, turn):
 
 
 def render_page(path, number):
-    from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize
-    from PySide6.QtPdf import QPdfDocument
+    """Render a 1-indexed PDF page to JPEG bytes without hard-requiring PySide6."""
+    try:
+        import pypdfium2 as pdfium  # type: ignore
+    except ImportError:
+        pdfium = None
+
+    if pdfium is not None:
+        from io import BytesIO
+        try:
+            doc = pdfium.PdfDocument(path)
+        except Exception:
+            raise ClientError('无法打开 PDF。') from None
+        try:
+            if number < 1 or number > len(doc):
+                raise ClientError('PDF 页面编号无效。')
+            page = doc[number - 1]
+            try:
+                width, height = page.get_size()
+                if width <= 0 or height <= 0:
+                    raise ClientError('PDF 页面尺寸无效。')
+                scale = 1800 / max(width, height)
+                bitmap = page.render(scale=scale)
+                try:
+                    image = bitmap.to_pil().convert('RGB')
+                finally:
+                    close_bmp = getattr(bitmap, 'close', None)
+                    if callable(close_bmp):
+                        close_bmp()
+                buf = BytesIO()
+                image.save(buf, format='JPEG', quality=85)
+                return buf.getvalue()
+            finally:
+                page.close()
+        except ClientError:
+            raise
+        except Exception:
+            raise ClientError('无法渲染讲义页。') from None
+        finally:
+            doc.close()
+
+    try:
+        from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize
+        from PySide6.QtPdf import QPdfDocument
+    except ImportError:
+        raise ClientError('当前环境缺少 PDF 渲染后端（请安装 pypdfium2 或改用仅文字模式）。') from None
 
     pdf = QPdfDocument(None)
     try:

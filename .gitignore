@@ -62,5 +62,9 @@ _shard_inspect/
 .venv-local/
 .venv-windows/
 
+# Tauri Windows staged Python runtime
+windows-tauri/src-tauri/runtime-bundle/*
+!windows-tauri/src-tauri/runtime-bundle/.placeholder
+
 # macOS Finder metadata
 .DS_Store

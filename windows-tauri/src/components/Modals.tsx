@@ -1,0 +1,631 @@
+import { useState } from 'react';
+import { Check, CheckCircle2, Download, FileText, GitCompare, X } from 'lucide-react';
+import type { CourseItem, NoteMeta, RemoteComparison, AIServiceProfile } from '../lib/types';
+
+export function ModalShell({
+  title,
+  wide,
+  onClose,
+  footer,
+  children,
+}: {
+  title: string;
+  wide?: boolean;
+  onClose: () => void;
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className={`modal-card ${wide ? 'wide' : ''}`} onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="modal-header">
+          <h3 className="modal-title">{title}</h3>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭弹窗">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="modal-body">{children}</div>
+        {footer && <div className="modal-footer">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function ApprovalModal({
+  note,
+  onClose,
+  onConfirm,
+}: {
+  note: NoteMeta;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <ModalShell
+      title="审核通过"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button type="button" className="btn btn-primary" onClick={onConfirm}>
+            <CheckCircle2 size={14} /> 确认审核通过
+          </button>
+        </>
+      }
+    >
+      <div className="card-subtle">
+        <div style={{ fontWeight: 600 }}>{note.course_title} · {note.title}</div>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+          {note.lecture_date} · 版本 <span className="mono">{note.version || 'local'}</span>
+        </div>
+      </div>
+      <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+        审核通过后，该课次将在「工作台 → 同步」中标记为可推送状态。
+        {note.handout_edition && (
+          <div style={{ marginTop: 8, color: 'var(--status-warn)' }}>
+            提示：当前查看的是讲义补充版。推送到云端时仍会使用原始识别与摘要版本，补充内容仅保留在本机阅读与导出。
+          </div>
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+export function ExportModal({
+  currentNote,
+  notes,
+  defaultIncludeAnnotations,
+  onClose,
+  onExport,
+}: {
+  currentNote: NoteMeta | null;
+  notes: NoteMeta[];
+  defaultIncludeAnnotations: boolean;
+  onClose: () => void;
+  onExport: (opts: {
+    scope: 'current' | 'course' | 'all';
+    format: 'markdown' | 'pdf' | 'merged-pdf';
+    includeAnnotations: boolean;
+    includeHandout: boolean;
+    includeFigures: boolean;
+    includeTranscript: boolean;
+  }) => void;
+}) {
+  const [scope, setScope] = useState<'current' | 'course' | 'all'>(currentNote ? 'current' : 'all');
+  const [format, setFormat] = useState<'markdown' | 'pdf' | 'merged-pdf'>('markdown');
+  const [includeAnnotations, setIncludeAnnotations] = useState(defaultIncludeAnnotations);
+  const [includeHandout, setIncludeHandout] = useState(true);
+  const [includeFigures, setIncludeFigures] = useState(true);
+  const [includeTranscript, setIncludeTranscript] = useState(false);
+
+  const count =
+    scope === 'current'
+      ? currentNote ? 1 : 0
+      : scope === 'course' && currentNote
+      ? notes.filter((n) => n.course_id === currentNote.course_id).length
+      : notes.length;
+
+  return (
+    <ModalShell
+      title="导出笔记"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={count === 0}
+            onClick={() =>
+              onExport({ scope, format, includeAnnotations, includeHandout, includeFigures, includeTranscript })
+            }
+          >
+            <Download size={14} /> 导出 ({count} 讲)
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <span className="field-label">导出范围</span>
+        <div className="segmented-control" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}>
+          <button type="button" className={`segmented-item ${scope === 'current' ? 'active' : ''}`} disabled={!currentNote} onClick={() => setScope('current')}>
+            当前笔记
+          </button>
+          <button type="button" className={`segmented-item ${scope === 'course' ? 'active' : ''}`} disabled={!currentNote} onClick={() => setScope('course')}>
+            当前课程
+          </button>
+          <button type="button" className={`segmented-item ${scope === 'all' ? 'active' : ''}`} onClick={() => setScope('all')}>
+            全部笔记
+          </button>
+        </div>
+      </div>
+
+      <div className="field">
+        <span className="field-label">输出格式</span>
+        <div className="segmented-control" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}>
+          <button type="button" className={`segmented-item ${format === 'markdown' ? 'active' : ''}`} onClick={() => setFormat('markdown')}>
+            Markdown
+          </button>
+          <button type="button" className={`segmented-item ${format === 'pdf' ? 'active' : ''}`} onClick={() => setFormat('pdf')}>
+            独立 PDF
+          </button>
+          <button type="button" className={`segmented-item ${format === 'merged-pdf' ? 'active' : ''}`} disabled={scope === 'current'} onClick={() => setFormat('merged-pdf')}>
+            合并 PDF
+          </button>
+        </div>
+        {format !== 'markdown' && (
+          <span className="field-hint">
+            原生 WebView2 PrintToPdf 需在 Windows 真机验证；在 macOS 开发环境下仅演示导出流程。
+          </span>
+        )}
+      </div>
+
+      <div className="card-subtle stack" style={{ gap: 10 }}>
+        <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+          <span>包含个人批注</span>
+          <input type="checkbox" className="switch" checked={includeAnnotations} onChange={(e) => setIncludeAnnotations(e.target.checked)} />
+        </label>
+        <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+          <span>包含讲义补充内容</span>
+          <input type="checkbox" className="switch" checked={includeHandout} onChange={(e) => setIncludeHandout(e.target.checked)} />
+        </label>
+        <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+          <span>导出课堂原图（figures/）</span>
+          <input type="checkbox" className="switch" checked={includeFigures} onChange={(e) => setIncludeFigures(e.target.checked)} />
+        </label>
+        <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+          <span>附加课堂整理转录</span>
+          <input type="checkbox" className="switch" checked={includeTranscript} onChange={(e) => setIncludeTranscript(e.target.checked)} />
+        </label>
+      </div>
+    </ModalShell>
+  );
+}
+
+export function PublishModal({
+  comparison,
+  onClose,
+  onKeepRemote,
+  onPublish,
+}: {
+  comparison: RemoteComparison;
+  onClose: () => void;
+  onKeepRemote: () => void;
+  onPublish: (opts: { sendEmail: boolean; overwrite: boolean }) => void;
+}) {
+  const [overwrite, setOverwrite] = useState(false);
+  const [sendEmail, setSendEmail] = useState(false);
+
+  return (
+    <ModalShell
+      title="推送前对比"
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onKeepRemote}>保留云端版本</button>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={comparison.conflict && (!overwrite || Boolean(comparison.remote_deleted))}
+            onClick={() => onPublish({ sendEmail, overwrite })}
+          >
+            <GitCompare size={14} /> {comparison.conflict ? '用本机覆盖云端' : '推送到云端'}
+          </button>
+        </>
+      }
+    >
+      <div className="row-between">
+        <div>
+          <div style={{ fontWeight: 600, fontSize: 14 }}>{comparison.title}</div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {comparison.conflict ? '检测到远端已有版本，请核对差异后再决定是否覆盖。' : '远端尚无该课次记录，可直接安全推送。'}
+          </div>
+        </div>
+        {comparison.conflict && <span className="pill pill-warn">存在版本冲突</span>}
+      </div>
+
+      <div className="diff-grid">
+        <div className="diff-column remote">
+          <div className="row-between">
+            <span style={{ fontWeight: 600, color: '#2f6cb0' }}>云端版本</span>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--text-faint)' }}>{comparison.remote_sha}</span>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {comparison.remote_chars} 字 · {comparison.remote_figures} 张配图 · {comparison.remote_model}
+          </div>
+          <pre className="diff-pre">{comparison.remote_excerpt}</pre>
+        </div>
+
+        <div className="diff-column local">
+          <div className="row-between">
+            <span style={{ fontWeight: 600, color: 'var(--accent)' }}>本机版本</span>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--text-faint)' }}>{comparison.local_sha}</span>
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            {comparison.local_chars} 字 · {comparison.local_figures} 张配图 · {comparison.local_model}
+          </div>
+          <pre className="diff-pre">{comparison.local_excerpt}</pre>
+        </div>
+      </div>
+
+      <div className="card-subtle stack" style={{ gap: 8 }}>
+        {comparison.conflict && !comparison.remote_deleted && (
+          <label className="row" style={{ gap: 8, cursor: 'pointer', fontSize: 12.5 }}>
+            <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+            <span>我已核对差异，确认用本机版本覆盖远端 <span className="mono">{comparison.remote_sha}</span></span>
+          </label>
+        )}
+        <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+          <span>推送成功后同时发送通知邮件（QQ SMTP，仅尝试一次）</span>
+          <input type="checkbox" className="switch" checked={sendEmail} onChange={(e) => setSendEmail(e.target.checked)} />
+        </label>
+      </div>
+    </ModalShell>
+  );
+}
+
+export function BatchReviewModal({
+  notes,
+  onClose,
+  onApprove,
+}: {
+  notes: NoteMeta[];
+  onClose: () => void;
+  onApprove: (ids: string[]) => void;
+}) {
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(notes.map((n) => n.id)));
+
+  const toggle = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  return (
+    <ModalShell
+      title="批量审核"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={selected.size === 0}
+            onClick={() => onApprove(Array.from(selected))}
+          >
+            <Check size={14} /> 批量通过 ({selected.size})
+          </button>
+        </>
+      }
+    >
+      <div className="stack" style={{ gap: 8 }}>
+        {notes.map((note) => (
+          <label key={note.id} className="card-subtle row-between" style={{ cursor: 'pointer' }}>
+            <div className="row" style={{ gap: 10 }}>
+              <input type="checkbox" checked={selected.has(note.id)} onChange={() => toggle(note.id)} />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>{note.course_title} · {note.title}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{note.lecture_date} · {note.summary_model || '本机结果'}</div>
+              </div>
+            </div>
+            <span className="pill pill-warn">待审核</span>
+          </label>
+        ))}
+      </div>
+    </ModalShell>
+  );
+}
+
+export function LocalTitlesModal({
+  items,
+  onClose,
+  onSave,
+}: {
+  items: Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }>;
+  onClose: () => void;
+  onSave: (subId: string, topic: string) => void;
+}) {
+  const [drafts, setDrafts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(items.map((i) => [i.sub_id, i.title]))
+  );
+
+  return (
+    <ModalShell
+      title="编辑本机课次标题"
+      onClose={onClose}
+      footer={<button type="button" className="btn" onClick={onClose}>完成</button>}
+    >
+      <div className="stack" style={{ gap: 10 }}>
+        {items.length === 0 ? (
+          <div style={{ color: 'var(--text-muted)', fontSize: 13, textAlign: 'center', padding: 16 }}>
+            暂无可编辑的本机课次标题
+          </div>
+        ) : (
+          items.map((item) => (
+            <div key={item.sub_id} className="card-subtle stack" style={{ gap: 6 }}>
+              <div className="row-between" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                <span>{item.course_title}</span>
+                <span>{item.lecture_date}</span>
+              </div>
+              <div className="row">
+                <input
+                  className="input"
+                  value={drafts[item.sub_id] ?? item.title}
+                  onChange={(e) => setDrafts((d) => ({ ...d, [item.sub_id]: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => onSave(item.sub_id, drafts[item.sub_id] ?? item.title)}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+export function CoursePickerModal({
+  title,
+  courses,
+  selectedIds,
+  onClose,
+  onConfirm,
+}: {
+  title: string;
+  courses: CourseItem[];
+  selectedIds: string[];
+  onClose: () => void;
+  onConfirm: (ids: string[]) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(selectedIds));
+
+  const visible = courses.filter((c) => `${c.title} ${c.id} ${c.teacher || ''}`.toLowerCase().includes(query.toLowerCase()));
+
+  const toggle = (id: string) => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  return (
+    <ModalShell
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button type="button" className="btn btn-primary" onClick={() => onConfirm(Array.from(picked))}>
+            确定 ({picked.size})
+          </button>
+        </>
+      }
+    >
+      <input className="input" placeholder="筛选课程名称、ID 或教师…" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div className="stack" style={{ gap: 6, maxHeight: 320, overflowY: 'auto' }}>
+        {visible.map((c) => (
+          <label key={c.id} className="card-subtle row-between" style={{ cursor: 'pointer', padding: '9px 12px' }}>
+            <div className="row" style={{ gap: 10 }}>
+              <input type="checkbox" checked={picked.has(c.id)} onChange={() => toggle(c.id)} />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>{c.title}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  ID {c.id}{c.teacher ? ` · ${c.teacher}` : ''} · {c.term}
+                </div>
+              </div>
+            </div>
+          </label>
+        ))}
+      </div>
+    </ModalShell>
+  );
+}
+
+export function ServiceEditorModal({
+  initial,
+  onClose,
+  onSave,
+}: {
+  initial?: AIServiceProfile;
+  onClose: () => void;
+  onSave: (service: AIServiceProfile) => void;
+}) {
+  const [name, setName] = useState(initial?.name || '');
+  const [kind, setKind] = useState<AIServiceProfile['kind']>(initial?.kind || 'openai');
+  const [base, setBase] = useState(initial?.base || 'https://api.openai.com/v1');
+  const [model, setModel] = useState(initial?.model || '');
+  const [effort, setEffort] = useState<'low' | 'medium' | 'high'>(initial?.effort || 'medium');
+  const [maxTokens, setMaxTokens] = useState(String(initial?.max_tokens || 8192));
+  const [key, setKey] = useState('');
+
+  const isCli = kind === 'agy' || kind === 'claude' || kind === 'codex';
+
+  return (
+    <ModalShell
+      title={initial ? '编辑 AI 服务' : '添加 AI 服务'}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!name.trim() || !model.trim()}
+            onClick={() =>
+              onSave({
+                id: initial?.id || `srv-${Date.now()}`,
+                name: name.trim(),
+                kind,
+                base: isCli ? undefined : base.trim(),
+                model: model.trim(),
+                effort,
+                max_tokens: Number(maxTokens) || 8192,
+                has_key: initial?.has_key || Boolean(key.trim()) || isCli,
+                key: key.trim() || undefined,
+                enabled: initial?.enabled ?? true,
+              })
+            }
+          >
+            保存服务
+          </button>
+        </>
+      }
+    >
+      <div className="form-grid">
+        <div className="field">
+          <span className="field-label">显示名称</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：DeepSeek 备用" />
+        </div>
+        <div className="field">
+          <span className="field-label">协议 / 类型</span>
+          <select className="select" value={kind} onChange={(e) => setKind(e.target.value as AIServiceProfile['kind'])}>
+            <option value="openai">OpenAI 兼容 API</option>
+            <option value="anthropic">Anthropic 兼容 API</option>
+            <option value="deepseek">DeepSeek 官方</option>
+            <option value="agy">Antigravity (CLI)</option>
+            <option value="claude">Claude Code (CLI)</option>
+            <option value="codex">Codex (CLI)</option>
+          </select>
+        </div>
+      </div>
+
+      {!isCli && (
+        <div className="field">
+          <span className="field-label">接口地址 (Base URL)</span>
+          <input className="input mono" value={base} onChange={(e) => setBase(e.target.value)} />
+        </div>
+      )}
+
+      <div className="form-grid">
+        <div className="field">
+          <span className="field-label">模型名称</span>
+          <input className="input mono" value={model} onChange={(e) => setModel(e.target.value)} placeholder="gpt-4.1 / deepseek-reasoner" />
+        </div>
+        <div className="field">
+          <span className="field-label">推理强度</span>
+          <select className="select" value={effort} onChange={(e) => setEffort(e.target.value as 'low' | 'medium' | 'high')}>
+            <option value="low">低（更快）</option>
+            <option value="medium">中（均衡）</option>
+            <option value="high">高（深入推导）</option>
+          </select>
+        </div>
+      </div>
+
+      {!isCli && (
+        <div className="form-grid">
+          <div className="field">
+            <span className="field-label">API 密钥</span>
+            <input className="input" type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={initial?.has_key ? '留空保持原密钥' : 'sk-...'} />
+          </div>
+          <div className="field">
+            <span className="field-label">最大输出 Token</span>
+            <input className="input tabular" type="number" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
+          </div>
+        </div>
+      )}
+    </ModalShell>
+  );
+}
+
+export function EnrollmentModal({
+  stuid,
+  onClose,
+  onComplete,
+}: {
+  stuid: string;
+  onClose: () => void;
+  onComplete: (secret: string) => void;
+}) {
+  const [step, setStep] = useState<'sms' | 'done'>('sms');
+  const [code, setCode] = useState('');
+
+  return (
+    <ModalShell
+      title="校园动态口令绑定"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>关闭</button>
+          {step === 'sms' && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={code.trim().length < 4}
+              onClick={() => {
+                setStep('done');
+                onComplete('JBSWY3DPEHPK3PXP');
+              }}
+            >
+              提交验证码
+            </button>
+          )}
+        </>
+      }
+    >
+      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+        学号：<span className="mono">{stuid || '未填写'}</span>
+      </div>
+      {step === 'sms' ? (
+        <div className="field">
+          <span className="field-label">短信验证码</span>
+          <input className="input mono" placeholder="请输入 6 位短信验证码" value={code} onChange={(e) => setCode(e.target.value)} />
+          <span className="field-hint">真实环境下会调用 `scripts.mac_otp_enrollment.Enrollment` 依次完成登录、图形校验与短信绑定，密钥自动写入 DPAPI。</span>
+        </div>
+      ) : (
+        <div className="card-subtle row" style={{ gap: 8, color: 'var(--status-ok)' }}>
+          <CheckCircle2 size={16} />
+          <span>动态口令已绑定并加密保存至本机。</span>
+        </div>
+      )}
+    </ModalShell>
+  );
+}
+
+export function OnboardingModal({
+  onFinish,
+  onGoSettings,
+}: {
+  onFinish: () => void;
+  onGoSettings: () => void;
+}) {
+  return (
+    <ModalShell
+      title="欢迎使用 iCourseNotes"
+      onClose={onFinish}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onFinish}>稍后配置</button>
+          <button type="button" className="btn btn-primary" onClick={onGoSettings}>
+            <FileText size={14} /> 前往配置工作区
+          </button>
+        </>
+      }
+    >
+      <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: 22, margin: '2px 0 4px' }}>
+        课程回放、离线阅读与学术笔记工作台
+      </h2>
+      <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 13.5, lineHeight: 1.65 }}>
+        新版 Windows 客户端基于 Tauri 2 构建，延续 macOS 端暖纸阅读美学，并完整复用现有 Python Core、加密数据协议与 CUDA 本地识别能力。
+      </p>
+      <div className="card-subtle stack" style={{ gap: 8, fontSize: 12.5 }}>
+        <div>1. 在「工作台 → 账号与工作区」导入旧项目或填写同步仓库与 DPAPI 密钥</div>
+        <div>2. 在「校园账号」与「AI 服务」完成登录和摘要模型路由</div>
+        <div>3. 在「本地识别与诊断」确认 CUDA、FFmpeg 与 Qwen3-ASR 模型权重</div>
+      </div>
+    </ModalShell>
+  );
+}

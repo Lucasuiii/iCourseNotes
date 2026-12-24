@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -251,33 +252,152 @@ def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalize_ai_from_backend(ai: dict[str, Any] | None) -> dict[str, Any]:
+def _sanitize_ai_public(ai: dict[str, Any] | None) -> dict[str, Any]:
+    """Single authoritative AI config sanitizer.
+
+    Strips every service's raw ``key`` while preserving ``has_key`` and
+    preserving independent per-task ``model`` overrides inside ``tasks``.
+    """
     ai = ai or {}
-    services = list(ai.get('services') or [])
-    routes: dict[str, str] = {}
+    services: list[dict[str, Any]] = []
+    for raw in (ai.get('services') or []):
+        if not isinstance(raw, dict):
+            continue
+        clean = {k: v for k, v in raw.items() if k != 'key'}
+        clean['has_key'] = bool(raw.get('key') or raw.get('has_key'))
+        services.append(clean)
+
+    tasks: dict[str, dict[str, str]] = {}
     for task, choice in (ai.get('tasks') or {}).items():
-        if isinstance(choice, dict) and choice.get('service'):
-            routes[str(task)] = str(choice['service'])
+        if isinstance(choice, dict):
+            entry: dict[str, str] = {}
+            if choice.get('service'):
+                entry['service'] = str(choice['service'])
+            if choice.get('model'):
+                entry['model'] = str(choice['model'])
+            if entry:
+                tasks[str(task)] = entry
+
+    # Support legacy callers sending routes-only payloads cleanly.
     if isinstance(ai.get('routes'), dict):
         for task, sid in ai['routes'].items():
-            if sid:
-                routes[str(task)] = str(sid)
+            if not sid:
+                continue
+            key = str(task)
+            if key in tasks:
+                tasks[key].setdefault('service', str(sid))
+            else:
+                tasks[key] = {'service': str(sid)}
+
+    routes = {task: entry['service'] for task, entry in tasks.items() if entry.get('service')}
     return {
         'primary': str(ai.get('primary') or ''),
+        'tasks': tasks,
         'routes': routes,
         'services': services,
     }
 
 
 def _denormalize_ai_to_backend(ai: dict[str, Any]) -> dict[str, Any]:
-    out = dict(ai)
-    if 'routes' in out and 'tasks' not in out:
-        tasks = {}
-        for task, sid in (out.get('routes') or {}).items():
-            if sid:
-                tasks[str(task)] = {'service': str(sid)}
-        out['tasks'] = tasks
+    """Merge UI edits back into backend ``tasks`` without dropping per-task ``model``."""
+    out = {k: v for k, v in ai.items() if k != 'routes'}
+    tasks: dict[str, dict[str, str]] = {}
+    for task, choice in (ai.get('tasks') or {}).items():
+        if isinstance(choice, dict):
+            entry: dict[str, str] = {}
+            if choice.get('service'):
+                entry['service'] = str(choice['service'])
+            if choice.get('model'):
+                entry['model'] = str(choice['model'])
+            if entry:
+                tasks[str(task)] = entry
+
+    if isinstance(ai.get('routes'), dict):
+        for task, sid in ai['routes'].items():
+            key = str(task)
+            if not sid:
+                tasks.pop(key, None)
+            elif key in tasks:
+                tasks[key]['service'] = str(sid)
+            else:
+                tasks[key] = {'service': str(sid)}
+
+    out['tasks'] = tasks
     return out
+
+
+def _normalize_compare_remote(note_id: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+    if not raw or not isinstance(raw, dict):
+        return {}
+    if 'local_sha' in raw and 'local' not in raw:
+        return raw
+    local = raw.get('local') or {}
+    remote = raw.get('remote') or {}
+    local_figs = local.get('figures')
+    remote_figs = remote.get('figures')
+    count_figs = lambda f: len(f.get('figures', [])) if isinstance(f, dict) else len(f) if isinstance(f, list) else 0
+    local_sum = str(local.get('summary') or '')
+    remote_sum = str(remote.get('summary') or '')
+    title = ' · '.join(p for p in (local.get('course_title'), local.get('title')) if p) or note_id
+    return {
+        'note_id': note_id,
+        'title': title,
+        'conflict': bool(raw.get('conflict')),
+        'remote_deleted': bool(raw.get('blocked')),
+        'remote_sha': str(raw.get('remote_sha256') or ''),
+        'local_sha': str(raw.get('local_sha256') or ''),
+        'remote_chars': len(remote_sum),
+        'local_chars': len(local_sum),
+        'remote_figures': count_figs(remote_figs),
+        'local_figures': count_figs(local_figs),
+        'remote_model': str(remote.get('summary_model') or '无'),
+        'local_model': str(local.get('summary_model') or '本机'),
+        'remote_emailed': bool(remote.get('emailed_at')),
+        'remote_excerpt': remote_sum[:600],
+        'local_excerpt': local_sum[:600],
+    }
+
+
+def _discover_legacy_accounts(root: Path) -> dict[str, str]:
+    """Read legacy QSettings('iCourseNotes', 'LocalAccounts') and Accounts/ dirs without Qt."""
+    found: dict[str, str] = {}
+
+    if sys.platform == 'win32':
+        try:
+            import winreg  # type: ignore
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\iCourseNotes\LocalAccounts') as key:
+                idx = 0
+                while True:
+                    try:
+                        name, value, _ = winreg.EnumValue(key, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    if isinstance(name, str) and re.fullmatch(r'[0-9a-f]{32}', name):
+                        found[name] = str(value or f'账号 · {name[:6]}')[:60]
+        except OSError:
+            pass
+    elif sys.platform == 'darwin':
+        plist = Path.home() / 'Library/Preferences/com.icoursenotes.LocalAccounts.plist'
+        if plist.is_file():
+            try:
+                data = plistlib.loads(plist.read_bytes())
+                if isinstance(data, dict):
+                    for uid, val in data.items():
+                        if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
+                            found[uid] = str(val or f'账号 · {uid[:6]}')[:60]
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                pass
+
+    accounts_dir = root / 'Accounts'
+    if accounts_dir.is_dir():
+        try:
+            for entry in accounts_dir.iterdir():
+                if entry.is_dir() and re.fullmatch(r'[0-9a-f]{32}', entry.name):
+                    found.setdefault(entry.name, f'账号 · {entry.name[:6]}')
+        except OSError:
+            pass
+    return found
 
 
 class RpcServer:
@@ -358,6 +478,8 @@ class RpcServer:
                 str(p['note_id']), str(p['stage']), p.get('version')
             ),
             'notes.export_markdown': self._handle_export_markdown,
+            'notes.export_markdown_batch': self._handle_export_markdown_batch,
+            'notes.merge_pdf': self._handle_merge_pdf,
 
             # Annotations
             'annotations.list': lambda _p: self.controller().list_annotations(),
@@ -383,7 +505,9 @@ class RpcServer:
                 share_titles=bool(p.get('share_titles', False)),
                 update_shared_titles=bool(p.get('update_shared_titles', False)),
             ),
-            'sync.compare_remote': lambda p: self.controller().compare_remote(str(p['note_id'])),
+            'sync.compare_remote': lambda p: _normalize_compare_remote(
+                str(p['note_id']), self.controller().compare_remote(str(p['note_id']))
+            ),
             'sync.keep_remote': lambda p: self.controller().keep_remote(
                 str(p['note_id']),
                 remote_sha256=str(p['remote_sha256']),
@@ -498,6 +622,38 @@ class RpcServer:
         )
         return {'ok': True, 'path': str(params['path'])}
 
+    def _handle_export_markdown_batch(self, params: dict[str, Any]) -> dict[str, Any]:
+        note_ids = list(params.get('note_ids') or [])
+        out_dir = Path(str(params['directory']))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        include_annotations = bool(params.get('include_annotations', True))
+        handouts = bool(params.get('handouts', True))
+        images = bool(params.get('images', True))
+        transcript = bool(params.get('transcript', False))
+        ctrl = self.controller()
+        exported: list[str] = []
+        for nid in note_ids:
+            note = note_features.export_payload(ctrl, str(nid), handouts=handouts, images=images, transcript=transcript)
+            stem = f"{note.get('course_title', 'note')}-{note.get('lecture_date') or note.get('date') or ''}-{note.get('title', nid)}"
+            safe_stem = re.sub(r'[\\/:*?"<>|]+', '_', stem).strip(' _') or str(nid)
+            target = note_features.unique_path(out_dir, safe_stem, '.md')
+            anns = ctrl.annotations_for_note(str(nid), note) if include_annotations else []
+            note_features.write_markdown(
+                note,
+                target,
+                annotations=anns,
+                include_annotations=include_annotations,
+                include_transcript=transcript,
+            )
+            exported.append(str(target))
+        return {'ok': True, 'count': len(exported), 'paths': exported}
+
+    def _handle_merge_pdf(self, params: dict[str, Any]) -> dict[str, Any]:
+        items = list(params.get('items') or [])
+        output = str(params['output_path'])
+        note_features.merge_pdf(items, output)
+        return {'ok': True, 'path': output}
+
     def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
         payload = params['payload'] if 'payload' in params else params
         if not isinstance(payload, dict):
@@ -533,7 +689,7 @@ class RpcServer:
 
     def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
         status = dict(self.controller().settings() or {})
-        status['ai'] = _normalize_ai_from_backend(status.get('ai'))
+        status['ai'] = _sanitize_ai_public(status.get('ai'))
         return status
 
     def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -544,7 +700,7 @@ class RpcServer:
         if isinstance(result, dict):
             out = dict(result)
             if 'ai' in out:
-                out['ai'] = _normalize_ai_from_backend(out.get('ai'))
+                out['ai'] = _sanitize_ai_public(out.get('ai'))
             return out
         return {'ok': True}
 
@@ -553,7 +709,7 @@ class RpcServer:
         ctrl = self.controller()
         current = ctrl.work.load()
         status = diagnostic(current.get('values', {}), ai=current.get('ai'))
-        status['ai'] = _normalize_ai_from_backend(current.get('ai'))
+        status['ai'] = _sanitize_ai_public(current.get('ai'))
         return status
 
     def _prefs_path(self) -> Path:
@@ -629,12 +785,21 @@ class RpcServer:
         root = default_workspace()
         with self._state_lock:
             raw = _read_json(self._accounts_path(), {})
+            if not isinstance(raw, dict):
+                raw = {}
+            legacy = _discover_legacy_accounts(root)
+            migrated = False
+            for uid, name in legacy.items():
+                if uid not in raw:
+                    raw[uid] = name
+                    migrated = True
+            if migrated:
+                _atomic_write_json(self._accounts_path(), raw)
         items = [{'id': 'default', 'name': '默认账号', 'path': str(root)}]
-        if isinstance(raw, dict):
-            for uid, name in raw.items():
-                if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
-                    items.append({'id': uid, 'name': str(name)[:60], 'path': str(root / 'Accounts' / uid)})
-        return {'accounts': items, 'current': str(self.workspace)}
+        for uid, name in raw.items():
+            if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
+                items.append({'id': uid, 'name': str(name)[:60], 'path': str(root / 'Accounts' / uid)})
+        return {'accounts': items, 'current': str(self.workspace), 'legacy_migrated': migrated}
 
     def _handle_accounts_create(self, params: dict[str, Any]) -> dict[str, Any]:
         name = str(params.get('name') or '').strip()[:60]

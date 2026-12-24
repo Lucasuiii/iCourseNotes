@@ -286,6 +286,129 @@ class RpcServerTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_env_doctor_and_settings_sanitize_ai_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_key = 'sk-super-secret-value-12345'
+            ai_cfg = {
+                'primary': 'srv1',
+                'services': [
+                    {'id': 'srv1', 'name': 'DeepSeek', 'kind': 'deepseek', 'model': 'deepseek-chat', 'key': secret_key},
+                ],
+                'tasks': {
+                    'summary': {'service': 'srv1', 'model': 'deepseek-reasoner'},
+                    'review': {'service': 'srv1'},
+                },
+            }
+
+            class SecretController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {'values': {}, 'ai': ai_cfg})
+
+                def settings(self):
+                    return {'missing': [], 'repository': 'Lucasuiii/iCourseNotes', 'ai': ai_cfg}
+
+            fake_diag = lambda _values, ai=None: {'missing': ['cuda'], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+            server = rpc.RpcServer(SecretController, Path(tmp), max_workers=1)
+            try:
+                with patch('windows_app.settings.diagnostic', fake_diag):
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertNotIn(secret_key, json.dumps(doc))
+                self.assertNotIn('key', doc['ai']['services'][0])
+                self.assertTrue(doc['ai']['services'][0]['has_key'])
+
+                stg = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'settings.get'})['result']
+                self.assertNotIn(secret_key, json.dumps(stg))
+                self.assertNotIn('key', stg['ai']['services'][0])
+                self.assertTrue(stg['ai']['services'][0]['has_key'])
+                self.assertEqual(stg['ai']['tasks']['summary']['model'], 'deepseek-reasoner')
+            finally:
+                server.close()
+
+    def test_ai_tasks_model_override_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved_ai = []
+
+            class RoundTripController(FakeController):
+                def settings(self):
+                    return {
+                        'ai': {
+                            'primary': 's1',
+                            'services': [{'id': 's1', 'name': 'Main', 'kind': 'openai', 'model': 'gpt-4.1', 'key': 'sk-x'}],
+                            'tasks': {
+                                'summary': {'service': 's1', 'model': 'deepseek-reasoner'},
+                                'vision': {'service': 's2', 'model': 'gemini-2.5-pro'},
+                            },
+                        }
+                    }
+
+                def save_settings(self, payload):
+                    saved_ai.append(payload['ai_profiles'])
+                    return {'ai': payload['ai_profiles']}
+
+            server = rpc.RpcServer(RoundTripController, Path(tmp), max_workers=1)
+            try:
+                loaded = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'settings.get'})['result']['ai']
+                # User edits another task's service via routes without touching summary's model override.
+                edited = dict(loaded, routes={**loaded['routes'], 'review': 's2'})
+                resp = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 2, 'method': 'settings.save',
+                    'params': {'payload': {'ai_profiles': edited}},
+                })['result']['ai']
+                self.assertEqual(saved_ai[0]['tasks']['summary'], {'service': 's1', 'model': 'deepseek-reasoner'})
+                self.assertEqual(saved_ai[0]['tasks']['vision'], {'service': 's2', 'model': 'gemini-2.5-pro'})
+                self.assertEqual(saved_ai[0]['tasks']['review'], {'service': 's2'})
+                self.assertEqual(resp['tasks']['summary']['model'], 'deepseek-reasoner')
+            finally:
+                server.close()
+
+    def test_legacy_accounts_discovery_and_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'ws'
+            uid_reg = '0123456789abcdef0123456789abcdef'
+            uid_disk = 'fedcba9876543210fedcba9876543210'
+            (root / 'Accounts' / uid_disk).mkdir(parents=True)
+            (root / 'accounts.json').write_text(json.dumps({uid_reg: '已编辑名称'}), encoding='utf-8')
+
+            server = rpc.RpcServer(FakeController, root, max_workers=1)
+            try:
+                with patch('windows_app.rpc.default_workspace', return_value=root), \
+                     patch('windows_app.rpc._discover_legacy_accounts', return_value={uid_reg: '旧名称', uid_disk: f'账号 · {uid_disk[:6]}'}):
+                    res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'accounts.list'})['result']
+                by_id = {a['id']: a for a in res['accounts']}
+                self.assertTrue(res['legacy_migrated'])
+                self.assertEqual(by_id[uid_reg]['name'], '已编辑名称')
+                self.assertIn(uid_disk, by_id)
+                persisted = json.loads((root / 'accounts.json').read_text(encoding='utf-8'))
+                self.assertIn(uid_disk, persisted)
+            finally:
+                server.close()
+
+    def test_compare_remote_normalization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class CompareController(FakeController):
+                def compare_remote(self, note_id):
+                    return {
+                        'local': {'course_title': '数据结构', 'title': '第 8 讲', 'summary': '本地摘要', 'summary_model': 'm-local', 'figures': {'figures': [{}, {}]}},
+                        'remote': {'summary': '云端', 'summary_model': 'm-remote', 'figures': [{}], 'emailed_at': '2026-12-20'},
+                        'local_sha256': 'local-sha-1',
+                        'remote_sha256': 'remote-sha-1',
+                        'blocked': False,
+                        'conflict': True,
+                    }
+
+            server = rpc.RpcServer(CompareController, Path(tmp), max_workers=1)
+            try:
+                cmp = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'sync.compare_remote', 'params': {'note_id': 'local:1'}})['result']
+                self.assertEqual(cmp['local_sha'], 'local-sha-1')
+                self.assertEqual(cmp['remote_sha'], 'remote-sha-1')
+                self.assertEqual(cmp['local_figures'], 2)
+                self.assertEqual(cmp['remote_figures'], 1)
+                self.assertTrue(cmp['conflict'])
+                self.assertTrue(cmp['remote_emailed'])
+            finally:
+                server.close()
+
 
 if __name__ == '__main__':
     unittest.main()

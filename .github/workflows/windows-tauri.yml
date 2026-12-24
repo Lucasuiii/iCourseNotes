@@ -117,13 +117,20 @@ jobs:
           $installDir = "$env:RUNNER_TEMP\iCourseNotes Installed"
           if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
 
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          # NSIS requires /D=<path> to be the final, unquoted argument (even with spaces).
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Silent install failed: exit $($p.ExitCode)" }
-          $appExe = Join-Path $installDir 'iCourseNotes.exe'
+          if (-not (Test-Path $installDir)) { throw "Install directory missing: $installDir" }
+          Get-ChildItem -Path $installDir | Select-Object Name, Length | Format-Table -AutoSize
+          $appExe = @(
+            (Join-Path $installDir 'icoursenotes-windows.exe'),
+            (Join-Path $installDir 'iCourseNotes.exe')
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           $bundleRoot = Join-Path $installDir 'runtime-bundle'
           $bundlePy = Join-Path $bundleRoot 'runtime\python.exe'
-          if (-not (Test-Path $appExe)) { throw "Installed app missing: $appExe" }
+          if (-not $appExe) { throw "Installed app executable missing in $installDir" }
           if (-not (Test-Path $bundlePy)) { throw "Bundled python missing: $bundlePy" }
+          Write-Host "Installed exe: $appExe"
 
           # Strip all runner Python installations and PYTHONPATH/PYTHONHOME to prevent false positives.
           $env:PYTHONPATH = ''
@@ -170,9 +177,11 @@ jobs:
             # 4. Uninstall cleanly and confirm executable removed.
             $uninst = Join-Path $installDir 'uninstall.exe'
             if (-not (Test-Path $uninst)) { throw "Uninstaller missing: $uninst" }
-            $up = Start-Process -FilePath $uninst -ArgumentList @('/S') -Wait -PassThru
+            $up = Start-Process -FilePath $uninst -ArgumentList '/S' -Wait -PassThru
             if ($up.ExitCode -ne 0) { throw "Silent uninstall failed: exit $($up.ExitCode)" }
-            Start-Sleep -Seconds 3
+            for ($i = 0; $i -lt 30 -and (Test-Path $appExe); $i++) {
+              Start-Sleep -Seconds 1
+            }
             if (Test-Path $appExe) { throw "App executable still exists after uninstall: $appExe" }
             Write-Host "INSTALL_SMOKE_UNINSTALL_OK"
           } finally {

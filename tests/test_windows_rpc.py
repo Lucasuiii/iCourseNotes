@@ -997,7 +997,15 @@ class RpcServerTests(unittest.TestCase):
                     return types.SimpleNamespace(returncode=0, stdout='', stderr='')
                 return types.SimpleNamespace(
                     returncode=0,
-                    stdout=json.dumps({'torch_version': '2.11.0', 'cuda_version': None, 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': None}),
+                    stdout=json.dumps({
+                        'torch_version': '2.11.0',
+                        'cuda_version': None,
+                        'torch_from_staging': True,
+                        'qwen_asr_version': '0.0.6',
+                        'qwen_from_staging': True,
+                        'qwen_import_ok': True,
+                        'error': None,
+                    }),
                     stderr='',
                 )
 
@@ -1015,7 +1023,17 @@ class RpcServerTests(unittest.TestCase):
                     return types.SimpleNamespace(returncode=0, stdout='', stderr='')
                 return types.SimpleNamespace(
                     returncode=0,
-                    stdout=json.dumps({'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': 'RTX 4090', 'gpu_error': None}),
+                    stdout=json.dumps({
+                        'torch_version': '2.11.0+cu128',
+                        'cuda_version': '12.8',
+                        'torch_from_staging': True,
+                        'qwen_asr_version': '0.0.6',
+                        'qwen_from_staging': True,
+                        'qwen_import_ok': True,
+                        'gpu_name': 'RTX 4090',
+                        'gpu_error': None,
+                        'error': None,
+                    }),
                     stderr='',
                 )
 
@@ -1107,6 +1125,155 @@ class RpcServerTests(unittest.TestCase):
                 self.assertIn('ffmpeg_path', doc)
             finally:
                 server.close()
+
+    def test_cuda_staging_verification_real_subprocess_isolation(self):
+        """Real subprocess + real SITECUSTOMIZE_CODE regression tests (never mocks verification)."""
+        import importlib.util
+        import os
+        import subprocess as real_subprocess
+        from windows_app import cuda_setup
+
+        stage_path = Path(__file__).resolve().parents[1] / 'windows-tauri' / 'packaging' / 'stage_tauri.py'
+        spec = importlib.util.spec_from_file_location('stage_tauri_mod', stage_path)
+        stage_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage_mod)
+
+        def write_synth_site(target: Path, *, marker: str, torch_ver: str = '2.11.0+cu128', cuda_ver: str = '12.8', qwen_ver: str = '0.0.6', qwen_broken: bool = False):
+            target.mkdir(parents=True, exist_ok=True)
+            (target / marker).write_text(marker, encoding='utf-8')
+            torch_dir = target / 'torch'
+            torch_dir.mkdir(exist_ok=True)
+            (torch_dir / '__init__.py').write_text(
+                f'import types\n__version__ = {torch_ver!r}\nversion = types.SimpleNamespace(cuda={cuda_ver!r})\n',
+                encoding='utf-8',
+            )
+            qwen_dir = target / 'qwen_asr'
+            qwen_dir.mkdir(exist_ok=True)
+            if qwen_broken:
+                (qwen_dir / '__init__.py').write_text('raise RuntimeError("corrupt qwen_asr module")\n', encoding='utf-8')
+            else:
+                (qwen_dir / '__init__.py').write_text(f'__version__ = {qwen_ver!r}\n', encoding='utf-8')
+            dist_dir = target / f'qwen_asr-{qwen_ver}.dist-info'
+            dist_dir.mkdir(exist_ok=True)
+            (dist_dir / 'METADATA').write_text(
+                f'Metadata-Version: 2.1\nName: qwen-asr\nVersion: {qwen_ver}\n',
+                encoding='utf-8',
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local_appdata = Path(tmp) / 'localappdata'
+            root = local_appdata / 'iCourseNotes'
+            site = root / 'cuda-site'
+            cache = root / 'pip-cache'
+            bootstrap = Path(tmp) / 'site_bootstrap'
+            bootstrap.mkdir(parents=True)
+            # Write the exact SITECUSTOMIZE_CODE shipped in the Windows installer.
+            (bootstrap / 'sitecustomize.py').write_text(stage_mod.SITECUSTOMIZE_CODE, encoding='utf-8')
+            write_synth_site(site, marker='old-env-marker.txt')
+
+            def make_runner(populate_staging):
+                def runner(cmd, **kwargs):
+                    if '-m' in cmd and 'pip' in cmd:
+                        target_idx = cmd.index('--target') + 1
+                        populate_staging(Path(cmd[target_idx]))
+                        return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                    env = dict(kwargs.pop('env', None) or os.environ)
+                    env['LOCALAPPDATA'] = str(local_appdata)
+                    existing_pp = env.get('PYTHONPATH', '')
+                    env['PYTHONPATH'] = str(bootstrap) + (os.pathsep + existing_pp if existing_pp else '')
+                    return real_subprocess.run(cmd, env=env, **kwargs)
+                return runner
+
+            # 1. Empty staging MUST fail even though sitecustomize.py auto-mounts valid old cuda-site.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError):
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=make_runner(lambda _s: None))
+            self.assertTrue((site / 'old-env-marker.txt').is_file())
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+            self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
+
+            # 2. Valid metadata + broken qwen_asr module MUST fail and preserve old cuda-site.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(
+                        mirror='cn',
+                        repair=True,
+                        runner=make_runner(lambda s: write_synth_site(s, marker='bad-new.txt', qwen_broken=True)),
+                    )
+            self.assertIn('qwen_asr', str(ctx.exception))
+            self.assertTrue((site / 'old-env-marker.txt').is_file())
+            self.assertFalse((site / 'bad-new.txt').exists())
+
+            # 3. Valid staging, second os.replace fails -> rollback restores old cuda-site.
+            real_replace = cuda_setup.os.replace
+            replace_calls = []
+
+            def fail_second_replace(src, dst):
+                replace_calls.append((src, dst))
+                if len(replace_calls) == 2:
+                    raise OSError('disk busy on second move')
+                return real_replace(src, dst)
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.os.replace', side_effect=fail_second_replace):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(
+                        mirror='cn',
+                        repair=True,
+                        runner=make_runner(lambda s: write_synth_site(s, marker='rollback-new.txt')),
+                    )
+            self.assertIn('回滚', str(ctx.exception))
+            self.assertTrue((site / 'old-env-marker.txt').is_file())
+            self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
+
+            # 4. Both second os.replace AND rollback fail -> backup preserved & path reported!
+            rb_calls = []
+
+            def fail_swap_and_rollback(src, dst):
+                rb_calls.append((str(src), str(dst)))
+                if len(rb_calls) >= 2:
+                    raise OSError('simulated rollback error')
+                return real_replace(src, dst)
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.os.replace', side_effect=fail_swap_and_rollback):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(
+                        mirror='cn',
+                        repair=True,
+                        runner=make_runner(lambda s: write_synth_site(s, marker='rb-fail-new.txt')),
+                    )
+            backups = list(root.glob('cuda-site.backup-*'))
+            self.assertEqual(len(backups), 1)
+            self.assertIn(str(backups[0]), str(ctx.exception))
+            self.assertTrue((backups[0] / 'old-env-marker.txt').is_file())
+            # Restore manually for test 5.
+            real_replace(backups[0], site)
+
+            # 5. Valid staging install succeeds cleanly without requiring a GPU.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                res = cuda_setup.install_cuda(
+                    mirror='cn',
+                    repair=True,
+                    runner=make_runner(lambda s: write_synth_site(s, marker='new-env-marker.txt')),
+                )
+            self.assertTrue((site / 'new-env-marker.txt').is_file())
+            self.assertFalse((site / 'old-env-marker.txt').exists())
+            self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+            self.assertTrue(res['deps_installed'])
+            self.assertTrue(res['cuda_build'])
+            self.assertEqual(res['state'], 'cuda_build_no_gpu')
 
     def test_export_payload_and_merge_pdf_rpc_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -148,9 +148,9 @@ def ensure_managed_paths() -> None:
 
 
 def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subprocess.run) -> dict:
-    """Probe torch, CUDA build, qwen-asr version, and GPU inside a fresh subprocess.
+    """Probe torch, CUDA build, qwen-asr version/import, and GPU inside a fresh subprocess.
 
-    Avoids stale in-process ``sys.modules['torch']`` caches after install or repair.
+    Used for live environment status reporting; avoids stale in-process ``sys.modules`` caches.
     """
     code = (
         'import importlib.metadata, importlib.util, json, sys\n'
@@ -159,8 +159,10 @@ def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subproc
         f'pinned_cuda = {PINNED_CUDA_VERSION!r}\n'
         f'repo_root = {str(ROOT)!r}\n'
         'if repo_root not in sys.path: sys.path.append(repo_root)\n'
-        'if site not in sys.path: sys.path.insert(0, site)\n'
-        'torch_ver = None; cuda_ver = None; qwen_ver = None; gpu_name = None; gpu_error = None\n'
+        'sys.path[:] = [p for p in sys.path if p != site]\n'
+        'sys.path.insert(0, site)\n'
+        'torch_ver = None; cuda_ver = None; qwen_ver = None; qwen_import_ok = False\n'
+        'gpu_name = None; gpu_error = None\n'
         'if importlib.util.find_spec("torch") is not None:\n'
         '    try:\n'
         '        import torch\n'
@@ -174,9 +176,15 @@ def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subproc
         'except importlib.metadata.PackageNotFoundError:\n'
         '    if importlib.util.find_spec("qwen_asr") is not None:\n'
         '        qwen_ver = "unknown"\n'
+        'if importlib.util.find_spec("qwen_asr") is not None:\n'
+        '    try:\n'
+        '        import qwen_asr  # noqa: F401\n'
+        '        qwen_import_ok = True\n'
+        '    except Exception as e:\n'
+        '        gpu_error = gpu_error or f"qwen_asr 导入失败: {e}"\n'
         'if check_gpu and cuda_ver and cuda_ver.startswith(pinned_cuda):\n'
         '    try:\n'
-        '        from windows_app.cuda import CudaUnavailable, cuda_identity\n'
+        '        from windows_app.cuda import cuda_identity\n'
         '        gpu_name = cuda_identity()["name"]\n'
         '    except Exception as e:\n'
         '        gpu_error = str(e)\n'
@@ -184,6 +192,7 @@ def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subproc
         '    "torch_version": torch_ver,\n'
         '    "cuda_version": cuda_ver,\n'
         '    "qwen_asr_version": qwen_ver,\n'
+        '    "qwen_import_ok": qwen_import_ok,\n'
         '    "gpu_name": gpu_name,\n'
         '    "gpu_error": gpu_error,\n'
         '}))'
@@ -248,7 +257,8 @@ def _classify_probe(probe: dict) -> dict:
 
     torch_ok = bool(torch_version and str(torch_version).startswith(PINNED_TORCH_VERSION))
     cuda_build = bool(cuda_version and str(cuda_version).startswith(PINNED_CUDA_VERSION))
-    qwen_ok = qwen_version == PINNED_QWEN_ASR_VERSION
+    qwen_import_ok = probe.get('qwen_import_ok', True) is not False
+    qwen_ok = bool(qwen_version == PINNED_QWEN_ASR_VERSION and qwen_import_ok)
     deps_installed = bool(torch_ok and qwen_ok)
     gpu_available = bool(deps_installed and cuda_build and gpu_name)
 
@@ -361,16 +371,112 @@ def _run_with_retry(
     raise ClientError(f'{label} 安装失败（已重试 {max_attempts} 次），原有环境已保留。可再次点击重试以从缓存恢复：{last_err}')
 
 
-def _verify_cuda_in_subprocess(site: Path, *, runner=subprocess.run) -> dict:
-    """Verify exact pinned CUDA torch + CUDA build + qwen-asr inside a fresh isolated subprocess."""
-    probe = _probe_environment_subprocess(site, check_gpu=False, runner=runner)
-    classified = _classify_probe(probe)
+def _verify_staged_cuda_in_subprocess(staging: Path, old_site: Path, *, runner=subprocess.run) -> dict:
+    """Strictly verify staged torch and qwen_asr inside a fresh isolated subprocess.
+
+    Excludes ``old_site`` (even when ``sitecustomize.py`` auto-mounts it), imports both
+    ``torch`` and ``qwen_asr``, reads ``qwen-asr`` metadata solely from ``staging``,
+    and confirms both imported modules physically reside inside ``staging``.
+    Does NOT require a live GPU so non-GPU setups or driver updates never block install.
+    """
+    code = (
+        'import importlib.metadata, json, os, re, sys\n'
+        'from pathlib import Path\n'
+        f'staging = Path({str(staging)!r}).resolve()\n'
+        f'old_site = Path({str(old_site)!r}).resolve()\n'
+        'def _is_under(raw, root):\n'
+        '    if not raw:\n'
+        '        return False\n'
+        '    try:\n'
+        '        return Path(raw).resolve().is_relative_to(root)\n'
+        '    except (OSError, ValueError):\n'
+        '        return False\n'
+        'def _mod_origin(mod):\n'
+        '    f = getattr(mod, "__file__", None)\n'
+        '    if f:\n'
+        '        return f\n'
+        '    paths = getattr(mod, "__path__", None)\n'
+        '    if paths:\n'
+        '        for entry in paths:\n'
+        '            if entry:\n'
+        '                return entry\n'
+        '    return None\n'
+        '# Remove old cuda-site (e.g. injected by sitecustomize.py) and drop any preloaded modules.\n'
+        'sys.path[:] = [p for p in sys.path if not _is_under(p, old_site)]\n'
+        'for name in list(sys.modules):\n'
+        '    if name == "torch" or name.startswith("torch.") or name == "qwen_asr" or name.startswith("qwen_asr."):\n'
+        '        del sys.modules[name]\n'
+        'sys.path.insert(0, str(staging))\n'
+        'torch_ver = None; cuda_ver = None; torch_from_staging = False\n'
+        'qwen_ver = None; qwen_from_staging = False; qwen_import_ok = False\n'
+        'error = None\n'
+        'try:\n'
+        '    import torch\n'
+        '    torch_ver = str(getattr(torch, "__version__", "") or "") or None\n'
+        '    cv = getattr(getattr(torch, "version", None), "cuda", None)\n'
+        '    cuda_ver = str(cv) if cv else None\n'
+        '    torch_from_staging = _is_under(_mod_origin(torch), staging)\n'
+        'except Exception as e:\n'
+        '    error = f"torch 导入失败: {e}"\n'
+        'for dist in importlib.metadata.distributions(path=[str(staging)]):\n'
+        '    raw_name = dist.metadata.get("Name") or ""\n'
+        '    if re.sub(r"[-_.]+", "-", raw_name).lower() == "qwen-asr":\n'
+        '        qwen_ver = dist.version\n'
+        '        break\n'
+        'if error is None:\n'
+        '    try:\n'
+        '        import qwen_asr\n'
+        '        qwen_import_ok = True\n'
+        '        qwen_from_staging = _is_under(_mod_origin(qwen_asr), staging)\n'
+        '    except Exception as e:\n'
+        '        error = f"qwen_asr 导入失败: {e}"\n'
+        'print(json.dumps({\n'
+        '    "torch_version": torch_ver,\n'
+        '    "cuda_version": cuda_ver,\n'
+        '    "torch_from_staging": torch_from_staging,\n'
+        '    "qwen_asr_version": qwen_ver,\n'
+        '    "qwen_from_staging": qwen_from_staging,\n'
+        '    "qwen_import_ok": qwen_import_ok,\n'
+        '    "error": error,\n'
+        '}))'
+    )
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    try:
+        res = runner(
+            [sys.executable, '-c', code],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=30,
+            creationflags=flags,
+        )
+    except subprocess.TimeoutExpired:
+        raise ClientError('安装后暂存环境校验超时（30 秒），原有环境已保留。') from None
+    except OSError as err:
+        raise ClientError(f'无法启动暂存环境校验进程，原有环境已保留：{err}') from None
+
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or '').strip()[-280:]
+        raise ClientError(f'安装后暂存环境校验失败，原有环境已保留：{detail}')
+
+    try:
+        probe = json.loads((res.stdout or '').strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise ClientError('安装后暂存环境校验返回格式异常，原有环境已保留。') from None
+
+    if probe.get('error'):
+        raise ClientError(f'安装后暂存环境校验未通过（{probe["error"]}），原有环境已保留。')
+    if not probe.get('torch_from_staging'):
+        raise ClientError('暂存目录中未找到有效的 torch 安装（禁止回退复用旧环境），原有环境已保留。')
+    if not probe.get('qwen_from_staging'):
+        raise ClientError('暂存目录中未找到有效的 qwen_asr 安装（禁止回退复用旧环境），原有环境已保留。')
+
     torch_ver = str(probe.get('torch_version') or '')
     cuda_ver = str(probe.get('cuda_version') or '')
     qwen_ver = str(probe.get('qwen_asr_version') or '')
-
-    if not torch_ver:
-        raise ClientError(f'安装后校验失败（无法导入 torch）：{probe.get("gpu_error") or "未知错误"}')
     if not cuda_ver:
         raise ClientError('安装结果是 CPU 版 PyTorch，未包含 CUDA 支持。原有环境已保留。')
     if not torch_ver.startswith(PINNED_TORCH_VERSION) or not cuda_ver.startswith(PINNED_CUDA_VERSION):
@@ -378,12 +484,12 @@ def _verify_cuda_in_subprocess(site: Path, *, runner=subprocess.run) -> dict:
             f'安装后校验发现版本不兼容（torch={torch_ver}, CUDA={cuda_ver}），'
             f'需要 {PINNED_TORCH_VERSION}+{PINNED_CUDA_TAG}（CUDA {PINNED_CUDA_VERSION}）。原有环境已保留。'
         )
-    if qwen_ver != PINNED_QWEN_ASR_VERSION:
+    if not probe.get('qwen_import_ok') or qwen_ver != PINNED_QWEN_ASR_VERSION:
         raise ClientError(
-            f'安装后校验发现 qwen-asr 版本不匹配（{qwen_ver or "缺失"}），'
+            f'安装后校验发现 qwen-asr 不可用或版本不匹配（{qwen_ver or "缺失"}），'
             f'需要 {PINNED_QWEN_ASR_VERSION}。原有环境已保留。'
         )
-    return classified
+    return probe
 
 
 def build_cuda_pip_command(site: Path, cache: Path, constraint_file: Path, *, mirror: str = 'cn') -> list[str]:
@@ -406,7 +512,10 @@ def build_cuda_pip_command(site: Path, cache: Path, constraint_file: Path, *, mi
 
 
 def _swap_staged_site(staging: Path, site: Path) -> None:
-    """Atomically replace ``site`` with verified ``staging``, rolling back on failure."""
+    """Atomically replace ``site`` with verified ``staging``, rolling back on failure.
+
+    Preserves ``backup`` on disk and reports its exact path if rollback itself fails.
+    """
     token = f'{os.getpid()}-{uuid4().hex[:6]}'
     backup = site.with_name(f'{site.name}.backup-{token}')
     moved_old = False
@@ -415,24 +524,33 @@ def _swap_staged_site(staging: Path, site: Path) -> None:
             os.replace(site, backup)
             moved_old = True
         os.replace(staging, site)
-    except PermissionError:
+    except PermissionError as err:
         if moved_old and backup.exists() and not site.exists():
             try:
                 os.replace(backup, site)
-            except OSError:
-                pass
-        raise ClientError('CUDA 依赖目录正被占用，请先暂停识别任务或关闭其他窗口后重试（原有环境已保留）。') from None
+            except OSError as rb_err:
+                raise ClientError(
+                    f'CUDA 依赖目录正被占用且自动回滚失败（{rb_err}），'
+                    f'原有环境已保留在备份目录 {backup}，请手动恢复后重试。'
+                ) from None
+        raise ClientError(
+            f'CUDA 依赖目录正被占用，请先暂停识别任务或关闭其他窗口后重试（原有环境已保留）：{err}'
+        ) from None
     except OSError as err:
         if moved_old and backup.exists() and not site.exists():
             try:
                 os.replace(backup, site)
-            except OSError:
-                pass
+            except OSError as rb_err:
+                raise ClientError(
+                    f'切换新 CUDA 环境失败且自动回滚失败（{rb_err}），'
+                    f'原有环境已保留在备份目录 {backup}，请手动恢复后重试。'
+                ) from None
         raise ClientError(f'切换新 CUDA 环境失败，已回滚保留原有环境：{err}') from None
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
+    # Remove old backup only after the verified new environment is safely in place.
     if moved_old and backup.exists():
         shutil.rmtree(backup, ignore_errors=True)
 
@@ -450,7 +568,7 @@ def install_cuda(*, mirror: str = 'cn', repair: bool = False, runner=subprocess.
         cache.mkdir(parents=True, exist_ok=True)
 
         # repair=True always builds cleanly in a fresh sibling dir so the existing env stays
-        # untouched until the new install finishes and passes strict subprocess validation.
+        # untouched until the new install finishes and passes strict isolated validation.
         staging = root / f'cuda-site.staging-{os.getpid()}-{uuid4().hex[:6]}'
         staging.mkdir(parents=True, exist_ok=True)
         constraint_path: Path | None = None
@@ -461,7 +579,7 @@ def install_cuda(*, mirror: str = 'cn', repair: bool = False, runner=subprocess.
 
             cmd = build_cuda_pip_command(staging, cache, constraint_path, mirror=mirror)
             _run_with_retry(cmd, runner=runner, label='CUDA PyTorch / Qwen3-ASR', timeout=1800)
-            _verify_cuda_in_subprocess(staging, runner=runner)
+            _verify_staged_cuda_in_subprocess(staging, site, runner=runner)
             _swap_staged_site(staging, site)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)

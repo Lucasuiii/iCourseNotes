@@ -1,0 +1,415 @@
+import {
+  DEMO_ACCOUNTS,
+  DEMO_ANNOTATIONS,
+  DEMO_ATTENTION,
+  DEMO_COURSES,
+  DEMO_HARDWARE_HISTORY,
+  DEMO_MATERIALS,
+  DEMO_NOTES,
+  DEMO_PROFILE,
+  DEMO_PROMPTS,
+  DEMO_QUEUE,
+  DEMO_REMOTE_COMPARE,
+  DEMO_SETTINGS,
+} from './demoData';
+import { DEFAULT_PREFERENCES } from './theme';
+import type { AnnotationItem, HardwareSample, NoteMeta, ReaderState, UiPreferences } from './types';
+
+export type TransportMode = 'tauri' | 'dev-rpc' | 'demo';
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: {
+      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+  }
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__?.invoke);
+}
+
+async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const mod = await import('@tauri-apps/api/core');
+  return mod.invoke<T>(cmd, args);
+}
+
+const DEMO_LS_PREFS = 'ics.demo.prefs';
+const DEMO_LS_STATE = 'ics.demo.readerState';
+
+let demoState = {
+  annotations: [...DEMO_ANNOTATIONS],
+  queue: structuredClone(DEMO_QUEUE),
+  notes: DEMO_NOTES.map((n) => ({ ...n })),
+  attention: [...DEMO_ATTENTION],
+  materials: structuredClone(DEMO_MATERIALS),
+  prompts: structuredClone(DEMO_PROMPTS),
+  settings: structuredClone(DEMO_SETTINGS),
+  hardwareTick: 0,
+};
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota issues in demo mode.
+  }
+}
+
+function demoDispatch(method: string, params: Record<string, unknown>): unknown {
+  switch (method) {
+    case 'rpc.ping':
+      return { pong: true, mode: 'demo' };
+    case 'status.get':
+      return structuredClone(demoState.queue);
+    case 'hardware.sample': {
+      demoState.hardwareTick += 1;
+      const base = DEMO_HARDWARE_HISTORY[DEMO_HARDWARE_HISTORY.length - 1];
+      const wave = Math.sin(demoState.hardwareTick * 0.55);
+      const sample: HardwareSample = {
+        ...base,
+        ts: Date.now() / 1000,
+        gpu_util: Math.round(Math.max(15, Math.min(99, base.gpu_util + wave * 6))),
+        gpu_power_w: Number((base.gpu_power_w + wave * 18).toFixed(1)),
+        cpu_util: Math.round(Math.max(8, Math.min(85, base.cpu_util + Math.cos(demoState.hardwareTick * 0.7) * 5))),
+        temp_c: Math.round(Math.max(42, Math.min(82, base.temp_c + wave * 2))),
+      };
+      return sample;
+    }
+    case 'attention.list':
+      return [...demoState.attention];
+    case 'attention.acknowledge': {
+      const ids = new Set((params.ids as string[]) || []);
+      demoState.attention = demoState.attention.filter((item) => !ids.has(item.id));
+      return { ok: true };
+    }
+    case 'notes.list':
+      return demoState.notes.map(({ summary: _s, transcript: _t, figures: _f, ...meta }): NoteMeta => meta);
+    case 'notes.read':
+    case 'notes.display': {
+      const note = demoState.notes.find((n) => n.id === params.note_id);
+      if (!note) throw new Error('未找到该笔记。');
+      return structuredClone(note);
+    }
+    case 'notes.search': {
+      const q = String(params.query || '').trim().toLowerCase();
+      if (!q) return { ids: demoState.notes.map((n) => n.id), unreadable: 0 };
+      const ids = demoState.notes
+        .filter((n) =>
+          [n.title, n.course_title, n.summary, n.transcript || '', n.lecture_date].join('\n').toLowerCase().includes(q)
+        )
+        .map((n) => n.id);
+      return { ids, unreadable: 0 };
+    }
+    case 'notes.approve': {
+      const target = demoState.notes.find((n) => n.id === params.note_id);
+      if (target) target.status = 'approved';
+      demoState.attention = demoState.attention.filter((a) => !(a.kind === 'review' && a.note_id === params.note_id));
+      return { ok: true };
+    }
+    case 'notes.approve_many': {
+      const versions = (params.versions as Record<string, string>) || {};
+      Object.keys(versions).forEach((id) => {
+        const target = demoState.notes.find((n) => n.id === id);
+        if (target) target.status = 'approved';
+      });
+      return { ok: true, count: Object.keys(versions).length };
+    }
+    case 'notes.reprocess':
+      return { ok: true, stage: params.stage };
+    case 'notes.export_markdown':
+      return { ok: true, path: params.path };
+    case 'annotations.list':
+      return [...demoState.annotations];
+    case 'annotations.for_note':
+      return demoState.annotations.filter((a) => a.note_id === params.note_id);
+    case 'annotations.upsert': {
+      const payload = (params.payload || params) as AnnotationItem;
+      const item: AnnotationItem = { ...payload, id: payload.id || `ann-${Date.now()}`, updated_at: new Date().toISOString() };
+      const idx = demoState.annotations.findIndex((a) => a.id === item.id);
+      if (idx >= 0) demoState.annotations[idx] = item;
+      else demoState.annotations.unshift(item);
+      return item;
+    }
+    case 'annotations.delete':
+      demoState.annotations = demoState.annotations.filter((a) => a.id !== params.id);
+      return { ok: true };
+    case 'courses.list':
+      return DEMO_COURSES;
+    case 'queue.scan':
+      demoState.queue.last_scan = '刚刚';
+      return { found: demoState.queue.ready };
+    case 'queue.enqueue': {
+      const ids = new Set((params.lecture_ids as string[]) || []);
+      const picked = demoState.queue.ready.filter((r) => ids.has(r.id));
+      picked.forEach((r, idx) => {
+        demoState.queue.jobs.unshift({
+          id: `${Date.now()}${idx}`,
+          kind: 'campus',
+          title: r.title,
+          course_title: r.course_title,
+          lecture_date: r.lecture_date,
+          status: idx === 0 && demoState.queue.paused ? 'paused' : 'pending',
+          stage: '获取',
+          stage_index: 0,
+          stage_total: 7,
+          done_blocks: 0,
+          total_blocks: 24,
+          elapsed_s: 0,
+          eta_s: 840,
+          model: 'Qwen3-ASR-1.7B · CUDA',
+        });
+      });
+      demoState.queue.ready = demoState.queue.ready.filter((r) => !ids.has(r.id));
+      return { ok: true, count: picked.length };
+    }
+    case 'queue.enqueue_file':
+      demoState.queue.jobs.unshift({
+        id: `${Date.now()}`,
+        kind: 'file',
+        title: String(params.title || '本地音频转录'),
+        course_title: String(params.course_title || '本地导入'),
+        lecture_date: new Date().toISOString().slice(0, 10),
+        status: 'running',
+        stage: '识别',
+        stage_index: 2,
+        stage_total: 4,
+        done_blocks: 3,
+        total_blocks: 14,
+        elapsed_s: 64,
+        eta_s: 210,
+        model: 'Qwen3-ASR-1.7B · CUDA',
+      });
+      return { ok: true };
+    case 'queue.pause':
+      demoState.queue.paused = true;
+      demoState.queue.jobs.forEach((j) => {
+        if (j.status === 'running') j.status = 'paused';
+      });
+      return { ok: true };
+    case 'queue.resume':
+      demoState.queue.paused = false;
+      demoState.queue.jobs.forEach((j) => {
+        if (j.status === 'paused') j.status = 'running';
+      });
+      return { ok: true };
+    case 'sync.notes':
+      demoState.queue.sync_local_sha = demoState.queue.sync_remote_sha;
+      return { ok: true, updated: 2, annotations_merged: 3 };
+    case 'sync.compare_remote':
+      return { ...DEMO_REMOTE_COMPARE, note_id: String(params.note_id || DEMO_REMOTE_COMPARE.note_id) };
+    case 'sync.keep_remote':
+      return { ok: true };
+    case 'sync.publish':
+    case 'sync.publish_many': {
+      const targetId = params.note_id as string | undefined;
+      if (targetId) {
+        const n = demoState.notes.find((x) => x.id === targetId);
+        if (n) n.status = 'published';
+      }
+      return { ok: true };
+    }
+    case 'sync.local_titles':
+      return demoState.notes
+        .filter((n) => n.sub_id)
+        .map((n) => ({ sub_id: n.sub_id, course_title: n.course_title, title: n.title, lecture_date: n.lecture_date }));
+    case 'sync.save_local_title': {
+      const target = demoState.notes.find((n) => n.sub_id === params.sub_id);
+      if (target && params.topic) target.title = String(params.topic);
+      return { ok: true };
+    }
+    case 'materials.references':
+      return structuredClone(demoState.materials);
+    case 'materials.save':
+      demoState.materials[String(params.course)] = (params.files as typeof demoState.materials[string]) || [];
+      return { ok: true, references: structuredClone(demoState.materials) };
+    case 'materials.generate': {
+      const target = demoState.notes.find((n) => n.id === params.note_id);
+      if (target) target.handout_edition = true;
+      return { ok: true, note: target };
+    }
+    case 'materials.restore': {
+      const target = demoState.notes.find((n) => n.id === params.note_id);
+      if (target) target.handout_edition = false;
+      return { ok: true, note: target };
+    }
+    case 'settings.get':
+      return structuredClone(demoState.settings);
+    case 'settings.save': {
+      const payload = (params.payload || {}) as Record<string, unknown>;
+      if (payload.local_course_mode) {
+        demoState.settings.local_course_mode = payload.local_course_mode as 'follow' | 'custom';
+      }
+      if (typeof payload.COURSE_IDS === 'string') {
+        demoState.settings.course_ids = payload.COURSE_IDS;
+      }
+      if (typeof payload.GITHUB_REPOSITORY === 'string' && payload.GITHUB_REPOSITORY.trim()) {
+        demoState.settings.repository = payload.GITHUB_REPOSITORY.trim();
+      }
+      if (payload.ai_profiles && typeof payload.ai_profiles === 'object') {
+        demoState.settings.ai = payload.ai_profiles as typeof demoState.settings.ai;
+      }
+      return { ok: true };
+    }
+    case 'settings.update_cloud':
+      demoState.settings.cloud_courses = String(params.ids ?? '');
+      return { ok: true };
+    case 'prompts.get':
+      return structuredClone(demoState.prompts);
+    case 'prompts.save':
+      demoState.prompts = structuredClone(params.payload as typeof demoState.prompts);
+      return structuredClone(demoState.prompts);
+    case 'ai.list_models':
+      return ['gemini-2.5-pro', 'gemini-2.5-flash', 'deepseek-chat', 'deepseek-reasoner', 'claude-sonnet-4'];
+    case 'env.doctor':
+      return structuredClone(demoState.settings);
+    case 'env.prepare_model':
+      return { ok: true, model_path: demoState.settings.model_path };
+    case 'profile.github':
+      return DEMO_PROFILE;
+    case 'accounts.list':
+      return { accounts: DEMO_ACCOUNTS, current: DEMO_ACCOUNTS[0].path };
+    case 'accounts.create': {
+      const acc = { id: `acc-${Date.now()}`, name: String(params.name || '新账号'), path: `C:\\Users\\Student\\AppData\\Local\\iCourseNotes\\Accounts\\${Date.now()}` };
+      DEMO_ACCOUNTS.push(acc);
+      return acc;
+    }
+    case 'ui.get_preferences':
+      return readLocalJson<UiPreferences>(DEMO_LS_PREFS, DEFAULT_PREFERENCES);
+    case 'ui.save_preferences': {
+      const next = { ...readLocalJson<UiPreferences>(DEMO_LS_PREFS, DEFAULT_PREFERENCES), ...params };
+      writeLocalJson(DEMO_LS_PREFS, next);
+      return next;
+    }
+    case 'ui.get_reader_state':
+      return readLocalJson<ReaderState>(DEMO_LS_STATE, { last_note: 'local-ds-08', positions: {}, course_order: {}, setup_seen: true });
+    case 'ui.save_reader_state': {
+      const prev = readLocalJson<ReaderState>(DEMO_LS_STATE, { last_note: 'local-ds-08', positions: {}, course_order: {}, setup_seen: true });
+      const next = {
+        ...prev,
+        ...params,
+        positions: { ...prev.positions, ...((params.positions as Record<string, unknown>) || {}) },
+        course_order: { ...prev.course_order, ...((params.course_order as Record<string, string[]>) || {}) },
+      };
+      writeLocalJson(DEMO_LS_STATE, next);
+      return next;
+    }
+    case 'enrollment.start':
+      return { stage: 'sms', message: '演示模式：已向绑定手机号发送 6 位验证码。' };
+    case 'enrollment.submit_sms':
+      return { stage: 'done', secret: 'JBSWY3DPEHPK3PXP' };
+    case 'enrollment.cancel':
+      return { ok: true };
+    default:
+      return { ok: true };
+  }
+}
+
+class RpcClient {
+  mode: TransportMode = 'demo';
+  private initialized = false;
+
+  detectInitialMode(): TransportMode {
+    if (this.initialized) return this.mode;
+    this.initialized = true;
+    if (typeof window !== 'undefined') {
+      const forceDemo = new URLSearchParams(window.location.search).get('demo') === '1';
+      if (forceDemo) {
+        this.mode = 'demo';
+        return this.mode;
+      }
+      if (isTauriRuntime()) {
+        this.mode = 'tauri';
+        return this.mode;
+      }
+      this.mode = 'dev-rpc';
+    }
+    return this.mode;
+  }
+
+  async call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const mode = this.detectInitialMode();
+    if (mode === 'tauri') {
+      return tauriInvoke<T>('rpc_call', { method, params });
+    }
+    if (mode === 'dev-rpc') {
+      try {
+        const res = await fetch('/__rpc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method, params }),
+        });
+        if (res.status === 503) {
+          this.mode = 'demo';
+          return demoDispatch(method, params) as T;
+        }
+        const packet = await res.json();
+        if (packet.error) {
+          throw new Error(packet.error.message || '后端调用失败');
+        }
+        return packet.result as T;
+      } catch (err) {
+        if (this.mode === 'dev-rpc' && err instanceof TypeError) {
+          this.mode = 'demo';
+          return demoDispatch(method, params) as T;
+        }
+        throw err;
+      }
+    }
+    return demoDispatch(method, params) as T;
+  }
+}
+
+export const rpc = new RpcClient();
+
+export const native = {
+  minimize: () => (isTauriRuntime() ? tauriInvoke<void>('window_minimize') : Promise.resolve()),
+  toggleMaximize: () => (isTauriRuntime() ? tauriInvoke<boolean>('window_toggle_maximize') : Promise.resolve(false)),
+  close: () => (isTauriRuntime() ? tauriInvoke<void>('window_close') : Promise.resolve()),
+  applyMaterial: (material: string, dark: boolean) =>
+    isTauriRuntime() ? tauriInvoke<void>('apply_window_material', { material, dark }) : Promise.resolve(),
+  openExternalUrl: async (url: string) => {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('open_external_url', { url });
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  },
+  pickFiles: async (opts: { title?: string; extensions?: string[]; multiple?: boolean }): Promise<string[]> => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string[]>('pick_files', opts);
+    }
+    return [];
+  },
+  pickDirectory: async (title?: string): Promise<string | null> => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string | null>('pick_directory', { title });
+    }
+    return null;
+  },
+  saveFile: async (opts: { title?: string; default_name?: string; extensions?: string[] }): Promise<string | null> => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string | null>('save_file', opts);
+    }
+    return opts.default_name || null;
+  },
+  openPath: async (path: string) => {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('open_path', { path });
+    }
+  },
+  switchWorkspace: async (workspace: string) => {
+    if (isTauriRuntime()) {
+      await tauriInvoke<void>('switch_workspace', { workspace });
+    }
+  },
+};

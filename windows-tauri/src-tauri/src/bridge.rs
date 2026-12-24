@@ -1,0 +1,234 @@
+//! Managed JSON-RPC 2.0 stdio client for `python -m windows_app.rpc`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{oneshot, Mutex};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+struct Inner {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    pending: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
+}
+
+pub struct PythonBridge {
+    workspace: Option<PathBuf>,
+    next_id: AtomicU64,
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl PythonBridge {
+    pub fn new(workspace: Option<PathBuf>) -> Self {
+        Self {
+            workspace,
+            next_id: AtomicU64::new(1),
+            inner: Arc::new(Mutex::new(Inner {
+                child: None,
+                stdin: None,
+                pending: HashMap::new(),
+            })),
+        }
+    }
+
+    fn resolve_python() -> PathBuf {
+        if let Ok(explicit) = std::env::var("ICOURSE_PYTHON") {
+            let p = PathBuf::from(explicit);
+            if p.is_file() {
+                return p;
+            }
+        }
+        // Relocated installer layout: <app_dir>/runtime/python.exe
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let bundled = dir.join("runtime").join(if cfg!(target_os = "windows") {
+                    "python.exe"
+                } else {
+                    "python3"
+                });
+                if bundled.is_file() {
+                    return bundled;
+                }
+            }
+        }
+        PathBuf::from(if cfg!(target_os = "windows") {
+            "python"
+        } else {
+            "python3"
+        })
+    }
+
+    fn resolve_repo_root() -> Option<PathBuf> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("windows_app").is_dir() {
+                    return Some(dir.to_path_buf());
+                }
+            }
+        }
+        let cwd = std::env::current_dir().ok()?;
+        if cwd.join("windows_app").is_dir() {
+            return Some(cwd);
+        }
+        let parent = cwd.parent()?;
+        if parent.join("windows_app").is_dir() {
+            return Some(parent.to_path_buf());
+        }
+        None
+    }
+
+    async fn ensure_started(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock().await;
+        if let Some(child) = inner.child.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return Ok(());
+            }
+            // Previous child exited unexpectedly; clear stale pending calls.
+            inner.child = None;
+            inner.stdin = None;
+            for (_, tx) in inner.pending.drain() {
+                let _ = tx.send(Err("Python 工作进程已意外退出，正在自动恢复。".into()));
+            }
+        }
+
+        let python = Self::resolve_python();
+        let mut cmd = Command::new(&python);
+        cmd.arg("-m").arg("windows_app.rpc");
+        if let Some(ws) = &self.workspace {
+            cmd.arg("--workspace").arg(ws);
+        }
+        if let Some(root) = Self::resolve_repo_root() {
+            cmd.current_dir(root);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("无法启动 Python 后端 ({}): {e}", python.display()))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法打开 Python 后端 stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法打开 Python 后端 stdout".to_string())?;
+        let stderr = child.stderr.take();
+
+        inner.stdin = Some(stdin);
+        inner.child = Some(child);
+
+        // Background stdout reader demultiplexing JSON-RPC responses by id.
+        let inner_for_stdout = self.inner.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let parsed: Value = match serde_json::from_str(&line) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                let id = match parsed.get("id").and_then(|v| v.as_u64()) {
+                    Some(i) => i,
+                    None => continue,
+                };
+                let tx = {
+                    let mut guard = inner_for_stdout.lock().await;
+                    guard.pending.remove(&id)
+                };
+                if let Some(tx) = tx {
+                    if let Some(err) = parsed.get("error") {
+                        let msg = err
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("后端处理失败")
+                            .to_string();
+                        let _ = tx.send(Err(msg));
+                    } else {
+                        let result = parsed.get("result").cloned().unwrap_or(Value::Null);
+                        let _ = tx.send(Ok(result));
+                    }
+                }
+            }
+            // Stream closed: fail any waiting requests.
+            let mut guard = inner_for_stdout.lock().await;
+            guard.stdin = None;
+            for (_, tx) in guard.pending.drain() {
+                let _ = tx.send(Err("Python 后端连接已断开。".into()));
+            }
+        });
+
+        // Drain stderr so child never blocks on a full pipe.
+        if let Some(err_stream) = stderr {
+            tauri::async_runtime::spawn(async move {
+                let mut lines = BufReader::new(err_stream).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    eprintln!("[py-rpc] {line}");
+                }
+            });
+        }
+
+        Ok(())
+    }
+
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.ensure_started().await?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let mut line = serde_json::to_string(&payload)
+            .map_err(|e| format!("序列化请求失败: {e}"))?;
+        line.push('\n');
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut inner = self.inner.lock().await;
+            inner.pending.insert(id, tx);
+            let stdin = match inner.stdin.as_mut() {
+                Some(s) => s,
+                None => {
+                    inner.pending.remove(&id);
+                    return Err("Python 后端 stdin 不可用。".into());
+                }
+            };
+            if let Err(e) = stdin.write_all(line.as_bytes()).await {
+                inner.pending.remove(&id);
+                return Err(format!("写入 Python 后端失败: {e}"));
+            }
+            let _ = stdin.flush().await;
+        }
+
+        rx.await.map_err(|_| "等待后端响应被中断。".to_string())?
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.call("rpc.shutdown", json!({})).await;
+        let mut inner = self.inner.lock().await;
+        inner.stdin = None;
+        if let Some(mut child) = inner.child.take() {
+            let _ = child.wait().await;
+        }
+        inner.pending.clear();
+    }
+}

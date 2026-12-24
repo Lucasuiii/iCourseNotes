@@ -1,0 +1,175 @@
+//! Tauri IPC command surface exposed to the React UI.
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+use tauri::{State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+use crate::window::apply_material;
+use crate::AppState;
+
+#[tauri::command]
+pub async fn rpc_call(
+    state: State<'_, AppState>,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    state
+        .bridge
+        .call(&method, params.unwrap_or(Value::Object(Default::default())))
+        .await
+}
+
+#[tauri::command]
+pub fn window_minimize(window: WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn window_toggle_maximize(window: WebviewWindow) -> Result<bool, String> {
+    let maximized = window.is_maximized().map_err(|e| e.to_string())?;
+    if maximized {
+        window.unmaximize().map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub fn window_close(window: WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn window_is_maximized(window: WebviewWindow) -> Result<bool, String> {
+    window.is_maximized().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn apply_window_material(
+    window: WebviewWindow,
+    material: String,
+    dark: bool,
+) -> Result<(), String> {
+    apply_material(&window, &material, dark)
+}
+
+#[tauri::command]
+pub async fn pick_files(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    extensions: Option<Vec<String>>,
+    multiple: Option<bool>,
+) -> Result<Vec<String>, String> {
+    let mut dialog = app.dialog().file();
+    if let Some(t) = title {
+        dialog = dialog.set_title(&t);
+    }
+    if let Some(exts) = extensions {
+        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        dialog = dialog.add_filter("Supported files", &refs);
+    }
+    let result = if multiple.unwrap_or(false) {
+        dialog
+            .blocking_pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string())
+            .collect()
+    } else {
+        dialog
+            .blocking_pick_file()
+            .into_iter()
+            .map(|p| p.to_string())
+            .collect()
+    };
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn pick_directory(
+    app: tauri::AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let mut dialog = app.dialog().file();
+    if let Some(t) = title {
+        dialog = dialog.set_title(&t);
+    }
+    Ok(dialog.blocking_pick_folder().map(|p| p.to_string()))
+}
+
+#[tauri::command]
+pub async fn save_file(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    default_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    let mut dialog = app.dialog().file();
+    if let Some(t) = title {
+        dialog = dialog.set_title(&t);
+    }
+    if let Some(name) = default_name {
+        dialog = dialog.set_file_name(&name);
+    }
+    if let Some(exts) = extensions {
+        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        dialog = dialog.add_filter("Export", &refs);
+    }
+    Ok(dialog.blocking_save_file().map(|p| p.to_string()))
+}
+
+#[tauri::command]
+pub fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err("文件或目录不存在。".into());
+    }
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持打开 http/https 外部链接。".into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn switch_workspace(workspace: String) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .arg("--workspace")
+        .arg(workspace)
+        .spawn()
+        .map_err(|e| format!("未能启动独立工作区窗口: {e}"))?;
+    Ok(())
+}
+
+/// Placeholder bridge for native WebView2 PrintToPdf on Windows.
+/// Full COM `ICoreWebView2_7::PrintToPdf` integration requires a Windows runner
+/// to compile and verify against the installed WebView2 runtime.
+#[tauri::command]
+pub async fn export_pdf_from_html(
+    _window: WebviewWindow,
+    _html: String,
+    _output_path: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return Err("WebView2 原生 PrintToPdf 需在 Windows 构建机完成 COM 绑定验证；当前可先导出 Markdown 或使用旧客户端导出 PDF。".into());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("原生 WebView2 PDF 导出仅在 Windows 平台可用。".into())
+    }
+}

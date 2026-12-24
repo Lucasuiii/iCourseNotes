@@ -905,9 +905,13 @@ class RpcServerTests(unittest.TestCase):
     def test_cuda_setup_status_tiers_and_unified_pip_guard(self):
         from windows_app import cuda_setup
 
+        def fake_probe(values):
+            return lambda _site, **_kw: values
+
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_installed_torch', return_value=(None, None)), \
-             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value=None):
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': None, 'cuda_version': None, 'qwen_asr_version': None, 'gpu_name': None, 'gpu_error': None,
+             })):
             st = cuda_setup.cuda_status(check_gpu=False)
             self.assertEqual(st['state'], 'not_installed')
             self.assertFalse(st['deps_installed'])
@@ -915,18 +919,30 @@ class RpcServerTests(unittest.TestCase):
             self.assertFalse(st['gpu_available'])
 
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_installed_torch', return_value=('2.11.0', None)), \
-             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value='0.0.6'):
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0', 'cuda_version': None, 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': None,
+             })):
             st = cuda_setup.cuda_status(check_gpu=False)
             self.assertEqual(st['state'], 'cpu_torch_mismatch')
-            self.assertTrue(st['deps_installed'])
             self.assertFalse(st['cuda_build'])
 
+        # Strict version check: cu126 or qwen-asr 0.0.1 MUST NOT be treated as ready even if GPU is present.
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_installed_torch', return_value=('2.11.0+cu128', '12.8')), \
-             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value='0.0.6'), \
-             patch('windows_app.cuda.cuda_identity', side_effect=cuda_setup.ClientError('never')), \
-             patch('windows_app.cuda.cuda_identity', side_effect=__import__('windows_app.cuda', fromlist=['CudaUnavailable']).CudaUnavailable('no gpu')):
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0+cu126', 'cuda_version': '12.6', 'qwen_asr_version': '0.0.1', 'gpu_name': 'RTX 4090', 'gpu_error': None,
+             })):
+            st = cuda_setup.cuda_status(check_gpu=True)
+            self.assertEqual(st['state'], 'incomplete')
+            self.assertFalse(st['deps_installed'])
+            self.assertFalse(st['cuda_build'])
+            self.assertFalse(st['gpu_available'])
+            self.assertIn('12.6', st['message'])
+            self.assertIn('0.0.1', st['message'])
+
+        with patch('windows_app.cuda_setup.ensure_managed_paths'), \
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': 'no gpu',
+             })):
             st = cuda_setup.cuda_status(check_gpu=True)
             self.assertEqual(st['state'], 'cuda_build_no_gpu')
             self.assertTrue(st['deps_installed'])
@@ -934,41 +950,163 @@ class RpcServerTests(unittest.TestCase):
             self.assertFalse(st['gpu_available'])
 
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_installed_torch', return_value=('2.11.0+cu128', '12.8')), \
-             patch('windows_app.cuda_setup._probe_qwen_asr_version', return_value='0.0.6'), \
-             patch('windows_app.cuda.cuda_identity', return_value={'name': 'RTX 4090'}):
+             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+                 'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': 'RTX 4090', 'gpu_error': None,
+             })):
             st = cuda_setup.cuda_status(check_gpu=True)
             self.assertEqual(st['state'], 'ready')
             self.assertTrue(st['gpu_available'])
             self.assertEqual(st['gpu_name'], 'RTX 4090')
 
-        # Verify install_cuda runs one unified pip command with pinned CUDA torch + constraint file
-        # and rejects CPU torch returned by subprocess probe.
+    def test_cuda_setup_repair_failure_preserves_existing_env_and_locks(self):
+        from windows_app import cuda_setup
+
         with tempfile.TemporaryDirectory() as tmp:
-            site = Path(tmp) / 'cuda-site'
-            cache = Path(tmp) / 'pip-cache'
-            site.mkdir()
-            (site / 'torch-2.11.0.dist-info').mkdir()
+            root = Path(tmp) / 'app'
+            site = root / 'cuda-site'
+            cache = root / 'pip-cache'
+            site.mkdir(parents=True)
+            sentinel = site / 'existing-torch.txt'
+            sentinel.write_text('keep-me', encoding='utf-8')
             calls = []
 
-            def fake_runner_cpu(cmd, **_kwargs):
+            # 1. Network failure during repair=True MUST leave existing cuda-site untouched.
+            def fake_fail(cmd, **_kwargs):
                 calls.append(cmd)
-                if '-m' in cmd and 'pip' in cmd:
-                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
-                return types.SimpleNamespace(returncode=0, stdout=json.dumps({'torch': '2.11.0', 'cuda': None}), stderr='')
+                return types.SimpleNamespace(returncode=1, stdout='', stderr='network down')
 
-            with patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
-                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.time.sleep'):
                 with self.assertRaises(ClientError) as ctx:
-                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_runner_cpu)
-            self.assertIn('CPU', str(ctx.exception))
-            self.assertFalse((site / 'torch-2.11.0.dist-info').exists())
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_fail)
+            self.assertIn('原有环境已保留', str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
             pip_cmd = calls[0]
             self.assertIn('torch==2.11.0+cu128', pip_cmd)
             self.assertIn('https://download.pytorch.org/whl/cu128', pip_cmd)
             self.assertIn('https://pypi.tuna.tsinghua.edu.cn/simple', pip_cmd)
             self.assertIn('-c', pip_cmd)
             self.assertIn('only-if-needed', pip_cmd)
+
+            # 2. CPU torch returned by subprocess probe MUST be rejected without replacing old env.
+            def fake_cpu(cmd, **_kwargs):
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({'torch_version': '2.11.0', 'cuda_version': None, 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': None}),
+                    stderr='',
+                )
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_cpu)
+            self.assertIn('CPU', str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+
+            # 3. Simulated Windows PermissionError during swap MUST preserve old env.
+            def fake_ok(cmd, **_kwargs):
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': 'RTX 4090', 'gpu_error': None}),
+                    stderr='',
+                )
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.os.replace', side_effect=PermissionError('file locked')):
+                with self.assertRaises(ClientError) as ctx:
+                    cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_ok)
+            self.assertIn('被占用', str(ctx.exception))
+            self.assertEqual(sentinel.read_text(encoding='utf-8'), 'keep-me')
+            self.assertEqual(list(root.glob('cuda-site.staging-*')), [])
+
+            # 4. Active lock file from another alive PID rejects overlapping install.
+            lock_path = root / 'cuda-setup.lock'
+            import os
+            lock_path.write_text(str(os.getpid()), encoding='ascii')
+            try:
+                with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                     patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                     patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                    with self.assertRaises(ClientError) as ctx:
+                        cuda_setup.install_cuda(mirror='cn', repair=False, runner=fake_ok)
+                self.assertIn('正在安装', str(ctx.exception))
+            finally:
+                lock_path.unlink(missing_ok=True)
+
+            # 5. Successful swap replaces old env cleanly.
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
+                res = cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_ok)
+            self.assertEqual(res['state'], 'ready')
+            self.assertFalse(sentinel.exists())
+
+    def test_plan_export_paths_protects_existing_files_and_reserved_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            # Pre-existing PDF matching the first note's name.
+            (out_dir / '2026-12-24 · 数据结构 · 第 1 讲.pdf').write_bytes(b'%PDF-existing')
+            server = rpc.RpcServer(FakeController, out_dir, max_workers=1)
+            try:
+                res = server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'notes.plan_export_paths',
+                    'params': {
+                        'directory': str(out_dir),
+                        'suffix': '.pdf',
+                        'notes': [
+                            {'date': '2026-12-24', 'course_title': '数据结构', 'title': '第 1 讲'},
+                            {'date': '2026-12-24', 'course_title': '数据结构', 'title': '第 1 讲'},
+                            {'title': 'CON'},
+                        ],
+                    },
+                })['result']
+                names = [Path(p).name for p in res['paths']]
+                self.assertEqual(names[0], '2026-12-24 · 数据结构 · 第 1 讲 (2).pdf')
+                self.assertEqual(names[1], '2026-12-24 · 数据结构 · 第 1 讲 (3).pdf')
+                self.assertEqual(names[2], '_CON.pdf')
+            finally:
+                server.close()
+
+    def test_env_doctor_preserves_subscription_and_settings_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class SubController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {
+                        'values': {'GITHUB_REPOSITORY': 'owner/notes', 'COURSE_IDS': '101,102'},
+                        'local_course_mode': 'custom',
+                        'cloud_courses': {'owner/notes': '101'},
+                        'ai': {'primary': 's1', 'services': [{'id': 's1', 'name': 'DS', 'kind': 'deepseek', 'model': 'deepseek-chat', 'key': 'sk-1'}], 'tasks': {}},
+                    })
+
+            fake_diag = lambda _values, ai=None: {
+                'missing': [], 'gpu': None, 'repository': 'owner/notes', 'course_ids': '101,102',
+            }
+            fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': '/tmp', 'message': 'none'}
+            server = rpc.RpcServer(SubController, Path(tmp), max_workers=1)
+            try:
+                with patch('windows_app.settings.diagnostic', fake_diag), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=fake_cuda):
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertEqual(doc['local_course_mode'], 'custom')
+                self.assertEqual(doc['cloud_courses'], '101')
+                self.assertEqual(doc['course_ids'], '101,102')
+                self.assertTrue(doc['ai']['services'][0]['has_key'])
+                self.assertNotIn('key', doc['ai']['services'][0])
+                self.assertEqual(doc['cuda_env']['state'], 'not_installed')
+                self.assertIn('ffmpeg_path', doc)
+            finally:
+                server.close()
 
     def test_export_payload_and_merge_pdf_rpc_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

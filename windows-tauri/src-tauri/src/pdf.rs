@@ -13,6 +13,8 @@ pub struct PdfNoteJob {
     pub payload: Value,
     pub options: Value,
     pub output_path: String,
+    #[serde(default)]
+    pub no_overwrite: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,12 +125,23 @@ pub async fn export_notes_to_pdfs(
         seq += 1;
         let expected_title = format!("__ICS_PRINT_READY__:{seq}");
         let target_pdf = PathBuf::from(&job.output_path);
+        if job.no_overwrite && target_pdf.exists() {
+            let _ = win.close();
+            return Err(format!("目标文件已存在，已拒绝覆盖：{}", job.output_path));
+        }
         if let Some(parent) = target_pdf.parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
                 let _ = win.close();
                 return Err(format!("创建输出目录失败: {e}"));
             }
         }
+        let temp_pdf = target_pdf.with_file_name(format!(
+            ".{}.part-{stamp}-{seq}.pdf",
+            target_pdf
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("note")
+        ));
 
         let payload_json = match serde_json::to_string(&job.payload) {
             Ok(s) => s,
@@ -171,7 +184,7 @@ pub async fn export_notes_to_pdfs(
 
         let (tx, rx) = oneshot::channel::<Result<(), String>>();
         let tx = Arc::new(Mutex::new(Some(tx)));
-        let out_str = target_pdf.to_string_lossy().to_string();
+        let out_str = temp_pdf.to_string_lossy().to_string();
 
         let call_res = win.with_webview(move |platform_webview| {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -227,23 +240,44 @@ pub async fn export_notes_to_pdfs(
         match tokio::time::timeout(Duration::from_secs(45), rx).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(e))) => {
+                let _ = std::fs::remove_file(&temp_pdf);
                 let _ = win.close();
                 return Err(e);
             }
             Ok(Err(_)) => {
+                let _ = std::fs::remove_file(&temp_pdf);
                 let _ = win.close();
                 return Err("PDF 导出回调被中断。".into());
             }
             Err(_) => {
+                let _ = std::fs::remove_file(&temp_pdf);
                 let _ = win.close();
                 return Err("PDF 导出超时（45 秒）。".into());
             }
         }
 
-        let header = std::fs::read(&target_pdf).map_err(|e| format!("读取导出 PDF 失败: {e}"))?;
+        let header = match std::fs::read(&temp_pdf) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp_pdf);
+                let _ = win.close();
+                return Err(format!("读取导出 PDF 失败: {e}"));
+            }
+        };
         if header.len() <= 512 || !header.starts_with(b"%PDF-") {
+            let _ = std::fs::remove_file(&temp_pdf);
             let _ = win.close();
             return Err(format!("导出 PDF 文件无效: {}", job.output_path));
+        }
+        if job.no_overwrite && target_pdf.exists() {
+            let _ = std::fs::remove_file(&temp_pdf);
+            let _ = win.close();
+            return Err(format!("目标文件已存在，已拒绝覆盖：{}", job.output_path));
+        }
+        if let Err(e) = std::fs::rename(&temp_pdf, &target_pdf) {
+            let _ = std::fs::remove_file(&temp_pdf);
+            let _ = win.close();
+            return Err(format!("保存导出 PDF 失败: {e}"));
         }
         exported.push(job.output_path);
     }

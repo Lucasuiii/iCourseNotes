@@ -96,6 +96,7 @@ async fn run_smoke_test(
                 "transcript": true,
             }),
             output_path: full_pdf.to_string_lossy().to_string(),
+            no_overwrite: false,
         },
         pdf::PdfNoteJob {
             payload: clean_exp.get("note").cloned().unwrap_or(json!({})),
@@ -106,6 +107,7 @@ async fn run_smoke_test(
                 "transcript": false,
             }),
             output_path: clean_pdf.to_string_lossy().to_string(),
+            no_overwrite: false,
         },
     ];
 
@@ -141,6 +143,7 @@ async fn run_smoke_test(
                 "transcript": false,
             }),
             output_path: part_str.clone(),
+            no_overwrite: false,
         });
         merge_items.push(json!({
             "note": exp.get("note").cloned().unwrap_or(json!({})),

@@ -901,34 +901,34 @@ export default function App() {
                   settings={settings}
                   onRefreshDoctor={async () => {
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings(refreshed);
+                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast('已完成本机环境检查', 'success');
                   }}
                   onInstallCuda={async ({ mirror, repair }) => {
                     toast(repair ? '正在修复重装 CUDA 依赖…' : '正在安装 CUDA 版 PyTorch 与 Qwen3-ASR…', 'info');
                     await rpc.call('env.install_cuda', { mirror, repair });
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings(refreshed);
+                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast('CUDA 依赖安装与校验已完成', 'success');
                   }}
                   onInstallFfmpeg={async (mirror) => {
                     toast('正在准备 FFmpeg…', 'info');
                     await rpc.call('env.install_ffmpeg', { mirror });
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings(refreshed);
+                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast('FFmpeg 已就绪', 'success');
                   }}
                   onPrepareModel={async (mirror) => {
                     toast('正在下载/校验 Qwen3-ASR-1.7B 权重…', 'info');
                     await rpc.call('env.prepare_model', { mirror });
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings(refreshed);
+                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast('模型权重已就绪', 'success');
                   }}
                   onSavePath={async (key, path) => {
                     await rpc.call('settings.save', { payload: { [key]: path } });
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings(refreshed);
+                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast(path ? '已更新模型路径' : '已恢复默认缓存路径', 'success');
                   }}
                   onCopyReport={async () => {
@@ -1071,9 +1071,7 @@ export default function App() {
                 } else {
                   const dir = await native.pickDirectory('选择批量 PDF 导出目录');
                   if (!dir) return;
-                  const sep = dir.includes('\\') ? '\\' : '/';
-                  const used = new Set<string>();
-                  const jobs = [];
+                  const payloads: ExportPayloadRes[] = [];
                   for (const n of scopeNotes) {
                     const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
                       note_id: n.id,
@@ -1082,25 +1080,24 @@ export default function App() {
                       images: opts.includeFigures,
                       transcript: opts.includeTranscript,
                     });
-                    const baseStem = exp.stem || n.id;
-                    let candidate = `${baseStem}.pdf`;
-                    let i = 2;
-                    while (used.has(candidate.toLowerCase())) {
-                      candidate = `${baseStem}-${i}.pdf`;
-                      i += 1;
-                    }
-                    used.add(candidate.toLowerCase());
-                    jobs.push({
-                      payload: exp.note,
-                      options: {
-                        print: true,
-                        includeAnnotations: opts.includeAnnotations,
-                        annotations: exp.annotations,
-                        transcript: opts.includeTranscript,
-                      },
-                      output_path: `${dir}${dir.endsWith(sep) ? '' : sep}${candidate}`,
-                    });
+                    payloads.push(exp);
                   }
+                  const planned = await rpc.call<{ paths: string[] }>('notes.plan_export_paths', {
+                    directory: dir,
+                    notes: payloads.map((p) => p.note),
+                    suffix: '.pdf',
+                  });
+                  const jobs = payloads.map((exp, idx) => ({
+                    payload: exp.note,
+                    options: {
+                      print: true,
+                      includeAnnotations: opts.includeAnnotations,
+                      annotations: exp.annotations,
+                      transcript: opts.includeTranscript,
+                    },
+                    output_path: planned.paths[idx],
+                    no_overwrite: true,
+                  }));
                   const paths = await native.exportBatchPdf(jobs);
                   toast(`已导出 ${paths.length} 份 PDF 至 ${dir}`, 'success');
                 }

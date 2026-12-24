@@ -248,6 +248,26 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
         stem: `${target.course_title}-${target.lecture_date}-${target.title}`,
       };
     }
+    case 'notes.plan_export_paths': {
+      const dir = String(params.directory || '');
+      const notes = (params.notes as Array<Record<string, unknown>>) || [];
+      const suffix = String(params.suffix || '.pdf');
+      const sep = dir.includes('\\') ? '\\' : '/';
+      const used = new Set<string>();
+      const paths = notes.map((note) => {
+        const raw = [note.date, note.course_title, note.title].filter(Boolean).join(' · ') || '笔记';
+        const clean = raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 130).trim() || '笔记';
+        let name = `${clean}${suffix}`;
+        let i = 2;
+        while (used.has(name.toLowerCase())) {
+          name = `${clean} (${i})${suffix}`;
+          i += 1;
+        }
+        used.add(name.toLowerCase());
+        return `${dir}${dir.endsWith(sep) ? '' : sep}${name}`;
+      });
+      return { paths };
+    }
     case 'notes.export_markdown_batch':
       return { ok: true, count: ((params.note_ids as string[]) || []).length, paths: [] };
     case 'notes.merge_pdf':
@@ -544,7 +564,12 @@ export const native = {
     throw new Error('原生 WebView2 PDF 导出仅在 Windows Tauri 桌面端可用。');
   },
   exportBatchPdf: async (
-    jobs: Array<{ payload: Record<string, unknown>; options: Record<string, unknown>; output_path: string }>
+    jobs: Array<{
+      payload: Record<string, unknown>;
+      options: Record<string, unknown>;
+      output_path: string;
+      no_overwrite?: boolean;
+    }>
   ): Promise<string[]> => {
     if (isTauriRuntime()) {
       return tauriInvoke<string[]>('export_batch_pdf', { jobs });

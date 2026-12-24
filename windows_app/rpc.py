@@ -602,6 +602,7 @@ class RpcServer:
                 str(p['note_id']), str(p['stage']), p.get('version')
             ),
             'notes.export_payload': self._handle_export_payload,
+            'notes.plan_export_paths': self._handle_plan_export_paths,
             'notes.export_markdown': self._handle_export_markdown,
             'notes.export_markdown_batch': self._handle_export_markdown_batch,
             'notes.merge_pdf': self._handle_merge_pdf,
@@ -739,6 +740,19 @@ class RpcServer:
             return raw
         return {'ids': [], 'matches': [], 'unreadable': 0}
 
+    def _handle_plan_export_paths(self, params: dict[str, Any]) -> dict[str, Any]:
+        directory = Path(str(params['directory']))
+        notes = list(params.get('notes') or [])
+        suffix = str(params.get('suffix') or '.pdf')
+        if not suffix.startswith('.'):
+            suffix = '.' + suffix
+        used: set[str] = set()
+        paths = [
+            str(note_features.unique_path(directory, dict(note or {}), suffix, used))
+            for note in notes
+        ]
+        return {'paths': paths}
+
     def _handle_export_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
         self.controller().export_markdown(
             str(params['note_id']),
@@ -874,11 +888,36 @@ class RpcServer:
         raw = self.controller().list_models(clean_service)
         return _normalize_model_catalog(raw)
 
+    def _enrich_settings_snapshot(
+        self,
+        ctrl: Any,
+        status: dict[str, Any],
+        current: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        out = dict(status or {})
+        if current is None:
+            work = getattr(ctrl, 'work', None)
+            loader = getattr(work, 'load', None)
+            if callable(loader):
+                try:
+                    loaded = loader()
+                    if isinstance(loaded, dict):
+                        current = loaded
+                except Exception:
+                    current = None
+        if isinstance(current, dict):
+            out.setdefault('local_course_mode', current.get('local_course_mode', 'follow'))
+            repo = out.get('repository')
+            if 'cloud_courses' not in out:
+                out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
+        out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
+        out['cuda_env'] = cuda_setup.cuda_status(check_gpu=True)
+        out['ffmpeg_path'] = shutil.which('ffmpeg') or ''
+        return out
+
     def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
         ctrl = self.controller()
-        status = dict(ctrl.settings() or {})
-        status['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, status.get('ai')))
-        return status
+        return self._enrich_settings_snapshot(ctrl, dict(ctrl.settings() or {}))
 
     def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
         payload = dict(params.get('payload') or {})
@@ -911,10 +950,20 @@ class RpcServer:
     def _handle_install_cuda(self, params: dict[str, Any]) -> dict[str, Any]:
         mirror = str(params.get('mirror') or 'cn')
         repair = bool(params.get('repair', False))
+        ctrl = self.controller()
+        idle_op = getattr(ctrl, '_idle_operation', None)
+        if callable(idle_op):
+            with idle_op('cuda_setup'):
+                return cuda_setup.install_cuda(mirror=mirror, repair=repair)
         return cuda_setup.install_cuda(mirror=mirror, repair=repair)
 
     def _handle_install_ffmpeg(self, params: dict[str, Any]) -> dict[str, Any]:
         mirror = str(params.get('mirror') or 'cn')
+        ctrl = self.controller()
+        idle_op = getattr(ctrl, '_idle_operation', None)
+        if callable(idle_op):
+            with idle_op('ffmpeg_setup'):
+                return cuda_setup.install_ffmpeg(mirror=mirror)
         return cuda_setup.install_ffmpeg(mirror=mirror)
 
     def _handle_env_doctor(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -923,10 +972,7 @@ class RpcServer:
         ctrl = self.controller()
         current = ctrl.work.load()
         status = diagnostic(current.get('values', {}), ai=current.get('ai'))
-        status['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, current.get('ai')))
-        status['cuda_env'] = cuda_setup.cuda_status(check_gpu=True)
-        status['ffmpeg_path'] = shutil.which('ffmpeg') or ''
-        return status
+        return self._enrich_settings_snapshot(ctrl, status, current=current)
 
     def _prefs_path(self) -> Path:
         return self.workspace / 'ui-preferences.json'

@@ -198,6 +198,7 @@ pub async fn export_note_pdf(
             payload,
             options,
             output_path: output_path.clone(),
+            no_overwrite: false,
         }],
     )
     .await?;
@@ -210,6 +211,14 @@ pub async fn export_batch_pdf(
     jobs: Vec<crate::pdf::PdfNoteJob>,
 ) -> Result<Vec<String>, String> {
     crate::pdf::export_notes_to_pdfs(app, jobs).await
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[tauri::command]
@@ -229,6 +238,7 @@ pub async fn export_merged_pdf(
         .as_nanos();
     let temp_dir = std::env::temp_dir().join(format!("icoursenotes-merge-{stamp}"));
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let _cleanup = TempDirGuard(temp_dir.clone());
 
     let mut jobs = Vec::with_capacity(entries.len());
     let mut merge_items = Vec::with_capacity(entries.len());
@@ -239,6 +249,7 @@ pub async fn export_merged_pdf(
             payload: entry.payload,
             options: entry.options,
             output_path: part_str.clone(),
+            no_overwrite: false,
         });
         merge_items.push(serde_json::json!({
             "note": entry.note,
@@ -246,21 +257,15 @@ pub async fn export_merged_pdf(
         }));
     }
 
-    let render_res = crate::pdf::export_notes_to_pdfs(app, jobs).await;
-    if let Err(err) = render_res {
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        return Err(err);
-    }
+    crate::pdf::export_notes_to_pdfs(app, jobs).await?;
 
-    let merge_res = state
+    state
         .bridge
         .call(
             "notes.merge_pdf",
             serde_json::json!({ "items": merge_items, "output_path": output_path }),
         )
-        .await;
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    merge_res?;
+        .await?;
     Ok(output_path)
 }
 

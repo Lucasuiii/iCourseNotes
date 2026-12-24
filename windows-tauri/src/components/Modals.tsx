@@ -9,8 +9,10 @@ import {
   isLocalAiKind,
   MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
+  nextBaseForKindSwitch,
   normalizeEffortForKind,
   parseMaxTokens,
+  requiresNewApiKey,
   SERVICE_KIND_OPTIONS,
 } from '../lib/aiContract';
 import { rpc } from '../lib/ipc';
@@ -496,6 +498,7 @@ export function ServiceEditorModal({
   const effortOptions = EFFORT_OPTIONS_BY_KIND[kind];
   const parsedTokens = parseMaxTokens(maxTokens);
   const baseRequired = !isLocal;
+  const needsNewKey = requiresNewApiKey({ kind, base }, initial);
 
   const handleKindChange = (nextKind: AIServiceKind) => {
     setKind(nextKind);
@@ -504,18 +507,17 @@ export function ServiceEditorModal({
     setModelError('');
     setSaveError('');
     setEffort(normalizeEffortForKind(nextKind, effort) || '');
-    if (isLocalAiKind(nextKind)) {
-      setBase('');
-    } else if (nextKind === 'deepseek') {
-      setBase(DEEPSEEK_BASE_URL);
-    } else if (!base || base === DEEPSEEK_BASE_URL) {
-      setBase(defaultBaseForKind(nextKind));
-    }
+    setBase(nextBaseForKindSwitch(base, nextKind));
   };
 
   const fetchModels = async () => {
     setLoadingModels(true);
     setModelError('');
+    if (needsNewKey && !key.trim()) {
+      setModelError('切换协议或修改接口地址后，请先填写对应的 API 密钥再获取模型。');
+      setLoadingModels(false);
+      return;
+    }
     const effectiveTokens = parsedTokens ?? DEFAULT_MAX_TOKENS;
     const draft = buildServicePayload(
       {
@@ -697,7 +699,13 @@ export function ServiceEditorModal({
               type="password"
               value={key}
               onChange={(e) => setKey(e.target.value)}
-              placeholder={initial?.has_key ? '留空沿用原密钥，更换地址或协议需重填' : 'sk-...'}
+              placeholder={
+                needsNewKey
+                  ? initial?.has_key
+                    ? '已更换协议或地址，请重新填写该服务的 API 密钥'
+                    : 'sk-...'
+                  : '留空沿用原密钥，更换地址或协议需重填'
+              }
             />
           </div>
           <div className="field">

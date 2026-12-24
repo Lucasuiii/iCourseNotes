@@ -721,6 +721,20 @@ class RpcServerTests(unittest.TestCase):
                     self.assertNotIn('key', svc)
                 self.assertNotIn('sk-ds-1', json.dumps(saved))
 
+                # settings.get, settings.save, and env.doctor MUST agree on has_key even though
+                # controller.settings() returns ai_services.public_profiles() (which strips 'key').
+                got = server.dispatch({'jsonrpc': '2.0', 'id': 11, 'method': 'settings.get'})['result']['ai']
+                with patch('windows_app.settings.diagnostic', return_value={'missing': []}):
+                    doc_initial = server.dispatch({'jsonrpc': '2.0', 'id': 12, 'method': 'env.doctor'})['result']['ai']
+                for label, snapshot in (('save', ai_pub), ('get', got), ('doctor', doc_initial)):
+                    by_id = {s['id']: s for s in snapshot['services']}
+                    self.assertTrue(by_id['s-openai']['has_key'], f'{label} lost has_key for openai')
+                    self.assertTrue(by_id['s-anth']['has_key'], f'{label} lost has_key for anthropic')
+                    self.assertTrue(by_id['s-ds']['has_key'], f'{label} lost has_key for deepseek')
+                    self.assertFalse(by_id['s-agy']['has_key'], f'{label} should not report key for local agy')
+                    self.assertNotIn('sk-openai-1', json.dumps(snapshot))
+                    self.assertNotIn('sk-ds-1', json.dumps(snapshot))
+
                 # DeepSeek rejects 'medium' effort.
                 bad_ds = [dict(s, effort='medium') if s['id'] == 's-ds' else s for s in ai_pub['services']]
                 err_effort = server.dispatch({

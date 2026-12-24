@@ -26,6 +26,12 @@ export const EFFORT_OPTIONS_BY_KIND: Readonly<Record<AIServiceKind, readonly str
   codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
 };
 
+export const KNOWN_DEFAULT_BASES: readonly string[] = [
+  'https://api.openai.com/v1',
+  'https://api.anthropic.com',
+  DEEPSEEK_BASE_URL,
+];
+
 export function isLocalAiKind(kind: AIServiceKind): boolean {
   return LOCAL_AI_KINDS.includes(kind);
 }
@@ -35,6 +41,40 @@ export function defaultBaseForKind(kind: AIServiceKind): string {
   if (kind === 'openai') return 'https://api.openai.com/v1';
   if (kind === 'anthropic') return 'https://api.anthropic.com';
   return '';
+}
+
+export function nextBaseForKindSwitch(currentBase: string, nextKind: AIServiceKind): string {
+  if (isLocalAiKind(nextKind)) return '';
+  if (nextKind === 'deepseek') return DEEPSEEK_BASE_URL;
+  const trimmed = currentBase.trim().replace(/\/+$/, '');
+  if (!trimmed || KNOWN_DEFAULT_BASES.includes(trimmed)) {
+    return defaultBaseForKind(nextKind);
+  }
+  return trimmed;
+}
+
+/** Mirror windows_app.ai_services.resolve_service key-reuse condition. */
+export function requiresNewApiKey(
+  draft: { kind: AIServiceKind; base: string },
+  initial?: AIServiceProfile
+): boolean {
+  if (isLocalAiKind(draft.kind)) return false;
+  if (!initial || !initial.has_key) return true;
+  const cleanDraftBase = draft.kind === 'deepseek' ? DEEPSEEK_BASE_URL : draft.base.trim().replace(/\/+$/, '');
+  const cleanInitialBase = (initial.base || '').trim().replace(/\/+$/, '');
+  return initial.kind !== draft.kind || cleanInitialBase !== cleanDraftBase;
+}
+
+/** Serialize async mutations (e.g. rapid task-route edits) in strict FIFO order without poisoning later tasks. */
+export function createSerialQueue() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    enqueue<T>(task: () => Promise<T>): Promise<T> {
+      const next = tail.then(task, task);
+      tail = next.catch(() => undefined);
+      return next;
+    },
+  };
 }
 
 export function normalizeEffortForKind(kind: AIServiceKind, effort: string | null | undefined): string | null {

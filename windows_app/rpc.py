@@ -384,6 +384,20 @@ def _normalize_ai_tasks(ai: dict[str, Any]) -> dict[str, dict[str, str]]:
     return tasks
 
 
+def _load_raw_ai(ctrl: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read raw AI config (including stored keys) from the authoritative workspace store when available."""
+    work = getattr(ctrl, 'work', None)
+    loader = getattr(work, 'load', None)
+    if callable(loader):
+        try:
+            loaded = loader()
+            if isinstance(loaded, dict) and isinstance(loaded.get('ai'), dict):
+                return loaded['ai']
+        except Exception:
+            pass
+    return fallback if isinstance(fallback, dict) else {}
+
+
 def _sanitize_ai_public(ai: dict[str, Any] | None) -> dict[str, Any]:
     """Single authoritative AI config sanitizer matching windows_app.ai_services.
 
@@ -827,19 +841,21 @@ class RpcServer:
         return _normalize_model_catalog(raw)
 
     def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
-        status = dict(self.controller().settings() or {})
-        status['ai'] = _sanitize_ai_public(status.get('ai'))
+        ctrl = self.controller()
+        status = dict(ctrl.settings() or {})
+        status['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, status.get('ai')))
         return status
 
     def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
         payload = dict(params.get('payload') or {})
         if isinstance(payload.get('ai_profiles'), dict):
             payload['ai_profiles'] = _denormalize_ai_to_backend(payload['ai_profiles'])
-        result = self.controller().save_settings(payload)
+        ctrl = self.controller()
+        result = ctrl.save_settings(payload)
         if isinstance(result, dict):
             out = dict(result)
             if 'ai' in out:
-                out['ai'] = _sanitize_ai_public(out.get('ai'))
+                out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
             return out
         return {'ok': True}
 
@@ -848,7 +864,7 @@ class RpcServer:
         ctrl = self.controller()
         current = ctrl.work.load()
         status = diagnostic(current.get('values', {}), ai=current.get('ai'))
-        status['ai'] = _sanitize_ai_public(current.get('ai'))
+        status['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, current.get('ai')))
         return status
 
     def _prefs_path(self) -> Path:

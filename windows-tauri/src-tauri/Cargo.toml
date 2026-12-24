@@ -25,6 +25,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "io-util", "process", "s
 
 [target.'cfg(target_os = "windows")'.dependencies]
 window-vibrancy = "0.6"
-webview2-com = "0.33"
-windows = { version = "0.58", features = ["Win32_Foundation"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation"] }
 url = "2"

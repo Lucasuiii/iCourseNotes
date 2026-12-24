@@ -51,13 +51,19 @@ impl PythonBridge {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                let bundled = dir.join("runtime").join(if cfg!(target_os = "windows") {
+                let exe_name = if cfg!(target_os = "windows") {
                     "python.exe"
                 } else {
                     "python3"
-                });
-                if bundled.is_file() {
-                    return bundled;
+                };
+                for rel in [
+                    format!("runtime/{exe_name}"),
+                    format!("runtime-bundle/runtime/{exe_name}"),
+                ] {
+                    let bundled = dir.join(rel);
+                    if bundled.is_file() {
+                        return bundled;
+                    }
                 }
             }
         }
@@ -82,6 +88,10 @@ impl PythonBridge {
                     if dir.join("windows_app").is_dir() {
                         return Some(dir.to_path_buf());
                     }
+                    let bundled_root = dir.join("runtime-bundle");
+                    if bundled_root.join("windows_app").is_dir() {
+                        return Some(bundled_root);
+                    }
                     cur = dir.parent();
                 } else {
                     break;
@@ -101,6 +111,14 @@ impl PythonBridge {
             }
         }
         None
+    }
+
+    pub fn resolve_python_path() -> PathBuf {
+        Self::resolve_python()
+    }
+
+    pub fn resolve_repo_root_path() -> Option<PathBuf> {
+        Self::resolve_repo_root()
     }
 
     fn timeout_for(method: &str) -> Duration {
@@ -138,7 +156,9 @@ impl PythonBridge {
         if let Some(root) = Self::resolve_repo_root() {
             cmd.current_dir(root);
         }
-        cmd.stdin(Stdio::piped())
+        cmd.env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);

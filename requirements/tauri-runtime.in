@@ -1,0 +1,10 @@
+-c constraints.txt
+-r common.in
+# Lean Windows Tauri runtime: excludes PySide6 (~350MB) and CUDA PyTorch (~2.5GB).
+# CUDA/PyTorch/Qwen3-ASR are installed on demand into %LOCALAPPDATA%\iCourseNotes\cuda-site
+# by windows-tauri/packaging/install_cuda.ps1 so they persist across client upgrades.
+pywin32>=306; sys_platform == "win32"
+huggingface-hub
+tzdata
+pypdf>=6,<8
+pypdfium2

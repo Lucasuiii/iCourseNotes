@@ -30,6 +30,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"]
+    "targets": ["nsis"],
+    "resources": {
+      "runtime-bundle/**/*": "runtime-bundle/"
+    }
   }
 }

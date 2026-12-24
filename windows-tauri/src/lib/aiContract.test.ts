@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildServicePayload,
+  createSerialQueue,
   DEEPSEEK_BASE_URL,
   EFFORT_OPTIONS_BY_KIND,
+  nextBaseForKindSwitch,
   parseMaxTokens,
   removeServiceFromAi,
+  requiresNewApiKey,
   resolveHandoutDestination,
   stripTransientAiKeys,
 } from './aiContract';
@@ -200,5 +203,54 @@ describe('aiContract backend alignment', () => {
     const clean = stripTransientAiKeys(ai);
     expect('key' in clean.services[0]).toBe(false);
     expect(clean.services[0].has_key).toBe(true);
+  });
+
+  it('switches default base URLs safely across protocols and flags key re-entry', () => {
+    expect(nextBaseForKindSwitch('https://api.openai.com/v1', 'anthropic')).toBe('https://api.anthropic.com');
+    expect(nextBaseForKindSwitch('https://api.anthropic.com', 'deepseek')).toBe(DEEPSEEK_BASE_URL);
+    expect(nextBaseForKindSwitch(DEEPSEEK_BASE_URL, 'claude')).toBe('');
+    expect(nextBaseForKindSwitch('', 'openai')).toBe('https://api.openai.com/v1');
+    // Custom proxy URL is preserved when switching between OpenAI & Anthropic compatible APIs.
+    expect(nextBaseForKindSwitch('https://proxy.example.com/v1', 'anthropic')).toBe('https://proxy.example.com/v1');
+
+    const savedOpenAi = {
+      id: 's1',
+      name: 'OpenAI',
+      kind: 'openai' as const,
+      base: 'https://api.openai.com/v1',
+      model: 'gpt-4.1',
+      has_key: true,
+    };
+    expect(requiresNewApiKey({ kind: 'openai', base: 'https://api.openai.com/v1/' }, savedOpenAi)).toBe(false);
+    expect(requiresNewApiKey({ kind: 'anthropic', base: 'https://api.anthropic.com' }, savedOpenAi)).toBe(true);
+    expect(requiresNewApiKey({ kind: 'openai', base: 'https://other.example.com/v1' }, savedOpenAi)).toBe(true);
+    expect(requiresNewApiKey({ kind: 'claude', base: '' }, savedOpenAi)).toBe(false);
+  });
+
+  it('serializes rapid consecutive AI route mutations without clobbering or poisoning queue', async () => {
+    const queue = createSerialQueue();
+    let state: Record<string, string> = {};
+    const order: string[] = [];
+
+    const first = queue.enqueue(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      state = { ...state, summary: 's1' };
+      order.push('first');
+    });
+    const failing = queue.enqueue(async () => {
+      order.push('failing');
+      throw new Error('simulated failure');
+    });
+    const second = queue.enqueue(async () => {
+      state = { ...state, handout: 's2' };
+      order.push('second');
+    });
+
+    await first;
+    await expect(failing).rejects.toThrow('simulated failure');
+    await second;
+
+    expect(order).toEqual(['first', 'failing', 'second']);
+    expect(state).toEqual({ summary: 's1', handout: 's2' });
   });
 });

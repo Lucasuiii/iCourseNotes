@@ -15,7 +15,7 @@ import type { ReaderFrameHandle } from './components/ReaderFrame';
 import { TitleBar } from './components/TitleBar';
 import { ToastStack } from './components/ToastStack';
 import { useShortcuts } from './hooks/useShortcuts';
-import { removeServiceFromAi, resolveHandoutDestination, stripTransientAiKeys } from './lib/aiContract';
+import { createSerialQueue, removeServiceFromAi, resolveHandoutDestination, stripTransientAiKeys } from './lib/aiContract';
 import { DEMO_HARDWARE_HISTORY } from './lib/demoData';
 import { native, rpc } from './lib/ipc';
 import {
@@ -116,6 +116,9 @@ export default function App() {
   const noteLoadGuardRef = useRef(createLatestRequestGuard());
   const selectedNoteIdRef = useRef(selectedNoteId);
   selectedNoteIdRef.current = selectedNoteId;
+  const aiStateRef = useRef<AISettings | null>(settings?.ai || null);
+  aiStateRef.current = settings?.ai || null;
+  const aiSaveQueueRef = useRef(createSerialQueue());
   const toastSeq = useRef(1);
 
   const toast = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
@@ -126,12 +129,20 @@ export default function App() {
     }, kind === 'error' ? 5200 : 3200);
   }, []);
 
-  const saveAiProfiles = useCallback(async (nextAi: AISettings): Promise<AISettings> => {
-    const saved = await rpc.call<{ ai?: AISettings }>('settings.save', { payload: { ai_profiles: nextAi } });
-    const source = saved?.ai ?? (await rpc.call<SettingsSnapshot>('settings.get')).ai;
-    const sanitized = stripTransientAiKeys(source);
-    setSettings((prev) => (prev ? { ...prev, ai: sanitized } : prev));
-    return sanitized;
+  const mutateAiProfiles = useCallback(async (updater: (current: AISettings) => AISettings): Promise<AISettings> => {
+    return aiSaveQueueRef.current.enqueue(async () => {
+      const current = aiStateRef.current;
+      if (!current) {
+        throw new Error('AI 配置尚未加载。');
+      }
+      const nextAi = updater(current);
+      const saved = await rpc.call<{ ai?: AISettings }>('settings.save', { payload: { ai_profiles: nextAi } });
+      const source = saved?.ai ?? (await rpc.call<SettingsSnapshot>('settings.get')).ai;
+      const sanitized = stripTransientAiKeys(source);
+      aiStateRef.current = sanitized;
+      setSettings((prev) => (prev ? { ...prev, ai: sanitized } : prev));
+      return sanitized;
+    });
   }, []);
 
   const refreshCore = useCallback(async () => {
@@ -779,7 +790,7 @@ export default function App() {
                   onEditService={(srv) => setServiceEditor({ open: true, initial: srv })}
                   onDeleteService={async (id) => {
                     try {
-                      await saveAiProfiles(removeServiceFromAi(settings.ai, id));
+                      await mutateAiProfiles((current) => removeServiceFromAi(current, id));
                       toast('已删除服务配置', 'info');
                     } catch (err) {
                       toast(String(err), 'error');
@@ -788,7 +799,7 @@ export default function App() {
                   }}
                   onSetPrimary={async (id) => {
                     try {
-                      await saveAiProfiles({ ...settings.ai, primary: id });
+                      await mutateAiProfiles((current) => ({ ...current, primary: id }));
                       toast('已切换默认 AI 服务', 'success');
                     } catch (err) {
                       toast(String(err), 'error');
@@ -796,19 +807,21 @@ export default function App() {
                     }
                   }}
                   onSetTaskRoute={async (task: AITaskKey, patch: { service?: string; model?: string }) => {
-                    const nextTasks = { ...(settings.ai.tasks || {}) };
-                    const cleanService = patch.service?.trim() || '';
-                    const cleanModel = patch.model?.trim() || '';
-                    if (!cleanService && !cleanModel) {
-                      delete nextTasks[task];
-                    } else {
-                      nextTasks[task] = {
-                        ...(cleanService ? { service: cleanService } : {}),
-                        ...(cleanModel ? { model: cleanModel } : {}),
-                      };
-                    }
                     try {
-                      await saveAiProfiles({ ...settings.ai, tasks: nextTasks });
+                      await mutateAiProfiles((current) => {
+                        const nextTasks = { ...(current.tasks || {}) };
+                        const cleanService = patch.service?.trim() || '';
+                        const cleanModel = patch.model?.trim() || '';
+                        if (!cleanService && !cleanModel) {
+                          delete nextTasks[task];
+                        } else {
+                          nextTasks[task] = {
+                            ...(cleanService ? { service: cleanService } : {}),
+                            ...(cleanModel ? { model: cleanModel } : {}),
+                          };
+                        }
+                        return { ...current, tasks: nextTasks };
+                      });
                     } catch (err) {
                       toast(String(err), 'error');
                       throw err;
@@ -1155,12 +1168,14 @@ export default function App() {
           initial={serviceEditor.initial}
           onClose={() => setServiceEditor({ open: false })}
           onSave={async (srv) => {
-            const exists = settings.ai.services.some((s) => s.id === srv.id);
-            const nextServices = exists
-              ? settings.ai.services.map((s) => (s.id === srv.id ? srv : s))
-              : [...settings.ai.services, srv];
-            const nextPrimary = settings.ai.primary || srv.id;
-            await saveAiProfiles({ ...settings.ai, primary: nextPrimary, services: nextServices });
+            await mutateAiProfiles((current) => {
+              const exists = current.services.some((s) => s.id === srv.id);
+              const nextServices = exists
+                ? current.services.map((s) => (s.id === srv.id ? srv : s))
+                : [...current.services, srv];
+              const nextPrimary = current.primary || srv.id;
+              return { ...current, primary: nextPrimary, services: nextServices };
+            });
             setServiceEditor({ open: false });
             toast('已保存 AI 服务配置', 'success');
           }}

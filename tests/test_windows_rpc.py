@@ -1351,5 +1351,289 @@ class RpcServerTests(unittest.TestCase):
                 server.close()
 
 
+class RealControllerRpcContractTests(unittest.TestCase):
+    """End-to-end RPC contract tests backed by a real Controller (no FakeController)."""
+
+    def test_real_controller_scan_enqueue_and_all_job_statuses_contract(self):
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=2)
+            try:
+                scan_rows = [
+                    {
+                        'id': '2001',
+                        'sub_id': '2001',
+                        'course_id': '101',
+                        'date': '2026-12-24',
+                        'title': '图与网络流',
+                        'course_title': '数据结构',
+                    },
+                    {
+                        'id': '2002',
+                        'sub_id': '2002',
+                        'course_id': '102',
+                        'date': '2026-12-23',
+                        'title': '虚拟内存',
+                        'course_title': '操作系统',
+                    },
+                ]
+                with patch.object(ctrl, '_request', return_value=scan_rows):
+                    scan_res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'queue.scan'})['result']
+                self.assertEqual(scan_res['found'][0]['lecture_date'], '2026-12-24')
+                self.assertEqual(scan_res['found'][0]['date'], '2026-12-24')
+                self.assertIn('2026', scan_res['found'][0]['term'])
+                self.assertTrue(scan_res['last_scan'])
+
+                # Verify status.get before any sync reports unknown sync_state.
+                before = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'status.get'})['result']
+                self.assertEqual(len(before['ready']), 2)
+                self.assertEqual(before['ready'][0]['lecture_date'], '2026-12-24')
+                self.assertEqual(before['sync_state'], 'unknown')
+                self.assertIsNone(before['sync_local_sha'])
+                self.assertIsNone(before['sync_remote_sha'])
+
+                # Seed jobs covering all real backend statuses + real progress snapshots.
+                now = time.time()
+                ctrl._state['paused'] = True
+                ctrl._state['jobs'] = [
+                    {'id': '1', 'kind': 'campus', 'course_id': '101', 'sub_id': '1', 'course_title': '数据结构', 'title': '排队课', 'date': '2026-12-20', 'status': 'queued'},
+                    {'id': '2', 'kind': 'campus', 'course_id': '101', 'sub_id': '2', 'course_title': '数据结构', 'title': '识别课', 'date': '2026-12-21', 'status': 'running', 'attempt_started_at': now - 310.2},
+                    {'id': '3', 'kind': 'campus', 'course_id': '101', 'sub_id': '3', 'course_title': '数据结构', 'title': '暂停课', 'date': '2026-12-22', 'status': 'paused', 'attempt_started_at': now - 120, 'attempt_finished_at': now - 60},
+                    {'id': '4', 'kind': 'campus', 'course_id': '101', 'sub_id': '4', 'course_title': '数据结构', 'title': '阻塞课', 'date': '2026-12-22', 'status': 'blocked', 'error': '云端课堂任务正在运行。'},
+                    {'id': '5', 'kind': 'campus', 'course_id': '101', 'sub_id': '5', 'course_title': '数据结构', 'title': '失败课', 'date': '2026-12-22', 'status': 'failed', 'error': 'SummaryReviewBlocked: 请确认'},
+                    {'id': '6', 'kind': 'campus', 'course_id': '101', 'sub_id': '6', 'course_title': '数据结构', 'title': '待审核课', 'date': '2026-12-23', 'status': 'awaiting_content_review'},
+                    {'id': '7', 'kind': 'campus', 'course_id': '101', 'sub_id': '7', 'course_title': '数据结构', 'title': '待推送课', 'date': '2026-12-23', 'status': 'awaiting_publication'},
+                    {'id': '8', 'kind': 'file', 'course_title': '本机导入', 'title': '录音.mp3', 'date': '2026-12-24', 'status': 'complete', 'attempt_started_at': now - 90, 'attempt_finished_at': now - 10},
+                    {'id': '9', 'kind': 'campus', 'course_id': '101', 'sub_id': '9', 'course_title': '数据结构', 'title': '已发布课', 'date': '2026-12-19', 'status': 'published'},
+                    {'id': '10', 'kind': 'campus', 'course_id': '101', 'sub_id': '10', 'course_title': '数据结构', 'title': '保留云端课', 'date': '2026-12-18', 'status': 'superseded'},
+                    {'id': '11', 'kind': 'campus', 'course_id': '101', 'sub_id': '11', 'course_title': '数据结构', 'title': '无内容课', 'date': '2026-12-17', 'status': 'no_content'},
+                ]
+                ctrl._save()
+
+                job2_root = root / 'jobs' / '2'
+                job2_root.mkdir(parents=True, exist_ok=True)
+                (job2_root / 'stage.json').write_text(json.dumps({
+                    'stage': 'asr',
+                    'time': now - 30,
+                    'stage_started_at': now - 200,
+                    'checkpoint_at': now - 8,
+                    'saved_blocks': 6,
+                    'planned_blocks': 20,
+                    'eta_seconds': 125.4,
+                    'progress': 0.3,
+                }), encoding='utf-8')
+                (job2_root / 'resume-state.json').write_text(json.dumps({'resuming': False}), encoding='utf-8')
+
+                # Ensure Controller.status() raw contract for PySide6 stays untouched.
+                raw_status = ctrl.status()
+                raw_by_id = {j['id']: j for j in raw_status['jobs']}
+                self.assertEqual(raw_by_id['1']['status'], 'queued')
+                self.assertEqual(raw_by_id['2']['date'], '2026-12-21')
+                self.assertEqual(raw_by_id['2']['saved_blocks'], 6)
+                self.assertIn('elapsed_seconds', raw_by_id['2'])
+                self.assertEqual(raw_by_id['6']['status'], 'awaiting_content_review')
+
+                # Verify RPC normalized contract.
+                norm = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'status.get'})['result']
+                by_id = {j['id']: j for j in norm['jobs']}
+                self.assertTrue(norm['running'])
+                self.assertTrue(norm['paused'])
+                self.assertTrue(norm['pausing'])
+
+                self.assertEqual(by_id['1']['status'], 'queued')
+                self.assertEqual(by_id['1']['status_label'], '排队中')
+                self.assertEqual(by_id['2']['status'], 'running')
+                self.assertEqual(by_id['2']['stage_index'], 3)
+                self.assertEqual(by_id['2']['stage_total'], 7)
+                self.assertEqual(by_id['2']['done_blocks'], 6)
+                self.assertEqual(by_id['2']['total_blocks'], 20)
+                self.assertIsNotNone(by_id['2']['elapsed_s'])
+                self.assertAlmostEqual(by_id['2']['eta_s'], 125.4, places=1)
+                self.assertIsNotNone(by_id['2']['checkpoint_age_s'])
+                self.assertEqual(by_id['3']['status'], 'paused')
+                self.assertEqual(by_id['4']['status'], 'blocked')
+                self.assertEqual(by_id['4']['status_label'], '等待云端任务')
+                self.assertEqual(by_id['5']['status'], 'failed')
+                self.assertTrue(by_id['5']['review_blocked'])
+                self.assertEqual(by_id['6']['status'], 'awaiting_review')
+                self.assertEqual(by_id['6']['note_id'], 'local:6')
+                self.assertEqual(by_id['7']['status'], 'awaiting_publication')
+                self.assertEqual(by_id['7']['note_id'], 'local:7')
+                self.assertEqual(by_id['8']['status'], 'completed')
+                self.assertEqual(by_id['8']['kind'], 'file')
+                self.assertEqual(by_id['8']['stage_total'], 4)
+                self.assertEqual(by_id['8']['stage_index'], 3)
+                self.assertEqual(by_id['9']['status_label'], '已推送')
+                self.assertEqual(by_id['10']['status_label'], '已保留云端')
+                self.assertEqual(by_id['11']['status_label'], '无有效内容')
+                self.assertIsNone(by_id['11']['note_id'])
+                for job in norm['jobs']:
+                    self.assertTrue(0 <= job['stage_index'] < job['stage_total'])
+                    self.assertTrue(isinstance(job['lecture_date'], str))
+                    self.assertFalse(job['elapsed_s'] is not None and job['elapsed_s'] != job['elapsed_s'])
+
+                # Verify queue.enqueue normalizes result and prunes cached ready list.
+                enq = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'queue.enqueue',
+                    'params': {'lecture_ids': ['2001']},
+                })['result']
+                self.assertEqual([r['id'] for r in enq['ready']], ['2002'])
+                self.assertTrue(any(j['title'] == '图与网络流' and j['status'] == 'queued' for j in enq['jobs']))
+
+                # Verify queue.pause returns normalized QueueStatus.
+                paused = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'queue.pause'})['result']
+                self.assertTrue(paused['paused'])
+                self.assertIn('sync_state', paused)
+                # Touch Store import check for encrypted queue persistence.
+                self.assertTrue(Store(root / 'queue', ctrl._key).exists('queue.enc'))
+            finally:
+                server.close()
+
+    def test_real_controller_export_markdown_batch_dedup_and_no_overwrite(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / 'exports'
+            out_dir.mkdir()
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=2)
+            try:
+                notes_seed = [
+                    ('1', {'id': 'local:1', 'sub_id': '1', 'course_id': '101', 'course_title': '数据结构', 'date': '2026-12-24', 'title': '图论', 'term_label': '2026–2027 秋季学期', 'summary': '# 第一份图论笔记', 'source': 'local', 'publishable': True}),
+                    ('2', {'id': 'local:2', 'sub_id': '2', 'course_id': '101', 'course_title': '数据结构', 'date': '2026-12-24', 'title': '图论', 'term_label': '2026–2027 秋季学期', 'summary': '# 第二份同名图论笔记', 'source': 'local', 'publishable': True}),
+                    ('3', {'id': 'local:3', 'sub_id': '3', 'course_id': '', 'course_title': '', 'date': '', 'title': 'CON', 'term_label': '本机导入', 'summary': '# 保留文件名测试', 'source': 'local', 'publishable': False}),
+                ]
+                for jid, payload in notes_seed:
+                    ctrl._state['jobs'].append({'id': jid, 'kind': 'campus' if jid != '3' else 'file', 'course_id': payload.get('course_id', ''), 'sub_id': payload.get('sub_id', ''), 'course_title': payload['course_title'], 'title': payload['title'], 'date': payload['date'], 'status': 'awaiting_content_review' if jid != '3' else 'complete'})
+                    ctrl._job_store(jid).save('note.enc', payload)
+                ctrl._save()
+
+                existing = out_dir / '2026-12-24 · 数据结构 · 图论.md'
+                existing.write_text('do-not-overwrite', encoding='utf-8')
+
+                res = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'notes.export_markdown_batch',
+                    'params': {
+                        'note_ids': ['local:1', 'local:2', 'local:3'],
+                        'directory': str(out_dir),
+                        'include_annotations': True,
+                        'handouts': False,
+                        'images': False,
+                        'transcript': False,
+                    },
+                })
+                self.assertIn('result', res, f'Expected batch export success, got {res}')
+                paths = [Path(p) for p in res['result']['paths']]
+                self.assertEqual(res['result']['count'], 3)
+                self.assertEqual(len(set(paths)), 3)
+                self.assertEqual(existing.read_text(encoding='utf-8'), 'do-not-overwrite')
+                self.assertTrue(paths[0].name.endswith('(2).md'))
+                self.assertTrue(paths[1].name.endswith('(3).md'))
+                self.assertTrue(paths[2].name.startswith('_CON'))
+                self.assertIn('第一份图论笔记', paths[0].read_text(encoding='utf-8'))
+                self.assertIn('第二份同名图论笔记', paths[1].read_text(encoding='utf-8'))
+                self.assertIn('保留文件名测试', paths[2].read_text(encoding='utf-8'))
+            finally:
+                server.close()
+
+    def test_real_controller_local_titles_courses_and_sync_state(self):
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=2)
+            try:
+                notes_store = Store(root / 'notes-cache', ctrl._key)
+                notes_store.save('index.enc', {
+                    'generation': 'a' * 32,
+                    'revision': 'abcdef1234567890',
+                    'synced_at': 1766540000.0,
+                    'lectures': [
+                        {
+                            'id': 'data:501',
+                            'sub_id': '501',
+                            'course_id': '101',
+                            'course_title': '数据结构',
+                            'date': '2026-12-20',
+                            'title': '原始标题',
+                            'term_label': '2026–2027 秋季学期',
+                            'source': 'remote',
+                            'publishable': False,
+                        }
+                    ],
+                })
+                notes_store.save('shared-titles.enc', {
+                    'schema': 1,
+                    'items': {
+                        '501': {'course_id': '101', 'date': '2026-12-20', 'title': '原始标题', 'topic': '云端共享主题'}
+                    },
+                })
+                notes_store.save('titles.enc', {
+                    'schema': 1,
+                    'items': {
+                        '501': {'course_id': '101', 'date': '2026-12-20', 'title': '原始标题', 'topic': '本机自定义主题'}
+                    },
+                })
+
+                titles = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'sync.local_titles'})['result']
+                self.assertEqual(len(titles), 1)
+                self.assertEqual(titles[0]['lecture_date'], '2026-12-20')
+                self.assertEqual(titles[0]['date'], '2026-12-20')
+                self.assertEqual(titles[0]['title'], '原始标题')
+                self.assertEqual(titles[0]['shared_topic'], '云端共享主题')
+                self.assertEqual(titles[0]['local_topic'], '本机自定义主题')
+
+                server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'sync.save_local_title',
+                    'params': {'sub_id': '501', 'topic': '新课次主题'},
+                })
+                updated = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'sync.local_titles'})['result']
+                self.assertEqual(updated[0]['local_topic'], '新课次主题')
+
+                # courses.list receives raw personal_courses shape without term.
+                raw_courses = [{'id': '101', 'title': '数据结构', 'teacher': '王教授', 'count': 12}]
+                with patch.object(ctrl, '_request', return_value=raw_courses):
+                    courses = server.dispatch({'jsonrpc': '2.0', 'id': 4, 'method': 'courses.list'})['result']
+                self.assertEqual(courses[0]['id'], '101')
+                self.assertEqual(courses[0]['count'], 12)
+                self.assertTrue(courses[0]['term'])
+
+                # Before sync.notes: local SHA known, remote SHA unknown => sync_state must be 'unknown'.
+                st_before = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'status.get'})['result']
+                self.assertEqual(st_before['sync_local_sha'], 'abcdef1234567890')
+                self.assertIsNone(st_before['sync_remote_sha'])
+                self.assertEqual(st_before['sync_state'], 'unknown')
+
+                # After successful sync.notes: both SHAs match => 'up_to_date'.
+                sync_reply = {
+                    'ok': True,
+                    'partial_failure': False,
+                    'revision': 'abcdef1234567890',
+                    'notes': {'ok': True, 'status': 'unchanged', 'revision': 'abcdef1234567890'},
+                    'message': '笔记已是最新（1 堂）',
+                }
+                with patch.object(ctrl, '_request', return_value=sync_reply):
+                    server.dispatch({'jsonrpc': '2.0', 'id': 6, 'method': 'sync.notes'})
+                st_after = server.dispatch({'jsonrpc': '2.0', 'id': 7, 'method': 'status.get'})['result']
+                self.assertEqual(st_after['sync_state'], 'up_to_date')
+                self.assertEqual(st_after['sync_local_sha'], 'abcdef1234567890')
+                self.assertEqual(st_after['sync_remote_sha'], 'abcdef1234567890')
+            finally:
+                server.close()
+
+
 if __name__ == '__main__':
     unittest.main()

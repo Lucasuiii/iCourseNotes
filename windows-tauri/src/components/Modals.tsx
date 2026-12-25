@@ -16,7 +16,7 @@ import {
   SERVICE_KIND_OPTIONS,
 } from '../lib/aiContract';
 import { rpc } from '../lib/ipc';
-import type { AIServiceKind, AIServiceProfile, CourseItem, ModelCatalogItem, NoteMeta, RemoteComparison } from '../lib/types';
+import type { AIServiceKind, AIServiceProfile, CourseItem, LocalTitleItem, ModelCatalogItem, NoteMeta, RemoteComparison } from '../lib/types';
 
 export function ModalShell({
   title,
@@ -356,13 +356,33 @@ export function LocalTitlesModal({
   onClose,
   onSave,
 }: {
-  items: Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }>;
+  items: LocalTitleItem[];
   onClose: () => void;
-  onSave: (subId: string, topic: string) => void;
+  onSave: (subId: string, topic: string) => Promise<void> | void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(items.map((i) => [i.sub_id, i.title]))
+    Object.fromEntries(items.map((i) => [i.sub_id, i.local_topic || i.shared_topic || '']))
   );
+  const [savingSubId, setSavingSubId] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setDrafts(Object.fromEntries(items.map((i) => [i.sub_id, i.local_topic || i.shared_topic || ''])));
+  }, [items]);
+
+  const handleSave = async (item: LocalTitleItem) => {
+    const subId = item.sub_id;
+    const topic = drafts[subId] ?? '';
+    setSavingSubId(subId);
+    setRowError((prev) => ({ ...prev, [subId]: '' }));
+    try {
+      await onSave(subId, topic);
+    } catch (err) {
+      setRowError((prev) => ({ ...prev, [subId]: String(err) }));
+    } finally {
+      setSavingSubId(null);
+    }
+  };
 
   return (
     <ModalShell
@@ -376,28 +396,43 @@ export function LocalTitlesModal({
             暂无可编辑的本机课次标题
           </div>
         ) : (
-          items.map((item) => (
-            <div key={item.sub_id} className="card-subtle stack" style={{ gap: 6 }}>
-              <div className="row-between" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                <span>{item.course_title}</span>
-                <span>{item.lecture_date}</span>
+          items.map((item) => {
+            const busy = savingSubId === item.sub_id;
+            const errText = rowError[item.sub_id];
+            return (
+              <div key={item.sub_id} className="card-subtle stack" style={{ gap: 6 }}>
+                <div className="row-between" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  <span>{item.course_title} · {item.title || '未命名课次'}</span>
+                  <span>{item.lecture_date || item.date || '—'}</span>
+                </div>
+                {item.shared_topic && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>
+                    当前共享标题：{item.shared_topic}
+                  </div>
+                )}
+                <div className="row">
+                  <input
+                    className="input"
+                    placeholder={item.title || '输入 2–20 字课次主题（留空恢复默认）'}
+                    value={drafts[item.sub_id] ?? ''}
+                    disabled={busy}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [item.sub_id]: e.target.value }))}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={busy}
+                    onClick={() => void handleSave(item)}
+                  >
+                    {busy ? '保存中…' : '保存'}
+                  </button>
+                </div>
+                {errText && (
+                  <div style={{ fontSize: 11.5, color: 'var(--status-danger)' }}>{errText}</div>
+                )}
               </div>
-              <div className="row">
-                <input
-                  className="input"
-                  value={drafts[item.sub_id] ?? item.title}
-                  onChange={(e) => setDrafts((d) => ({ ...d, [item.sub_id]: e.target.value }))}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => onSave(item.sub_id, drafts[item.sub_id] ?? item.title)}
-                >
-                  保存
-                </button>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </ModalShell>
@@ -453,7 +488,10 @@ export function CoursePickerModal({
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>{c.title}</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  ID {c.id}{c.teacher ? ` · ${c.teacher}` : ''} · {c.term}
+                  ID {c.id}
+                  {c.teacher ? ` · ${c.teacher}` : ''}
+                  {c.term ? ` · ${c.term}` : ''}
+                  {typeof c.count === 'number' ? ` · ${c.count} 讲` : ''}
                 </div>
               </div>
             </div>

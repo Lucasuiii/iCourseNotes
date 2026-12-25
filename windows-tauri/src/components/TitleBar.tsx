@@ -12,8 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import { native } from '../lib/ipc';
+import { type RecognitionMonitor, useRunningSummary } from '../lib/recognitionMonitor';
 import { SCALE_PRESETS } from '../lib/theme';
-import type { AppSection, AttentionItem, JobStatus, UiPreferences } from '../lib/types';
+import type { AppSection, AttentionItem, UiPreferences } from '../lib/types';
 import { AppearancePopover } from './AppearancePopover';
 import { AttentionPopover } from './AttentionPopover';
 
@@ -24,8 +25,7 @@ interface TitleBarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   reviewCount: number;
-  runningJob?: JobStatus;
-  gpuUtil?: number;
+  monitor: RecognitionMonitor;
   onJumpToRecognize: () => void;
   attention: AttentionItem[];
   onAttentionNavigate: (item: AttentionItem) => void;
@@ -42,6 +42,34 @@ interface TitleBarProps {
   prefs: UiPreferences;
   resolvedTheme: 'light' | 'dark';
   onUpdatePrefs: (patch: Partial<UiPreferences>) => void;
+}
+
+function RunningStatusPill({
+  monitor,
+  enabled,
+  onJumpToRecognize,
+}: {
+  monitor: RecognitionMonitor;
+  enabled: boolean;
+  onJumpToRecognize: () => void;
+}) {
+  const { job, gpuUtil } = useRunningSummary(monitor, enabled);
+  if (!enabled || !job) return null;
+  const hasBlocks = job.total_blocks > 0;
+  const progressPct = hasBlocks ? Math.min(100, Math.round((job.done_blocks / job.total_blocks) * 100)) : null;
+  const label = progressPct !== null ? `${progressPct}%` : job.stage || '识别中';
+  return (
+    <button
+      type="button"
+      className="running-quiet"
+      onClick={onJumpToRecognize}
+      title={`正在识别：${job.course_title} · ${label}${typeof gpuUtil === 'number' ? ` · GPU ${gpuUtil}%` : ''}（点击查看）`}
+      aria-label={`正在识别 ${job.course_title} ${label}`}
+    >
+      <span className="pulse-dot" />
+      <span className="tabular">{label}</span>
+    </button>
+  );
 }
 
 function FontSizeMenu({
@@ -120,8 +148,7 @@ export function TitleBar(props: TitleBarProps) {
     sidebarOpen,
     onToggleSidebar,
     reviewCount,
-    runningJob,
-    gpuUtil,
+    monitor,
     onJumpToRecognize,
     attention,
     onAttentionNavigate,
@@ -139,11 +166,6 @@ export function TitleBar(props: TitleBarProps) {
     resolvedTheme,
     onUpdatePrefs,
   } = props;
-
-  const progressPct =
-    runningJob && runningJob.total_blocks > 0
-      ? Math.round((runningJob.done_blocks / runningJob.total_blocks) * 100)
-      : 0;
 
   return (
     <header className="titlebar" data-tauri-drag-region>
@@ -192,18 +214,11 @@ export function TitleBar(props: TitleBarProps) {
 
       <div className="titlebar-right" data-tauri-drag-region>
         <div className="titlebar-actions">
-          {runningJob && !inRecognize && (
-            <button
-              type="button"
-              className="running-quiet"
-              onClick={onJumpToRecognize}
-              title={`正在识别：${runningJob.course_title} · ${progressPct}%${typeof gpuUtil === 'number' ? ` · GPU ${gpuUtil}%` : ''}（点击查看）`}
-              aria-label={`正在识别 ${runningJob.course_title} ${progressPct}%`}
-            >
-              <span className="pulse-dot" />
-              <span className="tabular">{progressPct}%</span>
-            </button>
-          )}
+          <RunningStatusPill
+            monitor={monitor}
+            enabled={!inRecognize}
+            onJumpToRecognize={onJumpToRecognize}
+          />
 
           {section === 'notes' && (
             <>

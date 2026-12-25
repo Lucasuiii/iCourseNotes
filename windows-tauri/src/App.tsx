@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { HardwarePanel } from './components/HardwarePanel';
 import {
   ApprovalModal,
   BatchReviewModal,
@@ -25,6 +26,13 @@ import {
   summarizePublishMany,
   type PublishManyItemResult,
 } from './lib/notesUtils';
+import {
+  type QueueSettledEvent,
+  RecognitionMonitor,
+  useHardwareHistory,
+  useQueueSnapshot,
+  useSyncStatus,
+} from './lib/recognitionMonitor';
 import { applyThemeToDocument, DEFAULT_PREFERENCES } from './lib/theme';
 import type {
   AccountInfo,
@@ -36,7 +44,7 @@ import type {
   AttentionItem,
   CourseItem,
   GithubProfile,
-  HardwareSample,
+  LocalTitleItem,
   MaterialFile,
   NoteMeta,
   NotePayload,
@@ -62,7 +70,94 @@ import { SummaryStylesView } from './views/SummaryStylesView';
 import { SyncView } from './views/SyncView';
 import { WorkbenchScreen } from './views/WorkbenchScreen';
 
-const EMPTY_QUEUE: QueueStatus = { jobs: [], paused: false, ready: [] };
+function RecognizeHardwarePanel({ monitor }: { monitor: RecognitionMonitor }) {
+  const history = useHardwareHistory(monitor);
+  return <HardwarePanel history={history} />;
+}
+
+function RecognizeTab({
+  monitor,
+  primaryModelName,
+  scanning,
+  onScan,
+  onOpenCoursePicker,
+  onImportAudio,
+  onEnqueue,
+  onPause,
+  onResume,
+  onOpenMaterials,
+  onGoToNote,
+}: {
+  monitor: RecognitionMonitor;
+  primaryModelName: string;
+  scanning: boolean;
+  onScan: () => void;
+  onOpenCoursePicker: () => void;
+  onImportAudio: () => void;
+  onEnqueue: (lectureIds: string[]) => void;
+  onPause: () => void;
+  onResume: () => void;
+  onOpenMaterials: (courseId: string) => void;
+  onGoToNote: (noteId: string) => void;
+}) {
+  const queue = useQueueSnapshot(monitor);
+  return (
+    <RecognizeView
+      queue={queue}
+      hardwareSlot={<RecognizeHardwarePanel monitor={monitor} />}
+      primaryModelName={primaryModelName}
+      scanning={scanning}
+      onScan={onScan}
+      onOpenCoursePicker={onOpenCoursePicker}
+      onImportAudio={onImportAudio}
+      onEnqueue={onEnqueue}
+      onPause={onPause}
+      onResume={onResume}
+      onOpenMaterials={onOpenMaterials}
+      onGoToNote={onGoToNote}
+    />
+  );
+}
+
+function SyncTab({
+  monitor,
+  repository,
+  notes,
+  syncing,
+  onSyncNotes,
+  onOpenBatchReview,
+  onOpenCompare,
+  onBatchPublish,
+  onOpenLocalTitles,
+  onGoToNote,
+}: {
+  monitor: RecognitionMonitor;
+  repository: string;
+  notes: NoteMeta[];
+  syncing: boolean;
+  onSyncNotes: (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => void;
+  onOpenBatchReview: () => void;
+  onOpenCompare: (noteId: string) => void;
+  onBatchPublish: (noteIds: string[]) => void;
+  onOpenLocalTitles: () => void;
+  onGoToNote: (noteId: string) => void;
+}) {
+  const syncStatus = useSyncStatus(monitor);
+  return (
+    <SyncView
+      repository={repository}
+      queue={syncStatus}
+      notes={notes}
+      syncing={syncing}
+      onSyncNotes={onSyncNotes}
+      onOpenBatchReview={onOpenBatchReview}
+      onOpenCompare={onOpenCompare}
+      onBatchPublish={onBatchPublish}
+      onOpenLocalTitles={onOpenLocalTitles}
+      onGoToNote={onGoToNote}
+    />
+  );
+}
 
 export default function App() {
   const [section, setSection] = useState<AppSection>('notes');
@@ -83,8 +178,6 @@ export default function App() {
   const [annotationsHidden, setAnnotationsHidden] = useState(false);
   const [showTocButton, setShowTocButton] = useState(false);
 
-  const [queue, setQueue] = useState<QueueStatus>(EMPTY_QUEUE);
-  const [hardwareHistory, setHardwareHistory] = useState<HardwareSample[]>([]);
   const [attention, setAttention] = useState<AttentionItem[]>([]);
   const [materials, setMaterials] = useState<Record<string, MaterialFile[]>>({});
   const [materialsCourseId, setMaterialsCourseId] = useState<string | undefined>(undefined);
@@ -102,7 +195,7 @@ export default function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [publishCompare, setPublishCompare] = useState<RemoteComparison | null>(null);
   const [batchReviewOpen, setBatchReviewOpen] = useState(false);
-  const [localTitles, setLocalTitles] = useState<Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }> | null>(null);
+  const [localTitles, setLocalTitles] = useState<LocalTitleItem[] | null>(null);
   const [coursePickerTarget, setCoursePickerTarget] = useState<'scan' | 'local' | 'cloud' | null>(null);
   const [serviceEditor, setServiceEditor] = useState<{ open: boolean; initial?: AIServiceProfile }>({ open: false });
   const [enrollmentStuid, setEnrollmentStuid] = useState<string | null>(null);
@@ -120,6 +213,18 @@ export default function App() {
   aiStateRef.current = settings?.ai || null;
   const aiSaveQueueRef = useRef(createSerialQueue());
   const toastSeq = useRef(1);
+  const queueSettledRef = useRef<(event: QueueSettledEvent) => void>(() => {});
+
+  const [monitor] = useState(
+    () =>
+      new RecognitionMonitor({
+        fetchStatus: () => rpc.call<QueueStatus>('status.get'),
+        fetchHardware: () => rpc.call('hardware.sample'),
+        onQueueSettled: (event) => queueSettledRef.current(event),
+      })
+  );
+
+  useEffect(() => () => monitor.dispose(), [monitor]);
 
   const toast = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
     const id = toastSeq.current++;
@@ -154,17 +259,57 @@ export default function App() {
         rpc.call<AnnotationItem[]>('annotations.list'),
       ]);
       setNotes(noteList);
-      setQueue(queueState);
+      if (queueState && Array.isArray(queueState.jobs)) {
+        monitor.applyQueue(queueState, { fromMutation: false });
+      }
       setAttention(attList);
       setAnnotations(anns);
       if (rpc.mode === 'demo') {
-        setHardwareHistory((prev) => (prev.length === 0 ? DEMO_HARDWARE_HISTORY : prev));
+        monitor.seedHardware(DEMO_HARDWARE_HISTORY);
       }
       setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
     } catch (err) {
       toast(String(err), 'error');
     }
-  }, [toast]);
+  }, [monitor, toast]);
+
+  queueSettledRef.current = (event: QueueSettledEvent) => {
+    if (event.pausedNow) {
+      toast('已安全暂停，检查点已保存', 'info');
+    }
+    void (async () => {
+      try {
+        const [noteList, attList] = await Promise.all([
+          rpc.call<NoteMeta[]>('notes.list'),
+          rpc.call<AttentionItem[]>('attention.list'),
+        ]);
+        setNotes(noteList);
+        setAttention(attList);
+        setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
+        const currentId = selectedNoteIdRef.current;
+        if (currentId && event.notesChanged && currentId.startsWith('local:')) {
+          const token = noteLoadGuardRef.current.next();
+          const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: currentId });
+          if (selectedNoteIdRef.current === currentId && noteLoadGuardRef.current.isCurrent(token)) {
+            setActiveNote(refreshed);
+          }
+        }
+      } catch {
+        // Ignore transient background refresh errors.
+      }
+    })();
+  };
+
+  const applyQueueResponse = useCallback(
+    async (res: unknown) => {
+      if (res && typeof res === 'object' && Array.isArray((res as QueueStatus).jobs)) {
+        monitor.applyQueue(res as QueueStatus, { fromMutation: true });
+      } else {
+        await monitor.refreshStatus();
+      }
+    },
+    [monitor]
+  );
 
   useEffect(() => {
     let active = true;
@@ -264,23 +409,6 @@ export default function App() {
     };
   }, [searchQuery]);
 
-  const runningJob = queue.jobs.find((j) => j.status === 'running');
-  const runningJobId = runningJob?.id;
-  useEffect(() => {
-    if (!runningJobId) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const sample = await rpc.call<HardwareSample | null>('hardware.sample');
-        if (sample) {
-          setHardwareHistory((prev) => [...prev.slice(-119), sample]);
-        }
-      } catch {
-        // Ignore transient telemetry errors.
-      }
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [runningJobId]);
-
   const updatePrefs = useCallback(async (patch: Partial<UiPreferences>) => {
     let previous: UiPreferences | null = null;
     setPrefs((prev) => {
@@ -305,14 +433,15 @@ export default function App() {
     setScanning(true);
     try {
       await rpc.call('queue.scan');
-      await refreshCore();
+      const nextQueue = await rpc.call<QueueStatus>('status.get');
+      await applyQueueResponse(nextQueue);
       toast('已检查最新课程回放', 'success');
     } catch (err) {
       toast(String(err), 'error');
     } finally {
       setScanning(false);
     }
-  }, [refreshCore, toast]);
+  }, [applyQueueResponse, toast]);
 
   // Keep course list populated from local notes when WebVPN courses aren't fetched yet.
   useEffect(() => {
@@ -343,12 +472,16 @@ export default function App() {
   const handleSync = useCallback(async (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => {
     setSyncing(true);
     try {
-      await rpc.call('sync.notes', {
+      const res = await rpc.call<{ message?: string; partial_failure?: boolean } | null>('sync.notes', {
         share_titles: Boolean(opts?.shareTitles),
         update_shared_titles: Boolean(opts?.updateSharedTitles),
       });
       await refreshCore();
-      toast('已同步最新笔记与批注', 'success');
+      if (res?.message) {
+        toast(res.message, res.partial_failure ? 'error' : 'success');
+      } else {
+        toast('已同步最新笔记与批注', 'success');
+      }
     } catch (err) {
       toast(String(err), 'error');
     } finally {
@@ -385,7 +518,6 @@ export default function App() {
   const reviewCount = notes.filter((n) => isReviewableNote(n)).length;
   const unpushedCount = notes.filter((n) => n.source === 'local' && n.status === 'approved').length;
   const noteAnnotations = annotations.filter((a) => a.note_id === selectedNoteId);
-  const latestSample = hardwareHistory[hardwareHistory.length - 1];
   const primaryService = settings?.ai.services.find((s) => s.id === settings.ai.primary);
 
   return (
@@ -397,8 +529,7 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         reviewCount={reviewCount}
-        runningJob={runningJob}
-        gpuUtil={latestSample?.gpu_util}
+        monitor={monitor}
         onJumpToRecognize={() => {
           setSection('workbench');
           setWbTab('recognize');
@@ -584,51 +715,66 @@ export default function App() {
             <WorkbenchScreen
               activeTab={wbTab}
               onSelectTab={setWbTab}
-              readyCount={queue.ready.length}
+              monitor={monitor}
               unpushedCount={unpushedCount}
               profile={profile}
             >
               {wbTab === 'recognize' && (
-                <RecognizeView
-                  queue={queue}
-                  hardwareHistory={hardwareHistory}
+                <RecognizeTab
+                  monitor={monitor}
                   primaryModelName={primaryService?.model || '未配置默认模型'}
                   scanning={scanning}
                   onScan={() => void handleScan()}
                   onOpenCoursePicker={() => void openCoursePicker('scan')}
                   onImportAudio={async () => {
-                    const files = await native.pickFiles({
-                      title: '选择本地音视频文件',
-                      extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'mp4', 'mkv'],
-                    });
-                    const path = files[0] || (rpc.mode === 'demo' ? 'demo-lecture.mp3' : '');
-                    if (!path) return;
-                    await rpc.call('queue.enqueue_file', { path, title: path.split(/[\\/]/).pop() || '本地音频' });
-                    await refreshCore();
-                    toast('已加入本地识别队列', 'success');
+                    try {
+                      const files = await native.pickFiles({
+                        title: '选择本地音视频文件',
+                        extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'mp4', 'mkv'],
+                      });
+                      const path = files[0] || (rpc.mode === 'demo' ? 'demo-lecture.mp3' : '');
+                      if (!path) return;
+                      const res = await rpc.call('queue.enqueue_file', {
+                        path,
+                        title: path.split(/[\\/]/).pop() || '本地音频',
+                      });
+                      await applyQueueResponse(res);
+                      toast('已加入本地识别队列', 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
                   }}
                   onEnqueue={async (lectureIds) => {
-                    await rpc.call('queue.enqueue', { lecture_ids: lectureIds });
-                    await refreshCore();
-                    toast(`已将 ${lectureIds.length} 讲加入识别队列`, 'success');
+                    try {
+                      const res = await rpc.call('queue.enqueue', { lecture_ids: lectureIds });
+                      await applyQueueResponse(res);
+                      toast(`已将 ${lectureIds.length} 讲加入识别队列`, 'success');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
                   }}
                   onPause={async () => {
-                    await rpc.call('queue.pause');
-                    await refreshCore();
-                    toast('已请求在当前分块完成后暂停', 'info');
+                    try {
+                      const res = await rpc.call('queue.pause');
+                      await applyQueueResponse(res);
+                      toast('已请求在当前分块完成后暂停', 'info');
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
                   }}
                   onResume={async () => {
                     try {
-                      await rpc.call('queue.resume');
-                      await refreshCore();
+                      const res = await rpc.call('queue.resume');
+                      await applyQueueResponse(res);
                       toast('识别队列已继续', 'success');
                     } catch (err) {
                       const msg = String(err);
                       if (msg.includes('SummaryReviewBlocked')) {
-                        const blocked = queue.jobs
-                          .filter((j) => j.status === 'failed' && String(j.error || '').includes('SummaryReviewBlocked'))
+                        const jobs = monitor.getQueue().jobs;
+                        const blocked = jobs
+                          .filter((j) => j.review_blocked || (j.status === 'failed' && String(j.error || '').includes('SummaryReviewBlocked')))
                           .map((j) => j.id);
-                        setBlockedReviewIds(blocked.length > 0 ? blocked : queue.jobs.filter((j) => j.status === 'failed').map((j) => j.id));
+                        setBlockedReviewIds(blocked.length > 0 ? blocked : jobs.filter((j) => j.status === 'failed').map((j) => j.id));
                       } else {
                         toast(msg, 'error');
                       }
@@ -638,13 +784,17 @@ export default function App() {
                     setMaterialsCourseId(cid);
                     setWbTab('materials');
                   }}
+                  onGoToNote={(noteId) => {
+                    setSelectedNoteId(noteId);
+                    setSection('notes');
+                  }}
                 />
               )}
 
               {wbTab === 'sync' && (
-                <SyncView
+                <SyncTab
+                  monitor={monitor}
                   repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
-                  queue={queue}
                   notes={notes}
                   syncing={syncing}
                   onSyncNotes={(opts) => void handleSync(opts)}
@@ -685,8 +835,12 @@ export default function App() {
                     }
                   }}
                   onOpenLocalTitles={async () => {
-                    const rows = await rpc.call<Array<{ sub_id: string; course_title: string; title: string; lecture_date: string }>>('sync.local_titles');
-                    setLocalTitles(rows || []);
+                    try {
+                      const rows = await rpc.call<LocalTitleItem[]>('sync.local_titles');
+                      setLocalTitles(rows || []);
+                    } catch (err) {
+                      toast(String(err), 'error');
+                    }
                   }}
                   onGoToNote={(noteId) => {
                     setSelectedNoteId(noteId);
@@ -1219,7 +1373,11 @@ export default function App() {
           onClose={() => setLocalTitles(null)}
           onSave={async (subId, topic) => {
             await rpc.call('sync.save_local_title', { sub_id: subId, topic });
-            await refreshCore();
+            const [rows] = await Promise.all([
+              rpc.call<LocalTitleItem[]>('sync.local_titles'),
+              refreshCore(),
+            ]);
+            setLocalTitles(rows || []);
             toast('已更新本机课次标题', 'success');
           }}
         />
@@ -1247,9 +1405,14 @@ export default function App() {
             const target = coursePickerTarget;
             setCoursePickerTarget(null);
             if (target === 'scan') {
-              await rpc.call('queue.scan', { course_ids: ids });
-              await refreshCore();
-              toast(`已扫描 ${ids.length} 门选定课程`, 'success');
+              try {
+                await rpc.call('queue.scan', { course_ids: ids });
+                const nextQueue = await rpc.call<QueueStatus>('status.get');
+                await applyQueueResponse(nextQueue);
+                toast(`已扫描 ${ids.length} 门选定课程`, 'success');
+              } catch (err) {
+                toast(String(err), 'error');
+              }
             } else if (target === 'cloud') {
               await rpc.call('settings.update_cloud', { repo: settings.repository, ids: joined });
               setSettings({ ...settings, cloud_courses: joined });
@@ -1301,9 +1464,13 @@ export default function App() {
           onConfirm={async () => {
             const ids = blockedReviewIds;
             setBlockedReviewIds(null);
-            await rpc.call('queue.resume', { confirmed_review_ids: ids });
-            await refreshCore();
-            toast('已确认并继续队列', 'success');
+            try {
+              const res = await rpc.call('queue.resume', { confirmed_review_ids: ids });
+              await applyQueueResponse(res);
+              toast('已确认并继续队列', 'success');
+            } catch (err) {
+              toast(String(err), 'error');
+            }
           }}
         />
       )}

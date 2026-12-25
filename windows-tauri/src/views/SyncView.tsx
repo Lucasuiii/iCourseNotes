@@ -1,11 +1,16 @@
 import { useState } from 'react';
 import { Check, CheckCircle2, CloudDownload, Edit3, GitCompare, Upload } from 'lucide-react';
 import { isReviewableNote } from '../lib/notesUtils';
-import type { NoteMeta, QueueStatus } from '../lib/types';
+import type { NoteMeta, QueueStatus, SyncState } from '../lib/types';
+
+function formatSha(sha: string | null | undefined): string {
+  if (!sha) return '—';
+  return sha.length > 8 ? sha.slice(0, 8) : sha;
+}
 
 interface SyncViewProps {
   repository: string;
-  queue: QueueStatus;
+  queue: Pick<QueueStatus, 'sync_state' | 'sync_local_sha' | 'sync_remote_sha' | 'sync_synced_at'>;
   notes: NoteMeta[];
   syncing: boolean;
   onSyncNotes: (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => void;
@@ -33,7 +38,13 @@ export function SyncView({
   const published = notes.filter((n) => n.source === 'remote' || n.status === 'published').slice(0, 6);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(pushable.map((n) => n.id)));
 
-  const upToDate = Boolean(queue.sync_local_sha && queue.sync_local_sha === queue.sync_remote_sha);
+  const syncState: SyncState =
+    queue.sync_state ??
+    (queue.sync_local_sha && queue.sync_remote_sha
+      ? queue.sync_local_sha === queue.sync_remote_sha
+        ? 'up_to_date'
+        : 'outdated'
+      : 'unknown');
   const selectedPushable = pushable.filter((n) => selected.has(n.id)).map((n) => n.id);
 
   return (
@@ -51,14 +62,16 @@ export function SyncView({
             <div className="row" style={{ gap: 8 }}>
               <h3 className="section-heading">GitHub</h3>
               <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{repository}</span>
-              {upToDate ? (
+              {syncState === 'up_to_date' ? (
                 <span className="pill pill-ok"><CheckCircle2 size={11} /> 已是最新</span>
-              ) : (
+              ) : syncState === 'outdated' ? (
                 <span className="pill pill-accent">有云端更新</span>
+              ) : (
+                <span className="pill pill-muted">远端状态未知</span>
               )}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-              本地提交 <span className="mono">{queue.sync_local_sha || '—'}</span> · 远端提交 <span className="mono">{queue.sync_remote_sha || '—'}</span>
+              本地提交 <span className="mono">{formatSha(queue.sync_local_sha)}</span> · 远端提交 <span className="mono">{formatSha(queue.sync_remote_sha)}</span>
             </div>
           </div>
 

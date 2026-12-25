@@ -72,13 +72,27 @@ export interface AnnotationItem {
   updated_at?: string;
 }
 
+export type JobCanonicalStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'blocked'
+  | 'failed'
+  | 'awaiting_review'
+  | 'awaiting_publication'
+  | 'completed';
+
+export type SyncState = 'up_to_date' | 'outdated' | 'unknown';
+
 export interface ReadyLecture {
   id: string;
+  sub_id?: string;
   course_id: string;
   course_title: string;
   term: string;
   title: string;
   lecture_date: string;
+  date?: string;
   duration_min?: number;
   source?: string;
 }
@@ -89,27 +103,53 @@ export interface JobStatus {
   title: string;
   course_title: string;
   lecture_date: string;
-  status: 'pending' | 'running' | 'paused' | 'completed' | 'failed';
+  status: JobCanonicalStatus;
+  raw_status?: string;
+  status_label?: string;
   stage: string;
+  stage_key?: string;
   stage_index: number;
   stage_total: number;
   done_blocks: number;
   total_blocks: number;
-  elapsed_s: number;
-  eta_s: number;
+  progress?: number | null;
+  elapsed_s: number | null;
+  eta_s: number | null;
   model: string;
-  error?: string;
-  checkpoint_age_s?: number;
+  error?: string | null;
+  checkpoint_age_s?: number | null;
+  resuming?: boolean;
+  review_blocked?: boolean;
+  note_id?: string | null;
+  claim?: string | null;
   version?: string;
 }
 
 export interface QueueStatus {
   jobs: JobStatus[];
+  running?: boolean;
+  busy?: boolean;
   paused: boolean;
+  pausing?: boolean;
+  active_job?: string | null;
+  active_jobs?: string[];
   ready: ReadyLecture[];
   last_scan?: string;
-  sync_remote_sha?: string;
-  sync_local_sha?: string;
+  sync_state?: SyncState;
+  sync_remote_sha?: string | null;
+  sync_local_sha?: string | null;
+  sync_synced_at?: number | null;
+}
+
+export interface LocalTitleItem {
+  sub_id: string;
+  course_id?: string;
+  course_title: string;
+  lecture_date: string;
+  date?: string;
+  title: string;
+  shared_topic?: string;
+  local_topic?: string;
 }
 
 export interface HardwareSample {
@@ -262,8 +302,9 @@ export interface AccountInfo {
 export interface CourseItem {
   id: string;
   title: string;
-  term: string;
+  term?: string;
   teacher?: string;
+  count?: number;
 }
 
 export interface RenderReport {

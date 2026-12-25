@@ -45,6 +45,7 @@ let demoState = {
   materials: structuredClone(DEMO_MATERIALS),
   prompts: structuredClone(DEMO_PROMPTS),
   settings: structuredClone(DEMO_SETTINGS),
+  localTopics: {} as Record<string, string>,
   hardwareTick: 0,
 };
 
@@ -161,10 +162,10 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       return DEMO_COURSES;
     case 'queue.scan':
       demoState.queue.last_scan = '刚刚';
-      return { found: demoState.queue.ready };
+      return { found: structuredClone(demoState.queue.ready), last_scan: demoState.queue.last_scan };
     case 'queue.enqueue': {
-      const ids = new Set((params.lecture_ids as string[]) || []);
-      const picked = demoState.queue.ready.filter((r) => ids.has(r.id));
+      const ids = new Set(((params.lecture_ids as string[]) || []).map(String));
+      const picked = demoState.queue.ready.filter((r) => ids.has(String(r.id)));
       picked.forEach((r, idx) => {
         demoState.queue.jobs.unshift({
           id: `${Date.now()}${idx}`,
@@ -172,8 +173,11 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
           title: r.title,
           course_title: r.course_title,
           lecture_date: r.lecture_date,
-          status: idx === 0 && demoState.queue.paused ? 'paused' : 'pending',
-          stage: '获取',
+          status: idx === 0 && demoState.queue.paused ? 'paused' : 'queued',
+          raw_status: idx === 0 && demoState.queue.paused ? 'paused' : 'queued',
+          status_label: idx === 0 && demoState.queue.paused ? '已暂停' : '排队中',
+          stage: '获取音频',
+          stage_key: 'acquisition',
           stage_index: 0,
           stage_total: 7,
           done_blocks: 0,
@@ -181,10 +185,15 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
           elapsed_s: 0,
           eta_s: 840,
           model: 'Qwen3-ASR-1.7B · CUDA',
+          error: null,
+          review_blocked: false,
+          note_id: null,
         });
       });
-      demoState.queue.ready = demoState.queue.ready.filter((r) => !ids.has(r.id));
-      return { ok: true, count: picked.length };
+      demoState.queue.ready = demoState.queue.ready.filter((r) => !ids.has(String(r.id)));
+      demoState.queue.running = demoState.queue.jobs.some((j) => j.status === 'running');
+      demoState.queue.busy = demoState.queue.running;
+      return structuredClone(demoState.queue);
     }
     case 'queue.enqueue_file':
       demoState.queue.jobs.unshift({
@@ -194,7 +203,10 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
         course_title: String(params.course_title || '本地导入'),
         lecture_date: new Date().toISOString().slice(0, 10),
         status: 'running',
-        stage: '识别',
+        raw_status: 'running',
+        status_label: '正在本机识别',
+        stage: '本机识别',
+        stage_key: 'asr',
         stage_index: 2,
         stage_total: 4,
         done_blocks: 3,
@@ -202,23 +214,44 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
         elapsed_s: 64,
         eta_s: 210,
         model: 'Qwen3-ASR-1.7B · CUDA',
+        error: null,
+        review_blocked: false,
+        note_id: null,
       });
-      return { ok: true };
+      demoState.queue.running = true;
+      demoState.queue.busy = true;
+      return structuredClone(demoState.queue);
     case 'queue.pause':
       demoState.queue.paused = true;
+      demoState.queue.running = false;
+      demoState.queue.busy = false;
+      demoState.queue.pausing = false;
       demoState.queue.jobs.forEach((j) => {
-        if (j.status === 'running') j.status = 'paused';
+        if (j.status === 'running') {
+          j.status = 'paused';
+          j.raw_status = 'paused';
+          j.status_label = '已暂停';
+        }
       });
-      return { ok: true };
+      return structuredClone(demoState.queue);
     case 'queue.resume':
       demoState.queue.paused = false;
+      demoState.queue.pausing = false;
       demoState.queue.jobs.forEach((j) => {
-        if (j.status === 'paused') j.status = 'running';
+        if (j.status === 'paused' || j.status === 'queued') {
+          j.status = 'running';
+          j.raw_status = 'running';
+          j.status_label = `正在${j.stage}`;
+        }
       });
-      return { ok: true };
+      demoState.queue.running = demoState.queue.jobs.some((j) => j.status === 'running');
+      demoState.queue.busy = demoState.queue.running;
+      return structuredClone(demoState.queue);
     case 'sync.notes':
       demoState.queue.sync_local_sha = demoState.queue.sync_remote_sha;
-      return { ok: true, updated: 2, annotations_merged: 3 };
+      demoState.queue.sync_state = 'up_to_date';
+      demoState.queue.sync_synced_at = Date.now() / 1000;
+      return { ok: true, revision: demoState.queue.sync_local_sha, message: '已同步最新笔记与批注' };
     case 'notes.related_corpus':
       return demoState.notes.map((n) => ({
         id: n.id,
@@ -301,10 +334,24 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
     case 'sync.local_titles':
       return demoState.notes
         .filter((n) => n.sub_id)
-        .map((n) => ({ sub_id: n.sub_id, course_title: n.course_title, title: n.title, lecture_date: n.lecture_date }));
+        .map((n) => ({
+          sub_id: n.sub_id as string,
+          course_id: String(n.course_id),
+          course_title: n.course_title,
+          title: n.title,
+          lecture_date: n.lecture_date,
+          date: n.lecture_date,
+          shared_topic: '',
+          local_topic: demoState.localTopics[n.sub_id as string] || '',
+        }));
     case 'sync.save_local_title': {
-      const target = demoState.notes.find((n) => n.sub_id === params.sub_id);
-      if (target && params.topic) target.title = String(params.topic);
+      const sid = String(params.sub_id || '');
+      const topic = String(params.topic || '').trim();
+      if (topic && (topic.length < 2 || topic.length > 20)) {
+        throw new Error('课次标题需为 2 至 20 个可显示字符');
+      }
+      if (topic) demoState.localTopics[sid] = topic;
+      else delete demoState.localTopics[sid];
       return { ok: true };
     }
     case 'materials.references':
@@ -539,7 +586,11 @@ export const native = {
   },
   saveFile: async (opts: { title?: string; default_name?: string; extensions?: string[] }): Promise<string | null> => {
     if (isTauriRuntime()) {
-      return tauriInvoke<string | null>('save_file', opts);
+      return tauriInvoke<string | null>('save_file', {
+        title: opts.title,
+        defaultName: opts.default_name,
+        extensions: opts.extensions,
+      });
     }
     return opts.default_name || null;
   },

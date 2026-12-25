@@ -1,5 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { rpc } from './ipc';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { native, rpc } from './ipc';
+
+const mockInvoke = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => mockInvoke(...args),
+}));
+
+afterEach(() => {
+  mockInvoke.mockReset();
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
 
 describe('rpc demo transport', () => {
   it('responds to ping and returns structured note list', async () => {
@@ -52,5 +62,21 @@ describe('rpc demo transport', () => {
       requests: [{ note_id: 'remote-ds-07' }],
     });
     expect(pub.results[0]).toMatchObject({ note_id: 'remote-ds-07', status: 'failed' });
+  });
+
+  it('passes camelCase defaultName to Tauri save_file command', async () => {
+    (window as { __TAURI_INTERNALS__?: { invoke: unknown } }).__TAURI_INTERNALS__ = { invoke: mockInvoke };
+    mockInvoke.mockResolvedValue('/tmp/note.md');
+    const saved = await native.saveFile({
+      title: '导出 Markdown',
+      default_name: 'note.md',
+      extensions: ['md'],
+    });
+    expect(saved).toBe('/tmp/note.md');
+    expect(mockInvoke).toHaveBeenCalledWith('save_file', {
+      title: '导出 Markdown',
+      defaultName: 'note.md',
+      extensions: ['md'],
+    });
   });
 });

@@ -26,6 +26,7 @@ interface WorkbenchScreenProps {
   monitor: RecognitionMonitor;
   unpushedCount: number;
   profile: GithubProfile | null;
+  workspaceMode?: 'personal' | 'project';
   children: React.ReactNode;
 }
 
@@ -35,6 +36,7 @@ export function WorkbenchScreen({
   monitor,
   unpushedCount,
   profile,
+  workspaceMode,
   children,
 }: WorkbenchScreenProps) {
   const scrollRef = useRef<HTMLElement>(null);
@@ -115,7 +117,7 @@ export function WorkbenchScreen({
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {profile?.name || '项目工作区'}
+              {profile?.name || (workspaceMode === 'personal' ? '个人工作区' : '项目工作区')}
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>
               {profile?.login ? `@${profile.login}` : '本机 DPAPI 保护'}

@@ -5,6 +5,7 @@ import {
   DEMO_COURSES,
   DEMO_HARDWARE_HISTORY,
   DEMO_MATERIALS,
+  DEMO_MCP_STATUS,
   DEMO_NOTES,
   DEMO_PROFILE,
   DEMO_PROMPTS,
@@ -26,6 +27,7 @@ const demoState = {
   materials: structuredClone(DEMO_MATERIALS),
   prompts: structuredClone(DEMO_PROMPTS),
   settings: structuredClone(DEMO_SETTINGS),
+  mcp: structuredClone(DEMO_MCP_STATUS),
   localTopics: {} as Record<string, string>,
   hardwareTick: 0,
 };
@@ -495,6 +497,34 @@ export function demoDispatch(method: string, params: Record<string, unknown>): u
       demoState.settings.ffmpeg_path = 'C:\\Users\\Student\\AppData\\Local\\iCourseNotes\\bin\\ffmpeg.exe';
       demoState.settings.missing = demoState.settings.missing.filter((m) => m !== 'ffmpeg');
       return { ok: true, ffmpeg_path: demoState.settings.ffmpeg_path, already_installed: false };
+    case 'mcp.status':
+      return structuredClone(demoState.mcp);
+    case 'mcp.install': {
+      const target = String(params.agent || 'all');
+      demoState.mcp.agents = demoState.mcp.agents.map((a) =>
+        target === 'all' ? (a.detected || a.configured ? { ...a, configured: true, up_to_date: true } : a) : a.id === target ? { ...a, configured: true, up_to_date: true } : a
+      );
+      const visible = demoState.mcp.agents.filter((a) => a.detected || a.configured);
+      demoState.mcp.configured = demoState.mcp.agents.some((a) => a.configured);
+      demoState.mcp.connected_count = visible.filter((a) => a.configured).length;
+      demoState.mcp.up_to_date_count = visible.filter((a) => a.up_to_date).length;
+      demoState.mcp.detected_count = visible.length;
+      demoState.mcp.up_to_date = visible.length > 0 && visible.every((a) => a.up_to_date);
+      return structuredClone(demoState.mcp);
+    }
+    case 'mcp.uninstall': {
+      const target = String(params.agent || 'all');
+      demoState.mcp.agents = demoState.mcp.agents.map((a) =>
+        target === 'all' || a.id === target ? { ...a, configured: false, up_to_date: false } : a
+      );
+      const visible = demoState.mcp.agents.filter((a) => a.detected || a.configured);
+      demoState.mcp.configured = demoState.mcp.agents.some((a) => a.configured);
+      demoState.mcp.connected_count = visible.filter((a) => a.configured).length;
+      demoState.mcp.up_to_date_count = visible.filter((a) => a.up_to_date).length;
+      demoState.mcp.detected_count = visible.length;
+      demoState.mcp.up_to_date = visible.length > 0 && visible.every((a) => a.up_to_date);
+      return structuredClone(demoState.mcp);
+    }
     case 'profile.github':
       return DEMO_PROFILE;
     case 'accounts.list':

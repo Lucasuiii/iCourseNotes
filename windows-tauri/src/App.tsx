@@ -48,6 +48,7 @@ import type {
   GithubProfile,
   LocalTitleItem,
   MaterialFile,
+  McpStatusInfo,
   NoteMeta,
   NotePayload,
   QueueStatus,
@@ -126,9 +127,15 @@ function RecognizeTab({
 
 function SyncTab({
   monitor,
+  workspaceMode,
   repository,
   notes,
   syncing,
+  mcpStatus,
+  mcpBusy,
+  onRefreshMcp,
+  onInstallMcp,
+  onUninstallMcp,
   onSyncNotes,
   onOpenBatchReview,
   onOpenCompare,
@@ -137,9 +144,15 @@ function SyncTab({
   onGoToNote,
 }: {
   monitor: RecognitionMonitor;
+  workspaceMode?: 'personal' | 'project';
   repository: string;
   notes: NoteMeta[];
   syncing: boolean;
+  mcpStatus: McpStatusInfo | null;
+  mcpBusy: boolean;
+  onRefreshMcp: () => void;
+  onInstallMcp: (agentId?: string, label?: string) => void;
+  onUninstallMcp: (agentId?: string, label?: string) => void;
   onSyncNotes: (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => void;
   onOpenBatchReview: () => void;
   onOpenCompare: (noteId: string) => void;
@@ -150,10 +163,16 @@ function SyncTab({
   const syncStatus = useSyncStatus(monitor);
   return (
     <SyncView
+      workspaceMode={workspaceMode}
       repository={repository}
       queue={syncStatus}
       notes={notes}
       syncing={syncing}
+      mcpStatus={mcpStatus}
+      mcpBusy={mcpBusy}
+      onRefreshMcp={onRefreshMcp}
+      onInstallMcp={onInstallMcp}
+      onUninstallMcp={onUninstallMcp}
       onSyncNotes={onSyncNotes}
       onOpenBatchReview={onOpenBatchReview}
       onOpenCompare={onOpenCompare}
@@ -192,6 +211,8 @@ export default function App() {
 
   const [scanning, setScanning] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [mcpStatus, setMcpStatus] = useState<McpStatusInfo | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const [approvalTarget, setApprovalTarget] = useState<NoteMeta | null>(null);
@@ -321,6 +342,58 @@ export default function App() {
       toast(errorMessage(err), 'error');
     }
   }, [monitor, toast]);
+
+  const refreshMcp = useCallback(async () => {
+    try {
+      const info = await rpc.call<McpStatusInfo>('mcp.status');
+      setMcpStatus(info);
+    } catch {
+      // Keep previous status if probe fails transiently.
+    }
+  }, []);
+
+  const installMcp = useCallback(
+    async (agentId?: string, label?: string) => {
+      if (mcpBusy) return;
+      setMcpBusy(true);
+      try {
+        const info = await rpc.call<McpStatusInfo>('mcp.install', agentId ? { agent: agentId } : {});
+        setMcpStatus(info);
+        toast(
+          label ? `已为 ${label} 接入只读笔记 MCP` : `已接入 ${info.connected_count} 个本机 Agent（只读笔记 MCP）`,
+          'success'
+        );
+      } catch (err) {
+        toast(errorMessage(err), 'error');
+      } finally {
+        setMcpBusy(false);
+      }
+    },
+    [mcpBusy, toast]
+  );
+
+  const uninstallMcp = useCallback(
+    async (agentId?: string, label?: string) => {
+      if (mcpBusy) return;
+      setMcpBusy(true);
+      try {
+        const info = await rpc.call<McpStatusInfo>('mcp.uninstall', agentId ? { agent: agentId } : {});
+        setMcpStatus(info);
+        toast(label ? `已从 ${label} 移除 iCourseNotes MCP` : '已从本机 Agent 移除 iCourseNotes MCP', 'info');
+      } catch (err) {
+        toast(errorMessage(err), 'error');
+      } finally {
+        setMcpBusy(false);
+      }
+    },
+    [mcpBusy, toast]
+  );
+
+  useEffect(() => {
+    if (section === 'workbench' && wbTab === 'sync') {
+      void refreshMcp();
+    }
+  }, [section, wbTab, refreshMcp]);
 
   queueSettledRef.current = (event: QueueSettledEvent) => {
     if (event.pausedNow) {
@@ -721,6 +794,7 @@ export default function App() {
               monitor={monitor}
               unpushedCount={unpushedCount}
               profile={profile}
+              workspaceMode={settings?.workspace_mode}
             >
               {wbTab === 'recognize' && (
                 <RecognizeTab
@@ -797,9 +871,15 @@ export default function App() {
               {wbTab === 'sync' && (
                 <SyncTab
                   monitor={monitor}
+                  workspaceMode={settings?.workspace_mode}
                   repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
                   notes={notes}
                   syncing={syncing}
+                  mcpStatus={mcpStatus}
+                  mcpBusy={mcpBusy}
+                  onRefreshMcp={() => void refreshMcp()}
+                  onInstallMcp={(agentId, label) => void installMcp(agentId, label)}
+                  onUninstallMcp={(agentId, label) => void uninstallMcp(agentId, label)}
                   onSyncNotes={(opts) => void handleSync(opts)}
                   onOpenBatchReview={() => setBatchReviewOpen(true)}
                   onOpenCompare={async (noteId) => {

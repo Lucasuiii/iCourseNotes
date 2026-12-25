@@ -380,6 +380,36 @@ export interface RenderReport {
   unformattedMath?: number;
 }
 
+export interface McpAgentStatus {
+  id: string;
+  name: string;
+  format: 'json' | 'toml';
+  detected: boolean;
+  configured: boolean;
+  up_to_date: boolean;
+  config_error: string | null;
+  config_path: string;
+  short_path: string;
+}
+
+export interface McpStatusInfo {
+  ok: boolean;
+  server_available: boolean;
+  python_available: boolean;
+  configured: boolean;
+  up_to_date: boolean;
+  config_error: string | null;
+  config_path: string;
+  server_path: string;
+  notes_count: number;
+  connected_count: number;
+  up_to_date_count: number;
+  detected_count: number;
+  snippet_json: string;
+  snippet_toml: string;
+  agents: McpAgentStatus[];
+}
+
 export interface ToastMessage {
   id: number;
   text: string;

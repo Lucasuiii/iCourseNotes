@@ -8,8 +8,9 @@ import { AccountWorkspaceView } from '../views/AccountWorkspaceView';
 import { AIServicesView } from '../views/AIServicesView';
 import { LocalEnvView } from '../views/LocalEnvView';
 import { NotesScreen } from '../views/NotesScreen';
+import { SyncView } from '../views/SyncView';
 import { executeAnnotationSummaryExport, executeNoteExport, sanitizeFilename, type ExportDeps } from './exportActions';
-import type { AnnotationItem, EnvInstallProgress, NotePayload, SettingsSnapshot } from './types';
+import type { AnnotationItem, EnvInstallProgress, McpStatusInfo, NotePayload, SettingsSnapshot } from './types';
 
 const mockTauriInvoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -600,5 +601,103 @@ describe('Stage 4 architecture, modals, export actions, and theme listener', () 
     expect(container.textContent).toContain('模型下载中');
     expect(container.textContent).toContain('FFmpeg 网络错误');
     expect(container.textContent).not.toContain('GitHub CLI');
+  });
+
+  it('SyncView hides GitHub cards in personal mode and renders McpAccessCard in both modes', () => {
+    const mcpStatus: McpStatusInfo = {
+      ok: true,
+      server_available: true,
+      python_available: true,
+      configured: false,
+      up_to_date: false,
+      config_error: null,
+      config_path: 'C:\\Users\\test\\.gemini\\config\\mcp_config.json',
+      server_path: 'windows_app\\mcp_server.py',
+      notes_count: 5,
+      connected_count: 0,
+      up_to_date_count: 0,
+      detected_count: 1,
+      snippet_json: '{"mcpServers":{}}',
+      snippet_toml: '[mcp_servers.icoursenotes]',
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          format: 'toml',
+          detected: true,
+          configured: false,
+          up_to_date: false,
+          config_error: null,
+          config_path: 'C:\\Users\\test\\.codex\\config.toml',
+          short_path: '~/.codex/config.toml',
+        },
+      ],
+    };
+    const onInstallMcp = vi.fn();
+    const onUninstallMcp = vi.fn();
+    const personal = mountNode(
+      <SyncView
+        workspaceMode="personal"
+        repository="Lucasuiii/iCourseNotes"
+        queue={{ sync_state: 'unknown' }}
+        notes={[]}
+        syncing={false}
+        mcpStatus={mcpStatus}
+        mcpBusy={false}
+        onRefreshMcp={vi.fn()}
+        onInstallMcp={onInstallMcp}
+        onUninstallMcp={onUninstallMcp}
+        onSyncNotes={vi.fn()}
+        onOpenBatchReview={vi.fn()}
+        onOpenCompare={vi.fn()}
+        onBatchPublish={vi.fn()}
+        onOpenLocalTitles={vi.fn()}
+        onGoToNote={vi.fn()}
+      />
+    );
+    expect(personal.container.textContent).toContain('个人工作区只在本机保存笔记');
+    expect(personal.container.textContent).not.toContain('同步笔记与批注');
+    expect(personal.container.textContent).toContain('Agent 只读访问（MCP）');
+    expect(personal.container.textContent).toContain('Codex');
+    const installBtn = Array.from(personal.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('一键接入全部')
+    );
+    expect(installBtn).toBeTruthy();
+    act(() => {
+      installBtn?.click();
+    });
+    expect(onInstallMcp).toHaveBeenCalledTimes(1);
+
+    const project = mountNode(
+      <SyncView
+        workspaceMode="project"
+        repository="Lucasuiii/iCourseNotes"
+        queue={{ sync_state: 'unknown' }}
+        notes={[]}
+        syncing={false}
+        mcpStatus={{ ...mcpStatus, configured: true, up_to_date: true, connected_count: 1, up_to_date_count: 1, agents: [{ ...mcpStatus.agents[0], configured: true, up_to_date: true }] }}
+        mcpBusy={false}
+        onRefreshMcp={vi.fn()}
+        onInstallMcp={onInstallMcp}
+        onUninstallMcp={onUninstallMcp}
+        onSyncNotes={vi.fn()}
+        onOpenBatchReview={vi.fn()}
+        onOpenCompare={vi.fn()}
+        onBatchPublish={vi.fn()}
+        onOpenLocalTitles={vi.fn()}
+        onGoToNote={vi.fn()}
+      />
+    );
+    expect(project.container.textContent).toContain('同步笔记与批注');
+    expect(project.container.textContent).toContain('Agent 只读访问（MCP）');
+    expect(project.container.textContent).toContain('已接入 1 个本机 Agent');
+    const removeBtn = Array.from(project.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('移除全部')
+    );
+    expect(removeBtn).toBeTruthy();
+    act(() => {
+      removeBtn?.click();
+    });
+    expect(onUninstallMcp).toHaveBeenCalledTimes(1);
   });
 });

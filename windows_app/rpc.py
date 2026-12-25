@@ -29,7 +29,7 @@ from typing import Any, Callable, TextIO
 import urllib.request
 from uuid import uuid4
 
-from windows_app import cuda_setup, note_features
+from windows_app import cuda_setup, mcp_config, note_features
 from windows_app.settings import ClientError, default_workspace, resolve_workspace_mode
 
 PROTOCOL_VERSION = '1.1'
@@ -1035,6 +1035,11 @@ class RpcServer:
             'env.install_ffmpeg': self._handle_install_ffmpeg,
             'env.progress': lambda _p: cuda_setup.read_env_progress(),
             'env.doctor': self._handle_env_doctor,
+
+            # Read-only MCP agent integration (does not acquire controller lock)
+            'mcp.status': lambda _p: mcp_config.mcp_status_payload(self.workspace),
+            'mcp.install': lambda p: mcp_config.install_mcp(self.workspace, p.get('agent')),
+            'mcp.uninstall': lambda p: mcp_config.uninstall_mcp(self.workspace, p.get('agent')),
 
             # Profile, UI preferences, Reader state, Accounts
             'profile.github': lambda _p: _github_profile(),

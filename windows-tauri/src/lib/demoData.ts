@@ -6,6 +6,7 @@ import type {
   GithubProfile,
   HardwareSample,
   MaterialFile,
+  McpStatusInfo,
   NotePayload,
   QueueStatus,
   RemoteComparison,
@@ -478,4 +479,68 @@ export const DEMO_REMOTE_COMPARE: RemoteComparison = {
   local_model: 'Qwen3-ASR-1.7B + Gemini 2.5 Pro',
   remote_excerpt: '## 一、拥塞控制基础\n\nTCP 通过 cwnd 动态调节发送速率，在丢包时按乘性减原则收缩窗口。',
   local_excerpt: '## 一、拥塞控制的四个阶段\n\n新增 BBR 与 Cubic 课堂板书对比图（共 4 张原图），并补全 3 个重复 ACK 触发快重传的推导。',
+};
+
+export const DEMO_MCP_STATUS: McpStatusInfo = {
+  ok: true,
+  server_available: true,
+  python_available: true,
+  configured: true,
+  up_to_date: false,
+  config_error: null,
+  config_path: 'C:\\Users\\Student\\.gemini\\config\\mcp_config.json',
+  server_path: 'runtime-bundle\\windows_app\\mcp_server.py',
+  notes_count: 14,
+  connected_count: 1,
+  up_to_date_count: 1,
+  detected_count: 2,
+  snippet_json: JSON.stringify(
+    {
+      mcpServers: {
+        icoursenotes: {
+          command: 'python.exe',
+          args: ['-m', 'windows_app.mcp_server', '--workspace', 'C:\\Users\\Student\\AppData\\Local\\iCourseNotes'],
+        },
+      },
+    },
+    null,
+    2
+  ),
+  snippet_toml:
+    '[mcp_servers.icoursenotes]\ncommand = "python.exe"\nargs = ["-m", "windows_app.mcp_server", "--workspace", "C:\\\\Users\\\\Student\\\\AppData\\\\Local\\\\iCourseNotes"]',
+  agents: [
+    {
+      id: 'antigravity',
+      name: 'Antigravity',
+      format: 'json',
+      detected: true,
+      configured: true,
+      up_to_date: true,
+      config_error: null,
+      config_path: 'C:\\Users\\Student\\.gemini\\config\\mcp_config.json',
+      short_path: '~/.gemini/config/mcp_config.json',
+    },
+    {
+      id: 'claude_code',
+      name: 'Claude Code',
+      format: 'json',
+      detected: true,
+      configured: false,
+      up_to_date: false,
+      config_error: null,
+      config_path: 'C:\\Users\\Student\\.claude.json',
+      short_path: '~/.claude.json',
+    },
+    {
+      id: 'codex',
+      name: 'Codex',
+      format: 'toml',
+      detected: false,
+      configured: false,
+      up_to_date: false,
+      config_error: null,
+      config_path: 'C:\\Users\\Student\\.codex\\config.toml',
+      short_path: '~/.codex/config.toml',
+    },
+  ],
 };

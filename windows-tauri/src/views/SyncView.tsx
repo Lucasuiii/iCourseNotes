@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, CloudDownload, Edit3, GitCompare, Upload } from 'lucide-react';
+import { McpAccessCard } from '../components/McpAccessCard';
 import { isReviewableNote } from '../lib/notesUtils';
-import type { NoteMeta, QueueStatus, SyncState } from '../lib/types';
+import type { McpStatusInfo, NoteMeta, QueueStatus, SyncState } from '../lib/types';
 
 function formatSha(sha: string | null | undefined): string {
   if (!sha) return '—';
@@ -9,10 +10,16 @@ function formatSha(sha: string | null | undefined): string {
 }
 
 interface SyncViewProps {
+  workspaceMode?: 'personal' | 'project';
   repository: string;
   queue: Pick<QueueStatus, 'sync_state' | 'sync_local_sha' | 'sync_remote_sha' | 'sync_synced_at'>;
   notes: NoteMeta[];
   syncing: boolean;
+  mcpStatus?: McpStatusInfo | null;
+  mcpBusy?: boolean;
+  onRefreshMcp?: () => void;
+  onInstallMcp?: (agentId?: string, label?: string) => void;
+  onUninstallMcp?: (agentId?: string, label?: string) => void;
   onSyncNotes: (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => void;
   onOpenBatchReview: () => void;
   onOpenCompare: (noteId: string) => void;
@@ -22,10 +29,16 @@ interface SyncViewProps {
 }
 
 export function SyncView({
+  workspaceMode = 'project',
   repository,
   queue,
   notes,
   syncing,
+  mcpStatus = null,
+  mcpBusy = false,
+  onRefreshMcp = () => {},
+  onInstallMcp = () => {},
+  onUninstallMcp = () => {},
   onSyncNotes,
   onOpenBatchReview,
   onOpenCompare,
@@ -33,6 +46,7 @@ export function SyncView({
   onOpenLocalTitles,
   onGoToNote,
 }: SyncViewProps) {
+  const isPersonal = workspaceMode === 'personal';
   const unapproved = notes.filter((n) => isReviewableNote(n));
   const pushable = notes.filter((n) => n.source === 'local' && n.status === 'approved');
   const published = notes.filter((n) => n.source === 'remote' || n.status === 'published').slice(0, 6);
@@ -69,12 +83,22 @@ export function SyncView({
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">同步</h1>
-          <p className="page-subtitle">与 GitHub 加密笔记库（data 分支）双向同步正文、批注与共享课次标题</p>
+          <h1 className="page-title">{isPersonal ? '同步与接入' : '同步'}</h1>
+          <p className="page-subtitle">
+            {isPersonal
+              ? '个人工作区只在本机保存笔记；可在此将本机笔记以只读 MCP 方式接入 AI Agent'
+              : '与 GitHub 加密笔记库（data 分支）双向同步正文、批注与共享课次标题'}
+          </p>
         </div>
       </div>
 
-      <section className="card stack" style={{ gap: 12 }}>
+      {isPersonal ? (
+        <section className="card-subtle" style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+          个人工作区只在本机保存笔记，不访问 GitHub。如需与 GitHub 笔记库同步，可在「账号与工作区」切换至项目工作区。
+        </section>
+      ) : (
+        <>
+          <section className="card stack" style={{ gap: 12 }}>
         <div className="row-between">
           <div>
             <div className="row" style={{ gap: 8 }}>
@@ -242,6 +266,16 @@ export function SyncView({
           </tbody>
         </table>
       </section>
+        </>
+      )}
+
+      <McpAccessCard
+        status={mcpStatus}
+        busy={mcpBusy}
+        onRefresh={onRefreshMcp}
+        onInstall={onInstallMcp}
+        onUninstall={onUninstallMcp}
+      />
     </>
   );
 }

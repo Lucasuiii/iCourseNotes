@@ -2644,6 +2644,8 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
             model_dir = root / 'model'
             model_dir.mkdir()
             (model_dir / 'config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'preprocessor_config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'tokenizer_config.json').write_text('{}', encoding='utf-8')
             (model_dir / 'model.safetensors').write_bytes(b'x')
 
             def fake_snapshot(_repo, *, revision=None, allow_patterns=None, tqdm_class=None):
@@ -2911,6 +2913,22 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
         self.assertEqual(torch_backend.select_cuda_batch_size(6 * gib), 2)
         self.assertEqual(torch_backend.select_cuda_batch_size(4 * gib), 1)
         self.assertEqual(torch_backend.select_cuda_batch_size(24 * gib, low_memory=True), 1)
+
+    def test_resolve_model_requires_preprocessor_and_tokenizer_configs(self):
+        from windows_app.cuda import resolve_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / 'qwen'
+            model_dir.mkdir()
+            (model_dir / 'config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'tokenizer_config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'model.safetensors').write_bytes(b'x')
+            with self.assertRaises(FileNotFoundError) as ctx:
+                resolve_model(str(model_dir))
+            self.assertIn('preprocessor_config.json', str(ctx.exception))
+
+            (model_dir / 'preprocessor_config.json').write_text('{}', encoding='utf-8')
+            self.assertEqual(resolve_model(str(model_dir)), model_dir.resolve())
 
     def test_windows_mcp_server_read_only_tools_and_concurrent_controller_lock(self):
         import base64

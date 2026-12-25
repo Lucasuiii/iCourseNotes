@@ -114,6 +114,8 @@ class WindowsClientTests(unittest.TestCase):
 
         qwen.Qwen3ASRModel = SimpleNamespace(from_pretrained=load)
         (self.root/'config.json').write_text('{}')
+        (self.root/'preprocessor_config.json').write_text('{}')
+        (self.root/'tokenizer_config.json').write_text('{}')
         (self.root/'model.safetensors').touch()
         with patch.dict(sys.modules, {'torch': torch, 'qwen_asr': qwen,
                                       'transformers': SimpleNamespace(modeling_utils=SimpleNamespace(safe_open=open))}):
@@ -134,6 +136,8 @@ class WindowsClientTests(unittest.TestCase):
         import numpy as np
 
         (self.root / 'config.json').write_text('{}')
+        (self.root / 'preprocessor_config.json').write_text('{}')
+        (self.root / 'tokenizer_config.json').write_text('{}')
         (self.root / 'model.safetensors').touch()
         backend = TorchCudaTranscriber(self.root)
         torch_mod = ModuleType('torch')

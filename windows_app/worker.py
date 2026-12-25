@@ -64,10 +64,11 @@ def configure(settings, *, model_download=False, root=None):
 
 def prepare_model(settings):
     import threading
+    import huggingface_hub
     from huggingface_hub import snapshot_download
     from src.ai.qwen_model import MODEL, REVISION
     from windows_app import cuda_setup
-    from windows_app.cuda import MODEL_FILES, resolve_model
+    from windows_app.cuda import MODEL_FILES, REQUIRED_MODEL_FILES, resolve_model
 
     if settings['values'].get('model'):
         raise ClientError('已选择本机模型目录。请在设置中选择使用自动缓存后再下载。')
@@ -183,12 +184,24 @@ def prepare_model(settings):
             cls._cls_lock = lock
 
     try:
+        # Sync huggingface_hub's cached ENDPOINT with the runtime mirror choice.
+        hf_constants = getattr(huggingface_hub, 'constants', None)
+        if hf_constants is not None and hasattr(hf_constants, 'ENDPOINT'):
+            hf_constants.ENDPOINT = os.environ.get('HF_ENDPOINT') or 'https://huggingface.co'
         path = snapshot_download(
             MODEL,
             revision=REVISION,
             allow_patterns=MODEL_FILES,
             tqdm_class=_SnapshotProgressTqdm,
         )
+        # Self-heal partial cached snapshots missing required config files (e.g. preprocessor_config.json).
+        missing_required = [name for name in REQUIRED_MODEL_FILES if not (Path(path) / name).is_file()]
+        if missing_required:
+            hf_download = getattr(huggingface_hub, 'hf_hub_download', None)
+            if hf_download is None:
+                from huggingface_hub import hf_hub_download as hf_download
+            for filename in missing_required:
+                hf_download(MODEL, filename=filename, revision=REVISION, force_download=True)
         cuda_setup.write_env_progress(
             'model',
             active=True,

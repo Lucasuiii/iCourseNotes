@@ -14,7 +14,12 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { ReaderFrame, type ReaderFrameHandle } from '../components/ReaderFrame';
+import {
+  ReaderFrame,
+  type AnnotationTargetPayload,
+  type ReaderFrameHandle,
+  type RelatedTargetPayload,
+} from '../components/ReaderFrame';
 import {
   canReorderCourses,
   getReviewBannerState,
@@ -23,14 +28,22 @@ import {
   reorderCourseKeys,
 } from '../lib/notesUtils';
 import { courseTint } from '../lib/theme';
-import type { Accent, AnnotationItem, GithubProfile, NoteMeta, NotePayload, RenderReport, Surface } from '../lib/types';
+import type {
+  Accent,
+  AnnotationItem,
+  GithubProfile,
+  NoteMeta,
+  NotePayload,
+  ReaderLocationRequest,
+  RenderReport,
+  Surface,
+} from '../lib/types';
 
 interface NotesScreenProps {
   notes: NoteMeta[];
   selectedNoteId: string;
   activeNote: NotePayload | null;
   annotations: AnnotationItem[];
-  allAnnotations: AnnotationItem[];
   profile: GithubProfile | null;
   isDemoMode?: boolean;
   sidebarOpen: boolean;
@@ -57,10 +70,14 @@ interface NotesScreenProps {
   onTocDrawerChange: (active: boolean, open: boolean) => void;
   onPosition: (noteId: string, pos: unknown) => void;
   onLookupRelated: (payload: Record<string, unknown>) => void;
-  onOpenRelatedTarget: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
-  onOpenAnnotationTarget: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
+  onOpenRelatedTarget: (payload: RelatedTargetPayload) => void;
+  onOpenAnnotationTarget: (payload: AnnotationTargetPayload) => void;
   onHandoutClick: (index: number, page: number) => void;
   onExportAnnotationSummary: (payload: { format: string; title: string; items: AnnotationItem[] }) => void;
+  initialPosition?: unknown;
+  pendingRequest?: ReaderLocationRequest | null;
+  onConsumePendingRequest?: () => void;
+  onReaderReady?: () => void;
   theme: 'light' | 'dark';
   surface: Surface;
   accent: Accent;
@@ -112,6 +129,10 @@ export function NotesScreen(props: NotesScreenProps) {
     onOpenAnnotationTarget,
     onHandoutClick,
     onExportAnnotationSummary,
+    initialPosition,
+    pendingRequest,
+    onConsumePendingRequest,
+    onReaderReady,
     theme,
     surface,
     accent,
@@ -129,10 +150,30 @@ export function NotesScreen(props: NotesScreenProps) {
   const [renderReport, setRenderReport] = useState<RenderReport | null>(null);
   const [resizing, setResizing] = useState(false);
   const reprocessRef = useRef<HTMLDivElement>(null);
+  const syncedSelectedNoteIdRef = useRef<string>('');
 
   useEffect(() => {
-    if (!activeTerm && terms[0]) setActiveTerm(terms[0]);
-  }, [terms, activeTerm]);
+    if (!selectedNoteId) {
+      syncedSelectedNoteIdRef.current = '';
+      if ((!activeTerm || !terms.includes(activeTerm)) && terms[0]) {
+        setActiveTerm(terms[0]);
+      }
+      return;
+    }
+    if (selectedNoteId !== syncedSelectedNoteIdRef.current) {
+      const target = notes.find((n) => n.id === selectedNoteId);
+      if (target) {
+        syncedSelectedNoteIdRef.current = selectedNoteId;
+        if (target.term && target.term !== activeTerm) {
+          setActiveTerm(target.term);
+          return;
+        }
+      }
+    }
+    if ((!activeTerm || !terms.includes(activeTerm)) && terms[0]) {
+      setActiveTerm(terms[0]);
+    }
+  }, [selectedNoteId, notes, terms, activeTerm]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -220,9 +261,11 @@ export function NotesScreen(props: NotesScreenProps) {
       setResizing(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const isSearching = !canReorderCourses(searchQuery);
@@ -456,7 +499,7 @@ export function NotesScreen(props: NotesScreenProps) {
         />
       )}
 
-      <section className="reader-pane">
+      <section className={`reader-pane ${resizing ? 'resizing' : ''}`}>
         {showReviewBanner && activeNote && (
           <div className="review-banner">
             <div className="row" style={{ gap: 8, minWidth: 0 }}>
@@ -577,12 +620,17 @@ export function NotesScreen(props: NotesScreenProps) {
         <ReaderFrame
           ref={readerRef}
           note={activeNote}
-          annotations={annotations}
+          allAnnotations={annotations}
           theme={theme}
           surface={surface}
           accent={accent}
           scale={scale}
           neighbors={neighbors}
+          initialPosition={initialPosition}
+          pendingRequest={pendingRequest}
+          searchQuery={searchQuery}
+          onConsumePendingRequest={onConsumePendingRequest}
+          onReaderReady={onReaderReady}
           onRendered={setRenderReport}
           onNavigate={(dir) => {
             const target = dir === 'previous' ? neighbors.previous : neighbors.next;

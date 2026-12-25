@@ -46,6 +46,8 @@ export interface NoteMeta {
   term: string;
   title: string;
   lecture_date: string;
+  date?: string;
+  term_label?: string;
   sub_id?: string;
   version?: string;
   summary_model?: string;
@@ -53,23 +55,60 @@ export interface NoteMeta {
   has_transcript?: boolean;
 }
 
+export interface HandoutCitation {
+  id: string;
+  digest: string;
+  pages: number[];
+}
+
+export interface AnnotationPassage {
+  note_id: string;
+  heading: string;
+  anchor: string;
+  caption: string;
+  excerpt: string;
+}
+
+export interface ReaderLocationRequest {
+  annotationId?: string;
+  heading?: string;
+  query?: string;
+  anchor?: string;
+  position?: unknown;
+}
+
 export interface NotePayload extends NoteMeta {
   summary: string;
   transcript?: string;
   figures?: Array<{ id: string; data?: string; caption?: string; timestamp?: string }>;
-  handout_citations?: Array<{ index: number; page: number; name?: string }>;
+  handout_citations?: HandoutCitation[];
   katex_errors?: number;
 }
 
 export interface AnnotationItem {
   id: string;
+  lecture_key: string;
   note_id: string;
-  kind: 'highlight' | 'formula' | 'star' | 'note' | 'todo';
-  text: string;
-  comment?: string;
-  heading?: string;
-  anchor?: string;
-  updated_at?: string;
+  course_id: string;
+  course_title: string;
+  lecture_title: string;
+  date: string;
+  term_label?: string;
+  kind: 'highlight' | 'formula';
+  heading: string;
+  quote: string;
+  prefix?: string;
+  suffix?: string;
+  formula_tex?: string;
+  tag: string;
+  priority?: number;
+  labels?: string[];
+  links?: string[];
+  passages?: AnnotationPassage[];
+  note?: string;
+  created_at: number;
+  updated_at: number;
+  deleted_at?: number | null;
 }
 
 export type JobCanonicalStatus =

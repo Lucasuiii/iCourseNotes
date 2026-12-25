@@ -145,11 +145,43 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
       return { ok: true, path: params.path };
     case 'annotations.list':
       return [...demoState.annotations];
-    case 'annotations.for_note':
-      return demoState.annotations.filter((a) => a.note_id === params.note_id);
+    case 'annotations.for_note': {
+      const targetNote = (params.note as Partial<NoteMeta> | undefined) || demoState.notes.find((n) => n.id === params.note_id);
+      const lkey = String(targetNote?.sub_id || params.note_id || '');
+      return demoState.annotations.filter(
+        (a) => a.note_id === params.note_id || (Boolean(lkey) && a.lecture_key === lkey)
+      );
+    }
     case 'annotations.upsert': {
-      const payload = (params.payload || params) as AnnotationItem;
-      const item: AnnotationItem = { ...payload, id: payload.id || `ann-${Date.now()}`, updated_at: new Date().toISOString() };
+      const payload = (params.payload || params) as Partial<AnnotationItem>;
+      const now = Date.now() / 1000;
+      const id = payload.id || `ann_${Date.now().toString(36)}`;
+      const existing = demoState.annotations.find((a) => a.id === id);
+      const item: AnnotationItem = {
+        id,
+        lecture_key: payload.lecture_key || existing?.lecture_key || payload.note_id || '',
+        note_id: payload.note_id || existing?.note_id || '',
+        course_id: payload.course_id || existing?.course_id || '',
+        course_title: payload.course_title || existing?.course_title || '',
+        lecture_title: payload.lecture_title || existing?.lecture_title || '',
+        date: payload.date || existing?.date || '',
+        term_label: payload.term_label || existing?.term_label || '',
+        kind: payload.kind === 'formula' ? 'formula' : 'highlight',
+        heading: payload.heading || existing?.heading || '',
+        quote: payload.quote || existing?.quote || '',
+        prefix: payload.prefix ?? existing?.prefix ?? '',
+        suffix: payload.suffix ?? existing?.suffix ?? '',
+        formula_tex: payload.formula_tex ?? existing?.formula_tex ?? '',
+        tag: payload.tag ?? existing?.tag ?? '',
+        priority: payload.priority ?? existing?.priority ?? 0,
+        labels: payload.labels ?? existing?.labels ?? [],
+        links: payload.links ?? existing?.links ?? [],
+        passages: payload.passages ?? existing?.passages ?? [],
+        note: payload.note ?? existing?.note ?? '',
+        created_at: existing?.created_at ?? payload.created_at ?? now,
+        updated_at: now,
+        deleted_at: null,
+      };
       const idx = demoState.annotations.findIndex((a) => a.id === item.id);
       if (idx >= 0) demoState.annotations[idx] = item;
       else demoState.annotations.unshift(item);
@@ -636,5 +668,15 @@ export const native = {
       return tauriInvoke<string>('export_merged_pdf', { entries, outputPath });
     }
     throw new Error('原生 WebView2 合并 PDF 导出仅在 Windows Tauri 桌面端可用。');
+  },
+  exportAnnotationSummaryPdf: async (
+    items: AnnotationItem[],
+    title: string,
+    outputPath: string
+  ): Promise<string> => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string>('export_annotation_summary_pdf', { items, title, outputPath });
+    }
+    throw new Error('原生 WebView2 标记汇总 PDF 导出仅在 Windows Tauri 桌面端可用。');
   },
 };

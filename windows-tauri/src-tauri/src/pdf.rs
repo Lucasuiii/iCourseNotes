@@ -32,6 +32,45 @@ pub struct PdfMergeEntry {
 }
 
 #[cfg(any(target_os = "windows", test))]
+pub(crate) enum PdfRenderSource {
+    Note { payload: Value, options: Value },
+    AnnotationSummary { items: Value, title: String },
+}
+
+#[cfg(target_os = "windows")]
+struct PdfRenderTask {
+    pub source: PdfRenderSource,
+    pub output_path: String,
+    pub no_overwrite: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn build_render_script(source: &PdfRenderSource) -> Result<String, String> {
+    match source {
+        PdfRenderSource::Note { payload, options } => {
+            let payload_json =
+                serde_json::to_string(payload).map_err(|e| format!("序列化笔记数据失败: {e}"))?;
+            let mut opts = options.clone();
+            if let Some(obj) = opts.as_object_mut() {
+                obj.insert("print".into(), Value::Bool(true));
+            }
+            let opts_json =
+                serde_json::to_string(&opts).map_err(|e| format!("序列化打印选项失败: {e}"))?;
+            Ok(format!("window.ICSApp.load({payload_json}, {opts_json});"))
+        }
+        PdfRenderSource::AnnotationSummary { items, title } => {
+            let items_json =
+                serde_json::to_string(items).map_err(|e| format!("序列化批注清单失败: {e}"))?;
+            let title_json =
+                serde_json::to_string(title).map_err(|e| format!("序列化清单标题失败: {e}"))?;
+            Ok(format!(
+                "window.ICSApp.loadAnnotationsSummaryForPrint({items_json}, {title_json});"
+            ))
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn validate_pdf_file(path: &Path) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("读取导出 PDF 失败: {e}"))?;
     if meta.len() <= 512 {
@@ -113,6 +152,44 @@ pub async fn export_notes_to_pdfs(
     app: AppHandle,
     jobs: Vec<PdfNoteJob>,
 ) -> Result<Vec<String>, String> {
+    let tasks = jobs
+        .into_iter()
+        .map(|job| PdfRenderTask {
+            source: PdfRenderSource::Note {
+                payload: job.payload,
+                options: job.options,
+            },
+            output_path: job.output_path,
+            no_overwrite: job.no_overwrite,
+        })
+        .collect();
+    export_render_tasks(app, tasks).await
+}
+
+#[cfg(target_os = "windows")]
+pub async fn export_annotation_summary_pdf(
+    app: AppHandle,
+    items: Value,
+    title: String,
+    output_path: String,
+) -> Result<String, String> {
+    let mut paths = export_render_tasks(
+        app,
+        vec![PdfRenderTask {
+            source: PdfRenderSource::AnnotationSummary { items, title },
+            output_path: output_path.clone(),
+            no_overwrite: false,
+        }],
+    )
+    .await?;
+    Ok(paths.pop().unwrap_or(output_path))
+}
+
+#[cfg(target_os = "windows")]
+async fn export_render_tasks(
+    app: AppHandle,
+    tasks: Vec<PdfRenderTask>,
+) -> Result<Vec<String>, String> {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -123,7 +200,7 @@ pub async fn export_notes_to_pdfs(
     static EXPORT_SEQ: AtomicU64 = AtomicU64::new(1);
     static PDF_EXPORT_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 
-    if jobs.is_empty() {
+    if tasks.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -166,15 +243,15 @@ pub async fn export_notes_to_pdfs(
         return Err("共享阅读器初始化超时（20 秒）。".into());
     }
 
-    let mut exported = Vec::with_capacity(jobs.len());
+    let mut exported = Vec::with_capacity(tasks.len());
     let mut seq: u64 = 0;
 
-    for job in jobs {
+    for task in tasks {
         seq += 1;
         let expected_title = format!("__ICS_PRINT_READY__:{seq}");
-        let target_pdf = PathBuf::from(&job.output_path);
-        if job.no_overwrite && target_pdf.exists() {
-            return Err(format!("目标文件已存在，已拒绝覆盖：{}", job.output_path));
+        let target_pdf = PathBuf::from(&task.output_path);
+        if task.no_overwrite && target_pdf.exists() {
+            return Err(format!("目标文件已存在，已拒绝覆盖：{}", task.output_path));
         }
         if let Some(parent) = target_pdf.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建输出目录失败: {e}"))?;
@@ -188,16 +265,7 @@ pub async fn export_notes_to_pdfs(
         ));
         let temp_guard = TempFileGuard(temp_pdf.clone());
 
-        let payload_json =
-            serde_json::to_string(&job.payload).map_err(|e| format!("序列化笔记数据失败: {e}"))?;
-        let mut opts = job.options.clone();
-        if let Some(obj) = opts.as_object_mut() {
-            obj.insert("print".into(), Value::Bool(true));
-        }
-        let opts_json =
-            serde_json::to_string(&opts).map_err(|e| format!("序列化打印选项失败: {e}"))?;
-
-        let script = format!("window.ICSApp.load({payload_json}, {opts_json});");
+        let script = build_render_script(&task.source)?;
         win.eval(&script)
             .map_err(|e| format!("加载打印内容失败: {e}"))?;
 
@@ -210,7 +278,7 @@ pub async fn export_notes_to_pdfs(
             Ok(Ok(_))
         );
         if !print_ok {
-            return Err(format!("等待打印排版完成超时（{}）。", job.output_path));
+            return Err(format!("等待打印排版完成超时（{}）。", task.output_path));
         }
 
         let (tx, rx) = oneshot::channel::<Result<(), String>>();
@@ -272,13 +340,13 @@ pub async fn export_notes_to_pdfs(
         }
 
         validate_pdf_file(&temp_pdf)?;
-        if job.no_overwrite && target_pdf.exists() {
-            return Err(format!("目标文件已存在，已拒绝覆盖：{}", job.output_path));
+        if task.no_overwrite && target_pdf.exists() {
+            return Err(format!("目标文件已存在，已拒绝覆盖：{}", task.output_path));
         }
         std::fs::rename(&temp_pdf, &target_pdf)
             .map_err(|e| format!("保存导出 PDF 失败: {e}"))?;
         std::mem::forget(temp_guard);
-        exported.push(job.output_path);
+        exported.push(task.output_path);
     }
 
     drop(win_guard);
@@ -293,9 +361,20 @@ pub async fn export_notes_to_pdfs(
     Err("原生 WebView2 PDF 导出仅在 Windows 平台可用。".into())
 }
 
+#[cfg(not(target_os = "windows"))]
+pub async fn export_annotation_summary_pdf(
+    _app: AppHandle,
+    _items: Value,
+    _title: String,
+    _output_path: String,
+) -> Result<String, String> {
+    Err("原生 WebView2 PDF 导出仅在 Windows 平台可用。".into())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_pdf_file;
+    use super::{build_render_script, validate_pdf_file, PdfRenderSource};
+    use serde_json::json;
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     use tokio::sync::watch;
@@ -351,5 +430,28 @@ mod tests {
             Ok(Ok(_))
         );
         assert!(print_ok);
+    }
+
+    #[test]
+    fn build_render_script_handles_note_and_annotation_summary() {
+        let note_script = build_render_script(&PdfRenderSource::Note {
+            payload: json!({ "id": "local:1", "title": "测试\"引号\"" }),
+            options: json!({ "transcript": true, "print": false }),
+        })
+        .unwrap();
+        assert!(note_script.starts_with("window.ICSApp.load("));
+        assert!(note_script.ends_with(");"));
+        assert!(note_script.contains("\"print\":true"));
+        assert!(note_script.contains("\"transcript\":true"));
+
+        let summary_script = build_render_script(&PdfRenderSource::AnnotationSummary {
+            items: json!([{ "id": "ann_1", "quote": "最大流 \"最小割\"" }]),
+            title: "全部课程 · 标记汇总".into(),
+        })
+        .unwrap();
+        assert!(summary_script.starts_with("window.ICSApp.loadAnnotationsSummaryForPrint("));
+        assert!(summary_script.ends_with(");"));
+        assert!(summary_script.contains("最大流 \\\"最小割\\\""));
+        assert!(summary_script.contains("\"全部课程 · 标记汇总\""));
     }
 }

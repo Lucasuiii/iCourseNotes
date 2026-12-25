@@ -269,6 +269,16 @@ pub async fn export_merged_pdf(
     Ok(output_path)
 }
 
+#[tauri::command]
+pub async fn export_annotation_summary_pdf(
+    app: tauri::AppHandle,
+    items: Value,
+    title: String,
+    output_path: String,
+) -> Result<String, String> {
+    crate::pdf::export_annotation_summary_pdf(app, items, title, output_path).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::SAFE_OPEN_EXTS;

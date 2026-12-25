@@ -158,7 +158,7 @@ async fn run_smoke_test(
         }));
     }
 
-    pdf::export_notes_to_pdfs(app, jobs).await?;
+    pdf::export_notes_to_pdfs(app.clone(), jobs).await?;
 
     let merged_pdf = out_dir.join("merged.pdf");
     bridge
@@ -172,9 +172,20 @@ async fn run_smoke_test(
         .await?;
     let _ = std::fs::remove_dir_all(&temp_dir);
 
+    let annotations = bridge.call("annotations.list", json!({})).await?;
+    let summary_pdf = out_dir.join("summary.pdf");
+    pdf::export_annotation_summary_pdf(
+        app,
+        annotations,
+        "标记汇总烟雾测试".into(),
+        summary_pdf.to_string_lossy().to_string(),
+    )
+    .await?;
+
     let full_bytes = std::fs::read(&full_pdf).map_err(|e| e.to_string())?;
     let clean_bytes = std::fs::read(&clean_pdf).map_err(|e| e.to_string())?;
     let merged_bytes = std::fs::read(&merged_pdf).map_err(|e| e.to_string())?;
+    let summary_bytes = std::fs::read(&summary_pdf).map_err(|e| e.to_string())?;
 
     Ok(json!({
         "ok": true,
@@ -188,6 +199,7 @@ async fn run_smoke_test(
         "full_pdf_bytes": full_bytes.len(),
         "clean_pdf_bytes": clean_bytes.len(),
         "merged_pdf_bytes": merged_bytes.len(),
+        "summary_pdf_bytes": summary_bytes.len(),
     }))
 }
 
@@ -244,6 +256,7 @@ pub fn run() {
             commands::export_note_pdf,
             commands::export_batch_pdf,
             commands::export_merged_pdf,
+            commands::export_annotation_summary_pdf,
         ])
         .build(tauri::generate_context!())
         .expect("error while building iCourseNotes Tauri application");

@@ -1,12 +1,16 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import type { Accent, AnnotationItem, NotePayload, RenderReport, Surface } from '../lib/types';
+import { normalizeReaderNotePayload } from '../lib/readerBridge';
+import type { Accent, AnnotationItem, NotePayload, ReaderLocationRequest, RenderReport, Surface } from '../lib/types';
 
 export interface ReaderFrameHandle {
   toggleToc: () => void;
   toggleAnnotationsSummary: (items: AnnotationItem[], title?: string) => void;
+  closeAnnotationsSummary: () => void;
   toggleAnnotationsVisible: () => boolean;
-  openLocation: (req: unknown) => void;
+  openLocation: (req: ReaderLocationRequest) => void;
   receiveRelatedResults: (payload: unknown) => void;
+  respondRelatedLookup: (request: Record<string, unknown>, rows: unknown[] | null | false) => void;
+  resetRetrievalIndex: () => void;
   currentPosition: () => unknown;
 }
 
@@ -15,14 +19,37 @@ interface ReaderMessage {
   [key: string]: unknown;
 }
 
+export interface RelatedTargetPayload {
+  noteId: string;
+  heading?: string;
+  anchor?: string;
+  query?: string;
+  returnPosition?: unknown;
+}
+
+export interface AnnotationTargetPayload {
+  annotationId: string;
+  lectureKey: string;
+  noteId: string;
+  courseId?: string;
+  heading?: string;
+  quote?: string;
+  returnPosition?: unknown;
+}
+
 interface ReaderFrameProps {
   note: NotePayload | null;
-  annotations: AnnotationItem[];
+  allAnnotations: AnnotationItem[];
   theme: 'light' | 'dark';
   surface: Surface;
   accent: Accent;
   scale: number;
   neighbors: { previous?: { id: string; title: string } | null; next?: { id: string; title: string } | null };
+  initialPosition?: unknown;
+  pendingRequest?: ReaderLocationRequest | null;
+  searchQuery?: string;
+  onConsumePendingRequest?: () => void;
+  onReaderReady?: () => void;
   onRendered?: (report: RenderReport) => void;
   onNavigate?: (direction: 'previous' | 'next') => void;
   onPosition?: (noteId: string, position: unknown) => void;
@@ -33,8 +60,8 @@ interface ReaderFrameProps {
   onHandoutClick?: (index: number, page: number) => void;
   onExportAnnotationSummary?: (payload: { format: string; title: string; items: AnnotationItem[] }) => void;
   onLookupRelated?: (payload: Record<string, unknown>) => void;
-  onOpenRelatedTarget?: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
-  onOpenAnnotationTarget?: (payload: { noteId: string; heading?: string; anchor?: string; returnPosition?: unknown }) => void;
+  onOpenRelatedTarget?: (payload: RelatedTargetPayload) => void;
+  onOpenAnnotationTarget?: (payload: AnnotationTargetPayload) => void;
   onTocDrawerChange?: (active: boolean, open: boolean) => void;
 }
 
@@ -44,6 +71,12 @@ interface ReaderWindow extends Window {
       ics?: {
         postMessage: (message: ReaderMessage) => void;
       };
+    };
+  };
+  ICS?: {
+    retrieval?: {
+      respond: (request: unknown, rows: unknown) => Promise<void> | void;
+      reset?: () => void;
     };
   };
   ICSApp?: {
@@ -56,6 +89,7 @@ interface ReaderWindow extends Window {
     setAnnotations: (items: AnnotationItem[]) => void;
     toggleToc: () => void;
     toggleAnnotationsSummary: (items: AnnotationItem[], opts?: Record<string, unknown>) => void;
+    closeAnnotationsSummary: () => void;
     toggleAnnotationsVisible: () => boolean;
     openLocation: (req: unknown) => void;
     receiveRelatedResults: (payload: unknown) => void;
@@ -72,27 +106,113 @@ const SURFACE_BG: Record<Surface, { light: string; dark: string; cardLight: stri
 export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(function ReaderFrame(props, ref) {
   const {
     note,
-    annotations,
+    allAnnotations,
     theme,
     surface,
     accent,
     scale,
     neighbors,
-    onRendered,
-    onNavigate,
-    onPosition,
-    onAnnotationUpsert,
-    onAnnotationDelete,
-    onSummaryViewChanged,
-    onAnnotationsVisibility,
-    onHandoutClick,
-    onExportAnnotationSummary,
+    initialPosition,
+    pendingRequest,
+    searchQuery,
+    onConsumePendingRequest,
+    onReaderReady,
   } = props;
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [ready, setReady] = useState(false);
+  const [readySeq, setReadySeq] = useState(0);
   const handlersRef = useRef(props);
   handlersRef.current = props;
+  const lastSyncedAnnotationsRef = useRef<AnnotationItem[] | null>(null);
+  const loadedNoteIdRef = useRef<string | null>(null);
+  const boundPostMessageRef = useRef<((msg: ReaderMessage) => void) | null>(null);
+
+  if (!boundPostMessageRef.current) {
+    boundPostMessageRef.current = (msg: ReaderMessage) => {
+      const h = handlersRef.current;
+      switch (msg.type) {
+        case 'rendered':
+          h.onRendered?.({
+            katex: Number(msg.katex || 0),
+            katexErrors: Number(msg.katexErrors || 0),
+            figures: Number(msg.figures || 0),
+            unformattedMath: Number(msg.unformattedMath || 0),
+          });
+          break;
+        case 'navigate':
+          if (msg.direction === 'previous' || msg.direction === 'next') {
+            h.onNavigate?.(msg.direction);
+          }
+          break;
+        case 'position':
+          if (typeof msg.readerID === 'string') {
+            h.onPosition?.(msg.readerID, msg.position);
+          }
+          break;
+        case 'annotationUpsert':
+          if (msg.item) h.onAnnotationUpsert?.(msg.item as AnnotationItem);
+          break;
+        case 'annotationDelete':
+          if (typeof msg.id === 'string') h.onAnnotationDelete?.(msg.id);
+          break;
+        case 'summaryViewChanged':
+          h.onSummaryViewChanged?.(Boolean(msg.open));
+          break;
+        case 'tocDrawer':
+          h.onTocDrawerChange?.(Boolean(msg.active), Boolean(msg.open));
+          break;
+        case 'annotationsVisibility':
+          h.onAnnotationsVisibility?.(Boolean(msg.hidden));
+          break;
+        case 'handout': {
+          const readerID = typeof msg.readerID === 'string' ? msg.readerID : '';
+          if (readerID && readerID !== h.note?.id) break;
+          h.onHandoutClick?.(Number(msg.index ?? -1), Number(msg.page || 1));
+          break;
+        }
+        case 'exportAnnotationSummary':
+          h.onExportAnnotationSummary?.({
+            format: String(msg.format || 'markdown'),
+            title: String(msg.title || '标记汇总'),
+            items: Array.isArray(msg.items) ? (msg.items as AnnotationItem[]) : [],
+          });
+          break;
+        case 'lookupRelated':
+          h.onLookupRelated?.(msg);
+          break;
+        case 'openRelatedTarget':
+          if (typeof msg.noteId === 'string' && msg.noteId.trim()) {
+            h.onOpenRelatedTarget?.({
+              noteId: msg.noteId,
+              heading: typeof msg.heading === 'string' ? msg.heading : undefined,
+              anchor: typeof msg.anchor === 'string' ? msg.anchor : undefined,
+              query: typeof msg.query === 'string' ? msg.query : undefined,
+              returnPosition: msg.returnPosition,
+            });
+          }
+          break;
+        case 'openAnnotationTarget': {
+          const annotationId = typeof msg.annotationId === 'string' ? msg.annotationId : '';
+          const lectureKey = typeof msg.lectureKey === 'string' ? msg.lectureKey : '';
+          const noteId = typeof msg.noteId === 'string' ? msg.noteId : '';
+          if (annotationId || lectureKey || noteId) {
+            h.onOpenAnnotationTarget?.({
+              annotationId,
+              lectureKey,
+              noteId,
+              courseId: typeof msg.courseId === 'string' ? msg.courseId : undefined,
+              heading: typeof msg.heading === 'string' ? msg.heading : undefined,
+              quote: typeof msg.quote === 'string' ? msg.quote : undefined,
+              returnPosition: msg.returnPosition,
+            });
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    };
+  }
 
   const getWin = (): ReaderWindow | null => {
     try {
@@ -116,160 +236,122 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     }
   };
 
+  const attachBridge = (win: ReaderWindow) => {
+    const postMessage = boundPostMessageRef.current!;
+    if (win.webkit?.messageHandlers?.ics?.postMessage === postMessage) {
+      return;
+    }
+    win.webkit = {
+      messageHandlers: {
+        ics: { postMessage },
+      },
+    };
+    loadedNoteIdRef.current = null;
+    lastSyncedAnnotationsRef.current = null;
+    setReadySeq((seq) => seq + 1);
+    applyReaderTheme(win);
+    handlersRef.current.onReaderReady?.();
+  };
+
   const handleLoad = () => {
     const win = getWin();
     if (!win) return;
-    win.webkit = {
-      messageHandlers: {
-        ics: {
-          postMessage: (msg: ReaderMessage) => {
-            const h = handlersRef.current;
-            switch (msg.type) {
-              case 'rendered':
-                h.onRendered?.({
-                  katex: Number(msg.katex || 0),
-                  katexErrors: Number(msg.katexErrors || 0),
-                  figures: Number(msg.figures || 0),
-                  unformattedMath: Number(msg.unformattedMath || 0),
-                });
-                break;
-              case 'navigate':
-                if (msg.direction === 'previous' || msg.direction === 'next') {
-                  h.onNavigate?.(msg.direction);
-                }
-                break;
-              case 'position':
-                if (typeof msg.readerID === 'string') {
-                  h.onPosition?.(msg.readerID, msg.position);
-                }
-                break;
-              case 'annotationUpsert':
-                if (msg.item) h.onAnnotationUpsert?.(msg.item as AnnotationItem);
-                break;
-              case 'annotationDelete':
-                if (typeof msg.id === 'string') h.onAnnotationDelete?.(msg.id);
-                break;
-              case 'summaryViewChanged':
-                h.onSummaryViewChanged?.(Boolean(msg.open));
-                break;
-              case 'tocDrawer':
-                h.onTocDrawerChange?.(Boolean(msg.active), Boolean(msg.open));
-                break;
-              case 'annotationsVisibility':
-                h.onAnnotationsVisibility?.(Boolean(msg.hidden));
-                break;
-              case 'handout':
-                h.onHandoutClick?.(Number(msg.index || 0), Number(msg.page || 1));
-                break;
-              case 'exportAnnotationSummary':
-                h.onExportAnnotationSummary?.({
-                  format: String(msg.format || 'markdown'),
-                  title: String(msg.title || '标记汇总'),
-                  items: (msg.items as AnnotationItem[]) || [],
-                });
-                break;
-              case 'lookupRelated':
-                h.onLookupRelated?.(msg);
-                break;
-              case 'openRelatedTarget':
-                if (typeof msg.noteId === 'string') {
-                  h.onOpenRelatedTarget?.({
-                    noteId: msg.noteId,
-                    heading: typeof msg.heading === 'string' ? msg.heading : undefined,
-                    anchor: typeof msg.anchor === 'string' ? msg.anchor : undefined,
-                    returnPosition: msg.returnPosition,
-                  });
-                }
-                break;
-              case 'openAnnotationTarget':
-                if (typeof msg.noteId === 'string') {
-                  h.onOpenAnnotationTarget?.({
-                    noteId: msg.noteId,
-                    heading: typeof msg.heading === 'string' ? msg.heading : undefined,
-                    anchor: typeof msg.anchor === 'string' ? msg.anchor : undefined,
-                    returnPosition: msg.returnPosition,
-                  });
-                }
-                break;
-              default:
-                break;
-            }
-          },
-        },
-      },
-    };
-    setReady(true);
-    applyReaderTheme(win);
+    attachBridge(win);
   };
 
+  // Handle cases where the iframe finished loading before React attached onLoad.
   useEffect(() => {
-    if (!ready) return;
+    const win = getWin();
+    if (win?.ICSApp) {
+      attachBridge(win);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (readySeq === 0) return;
     const win = getWin();
     if (!win?.ICSApp) return;
     applyReaderTheme(win);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, theme, surface, accent, scale]);
+  }, [readySeq, theme, surface, accent, scale]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (readySeq === 0) return;
     const win = getWin();
     if (!win?.ICSApp) return;
     if (!note) {
+      loadedNoteIdRef.current = null;
+      lastSyncedAnnotationsRef.current = null;
       win.ICSApp.clear();
       return;
     }
-    const matchingAnns = annotations.filter((a) => a.note_id === note.id);
-    const payload = {
-      ...note,
-      figures: { figures: Array.isArray(note.figures) ? note.figures : [] },
-    };
-    win.ICSApp.load(payload, {
+    const trimmedQuery = searchQuery?.trim() || '';
+    const request = pendingRequest ?? (trimmedQuery ? { query: trimmedQuery } : null);
+    if (pendingRequest) {
+      onConsumePendingRequest?.();
+    }
+    win.ICSApp.load(normalizeReaderNotePayload(note), {
       readerID: note.id,
+      relatedLookup: true,
       includeAnnotations: true,
-      annotations: matchingAnns,
+      allAnnotations,
+      position: initialPosition ?? null,
+      request,
       transcript: note.transcript || '',
     });
+    loadedNoteIdRef.current = note.id;
+    lastSyncedAnnotationsRef.current = allAnnotations;
     applyReaderTheme(win);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, note?.id, note?.handout_edition, note?.summary, note?.status]);
+  }, [readySeq, note?.id, note?.handout_edition, note?.summary, note?.status]);
 
   useEffect(() => {
-    if (!ready || !note) return;
+    if (readySeq === 0 || !note) return;
     const win = getWin();
     if (!win?.ICSApp) return;
     win.ICSApp.setNeighbors({
       previous: neighbors.previous ? neighbors.previous.title : null,
       next: neighbors.next ? neighbors.next.title : null,
     });
-  }, [ready, note, neighbors.previous, neighbors.next]);
+  }, [readySeq, note, neighbors.previous, neighbors.next]);
 
   useEffect(() => {
-    if (!ready || !note) return;
+    if (readySeq === 0 || !note || loadedNoteIdRef.current !== note.id) return;
+    if (lastSyncedAnnotationsRef.current === allAnnotations) return;
     const win = getWin();
     if (!win?.ICSApp) return;
-    win.ICSApp.setAnnotations(annotations.filter((a) => a.note_id === note.id));
-  }, [ready, note, annotations]);
+    win.ICSApp.setAnnotations(allAnnotations);
+    lastSyncedAnnotationsRef.current = allAnnotations;
+  }, [readySeq, note, allAnnotations]);
 
   useImperativeHandle(ref, () => ({
     toggleToc: () => getWin()?.ICSApp?.toggleToc(),
     toggleAnnotationsSummary: (items, title) =>
       getWin()?.ICSApp?.toggleAnnotationsSummary(items, { title: title || '全部标记汇总' }),
+    closeAnnotationsSummary: () => getWin()?.ICSApp?.closeAnnotationsSummary?.(),
     toggleAnnotationsVisible: () => getWin()?.ICSApp?.toggleAnnotationsVisible() ?? false,
     openLocation: (req) => getWin()?.ICSApp?.openLocation(req),
     receiveRelatedResults: (payload) => getWin()?.ICSApp?.receiveRelatedResults(payload),
+    respondRelatedLookup: (request, rows) => {
+      const win = getWin();
+      if (win?.ICS?.retrieval?.respond) {
+        void win.ICS.retrieval.respond(request, rows);
+      } else {
+        win?.ICSApp?.receiveRelatedResults({
+          requestId: request.requestId,
+          sourceNoteId: request.sourceNoteId,
+          ok: false,
+          notes: [],
+          message: '暂时无法检索笔记',
+        });
+      }
+    },
+    resetRetrievalIndex: () => getWin()?.ICS?.retrieval?.reset?.(),
     currentPosition: () => getWin()?.ICSApp?.currentPosition?.() ?? null,
   }));
 
-  // Avoid leaking callbacks unused inside ESLint
-  void onRendered;
-  void onNavigate;
-  void onPosition;
-  void onAnnotationUpsert;
-  void onAnnotationDelete;
-  void onSummaryViewChanged;
-  void onAnnotationsVisibility;
-  void onHandoutClick;
-  void onExportAnnotationSummary;
+  void onReaderReady;
 
   return (
     <iframe

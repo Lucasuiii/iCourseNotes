@@ -934,7 +934,7 @@ class RpcServer:
             'notes.list': lambda _p: [_normalize_note(n) for n in (self.controller().list_notes() or [])],
             'notes.read': lambda p: _normalize_note(self.controller().read_note(str(p['note_id']))),
             'notes.display': lambda p: _normalize_note(self.controller().display_note(str(p['note_id']))),
-            'notes.related_corpus': lambda p: self.controller().related_corpus(p.get('catalog') or []),
+            'notes.related_corpus': self._handle_notes_related_corpus,
             'notes.search': self._handle_notes_search,
             'notes.approve': lambda p: self.controller().approve(str(p['note_id']), p.get('version')),
             'notes.approve_many': lambda p: self.controller().approve_many(dict(p.get('versions') or {})),
@@ -953,8 +953,8 @@ class RpcServer:
                 str(p['note_id']), p.get('note')
             ),
             'annotations.upsert': self._handle_annotation_upsert,
-            'annotations.delete': lambda p: self.controller().delete_annotation(str(p['id'])),
-            'annotations.export_markdown': lambda p: self.controller().export_annotations_markdown(str(p['path'])),
+            'annotations.delete': self._handle_annotation_delete,
+            'annotations.export_markdown': self._handle_export_annotations_markdown,
 
             # Recognition & Queue
             'courses.list': self._handle_courses_list,
@@ -1270,11 +1270,48 @@ class RpcServer:
         note_features.merge_pdf(entries, output)
         return {'ok': True, 'path': output}
 
+    def _handle_notes_related_corpus(self, params: dict[str, Any]) -> Any:
+        ctrl = self.controller()
+        raw_catalog = params.get('catalog')
+        if raw_catalog is None:
+            raw_catalog = ctrl.list_notes() or []
+        elif not isinstance(raw_catalog, list):
+            raise _RpcError(INVALID_PARAMS, 'catalog 必须为列表。')
+        catalog: list[dict[str, Any]] = []
+        for entry in raw_catalog:
+            if not isinstance(entry, dict):
+                continue
+            row = dict(entry)
+            if not row.get('date') and row.get('lecture_date'):
+                row['date'] = row['lecture_date']
+            if not row.get('term_label') and row.get('term'):
+                row['term_label'] = row['term']
+            catalog.append(row)
+        return ctrl.related_corpus(catalog)
+
     def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
         payload = params['payload'] if 'payload' in params else params
         if not isinstance(payload, dict):
             raise _RpcError(INVALID_PARAMS, 'annotation payload 必须为对象。')
-        return self.controller().upsert_annotation(dict(payload))
+        try:
+            return self.controller().upsert_annotation(dict(payload))
+        except ValueError as err:
+            raise _RpcError(INVALID_PARAMS, str(err)) from None
+
+    def _handle_annotation_delete(self, params: dict[str, Any]) -> Any:
+        try:
+            return self.controller().delete_annotation(str(params['id']))
+        except ValueError as err:
+            raise _RpcError(INVALID_PARAMS, str(err)) from None
+
+    def _handle_export_annotations_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
+        path = str(params['path'])
+        items = params.get('items')
+        if items is not None and not isinstance(items, list):
+            raise _RpcError(INVALID_PARAMS, 'items 必须为列表。')
+        title = str(params.get('title') or '课程标记与疑点汇总')
+        self.controller().export_annotations_markdown(path, items=items, title=title)
+        return {'ok': True, 'path': path}
 
     def _handle_materials_references(self, _params: dict[str, Any]) -> Any:
         with self._materials_lock:

@@ -1767,6 +1767,255 @@ class RealControllerRpcContractTests(unittest.TestCase):
                 ctrl.resume()
             self.assertIsNone(ctrl._thread)
 
+    def test_real_controller_annotations_round_trip_and_validation_errors(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=2)
+            try:
+                created = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'annotations.upsert',
+                    'params': {
+                        'payload': {
+                            'id': 'ann_stage3_01',
+                            'note_id': 'local:2026122401',
+                            'lecture_key': '556677',
+                            'course_id': '101',
+                            'course_title': '数据结构',
+                            'lecture_title': '第 08 讲 图与网络流',
+                            'date': '2026-12-24',
+                            'term_label': '2026-2027 秋季学期',
+                            'kind': 'highlight',
+                            'heading': '三、最大流最小割定理',
+                            'quote': '最大流等于最小割容量',
+                            'note': '期末重点证明',
+                            'tag': '考试重点',
+                            'priority': 1,
+                        }
+                    },
+                })
+                self.assertIn('result', created)
+                ann = created['result']
+                self.assertEqual(ann['lecture_key'], '556677')
+                self.assertIsInstance(ann['created_at'], (int, float))
+                self.assertIsInstance(ann['updated_at'], (int, float))
+
+                # Matching by sub_id works identically for local: and data: note IDs.
+                for_local = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'annotations.for_note',
+                    'params': {'note_id': 'local:2026122401', 'note': {'sub_id': '556677'}},
+                })['result']
+                for_remote = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'annotations.for_note',
+                    'params': {'note_id': 'data:556677', 'note': {'sub_id': '556677'}},
+                })['result']
+                self.assertEqual([a['id'] for a in for_local], ['ann_stage3_01'])
+                self.assertEqual([a['id'] for a in for_remote], ['ann_stage3_01'])
+
+                # Validation error for overly long note body surfaces INVALID_PARAMS + Chinese message.
+                too_long = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'annotations.upsert',
+                    'params': {
+                        'payload': {
+                            'note_id': 'local:2026122401',
+                            'kind': 'highlight',
+                            'quote': '摘录',
+                            'note': 'x' * 8001,
+                        }
+                    },
+                })
+                self.assertEqual(too_long['error']['code'], rpc.INVALID_PARAMS)
+                self.assertIn('8000', too_long['error']['message'])
+
+                # Validation error for missing quote/formula_tex surfaces INVALID_PARAMS.
+                missing_quote = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 5,
+                    'method': 'annotations.upsert',
+                    'params': {
+                        'payload': {
+                            'note_id': 'local:2026122401',
+                            'kind': 'highlight',
+                            'quote': '',
+                        }
+                    },
+                })
+                self.assertEqual(missing_quote['error']['code'], rpc.INVALID_PARAMS)
+                self.assertIn('quote', missing_quote['error']['message'])
+
+                # Invalid delete ID surfaces INVALID_PARAMS.
+                bad_del = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 6,
+                    'method': 'annotations.delete',
+                    'params': {'id': ''},
+                })
+                self.assertEqual(bad_del['error']['code'], rpc.INVALID_PARAMS)
+
+                # Deleting existing annotation removes it from active list.
+                deleted = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 7,
+                    'method': 'annotations.delete',
+                    'params': {'id': 'ann_stage3_01'},
+                })
+                self.assertTrue(deleted['result'])
+                remaining = server.dispatch({'jsonrpc': '2.0', 'id': 8, 'method': 'annotations.list'})['result']
+                self.assertEqual(remaining, [])
+            finally:
+                server.close()
+
+    def test_real_controller_export_annotations_markdown_filtered_and_title(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=2)
+            try:
+                first = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'annotations.upsert',
+                    'params': {'payload': {
+                        'id': 'ann_keep_01',
+                        'note_id': 'data:1001',
+                        'course_id': '101',
+                        'course_title': '数据结构',
+                        'lecture_title': '最大流',
+                        'date': '2026-12-20',
+                        'kind': 'highlight',
+                        'quote': 'KEEP-TOKEN-111',
+                        'tag': '考试重点',
+                    }},
+                })['result']
+                server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'annotations.upsert',
+                    'params': {'payload': {
+                        'id': 'ann_skip_02',
+                        'note_id': 'data:1002',
+                        'course_id': '102',
+                        'course_title': '操作系统',
+                        'lecture_title': '分页',
+                        'date': '2026-12-21',
+                        'kind': 'highlight',
+                        'quote': 'SKIP-TOKEN-222',
+                        'tag': '已掌握',
+                    }},
+                })
+
+                filtered_path = ws / 'filtered.md'
+                res_filtered = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'annotations.export_markdown',
+                    'params': {'path': str(filtered_path), 'items': [first], 'title': '数据结构 · 考前清单'},
+                })
+                self.assertTrue(res_filtered['result']['ok'])
+                text_filtered = filtered_path.read_text(encoding='utf-8')
+                self.assertIn('数据结构 · 考前清单', text_filtered)
+                self.assertIn('KEEP-TOKEN-111', text_filtered)
+                self.assertNotIn('SKIP-TOKEN-222', text_filtered)
+
+                all_path = ws / 'all.md'
+                server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'annotations.export_markdown',
+                    'params': {'path': str(all_path)},
+                })
+                text_all = all_path.read_text(encoding='utf-8')
+                self.assertIn('KEEP-TOKEN-111', text_all)
+                self.assertIn('SKIP-TOKEN-222', text_all)
+
+                bad_items = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 5,
+                    'method': 'annotations.export_markdown',
+                    'params': {'path': str(ws / 'bad.md'), 'items': 'not-a-list'},
+                })
+                self.assertEqual(bad_items['error']['code'], rpc.INVALID_PARAMS)
+            finally:
+                server.close()
+
+    def test_real_controller_related_corpus_accepts_normalized_catalog_and_default(self):
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            Store(ws / 'jobs' / '2026122401', ctrl._key).save('note.enc', {
+                'id': 'local:2026122401',
+                'course_id': '101',
+                'course_title': '数据结构',
+                'term_label': '2026-2027 秋季学期',
+                'title': '第 08 讲 图与网络流',
+                'date': '2026-12-24',
+                'source': 'local',
+                'publishable': True,
+                'summary': '## 最大流最小割\n\n残差网络增广路径定理。',
+                'figures': {'figures': []},
+            })
+            ctrl._state = {
+                'paused': False,
+                'jobs': [{
+                    'id': '2026122401',
+                    'kind': 'file',
+                    'title': '第 08 讲 图与网络流',
+                    'course_title': '数据结构',
+                    'date': '2026-12-24',
+                    'status': 'awaiting_content_review',
+                }],
+            }
+            ctrl._save()
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=2)
+            try:
+                listed = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']
+                normalized_meta = [{
+                    'id': row['id'],
+                    'course_id': row['course_id'],
+                    'course_title': row['course_title'],
+                    'title': row['title'],
+                    'lecture_date': row['lecture_date'],
+                    'term': row['term'],
+                } for row in listed]
+
+                corpus = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'notes.related_corpus',
+                    'params': {'catalog': normalized_meta},
+                })['result']
+                self.assertEqual(len(corpus), 1)
+                self.assertEqual(corpus[0]['id'], 'local:2026122401')
+                self.assertEqual(corpus[0]['date'], '2026-12-24')
+                self.assertEqual(corpus[0]['term'], '2026-2027 秋季学期')
+                self.assertIn('残差网络', corpus[0]['summary'])
+
+                default_corpus = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'notes.related_corpus',
+                    'params': {},
+                })['result']
+                self.assertEqual(len(default_corpus), 1)
+                self.assertEqual(default_corpus[0]['term'], '2026-2027 秋季学期')
+            finally:
+                server.close()
+
 
 class Stage2IsolationAndLifecycleTests(unittest.TestCase):
     def test_tauri_nsis_default_install_dir_isolated_from_user_data_and_pyside6(self):

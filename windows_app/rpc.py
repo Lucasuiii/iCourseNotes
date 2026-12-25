@@ -903,6 +903,7 @@ class RpcServer:
         self._controller_lock = threading.Lock()
         self._materials_lock = threading.Lock()
         self._shutdown_event = threading.Event()
+        self._closed = False
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='icn-rpc')
         self._enrollment_lock = threading.Lock()
         self._enrollment: Any | None = None
@@ -916,7 +917,7 @@ class RpcServer:
 
     def controller(self) -> Any:
         with self._controller_lock:
-            if self._shutdown_event.is_set():
+            if self._closed:
                 raise ClientError('服务正在关闭。')
             if self._controller is None:
                 self._controller = self._controller_factory(self.workspace)
@@ -928,6 +929,7 @@ class RpcServer:
         with self._enrollment_lock:
             self._close_enrollment_locked(clear_secret=True)
         with self._controller_lock:
+            self._closed = True
             if self._controller is not None:
                 try:
                     self._controller.close()

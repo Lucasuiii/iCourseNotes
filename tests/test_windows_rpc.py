@@ -2418,10 +2418,26 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(course['term'], label)
 
     def test_rpc_server_and_controller_reject_operations_after_close(self):
+        import io
         from windows_app.controller import Controller
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            # Pipelined requests sent alongside rpc.shutdown must drain cleanly before close().
+            batched = rpc.RpcServer(FakeController, root, max_workers=2)
+            reqs = [
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'notes.list'},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'rpc.shutdown'},
+            ]
+            out = io.StringIO()
+            batched.serve(io.StringIO('\n'.join(json.dumps(r) for r in reqs) + '\n'), out)
+            responses = {obj['id']: obj for obj in (json.loads(line) for line in out.getvalue().splitlines() if line.strip())}
+            for rid in (1, 2, 3):
+                self.assertIn('result', responses.get(rid, {}), f'Expected result for req {rid}, got {responses.get(rid)}')
+            with self.assertRaises(ClientError):
+                batched.controller()
+
             server = rpc.RpcServer(FakeController, root, max_workers=1)
             server.close()
             with self.assertRaises(ClientError):

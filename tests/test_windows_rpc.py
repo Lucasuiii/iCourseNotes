@@ -2751,11 +2751,11 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
             )
             codex_exe.parent.mkdir(parents=True, exist_ok=True)
             codex_exe.write_bytes(b'MZ')
-            from pathlib import PosixPath
+            host_path_cls = type(Path())
             with patch('src.ai.cli_provider.os.name', 'nt'), \
-                 patch('src.ai.cli_provider.Path', PosixPath), \
+                 patch('src.ai.cli_provider.Path', host_path_cls), \
                  patch('src.ai.cli_provider.shutil.which', return_value=None), \
-                 patch.dict('os.environ', {'APPDATA': str(appdata)}):
+                 patch.dict('os.environ', {'APPDATA': str(appdata), 'HOME': str(appdata), 'USERPROFILE': str(appdata)}):
                 found = cli_provider.executable('codex')
             self.assertEqual(found, codex_exe)
             self.assertTrue(str(found).endswith('.exe'))

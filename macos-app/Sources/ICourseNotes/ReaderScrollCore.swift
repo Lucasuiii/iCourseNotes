@@ -285,6 +285,47 @@ struct ReaderScrollCore: Equatable, Sendable {
         return min(max(0, maxScrollY), max(0, target))
     }
 
+    static let selectionAutoscrollEdgeInset: Double = 36
+    static let selectionAutoscrollMaxSpeed: Double = 2200
+
+    /// Computes vertical scroll delta (pt) for drag-selection autoscroll from the pointer's
+    /// Y coordinate relative to the visible viewport `[0, viewportHeight]`.
+    static func selectionAutoscrollDelta(
+        visibleY: Double,
+        viewportHeight: Double,
+        deltaTime: Double,
+        edgeInset: Double = selectionAutoscrollEdgeInset,
+        maxSpeed: Double = selectionAutoscrollMaxSpeed
+    ) -> Double {
+        guard visibleY.isFinite, viewportHeight.isFinite, viewportHeight > 0,
+              deltaTime.isFinite, deltaTime > 0 else { return 0 }
+        let inset = min(edgeInset, viewportHeight * 0.25)
+        guard inset > 0 else { return 0 }
+        let dt = min(deltaTime, 0.05)
+
+        let rawOvershoot: Double
+        let direction: Double
+        if visibleY > viewportHeight - inset {
+            rawOvershoot = visibleY - (viewportHeight - inset)
+            direction = 1.0
+        } else if visibleY < inset {
+            rawOvershoot = inset - visibleY
+            direction = -1.0
+        } else {
+            return 0
+        }
+
+        let speed: Double
+        if rawOvershoot <= inset {
+            let ratio = rawOvershoot / inset
+            speed = 60 + 540 * ratio * ratio
+        } else {
+            let extra = rawOvershoot - inset
+            speed = min(maxSpeed, 600 + extra * 16)
+        }
+        return direction * speed * dt
+    }
+
     static func wheelAxis(deltaX: Double, deltaY: Double, current: ReaderWheelGestureAxis) -> ReaderWheelGestureAxis {
         if current != .undecided { return current }
         let absX = abs(deltaX)

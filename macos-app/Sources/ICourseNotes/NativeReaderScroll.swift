@@ -16,7 +16,7 @@ final class ReaderWKWebView: WKWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        nativeContainer?.handleWebMouseDown()
+        nativeContainer?.handleWebMouseDown(event)
         super.mouseDown(with: event)
     }
 }
@@ -55,6 +55,15 @@ final class NativeReaderScrollContainer: NSView {
         showingSummary = open
     }
     private nonisolated(unsafe) var wheelMonitor: Any?
+    private nonisolated(unsafe) var dragMonitor: Any?
+    private nonisolated(unsafe) var autoscrollTimer: Timer?
+    private var lastAutoscrollTimestamp: CFTimeInterval = 0
+    private var selectionDragActive = false
+    private var selectionDragMoved = false
+    private var selectionDragOrigin: NSPoint = .zero
+    private var selectionDragEventNumber = 0
+    private var selectionDragClickCount = 1
+    private var selectionDragModifiers: NSEvent.ModifierFlags = []
 
     init(configuration: WKWebViewConfiguration) {
         self.webView = ReaderWKWebView(frame: .zero, configuration: configuration)
@@ -70,6 +79,10 @@ final class NativeReaderScrollContainer: NSView {
         if let wheelMonitor {
             NSEvent.removeMonitor(wheelMonitor)
         }
+        if let dragMonitor {
+            NSEvent.removeMonitor(dragMonitor)
+        }
+        autoscrollTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -157,9 +170,11 @@ final class NativeReaderScrollContainer: NSView {
                        name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
 
         installWheelMonitor()
+        installDragMonitor()
     }
 
     func teardown() {
+        endSelectionDrag()
         flushPositionIfNeeded()
         positionSaveWorkItem?.cancel()
         positionSaveWorkItem = nil
@@ -169,6 +184,10 @@ final class NativeReaderScrollContainer: NSView {
         if let wheelMonitor {
             NSEvent.removeMonitor(wheelMonitor)
             self.wheelMonitor = nil
+        }
+        if let dragMonitor {
+            NSEvent.removeMonitor(dragMonitor)
+            self.dragMonitor = nil
         }
         NotificationCenter.default.removeObserver(self)
         webView.nativeContainer = nil
@@ -180,6 +199,7 @@ final class NativeReaderScrollContainer: NSView {
     }
 
     func beginNewDocument() {
+        endSelectionDrag()
         flushPositionIfNeeded()
         showingSummary = false
         core.beginNewDocument()
@@ -334,9 +354,21 @@ final class NativeReaderScrollContainer: NSView {
         if !showingSummary { onSavePosition?(core.currentPosition()) }
     }
 
-    func handleWebMouseDown() {
+    func handleWebMouseDown(_ event: NSEvent) {
         closeTocDrawerIfOpen()
         syncViewportIfDirty()
+        endSelectionDrag()
+        guard event.type == .leftMouseDown,
+              !core.modalOpen,
+              isActiveProvider?() ?? true else { return }
+        let docPoint = documentView.convert(event.locationInWindow, from: nil)
+        guard !core.scrollableOverlayRects.contains(where: { $0.contains(docPoint) }) else { return }
+        selectionDragActive = true
+        selectionDragMoved = false
+        selectionDragOrigin = event.locationInWindow
+        selectionDragEventNumber = event.eventNumber
+        selectionDragClickCount = max(1, event.clickCount)
+        selectionDragModifiers = event.modifierFlags
     }
 
     func handleFallbackScrollWheel(_ event: NSEvent) -> Bool {
@@ -357,6 +389,129 @@ final class NativeReaderScrollContainer: NSView {
             guard let self else { return event }
             return self.routeAndForwardWheel(event) ? nil : event
         }
+    }
+
+    // MARK: - Drag Selection Autoscroll
+
+    private func installDragMonitor() {
+        dragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .leftMouseUp {
+                self.endSelectionDrag()
+                return event
+            }
+            guard self.selectionDragActive,
+                  let window = self.window,
+                  event.window === window else { return event }
+            if self.core.modalOpen || !(self.isActiveProvider?() ?? true) {
+                self.endSelectionDrag()
+                return event
+            }
+            self.selectionDragModifiers = event.modifierFlags
+            if !self.selectionDragMoved {
+                let dx = event.locationInWindow.x - self.selectionDragOrigin.x
+                let dy = event.locationInWindow.y - self.selectionDragOrigin.y
+                if hypot(dx, dy) >= 2.0 {
+                    self.selectionDragMoved = true
+                }
+            }
+            if self.selectionDragMoved {
+                self.updateSelectionAutoscrollTimer(for: event.locationInWindow)
+            }
+            return event
+        }
+    }
+
+    private func updateSelectionAutoscrollTimer(for locationInWindow: NSPoint) {
+        let clipView = scrollView.contentView
+        let inClip = clipView.convert(locationInWindow, from: nil)
+        let visibleY = Double(inClip.y - clipView.bounds.origin.y)
+        let vh = Double(clipView.bounds.height)
+        let delta = ReaderScrollCore.selectionAutoscrollDelta(
+            visibleY: visibleY,
+            viewportHeight: vh,
+            deltaTime: 1.0 / 60.0
+        )
+        if delta != 0 {
+            if autoscrollTimer == nil {
+                lastAutoscrollTimestamp = CACurrentMediaTime()
+                let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                    self?.tickSelectionAutoscroll()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                autoscrollTimer = timer
+            }
+        } else {
+            stopSelectionAutoscrollTimer()
+        }
+    }
+
+    private func tickSelectionAutoscroll() {
+        guard selectionDragActive,
+              selectionDragMoved,
+              NSEvent.pressedMouseButtons & 1 != 0,
+              let window = self.window,
+              window.isVisible,
+              window.isKeyWindow,
+              window.attachedSheet == nil,
+              NSApp.modalWindow == nil,
+              !core.modalOpen,
+              isActiveProvider?() ?? true else {
+            endSelectionDrag()
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        let dt = now - lastAutoscrollTimestamp
+        lastAutoscrollTimestamp = now
+        let locationInWindow = window.mouseLocationOutsideOfEventStream
+        let clipView = scrollView.contentView
+        let inClip = clipView.convert(locationInWindow, from: nil)
+        let visibleY = Double(inClip.y - clipView.bounds.origin.y)
+        let vh = Double(clipView.bounds.height)
+        let delta = ReaderScrollCore.selectionAutoscrollDelta(
+            visibleY: visibleY,
+            viewportHeight: vh,
+            deltaTime: dt
+        )
+        guard delta != 0 else {
+            stopSelectionAutoscrollTimer()
+            return
+        }
+
+        let nextY = ReaderScrollCore.clampedScrollY(core.scrollY + delta, maxScrollY: core.maxScrollY)
+        guard abs(nextY - core.scrollY) >= 0.5 else { return }
+
+        if core.cancelActiveRestoration() {
+            onUserInterruptRestoration?()
+        }
+        clipView.setBoundsOrigin(NSPoint(x: 0, y: nextY))
+        scrollView.reflectScrolledClipView(clipView)
+
+        if let synthetic = NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: locationInWindow,
+            modifierFlags: selectionDragModifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: selectionDragEventNumber,
+            clickCount: selectionDragClickCount,
+            pressure: 1.0
+        ) {
+            webView.mouseDragged(with: synthetic)
+        }
+    }
+
+    private func stopSelectionAutoscrollTimer() {
+        autoscrollTimer?.invalidate()
+        autoscrollTimer = nil
+    }
+
+    private func endSelectionDrag() {
+        stopSelectionAutoscrollTimer()
+        selectionDragActive = false
+        selectionDragMoved = false
     }
 
     private func routeAndForwardWheel(_ event: NSEvent) -> Bool {

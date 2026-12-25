@@ -229,6 +229,49 @@ final class NativeReaderScrollTests: XCTestCase {
         XCTAssertFalse(core.tocDrawerOpen)
     }
 
+    func testSelectionAutoscrollDelta() {
+        let vh = 800.0
+        let dt = 1.0 / 60.0
+
+        // Inside the safe middle band: no scrolling.
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 400, viewportHeight: vh, deltaTime: dt), 0)
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 36, viewportHeight: vh, deltaTime: dt), 0)
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 764, viewportHeight: vh, deltaTime: dt), 0)
+
+        // Bottom edge band scrolls down smoothly and accelerates toward and past the edge.
+        let nearBottom = ReaderScrollCore.selectionAutoscrollDelta(visibleY: 780, viewportHeight: vh, deltaTime: dt)
+        let atBottom = ReaderScrollCore.selectionAutoscrollDelta(visibleY: 800, viewportHeight: vh, deltaTime: dt)
+        let pastBottom = ReaderScrollCore.selectionAutoscrollDelta(visibleY: 850, viewportHeight: vh, deltaTime: dt)
+        XCTAssertGreaterThan(nearBottom, 0)
+        XCTAssertGreaterThan(atBottom, nearBottom)
+        XCTAssertGreaterThan(pastBottom, atBottom)
+
+        // Top edge band is symmetric and scrolls up.
+        XCTAssertEqual(
+            ReaderScrollCore.selectionAutoscrollDelta(visibleY: 20, viewportHeight: vh, deltaTime: dt),
+            -nearBottom,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            ReaderScrollCore.selectionAutoscrollDelta(visibleY: 0, viewportHeight: vh, deltaTime: dt),
+            -atBottom,
+            accuracy: 0.0001
+        )
+
+        // Far outside viewport caps at maxSpeed * clamped dt (0.05s).
+        let capped = ReaderScrollCore.selectionAutoscrollDelta(visibleY: 5000, viewportHeight: vh, deltaTime: 1.0)
+        XCTAssertEqual(capped, ReaderScrollCore.selectionAutoscrollMaxSpeed * 0.05, accuracy: 0.0001)
+
+        // Invalid inputs produce zero.
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: .nan, viewportHeight: vh, deltaTime: dt), 0)
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 900, viewportHeight: 0, deltaTime: dt), 0)
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 900, viewportHeight: vh, deltaTime: 0), 0)
+
+        // Tiny viewport shrinks edge inset to 25% of height so the middle remains usable.
+        XCTAssertEqual(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 40, viewportHeight: 80, deltaTime: dt), 0)
+        XCTAssertGreaterThan(ReaderScrollCore.selectionAutoscrollDelta(visibleY: 70, viewportHeight: 80, deltaTime: dt), 0)
+    }
+
     @MainActor
     func testWebKitNativeScrollSmoke() async throws {
         guard ProcessInfo.processInfo.environment["ICOURSE_TEST_WEBKIT"] == "1" else {

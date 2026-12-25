@@ -1,5 +1,7 @@
 # iCourseNotes Windows 客户端
 
+> 本目录包含共享 Python 后端与保留作为回退方案的 PySide6 桌面客户端。新版 Tauri 2 + React 客户端位于 [`../windows-tauri/`](../windows-tauri/)（默认安装至 `%LOCALAPPDATA%\iCourseNotes Desktop`，与旧版安装目录 `Programs\iCourseNotes` 及共享用户数据目录 `%LOCALAPPDATA%\iCourseNotes` 隔离，CUDA 依赖按需安装）。
+
 在同步页选择「同步笔记与批注」，将使用当前仓库的数据库密钥双向合并加密批注。本机缓存仍使用设备本地密钥。[跨设备批注说明](../README.md#跨设备批注)
 
 Windows 客户端使用 NVIDIA CUDA 本地执行 Qwen3-ASR。识别需要 Windows x64、NVIDIA 显卡及兼容驱动，音视频解码需要 PATH 中的 FFmpeg。同步需要 Git，检查新回放还需要能通过 GitHub CLI 读取 Actions 的账号。没有可用 CUDA 时，笔记阅读仍可使用。

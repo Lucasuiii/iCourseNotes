@@ -1,4 +1,8 @@
-import type { AnnotationItem, NoteMeta, NotePayload, ToastMessage } from './types';
+import type { AnnotationItem, NoteMeta, ToastMessage } from './types';
+
+export function sanitizeFilename(name: string): string {
+  return name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim() || 'export';
+}
 
 export interface NoteExportOptions {
   scope: 'current' | 'course' | 'all';
@@ -43,14 +47,18 @@ export interface ExportDeps {
 export async function executeNoteExport(
   opts: NoteExportOptions,
   notes: NoteMeta[],
-  activeNote: NotePayload | null,
+  currentNote: NoteMeta | null,
   deps: ExportDeps
 ): Promise<ExportActionResult | null> {
   const scopeNotes =
-    opts.scope === 'current' && activeNote
-      ? [activeNote]
-      : opts.scope === 'course' && activeNote
-      ? notes.filter((n) => n.course_id === activeNote.course_id)
+    opts.scope === 'current'
+      ? currentNote
+        ? [currentNote]
+        : []
+      : opts.scope === 'course'
+      ? currentNote
+        ? notes.filter((n) => n.course_id === currentNote.course_id)
+        : []
       : notes;
 
   if (scopeNotes.length === 0) {
@@ -58,15 +66,15 @@ export async function executeNoteExport(
   }
 
   if (opts.format === 'markdown') {
-    if (opts.scope === 'current' && activeNote) {
+    if (opts.scope === 'current' && currentNote) {
       const target = await deps.saveFile({
         title: '导出 Markdown 笔记',
-        default_name: `${activeNote.course_title}-${activeNote.title}.md`,
+        default_name: `${sanitizeFilename(`${currentNote.course_title}-${currentNote.title}`)}.md`,
         extensions: ['md'],
       });
       if (!target) return null;
       await deps.callRpc('notes.export_markdown', {
-        note_id: activeNote.id,
+        note_id: currentNote.id,
         path: target,
         include_annotations: opts.includeAnnotations,
         handouts: opts.includeHandout,
@@ -89,15 +97,15 @@ export async function executeNoteExport(
   }
 
   if (opts.format === 'pdf') {
-    if (opts.scope === 'current' && activeNote) {
+    if (opts.scope === 'current' && currentNote) {
       const target = await deps.saveFile({
         title: '导出 PDF 笔记',
-        default_name: `${activeNote.course_title}-${activeNote.title}.pdf`,
+        default_name: `${sanitizeFilename(`${currentNote.course_title}-${currentNote.title}`)}.pdf`,
         extensions: ['pdf'],
       });
       if (!target) return null;
       const exp = await deps.callRpc<ExportPayloadResponse>('notes.export_payload', {
-        note_id: activeNote.id,
+        note_id: currentNote.id,
         include_annotations: opts.includeAnnotations,
         handouts: opts.includeHandout,
         images: opts.includeFigures,
@@ -149,8 +157,8 @@ export async function executeNoteExport(
   }
 
   const defaultName =
-    opts.scope === 'course' && activeNote
-      ? `${activeNote.course_title}-合集.pdf`
+    opts.scope === 'course' && currentNote
+      ? `${sanitizeFilename(currentNote.course_title)}-合集.pdf`
       : 'iCourseNotes-全部笔记合集.pdf';
   const target = await deps.saveFile({
     title: '导出合并 PDF',
@@ -189,7 +197,7 @@ export async function executeAnnotationSummaryExport(
   if (!payload.items || payload.items.length === 0) {
     return { text: '当前没有可导出的标记', kind: 'info' };
   }
-  const safeTitle = payload.title || '课程标记与疑点汇总';
+  const safeTitle = sanitizeFilename(payload.title || '课程标记与疑点汇总');
   if (payload.format === 'pdf') {
     const target = await deps.saveFile({
       title: '导出标记汇总 PDF',
@@ -197,7 +205,7 @@ export async function executeAnnotationSummaryExport(
       extensions: ['pdf'],
     });
     if (!target) return null;
-    await deps.exportAnnotationSummaryPdf(payload.items, safeTitle, target);
+    await deps.exportAnnotationSummaryPdf(payload.items, payload.title || '课程标记与疑点汇总', target);
     return { text: `已导出标记汇总 PDF 至 ${target}`, kind: 'success' };
   }
   const target = await deps.saveFile({
@@ -209,7 +217,7 @@ export async function executeAnnotationSummaryExport(
   await deps.callRpc('annotations.export_markdown', {
     path: target,
     items: payload.items,
-    title: safeTitle,
+    title: payload.title || '课程标记与疑点汇总',
   });
   return { text: `已导出标记汇总至 ${target}`, kind: 'success' };
 }

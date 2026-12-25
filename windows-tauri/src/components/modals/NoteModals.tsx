@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, Download } from 'lucide-react';
 import type { NoteExportOptions } from '../../lib/exportActions';
 import type { NoteMeta } from '../../lib/types';
@@ -95,8 +95,10 @@ export function ExportModal({
       ? currentNote
         ? 1
         : 0
-      : scope === 'course' && currentNote
-      ? notes.filter((n) => n.course_id === currentNote.course_id).length
+      : scope === 'course'
+      ? currentNote
+        ? notes.filter((n) => n.course_id === currentNote.course_id).length
+        : 0
       : notes.length;
 
   const handleExport = async () => {
@@ -252,7 +254,24 @@ export function BatchReviewModal({
   onApprove: (ids: string[]) => Promise<void> | void;
 }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set(notes.map((n) => n.id)));
+  const knownNoteIdsRef = useRef<Set<string>>(new Set(notes.map((n) => n.id)));
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const validIds = new Set(notes.map((n) => n.id));
+    const prevKnown = knownNoteIdsRef.current;
+    setSelected((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+      }
+      for (const id of validIds) {
+        if (!prevKnown.has(id)) next.add(id);
+      }
+      return next;
+    });
+    knownNoteIdsRef.current = validIds;
+  }, [notes]);
 
   const toggle = (id: string) => {
     setSelected((prev) => {

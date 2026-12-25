@@ -277,7 +277,7 @@ def _normalize_ready_lecture(row: dict[str, Any]) -> dict[str, Any]:
     sub_id = str(row.get('sub_id') or rid)
     course_id = str(row.get('course_id') or '')
     lecture_date = str(row.get('lecture_date') or row.get('date') or '')
-    term = str(row.get('term') or row.get('term_label') or _term_label_from_date(course_id, lecture_date))
+    term = str(row.get('term_label') or row.get('term') or _term_label_from_date(course_id, lecture_date))
     out: dict[str, Any] = {
         'id': rid,
         'sub_id': sub_id,
@@ -484,7 +484,7 @@ def _normalize_course(row: dict[str, Any], *, default_term: str | None = None) -
         'id': str(row.get('id') or ''),
         'title': str(row.get('title') or ''),
         'teacher': str(row.get('teacher') or ''),
-        'term': str(row.get('term') or row.get('term_label') or fallback_term),
+        'term': str(row.get('term_label') or row.get('term') or fallback_term),
     }
     count = row.get('count')
     if isinstance(count, int) and not isinstance(count, bool):
@@ -507,7 +507,7 @@ def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
     out['can_reprocess'] = bool(out.get('can_reprocess'))
     out['approved'] = approved
     out['lecture_date'] = str(out.get('lecture_date') or out.get('date') or '')
-    out['term'] = str(out.get('term') or out.get('term_label') or '')
+    out['term'] = str(out.get('term_label') or out.get('term') or '')
     out['version'] = out.get('version') or out.get('review_version') or ''
     out['status'] = _normalize_note_status(raw_status, approved, source, publishable)
     raw_figs = out.get('figures')
@@ -906,6 +906,7 @@ class RpcServer:
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='icn-rpc')
         self._enrollment_lock = threading.Lock()
         self._enrollment: Any | None = None
+        self._pending_otp_secret: str | None = None
         self._state_lock = threading.Lock()
         self._last_ready: list[dict[str, Any]] = []
         self._last_scan: str = ''
@@ -915,6 +916,8 @@ class RpcServer:
 
     def controller(self) -> Any:
         with self._controller_lock:
+            if self._shutdown_event.is_set():
+                raise ClientError('服务正在关闭。')
             if self._controller is None:
                 self._controller = self._controller_factory(self.workspace)
             return self._controller
@@ -923,7 +926,7 @@ class RpcServer:
         self._shutdown_event.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
         with self._enrollment_lock:
-            self._close_enrollment_locked()
+            self._close_enrollment_locked(clear_secret=True)
         with self._controller_lock:
             if self._controller is not None:
                 try:
@@ -931,7 +934,9 @@ class RpcServer:
                 finally:
                     self._controller = None
 
-    def _close_enrollment_locked(self) -> None:
+    def _close_enrollment_locked(self, *, clear_secret: bool = True) -> None:
+        if clear_secret:
+            self._pending_otp_secret = None
         if self._enrollment is not None:
             session = getattr(self._enrollment, 'session', None)
             close = getattr(session, 'close', None)
@@ -1018,7 +1023,7 @@ class RpcServer:
             # Settings, AI & Prompts
             'settings.get': self._handle_settings_get,
             'settings.save': self._handle_settings_save,
-            'settings.import_project': lambda p: self.controller().import_project(str(p['path'])),
+            'settings.import_project': self._handle_settings_import_project,
             'settings.update_cloud': lambda p: self.controller().update_cloud(str(p['repo']), str(p.get('ids', ''))),
             'ai.list_models': self._handle_ai_list_models,
             'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
@@ -1453,6 +1458,15 @@ class RpcServer:
         ctrl = self.controller()
         return self._enrich_settings_snapshot(ctrl, dict(ctrl.settings() or {}))
 
+    def _handle_settings_import_project(self, params: dict[str, Any]) -> dict[str, Any]:
+        ctrl = self.controller()
+        result = ctrl.import_project(str(params['path']))
+        with self._state_lock:
+            self._last_ready = []
+        if isinstance(result, dict):
+            return self._enrich_settings_snapshot(ctrl, result)
+        return {'ok': True}
+
     def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
         payload = dict(params.get('payload') or {})
         if isinstance(payload.get('ai_profiles'), dict):
@@ -1663,6 +1677,13 @@ class RpcServer:
         action = str(params.get('action') or '').strip()
         value = params.get('value', '')
         with self._enrollment_lock:
+            if self._pending_otp_secret and action in ('bind', 'save'):
+                secret = self._pending_otp_secret
+                self.controller().save_settings({'UIS_OTP_SECRET': secret})
+                with self._state_lock:
+                    self._last_ready = []
+                self._close_enrollment_locked(clear_secret=True)
+                return {'stage': 'done', 'bound': True}
             if self._enrollment is None:
                 raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
             try:
@@ -1675,10 +1696,11 @@ class RpcServer:
                 return {'stage': 'unknown'}
             secret = result.get('secret')
             if secret:
-                self.controller().save_settings({'UIS_OTP_SECRET': secret})
+                self._pending_otp_secret = str(secret)
+                self.controller().save_settings({'UIS_OTP_SECRET': self._pending_otp_secret})
                 with self._state_lock:
                     self._last_ready = []
-                self._close_enrollment_locked()
+                self._close_enrollment_locked(clear_secret=True)
                 # Never send raw OTP secret back over IPC once persisted.
                 sanitized = {k: v for k, v in result.items() if k != 'secret'}
                 sanitized['stage'] = 'done'

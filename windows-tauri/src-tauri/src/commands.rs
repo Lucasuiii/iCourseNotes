@@ -139,24 +139,86 @@ pub async fn save_file(
     .map_err(|e| e.to_string())?
 }
 
+fn validate_local_disk_path_str(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空。".into());
+    }
+    // Reject UNC, device namespace, and non-disk verbatim prefixes before any filesystem probe
+    // so Windows cannot initiate outbound SMB (Net-NTLMv2) traffic.
+    let norm = trimmed.replace('/', "\\");
+    if norm.starts_with("\\\\") {
+        let is_verbatim_disk = norm.starts_with("\\\\?\\")
+            && norm.as_bytes().get(4).is_some_and(|b| b.is_ascii_alphabetic())
+            && norm.as_bytes().get(5) == Some(&b':')
+            && norm.as_bytes().get(6).is_some_and(|b| *b == b'\\');
+        if !is_verbatim_disk {
+            return Err("出于安全考虑，不允许访问网络共享或设备路径。".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_local_disk_path(path: &std::path::Path, raw: &str) -> Result<(), String> {
+    validate_local_disk_path_str(raw)?;
+    if !path.is_absolute() {
+        return Err("仅支持本地绝对路径。".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::{Component, Prefix};
+        match path.components().next() {
+            Some(Component::Prefix(p)) => match p.kind() {
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+                _ => return Err("出于安全考虑，不允许访问网络共享或设备路径。".into()),
+            },
+            _ => return Err("仅支持本地磁盘路径。".into()),
+        }
+    }
+    Ok(())
+}
+
+fn is_safe_open_file(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    SAFE_OPEN_EXTS.contains(&ext.as_str())
+}
+
+fn strip_verbatim_prefix(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return rest.to_string();
+        }
+    }
+    s.to_string()
+}
+
 #[tauri::command]
 pub fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let target = PathBuf::from(&path);
+    validate_local_disk_path(&target, &path)?;
     if !target.exists() {
         return Err("文件或目录不存在。".into());
     }
-    if target.is_file() {
-        let ext = target
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !SAFE_OPEN_EXTS.contains(&ext.as_str()) {
+    let canonical = std::fs::canonicalize(&target).map_err(|e| format!("无法解析路径: {e}"))?;
+    let canonical_str = canonical.to_string_lossy().to_string();
+    validate_local_disk_path(&canonical, &canonical_str)?;
+    if canonical.is_dir() {
+        // Directories are allowed once verified local.
+    } else if canonical.is_file() {
+        if !is_safe_open_file(&canonical) {
             return Err("出于安全考虑，仅允许打开文档或图片类型文件。".into());
         }
+    } else {
+        return Err("出于安全考虑，不支持打开此类型路径。".into());
     }
+    let open_target = strip_verbatim_prefix(&canonical);
     app.opener()
-        .open_path(path, None::<&str>)
+        .open_path(open_target, None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -173,7 +235,8 @@ pub fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), Strin
 #[tauri::command]
 pub fn switch_workspace(workspace: String) -> Result<(), String> {
     let target = PathBuf::from(&workspace);
-    if !target.is_absolute() || (target.exists() && !target.is_dir()) {
+    validate_local_disk_path(&target, &workspace)?;
+    if target.exists() && !target.is_dir() {
         return Err("无效的工作区目录路径。".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -281,7 +344,8 @@ pub async fn export_annotation_summary_pdf(
 
 #[cfg(test)]
 mod tests {
-    use super::SAFE_OPEN_EXTS;
+    use super::{strip_verbatim_prefix, validate_local_disk_path_str, SAFE_OPEN_EXTS};
+    use std::path::Path;
 
     #[test]
     fn safe_open_extensions_exclude_executables() {
@@ -290,5 +354,23 @@ mod tests {
         assert!(!SAFE_OPEN_EXTS.contains(&"exe"));
         assert!(!SAFE_OPEN_EXTS.contains(&"bat"));
         assert!(!SAFE_OPEN_EXTS.contains(&"ps1"));
+    }
+
+    #[test]
+    fn rejects_unc_and_device_paths_and_strips_verbatim_disk() {
+        assert!(validate_local_disk_path_str(r"\\attacker\share\doc.pdf").is_err());
+        assert!(validate_local_disk_path_str("//attacker/share").is_err());
+        assert!(validate_local_disk_path_str(r"\\?\UNC\attacker\share\doc.pdf").is_err());
+        assert!(validate_local_disk_path_str(r"\\.\PhysicalDrive0").is_err());
+        assert!(validate_local_disk_path_str(r"\\?\GlobalRoot\Device").is_err());
+        assert!(validate_local_disk_path_str("").is_err());
+
+        assert!(validate_local_disk_path_str(r"C:\Users\Student\note.pdf").is_ok());
+        assert!(validate_local_disk_path_str(r"\\?\C:\Users\Student\note.pdf").is_ok());
+        assert!(validate_local_disk_path_str("/tmp/note.pdf").is_ok());
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\Student\note.pdf")),
+            r"C:\Users\Student\note.pdf"
+        );
     }
 }

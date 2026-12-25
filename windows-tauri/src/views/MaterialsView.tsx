@@ -17,7 +17,7 @@ interface MaterialsViewProps {
     pageRange: string;
     textOnly: boolean;
     instructions: string;
-  }) => void;
+  }) => Promise<void> | void;
   onRestoreNote: (noteId: string) => void;
 }
 
@@ -42,6 +42,7 @@ export function MaterialsView({
   const [pageRange, setPageRange] = useState('1-8');
   const [textOnly, setTextOnly] = useState(false);
   const [instructions, setInstructions] = useState('');
+  const [polishing, setPolishing] = useState(false);
   const courseFiles = materials[courseId] || [];
   const [selectedFileId, setSelectedFileId] = useState(courseFiles[0]?.id || '');
   const courseNotes = notes.filter((n) => String(n.course_id) === String(courseId));
@@ -112,8 +113,16 @@ export function MaterialsView({
                         </td>
                         <td className="tabular">{file.pages ?? '—'}</td>
                         <td>
-                          <span className={`pill ${file.status === 'changed' ? 'pill-warn' : 'pill-ok'}`}>
-                            {file.status === 'changed' ? '文件已变更' : '一致'}
+                          <span
+                            className={`pill ${
+                              file.status === 'missing'
+                                ? 'pill-danger'
+                                : file.status === 'changed'
+                                ? 'pill-warn'
+                                : 'pill-ok'
+                            }`}
+                          >
+                            {file.status === 'missing' ? '文件缺失' : file.status === 'changed' ? '文件已变更' : '一致'}
                           </span>
                         </td>
                         <td>
@@ -217,20 +226,26 @@ export function MaterialsView({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!activeFileId || selectedNotes.size === 0}
-            onClick={() =>
-              onPolish({
-                courseId,
-                fileId: activeFileId,
-                noteIds: Array.from(selectedNotes),
-                pageMode,
-                pageRange,
-                textOnly,
-                instructions,
-              })
-            }
+            disabled={!activeFileId || selectedNotes.size === 0 || polishing}
+            onClick={async () => {
+              if (polishing) return;
+              setPolishing(true);
+              try {
+                await onPolish({
+                  courseId,
+                  fileId: activeFileId,
+                  noteIds: Array.from(selectedNotes),
+                  pageMode,
+                  pageRange,
+                  textOnly,
+                  instructions,
+                });
+              } finally {
+                setPolishing(false);
+              }
+            }}
           >
-            <Sparkles size={14} /> 生成讲义补充版 ({selectedNotes.size})
+            <Sparkles size={14} /> {polishing ? '正在生成…' : `生成讲义补充版 (${selectedNotes.size})`}
           </button>
           <div style={{ fontSize: 11.5, color: 'var(--text-faint)', lineHeight: 1.55 }}>
             非纯文字模式优先使用 <code className="mono">pypdfium2</code> 渲染 PDF 页面，避免对 PySide6 QtPdf 的硬依赖。

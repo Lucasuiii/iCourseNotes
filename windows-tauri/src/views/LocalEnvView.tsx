@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, Copy, Cpu, Download, FolderOpen, RefreshCw, RotateCcw, Wrench } from 'lucide-react';
-import { native } from '../lib/ipc';
+import { errorMessage, native } from '../lib/ipc';
 import type { SettingsSnapshot } from '../lib/types';
 
 export type MirrorMode = 'cn' | 'official';
@@ -47,7 +47,7 @@ export function LocalEnvView({
     try {
       await fn();
     } catch (err) {
-      setActionError(String(err));
+      setActionError(errorMessage(err));
     } finally {
       setBusyTask('');
     }

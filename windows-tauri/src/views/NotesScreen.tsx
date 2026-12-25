@@ -192,12 +192,13 @@ export function NotesScreen(props: NotesScreenProps) {
   }, [reprocessOpen]);
 
   const termNotes = useMemo(() => {
+    const isSearchingNotes = Boolean(searchQuery.trim());
     return notes.filter((n) => {
-      if (activeTerm && n.term !== activeTerm) return false;
+      if (!isSearchingNotes && activeTerm && n.term !== activeTerm) return false;
       if (searchMatchIds && !searchMatchIds.has(n.id)) return false;
       return true;
     });
-  }, [notes, activeTerm, searchMatchIds]);
+  }, [notes, activeTerm, searchMatchIds, searchQuery]);
 
   const localPendingNotes = useMemo(
     () => termNotes.filter((n) => n.source === 'local' && n.status !== 'published'),

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -132,6 +132,11 @@ fn resolve_log_path(workspace: Option<&Path>) -> Option<PathBuf> {
 }
 
 pub(crate) fn append_log_line(path: &Path, line: &str, max_bytes: u64) {
+    static LOG_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+    let _guard = LOG_LOCK
+        .get_or_init(|| StdMutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -147,8 +152,16 @@ pub(crate) fn append_log_line(path: &Path, line: &str, max_bytes: u64) {
     }
 }
 
+async fn append_log_line_async(path: PathBuf, line: String) {
+    let _ = tokio::task::spawn_blocking(move || {
+        append_log_line(&path, &line, MAX_RPC_LOG_BYTES);
+    })
+    .await;
+}
+
 struct Lifecycle {
     child: Option<Child>,
+    generation: u64,
     shutting_down: bool,
     #[cfg(target_os = "windows")]
     job: Option<WindowsJob>,
@@ -173,6 +186,7 @@ impl PythonBridge {
             next_id: AtomicU64::new(1),
             lifecycle: Arc::new(Mutex::new(Lifecycle {
                 child: None,
+                generation: 0,
                 shutting_down: false,
                 #[cfg(target_os = "windows")]
                 job: None,
@@ -277,18 +291,21 @@ impl PythonBridge {
         }
     }
 
-    async fn kill_and_clear_child(&self) {
-        {
-            let mut stdin_guard = self.stdin.lock().await;
-            stdin_guard.take();
-        }
+    async fn kill_and_clear_child(&self, expected_gen: u64, fail_message: &str) {
+        // Canonical lock order: lifecycle -> stdin -> pending.
         let (maybe_child, _maybe_job) = {
             let mut life = self.lifecycle.lock().await;
+            if life.generation != expected_gen {
+                return;
+            }
+            self.stdin.lock().await.take();
             #[cfg(target_os = "windows")]
             let job = life.job.take();
             #[cfg(not(target_os = "windows"))]
             let job = ();
-            (life.child.take(), job)
+            let child = life.child.take();
+            Self::fail_all_pending(&self.pending, fail_message).await;
+            (child, job)
         };
         if let Some(mut child) = maybe_child {
             let _ = child.kill().await;
@@ -296,7 +313,7 @@ impl PythonBridge {
         }
     }
 
-    async fn ensure_started(&self) -> Result<(), String> {
+    async fn ensure_started(&self) -> Result<u64, String> {
         let mut life = self.lifecycle.lock().await;
         if life.shutting_down {
             return Err("应用正在退出。".into());
@@ -304,7 +321,7 @@ impl PythonBridge {
         let has_stdin = self.stdin.lock().await.is_some();
         if let Some(child) = life.child.as_mut() {
             if matches!(child.try_wait(), Ok(None)) && has_stdin {
-                return Ok(());
+                return Ok(life.generation);
             }
             if let Some(mut dead) = life.child.take() {
                 let _ = dead.kill().await;
@@ -354,7 +371,10 @@ impl PythonBridge {
                         let msg = format!("[py-rpc] warning: {err}");
                         eprintln!("{msg}");
                         if let Some(ref lp) = log_path {
-                            append_log_line(lp, &msg, MAX_RPC_LOG_BYTES);
+                            let lp_clone = lp.clone();
+                            tauri::async_runtime::spawn(async move {
+                                append_log_line_async(lp_clone, msg).await;
+                            });
                         }
                     }
                 }
@@ -371,13 +391,14 @@ impl PythonBridge {
             .ok_or_else(|| "无法打开 Python 后端 stdout".to_string())?;
         let stderr = child.stderr.take();
 
+        life.generation = life.generation.wrapping_add(1);
+        let spawned_gen = life.generation;
         *self.stdin.lock().await = Some(stdin);
         life.child = Some(child);
 
         let pending_for_stdout = self.pending.clone();
         let stdin_for_stdout = self.stdin.clone();
         let lifecycle_for_stdout = self.lifecycle.clone();
-        let spawned_pid = life.child.as_ref().and_then(|c| c.id());
 
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -406,25 +427,30 @@ impl PythonBridge {
                     }
                 }
             }
-            // Only clear lifecycle/stdin if this reader still belongs to the active child.
-            let mut stale_child = None;
-            {
+            // Only clear lifecycle/stdin/pending if this reader still belongs to the active generation.
+            let (stale_child, _stale_job) = {
                 let mut life_guard = lifecycle_for_stdout.lock().await;
-                let same_child = life_guard.child.as_ref().and_then(|c| c.id()) == spawned_pid;
-                if same_child {
+                if life_guard.generation == spawned_gen {
                     stdin_for_stdout.lock().await.take();
-                    stale_child = life_guard.child.take();
+                    let child = life_guard.child.take();
                     #[cfg(target_os = "windows")]
-                    {
-                        life_guard.job.take();
-                    }
+                    let job = life_guard.job.take();
+                    #[cfg(not(target_os = "windows"))]
+                    let job = ();
+                    Self::fail_all_pending(&pending_for_stdout, "Python 后端连接已断开。").await;
+                    (child, job)
+                } else {
+                    #[cfg(target_os = "windows")]
+                    let job: Option<WindowsJob> = None;
+                    #[cfg(not(target_os = "windows"))]
+                    let job = ();
+                    (None, job)
                 }
-            }
+            };
             if let Some(mut c) = stale_child {
                 let _ = c.kill().await;
                 let _ = c.wait().await;
             }
-            Self::fail_all_pending(&pending_for_stdout, "Python 后端连接已断开。").await;
         });
 
         if let Some(err_stream) = stderr {
@@ -434,13 +460,13 @@ impl PythonBridge {
                     let formatted = format!("[py-rpc] {line}");
                     eprintln!("{formatted}");
                     if let Some(ref lp) = log_path {
-                        append_log_line(lp, &formatted, MAX_RPC_LOG_BYTES);
+                        append_log_line_async(lp.clone(), formatted).await;
                     }
                 }
             });
         }
 
-        Ok(())
+        Ok(spawned_gen)
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -467,7 +493,8 @@ impl PythonBridge {
 
         let mut attempt = 0;
         let rx = loop {
-            self.ensure_started()
+            let gen = self
+                .ensure_started()
                 .await
                 .map_err(RpcErrorPayload::transport)?;
             let (tx, rx) = oneshot::channel();
@@ -499,8 +526,7 @@ impl PythonBridge {
                 }
                 Err(Some(e)) => {
                     self.pending.lock().await.remove(&id);
-                    self.kill_and_clear_child().await;
-                    Self::fail_all_pending(&self.pending, "Python 后端连接已中断。").await;
+                    self.kill_and_clear_child(gen, "Python 后端连接已中断。").await;
                     return Err(RpcErrorPayload::transport(format!(
                         "写入 Python 后端失败: {e}"
                     )));
@@ -524,8 +550,8 @@ impl PythonBridge {
             let mut life = self.lifecycle.lock().await;
             life.shutting_down = true;
         }
-        // Send rpc.shutdown and immediately close stdin so EOF also triggers exit.
-        {
+        // Send rpc.shutdown and immediately close stdin, bounded so a frozen pipe never blocks exit.
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
             let mut stdin_guard = self.stdin.lock().await;
             if let Some(mut stdin) = stdin_guard.take() {
                 let msg = json!({"jsonrpc": "2.0", "method": "rpc.shutdown", "params": {}});
@@ -535,7 +561,8 @@ impl PythonBridge {
                     let _ = stdin.flush().await;
                 }
             }
-        }
+        })
+        .await;
         Self::fail_all_pending(&self.pending, "应用正在退出。").await;
 
         let (maybe_child, _maybe_job) = {
@@ -571,19 +598,19 @@ mod tests {
     #[test]
     fn rpc_error_payload_preserves_code_message_and_data() {
         let raw = json!({
-            "code": -32001,
+            "code": -32010,
             "message": "需要确认摘要审查",
             "data": { "error_type": "ClientError" }
         });
         let parsed = RpcErrorPayload::from_json_error(&raw);
-        assert_eq!(parsed.code, -32001);
+        assert_eq!(parsed.code, -32010);
         assert_eq!(parsed.message, "需要确认摘要审查");
         assert_eq!(
             parsed.data,
             Some(json!({ "error_type": "ClientError" }))
         );
         let wire = serde_json::to_value(&parsed).unwrap();
-        assert_eq!(wire["code"], -32001);
+        assert_eq!(wire["code"], -32010);
         assert_eq!(wire["message"], "需要确认摘要审查");
         assert_eq!(wire["data"]["error_type"], "ClientError");
         assert_eq!(parsed.to_string(), "需要确认摘要审查");

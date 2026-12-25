@@ -1,9 +1,10 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AnnotationTargetPayload,
   ReaderFrameHandle,
   RelatedTargetPayload,
 } from '../components/ReaderFrame';
+import { createSerialQueue } from '../lib/aiContract';
 import { errorMessage, native, rpc } from '../lib/ipc';
 import {
   buildLocationRequestForAnnotation,
@@ -53,6 +54,11 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
     null
   );
 
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const annotationsRef = useRef(annotations);
+  annotationsRef.current = annotations;
+  const annotationQueueRef = useRef(createSerialQueue());
   const selectedNoteIdRef = useRef(selectedNoteId);
   selectedNoteIdRef.current = selectedNoteId;
   const activeNoteIdRef = useRef('');
@@ -63,12 +69,20 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
   const catalogGenerationRef = useRef(0);
   const indexedGenerationRef = useRef(-1);
 
+  useEffect(() => {
+    catalogGenerationRef.current += 1;
+  }, [notes]);
+
   const hydratePositions = useCallback((positions: Record<string, unknown> | undefined) => {
     readerPositionsRef.current = { ...(positions || {}) };
   }, []);
 
-  const bumpCatalogGeneration = useCallback(() => {
-    catalogGenerationRef.current += 1;
+  const clearPendingLocation = useCallback((noteId?: string) => {
+    setPendingLocation((prev) => {
+      if (!prev) return null;
+      if (noteId && prev.noteId !== noteId) return prev;
+      return null;
+    });
   }, []);
 
   const navigateToReaderLocation = useCallback(
@@ -88,6 +102,9 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
     (id: string) => {
       if (pendingLocationRef.current && pendingLocationRef.current.noteId !== id) {
         setPendingLocation(null);
+      }
+      if (id !== selectedNoteIdRef.current) {
+        setReturnTarget(null);
       }
       setSelectedNoteId(id);
     },
@@ -113,64 +130,68 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
         return;
       }
       try {
-        const corpus = await rpc.call<unknown[]>('notes.related_corpus', { catalog: notes });
-        if (selectedNoteIdRef.current !== source || catalogGenerationRef.current !== generation) return;
-        indexedGenerationRef.current = generation;
+        const corpus = await rpc.call<unknown[]>('notes.related_corpus', { catalog: notesRef.current });
+        if (selectedNoteIdRef.current !== source) return;
+        // Only cache indexed generation when the catalog didn't change mid-flight;
+        // still answer the current popover so it never hangs until the 15s timeout.
+        if (catalogGenerationRef.current === generation) {
+          indexedGenerationRef.current = generation;
+        }
         readerRef.current?.respondRelatedLookup(payload, Array.isArray(corpus) ? corpus : []);
       } catch {
-        if (selectedNoteIdRef.current !== source || catalogGenerationRef.current !== generation) return;
+        if (selectedNoteIdRef.current !== source) return;
         readerRef.current?.respondRelatedLookup(payload, false);
       }
     },
-    [notes, readerRef]
+    [readerRef]
   );
 
   const handleOpenRelatedTarget = useCallback(
     (payload: RelatedTargetPayload) => {
-      const target = resolveRelatedTargetNote(payload.noteId, notes);
+      const target = resolveRelatedTargetNote(payload.noteId, notesRef.current);
       if (!target) {
         toast('该段落的原笔记不在本机，仍可查看引用摘录', 'info');
         return;
       }
-      if (!returnTarget && selectedNoteId) {
+      if (!returnTarget && selectedNoteIdRef.current) {
         setReturnTarget({
-          noteId: selectedNoteId,
+          noteId: selectedNoteIdRef.current,
           position: payload.returnPosition ?? readerRef.current?.currentPosition(),
         });
       }
       navigateToReaderLocation(target.id, buildLocationRequestForRelated(payload));
     },
-    [navigateToReaderLocation, notes, readerRef, returnTarget, selectedNoteId, toast]
+    [navigateToReaderLocation, readerRef, returnTarget, toast]
   );
 
   const handleOpenAnnotationTarget = useCallback(
     (payload: AnnotationTargetPayload) => {
-      const target = resolveAnnotationTargetNote(payload, notes);
+      const target = resolveAnnotationTargetNote(payload, notesRef.current);
       if (!target) {
         toast('未在本机笔记库中找到对应课次', 'info');
         return;
       }
-      if (payload.returnPosition && !returnTarget && selectedNoteId && target.id !== selectedNoteId) {
+      if (payload.returnPosition && !returnTarget && selectedNoteIdRef.current && target.id !== selectedNoteIdRef.current) {
         setReturnTarget({
-          noteId: selectedNoteId,
+          noteId: selectedNoteIdRef.current,
           position: payload.returnPosition,
         });
       }
       navigateToReaderLocation(target.id, buildLocationRequestForAnnotation(payload));
     },
-    [navigateToReaderLocation, notes, returnTarget, selectedNoteId, toast]
+    [navigateToReaderLocation, returnTarget, toast]
   );
 
   const handleReturnPosition = useCallback(() => {
     if (!returnTarget) return;
     const prev = returnTarget;
     setReturnTarget(null);
-    if (!notes.some((n) => n.id === prev.noteId)) {
+    if (!notesRef.current.some((n) => n.id === prev.noteId)) {
       toast('原笔记已不在本机笔记库中', 'info');
       return;
     }
     navigateToReaderLocation(prev.noteId, { position: prev.position });
-  }, [navigateToReaderLocation, notes, returnTarget, toast]);
+  }, [navigateToReaderLocation, returnTarget, toast]);
 
   const handleHandoutClick = useCallback(
     (index: number, page: number) => {
@@ -196,9 +217,12 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
     async (previous: AnnotationItem[]) => {
       try {
         const fresh = await rpc.call<AnnotationItem[]>('annotations.list');
+        annotationsRef.current = fresh;
         setAnnotations(fresh);
       } catch {
-        setAnnotations([...previous]);
+        const copy = [...previous];
+        annotationsRef.current = copy;
+        setAnnotations(copy);
       }
     },
     [setAnnotations]
@@ -206,34 +230,40 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
 
   const handleAnnotationUpsert = useCallback(
     async (item: AnnotationItem) => {
-      const previous = annotations;
-      try {
-        await rpc.call('annotations.upsert', {
-          payload: { ...item, note_id: item.note_id || selectedNoteId },
-        });
-        const next = await rpc.call<AnnotationItem[]>('annotations.list');
-        setAnnotations(next);
-      } catch (err) {
-        toast(errorMessage(err), 'error');
-        await refreshAnnotationsOrRollback(previous);
-      }
+      return annotationQueueRef.current.enqueue(async () => {
+        const previous = annotationsRef.current;
+        try {
+          await rpc.call('annotations.upsert', {
+            payload: { ...item, note_id: item.note_id || selectedNoteIdRef.current },
+          });
+          const next = await rpc.call<AnnotationItem[]>('annotations.list');
+          annotationsRef.current = next;
+          setAnnotations(next);
+        } catch (err) {
+          toast(errorMessage(err), 'error');
+          await refreshAnnotationsOrRollback(previous);
+        }
+      });
     },
-    [annotations, refreshAnnotationsOrRollback, selectedNoteId, setAnnotations, toast]
+    [refreshAnnotationsOrRollback, setAnnotations, toast]
   );
 
   const handleAnnotationDelete = useCallback(
     async (id: string) => {
-      const previous = annotations;
-      try {
-        await rpc.call('annotations.delete', { id });
-        const next = await rpc.call<AnnotationItem[]>('annotations.list');
-        setAnnotations(next);
-      } catch (err) {
-        toast(errorMessage(err), 'error');
-        await refreshAnnotationsOrRollback(previous);
-      }
+      return annotationQueueRef.current.enqueue(async () => {
+        const previous = annotationsRef.current;
+        try {
+          await rpc.call('annotations.delete', { id });
+          const next = await rpc.call<AnnotationItem[]>('annotations.list');
+          annotationsRef.current = next;
+          setAnnotations(next);
+        } catch (err) {
+          toast(errorMessage(err), 'error');
+          await refreshAnnotationsOrRollback(previous);
+        }
+      });
     },
-    [annotations, refreshAnnotationsOrRollback, setAnnotations, toast]
+    [refreshAnnotationsOrRollback, setAnnotations, toast]
   );
 
   const consumePendingRequest = useCallback(() => setPendingLocation(null), []);
@@ -246,8 +276,8 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
     initialPosition,
     pendingRequest,
     consumePendingRequest,
+    clearPendingLocation,
     hydratePositions,
-    bumpCatalogGeneration,
     handleReaderReady,
     handleSelectNote,
     handlePosition,

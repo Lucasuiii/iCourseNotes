@@ -255,7 +255,7 @@ export default function App() {
     toast,
     onOpenMaterials: openMaterialsForCourse,
   });
-  const { bumpCatalogGeneration, hydratePositions } = readerWorkspace;
+  const { clearPendingLocation, hydratePositions } = readerWorkspace;
 
   const saveSettings = useCallback(
     async <T = unknown>(payload: Record<string, unknown>): Promise<T> => {
@@ -293,7 +293,6 @@ export default function App() {
         rpc.call<AnnotationItem[]>('annotations.list'),
       ]);
       setNotes(noteList);
-      bumpCatalogGeneration();
       if (queueState && Array.isArray(queueState.jobs)) {
         monitor.applyQueue(queueState, { fromMutation: false, expectedEpoch: queueEpoch });
       }
@@ -308,7 +307,7 @@ export default function App() {
     } catch (err) {
       toast(errorMessage(err), 'error');
     }
-  }, [bumpCatalogGeneration, monitor, toast]);
+  }, [monitor, toast]);
 
   queueSettledRef.current = (event: QueueSettledEvent) => {
     if (event.pausedNow) {
@@ -321,7 +320,6 @@ export default function App() {
           rpc.call<AttentionItem[]>('attention.list'),
         ]);
         setNotes(noteList);
-        bumpCatalogGeneration();
         setAttention(attList);
         setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
         const currentId = selectedNoteIdRef.current;
@@ -407,13 +405,16 @@ export default function App() {
           void rpc.call('ui.save_reader_state', { last_note: selectedNoteId });
         }
       } catch (err) {
-        if (!cancelled && noteLoadGuardRef.current.isCurrent(token)) toast(String(err), 'error');
+        if (!cancelled && noteLoadGuardRef.current.isCurrent(token)) {
+          clearPendingLocation(selectedNoteId);
+          toast(errorMessage(err), 'error');
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedNoteId, toast]);
+  }, [clearPendingLocation, selectedNoteId, toast]);
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
@@ -444,8 +445,12 @@ export default function App() {
 
   const handleUpdateCourseOrder = useCallback(async (term: string, order: string[]) => {
     setCourseOrder((prev) => ({ ...prev, [term]: order }));
-    await rpc.call('ui.save_reader_state', { course_order: { [term]: order } });
-  }, []);
+    try {
+      await rpc.call('ui.save_reader_state', { course_order: { [term]: order } });
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  }, [toast]);
 
   const handleScan = useCallback(async () => {
     setScanning(true);
@@ -456,7 +461,7 @@ export default function App() {
       await applyQueueResponse(nextQueue, epochAfterScan);
       toast('已检查最新课程回放', 'success');
     } catch (err) {
-      toast(String(err), 'error');
+      toast(errorMessage(err), 'error');
     } finally {
       setScanning(false);
     }
@@ -484,7 +489,7 @@ export default function App() {
       const fresh = await rpc.call<CourseItem[]>('courses.list');
       if (Array.isArray(fresh) && fresh.length > 0) setCourses(fresh);
     } catch (err) {
-      toast(`加载课表失败，已显示本地课程：${String(err)}`, 'info');
+      toast(`加载课表失败，已显示本地课程：${errorMessage(err)}`, 'info');
     }
   }, [toast]);
 
@@ -502,7 +507,7 @@ export default function App() {
         toast('已同步最新笔记与批注', 'success');
       }
     } catch (err) {
-      toast(String(err), 'error');
+      toast(errorMessage(err), 'error');
     } finally {
       setSyncing(false);
     }
@@ -556,11 +561,15 @@ export default function App() {
         onAttentionNavigate={(item) => {
           setSection(item.target_section);
           if (item.target_tab) setWbTab(item.target_tab);
-          if (item.note_id) setSelectedNoteId(item.note_id);
+          if (item.note_id) readerWorkspace.handleSelectNote(item.note_id);
         }}
         onAttentionAck={async (ids) => {
-          await rpc.call('attention.acknowledge', { ids });
-          await refreshCore();
+          try {
+            await rpc.call('attention.acknowledge', { ids });
+            await refreshCore();
+          } catch (err) {
+            toast(errorMessage(err), 'error');
+          }
         }}
         canReturnPosition={readerWorkspace.canReturnPosition}
         onReturnPosition={readerWorkspace.handleReturnPosition}
@@ -615,7 +624,7 @@ export default function App() {
                   }
                 } catch (err) {
                   if (selectedNoteIdRef.current === targetId && noteLoadGuardRef.current.isCurrent(token)) {
-                    toast(String(err), 'error');
+                    toast(errorMessage(err), 'error');
                   }
                 }
                 return;
@@ -627,12 +636,16 @@ export default function App() {
             }}
             onReprocess={async (noteId, stage) => {
               const target = notes.find((n) => n.id === noteId);
-              await rpc.call('notes.reprocess', {
-                note_id: noteId,
-                stage,
-                version: activeNote?.id === noteId ? activeNote.version : target?.version,
-              });
-              toast(`已提交「${stage === 'summary' ? '重新生成摘要' : stage === 'figures' ? '重新配图' : '重新理论核验'}」`, 'success');
+              try {
+                await rpc.call('notes.reprocess', {
+                  note_id: noteId,
+                  stage,
+                  version: activeNote?.id === noteId ? activeNote.version : target?.version,
+                });
+                toast(`已提交「${stage === 'summary' ? '重新生成摘要' : stage === 'figures' ? '重新配图' : '重新理论核验'}」`, 'success');
+              } catch (err) {
+                toast(errorMessage(err), 'error');
+              }
             }}
             onRestoreOriginal={async (noteId) => {
               const token = noteLoadGuardRef.current.next();
@@ -645,7 +658,7 @@ export default function App() {
                 await refreshCore();
                 toast('已恢复原始笔记版本', 'success');
               } catch (err) {
-                toast(String(err), 'error');
+                toast(errorMessage(err), 'error');
               }
             }}
             onGoToSync={() => {
@@ -761,7 +774,7 @@ export default function App() {
                     setWbTab('materials');
                   }}
                   onGoToNote={(noteId) => {
-                    setSelectedNoteId(noteId);
+                    readerWorkspace.handleSelectNote(noteId);
                     setSection('notes');
                   }}
                 />
@@ -776,8 +789,12 @@ export default function App() {
                   onSyncNotes={(opts) => void handleSync(opts)}
                   onOpenBatchReview={() => setBatchReviewOpen(true)}
                   onOpenCompare={async (noteId) => {
-                    const cmp = await rpc.call<RemoteComparison>('sync.compare_remote', { note_id: noteId });
-                    setPublishCompare(cmp);
+                    try {
+                      const cmp = await rpc.call<RemoteComparison>('sync.compare_remote', { note_id: noteId });
+                      setPublishCompare(cmp);
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                   onBatchPublish={async (noteIds) => {
                     try {
@@ -807,7 +824,7 @@ export default function App() {
                       }
                       toast(summary.message, summary.kind);
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                     }
                   }}
                   onOpenLocalTitles={async () => {
@@ -815,11 +832,11 @@ export default function App() {
                       const rows = await rpc.call<LocalTitleItem[]>('sync.local_titles');
                       setLocalTitles(rows || []);
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                     }
                   }}
                   onGoToNote={(noteId) => {
-                    setSelectedNoteId(noteId);
+                    readerWorkspace.handleSelectNote(noteId);
                     setSection('notes');
                   }}
                 />
@@ -832,25 +849,33 @@ export default function App() {
                   materials={materials}
                   initialCourseId={materialsCourseId}
                   onAddPdf={async (cid) => {
-                    const files = await native.pickFiles({ title: '选择课程参考 PDF', extensions: ['pdf'] });
-                    const existing = materials[cid] || [];
-                    const filePath = files[0] || (rpc.mode === 'demo' ? `示例讲义-${existing.length + 1}.pdf` : '');
-                    if (!filePath) return;
-                    const res = await rpc.call<{ references: Record<string, MaterialFile[]>; added?: boolean }>('materials.add', {
-                      course: cid,
-                      path: filePath,
-                    });
-                    setMaterials(res.references || materials);
-                    toast(res.added === false ? '该 PDF 已在课程资料列表中' : '已添加课程 PDF 引用', res.added === false ? 'info' : 'success');
+                    try {
+                      const files = await native.pickFiles({ title: '选择课程参考 PDF', extensions: ['pdf'] });
+                      const existing = materials[cid] || [];
+                      const filePath = files[0] || (rpc.mode === 'demo' ? `示例讲义-${existing.length + 1}.pdf` : '');
+                      if (!filePath) return;
+                      const res = await rpc.call<{ references: Record<string, MaterialFile[]>; added?: boolean }>('materials.add', {
+                        course: cid,
+                        path: filePath,
+                      });
+                      if (res.references) setMaterials(res.references);
+                      toast(res.added === false ? '该 PDF 已在课程资料列表中' : '已添加课程 PDF 引用', res.added === false ? 'info' : 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                   onRemovePdf={async (cid, fileId) => {
-                    const next = (materials[cid] || []).filter((f) => f.id !== fileId);
-                    const res = await rpc.call<{ references: Record<string, MaterialFile[]> }>('materials.save', {
-                      course: cid,
-                      files: next,
-                    });
-                    setMaterials(res.references || { ...materials, [cid]: next });
-                    toast('已移除 PDF 引用', 'info');
+                    try {
+                      const next = (materials[cid] || []).filter((f) => f.id !== fileId);
+                      const res = await rpc.call<{ references: Record<string, MaterialFile[]> }>('materials.save', {
+                        course: cid,
+                        files: next,
+                      });
+                      setMaterials((prev) => res.references || { ...prev, [cid]: next });
+                      toast('已移除 PDF 引用', 'info');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                   onPolish={async (params) => {
                     const refFile = (materials[params.courseId] || []).find((f) => f.id === params.fileId);
@@ -858,37 +883,45 @@ export default function App() {
                       toast('未找到所选参考 PDF', 'error');
                       return;
                     }
-                    const numbers =
-                      params.pageMode === 'manual'
-                        ? params.pageRange
-                            .split(/[,，]/)
-                            .flatMap((part) => {
-                              const m = part.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
-                              if (!m) return [];
-                              const start = Number(m[1]);
-                              const end = Number(m[2] || m[1]);
-                              return Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => start + i);
-                            })
-                        : [];
-                    const handoutApi = resolveHandoutDestination(settings?.ai);
-                    const plan = {
-                      course: params.courseId,
-                      file: { id: refFile.id, path: refFile.path, digest: refFile.digest },
-                      numbers,
-                      textOnly: params.textOnly,
-                      instructions: params.instructions,
-                      api: handoutApi || {},
-                    };
-                    for (const nid of params.noteIds) {
-                      await rpc.call('materials.generate', { note_id: nid, plan });
+                    try {
+                      const numbers =
+                        params.pageMode === 'manual'
+                          ? params.pageRange
+                              .split(/[,，]/)
+                              .flatMap((part) => {
+                                const m = part.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
+                                if (!m) return [];
+                                const start = Number(m[1]);
+                                const end = Number(m[2] || m[1]);
+                                return Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => start + i);
+                              })
+                          : [];
+                      const handoutApi = resolveHandoutDestination(settings?.ai);
+                      const plan = {
+                        course: params.courseId,
+                        file: { id: refFile.id, path: refFile.path, digest: refFile.digest },
+                        numbers,
+                        textOnly: params.textOnly,
+                        instructions: params.instructions,
+                        api: handoutApi || {},
+                      };
+                      for (const nid of params.noteIds) {
+                        await rpc.call('materials.generate', { note_id: nid, plan });
+                      }
+                      await refreshCore();
+                      toast(`已为 ${params.noteIds.length} 讲生成讲义补充版本`, 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
                     }
-                    await refreshCore();
-                    toast(`已为 ${params.noteIds.length} 讲生成讲义补充版本`, 'success');
                   }}
                   onRestoreNote={async (nid) => {
-                    await rpc.call('materials.restore', { note_id: nid });
-                    await refreshCore();
-                    toast('已恢复原文版本', 'success');
+                    try {
+                      await rpc.call('materials.restore', { note_id: nid });
+                      await refreshCore();
+                      toast('已恢复原文版本', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                 />
               )}
@@ -904,7 +937,7 @@ export default function App() {
                       await saveSettings({ agy_enabled: enabled });
                       setSettings((prev) => (prev ? { ...prev, agy_enabled: enabled } : prev));
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                       throw err;
                     }
                   }}
@@ -913,7 +946,7 @@ export default function App() {
                       await saveSettings({ agy_model: model });
                       setSettings((prev) => (prev ? { ...prev, agy_model: model } : prev));
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                       throw err;
                     }
                   }}
@@ -923,7 +956,7 @@ export default function App() {
                       await mutateAiProfiles((current) => removeServiceFromAi(current, id));
                       toast('已删除服务配置', 'info');
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                       throw err;
                     }
                   }}
@@ -932,7 +965,7 @@ export default function App() {
                       await mutateAiProfiles((current) => ({ ...current, primary: id }));
                       toast('已切换默认 AI 服务', 'success');
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                       throw err;
                     }
                   }}
@@ -953,7 +986,7 @@ export default function App() {
                         return { ...current, tasks: nextTasks };
                       });
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                       throw err;
                     }
                   }}
@@ -964,14 +997,22 @@ export default function App() {
                 <CourseSubscriptionsView
                   settings={settings}
                   onSaveLocal={async (mode, ids) => {
-                    await saveSettings({ local_course_mode: mode, COURSE_IDS: ids });
-                    setSettings({ ...settings, local_course_mode: mode, course_ids: ids });
-                    toast('已保存本机课程订阅', 'success');
+                    try {
+                      await saveSettings({ local_course_mode: mode, COURSE_IDS: ids });
+                      setSettings((prev) => (prev ? { ...prev, local_course_mode: mode, course_ids: ids } : prev));
+                      toast('已保存本机课程订阅', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                   onSaveCloud={async (ids) => {
-                    await rpc.call('settings.update_cloud', { repo: settings.repository, ids });
-                    setSettings({ ...settings, cloud_courses: ids });
-                    toast('已同步云端 COURSE_IDS', 'success');
+                    try {
+                      await rpc.call('settings.update_cloud', { repo: settings.repository, ids });
+                      setSettings((prev) => (prev ? { ...prev, cloud_courses: ids } : prev));
+                      toast('已同步云端 COURSE_IDS', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                   onOpenCoursePicker={(target) => void openCoursePicker(target)}
                 />
@@ -982,9 +1023,13 @@ export default function App() {
                   prompts={prompts}
                   courses={courses}
                   onSave={async (next) => {
-                    const saved = await rpc.call<SummaryPromptsSnapshot>('prompts.save', { payload: next });
-                    setPrompts(saved);
-                    toast('已保存摘要风格与课程指令', 'success');
+                    try {
+                      const saved = await rpc.call<SummaryPromptsSnapshot>('prompts.save', { payload: next });
+                      setPrompts(saved);
+                      toast('已保存摘要风格与课程指令', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                 />
               )}
@@ -994,21 +1039,35 @@ export default function App() {
                   settings={settings}
                   accounts={accounts}
                   onSaveWorkspace={async (payload) => {
-                    await saveSettings(payload);
-                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-                    setSettings(refreshed);
-                    toast('已加密保存工作区设置', 'success');
+                    try {
+                      await saveSettings(payload);
+                      const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                      setSettings(refreshed);
+                      toast('已加密保存工作区设置', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                      throw err;
+                    }
                   }}
                   onImportProject={async (dir) => {
-                    await rpc.call('settings.import_project', { path: dir });
-                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-                    setSettings(refreshed);
-                    toast('已导入项目配置', 'success');
+                    try {
+                      await rpc.call('settings.import_project', { path: dir });
+                      monitor.invalidateReady();
+                      const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                      setSettings(refreshed);
+                      toast('已导入项目配置', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                   onCreateAccount={async (name) => {
-                    const acc = await rpc.call<AccountInfo>('accounts.create', { name });
-                    setAccounts((prev) => [...prev, acc]);
-                    toast(`已创建本机账号「${acc.name}」`, 'success');
+                    try {
+                      const acc = await rpc.call<AccountInfo>('accounts.create', { name });
+                      setAccounts((prev) => [...prev, acc]);
+                      toast(`已创建本机账号「${acc.name}」`, 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                 />
               )}
@@ -1017,10 +1076,15 @@ export default function App() {
                 <CampusAccountView
                   settings={settings}
                   onSaveCampus={async (payload) => {
-                    await saveSettings(payload);
-                    const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-                    setSettings(refreshed);
-                    toast('已加密保存校园账号凭据', 'success');
+                    try {
+                      await saveSettings(payload);
+                      const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+                      setSettings(refreshed);
+                      toast('已加密保存校园账号凭据', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                      throw err;
+                    }
                   }}
                   onOpenEnrollment={(stuid) => setEnrollmentStuid(stuid)}
                 />
@@ -1062,20 +1126,24 @@ export default function App() {
                     toast(path ? '已更新模型路径' : '已恢复默认缓存路径', 'success');
                   }}
                   onCopyReport={async () => {
-                    const report = JSON.stringify(
-                      {
-                        gpu: settings.gpu,
-                        missing: settings.missing,
-                        cuda_env: settings.cuda_env,
-                        ffmpeg_ready: Boolean(settings.ffmpeg_path) || !settings.missing.includes('ffmpeg'),
-                        repository: settings.repository,
-                        mode: rpc.mode,
-                      },
-                      null,
-                      2
-                    );
-                    await navigator.clipboard?.writeText(report);
-                    toast('已复制脱敏诊断报告', 'success');
+                    try {
+                      const report = JSON.stringify(
+                        {
+                          gpu: settings.gpu,
+                          missing: settings.missing,
+                          cuda_env: settings.cuda_env,
+                          ffmpeg_ready: Boolean(settings.ffmpeg_path) || !settings.missing.includes('ffmpeg'),
+                          repository: settings.repository,
+                          mode: rpc.mode,
+                        },
+                        null,
+                        2
+                      );
+                      await navigator.clipboard?.writeText(report);
+                      toast('已复制脱敏诊断报告', 'success');
+                    } catch (err) {
+                      toast(errorMessage(err), 'error');
+                    }
                   }}
                 />
               )}
@@ -1112,50 +1180,59 @@ export default function App() {
               }
               toast('已审核通过，可前往工作台推送', 'success');
             } catch (err) {
-              toast(String(err), 'error');
-            }
-          }}
-        />
-      )}
-
-      {exportOpen && (
-        <ExportModal
-          currentNote={notes.find((n) => n.id === selectedNoteId) || null}
-          notes={notes}
-          defaultIncludeAnnotations={prefs.export_annotations}
-          onClose={() => setExportOpen(false)}
-          onExport={async (opts) => {
-            try {
-              const outcome = await executeNoteExport(opts, notes, activeNote, {
-                callRpc: (method, params) => rpc.call(method, params),
-                saveFile: native.saveFile,
-                pickDirectory: native.pickDirectory,
-                exportNotePdf: native.exportNotePdf,
-                exportBatchPdf: native.exportBatchPdf,
-                exportMergedPdf: native.exportMergedPdf,
-                exportAnnotationSummaryPdf: native.exportAnnotationSummaryPdf,
-              });
-              setExportOpen(false);
-              if (outcome) toast(outcome.text, outcome.kind);
-            } catch (err) {
               toast(errorMessage(err), 'error');
             }
           }}
         />
       )}
 
+      {exportOpen && (() => {
+        const currentNoteMeta = notes.find((n) => n.id === selectedNoteId) || null;
+        return (
+          <ExportModal
+            currentNote={currentNoteMeta}
+            notes={notes}
+            defaultIncludeAnnotations={prefs.export_annotations}
+            onClose={() => setExportOpen(false)}
+            onExport={async (opts) => {
+              try {
+                const outcome = await executeNoteExport(opts, notes, currentNoteMeta, {
+                  callRpc: (method, params) => rpc.call(method, params),
+                  saveFile: native.saveFile,
+                  pickDirectory: native.pickDirectory,
+                  exportNotePdf: native.exportNotePdf,
+                  exportBatchPdf: native.exportBatchPdf,
+                  exportMergedPdf: native.exportMergedPdf,
+                  exportAnnotationSummaryPdf: native.exportAnnotationSummaryPdf,
+                });
+                if (outcome) {
+                  setExportOpen(false);
+                  toast(outcome.text, outcome.kind);
+                }
+              } catch (err) {
+                toast(errorMessage(err), 'error');
+              }
+            }}
+          />
+        );
+      })()}
+
       {publishCompare && (
         <PublishModal
           comparison={publishCompare}
           onClose={() => setPublishCompare(null)}
           onKeepRemote={async () => {
-            await rpc.call('sync.keep_remote', {
-              note_id: publishCompare.note_id,
-              remote_sha256: publishCompare.remote_sha,
-            });
-            setPublishCompare(null);
-            await refreshCore();
-            toast('已保留云端版本', 'info');
+            try {
+              await rpc.call('sync.keep_remote', {
+                note_id: publishCompare.note_id,
+                remote_sha256: publishCompare.remote_sha,
+              });
+              setPublishCompare(null);
+              await refreshCore();
+              toast('已保留云端版本', 'info');
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+            }
           }}
           onDryRun={async ({ overwrite }) => {
             try {
@@ -1167,18 +1244,22 @@ export default function App() {
               });
               toast(res?.message || '推送前检查通过', 'success');
             } catch (err) {
-              toast(String(err), 'error');
+              toast(errorMessage(err), 'error');
             }
           }}
           onPublish={async ({ overwrite }) => {
-            await rpc.call('sync.publish', {
-              note_id: publishCompare.note_id,
-              overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
-              expected_sha256: publishCompare.local_sha,
-            });
-            setPublishCompare(null);
-            await refreshCore();
-            toast('已推送到 GitHub data 分支', 'success');
+            try {
+              await rpc.call('sync.publish', {
+                note_id: publishCompare.note_id,
+                overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
+                expected_sha256: publishCompare.local_sha,
+              });
+              setPublishCompare(null);
+              await refreshCore();
+              toast('已推送到 GitHub data 分支', 'success');
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+            }
           }}
         />
       )}
@@ -1204,7 +1285,7 @@ export default function App() {
               }
               toast(summary.message, summary.kind);
             } catch (err) {
-              toast(String(err), 'error');
+              toast(errorMessage(err), 'error');
             }
           }}
         />
@@ -1246,25 +1327,27 @@ export default function App() {
           onConfirm={async (ids) => {
             const joined = ids.join(',');
             const target = coursePickerTarget;
-            setCoursePickerTarget(null);
-            if (target === 'scan') {
-              try {
+            try {
+              if (target === 'scan') {
                 await rpc.call('queue.scan', { course_ids: ids });
                 const epochAfterScan = monitor.getEpoch();
                 const nextQueue = await rpc.call<QueueStatus>('status.get');
                 await applyQueueResponse(nextQueue, epochAfterScan);
+                setCoursePickerTarget(null);
                 toast(`已扫描 ${ids.length} 门选定课程`, 'success');
-              } catch (err) {
-                toast(String(err), 'error');
+              } else if (target === 'cloud') {
+                await rpc.call('settings.update_cloud', { repo: settings.repository, ids: joined });
+                setSettings((prev) => (prev ? { ...prev, cloud_courses: joined } : prev));
+                setCoursePickerTarget(null);
+                toast('已更新云端订阅课程', 'success');
+              } else {
+                await saveSettings({ local_course_mode: 'custom', COURSE_IDS: joined });
+                setSettings((prev) => (prev ? { ...prev, local_course_mode: 'custom', course_ids: joined } : prev));
+                setCoursePickerTarget(null);
+                toast('已更新本机订阅课程', 'success');
               }
-            } else if (target === 'cloud') {
-              await rpc.call('settings.update_cloud', { repo: settings.repository, ids: joined });
-              setSettings({ ...settings, cloud_courses: joined });
-              toast('已更新云端订阅课程', 'success');
-            } else {
-              await saveSettings({ local_course_mode: 'custom', COURSE_IDS: joined });
-              setSettings({ ...settings, local_course_mode: 'custom', course_ids: joined });
-              toast('已更新本机订阅课程', 'success');
+            } catch (err) {
+              toast(errorMessage(err), 'error');
             }
           }}
         />
@@ -1294,10 +1377,14 @@ export default function App() {
           stuid={enrollmentStuid}
           onClose={() => setEnrollmentStuid(null)}
           onComplete={async () => {
-            monitor.invalidateReady();
-            const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-            setSettings(refreshed);
-            toast('动态口令已绑定并加密保存', 'success');
+            try {
+              monitor.invalidateReady();
+              const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
+              setSettings(refreshed);
+              toast('动态口令已绑定并加密保存', 'success');
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+            }
           }}
         />
       )}
@@ -1314,7 +1401,7 @@ export default function App() {
               await applyQueueResponse(res);
               toast('已确认并继续队列', 'success');
             } catch (err) {
-              toast(String(err), 'error');
+              toast(errorMessage(err), 'error');
             }
           }}
         />
@@ -1324,13 +1411,21 @@ export default function App() {
         <OnboardingModal
           onFinish={async () => {
             setShowOnboarding(false);
-            await rpc.call('ui.save_reader_state', { setup_seen: true });
+            try {
+              await rpc.call('ui.save_reader_state', { setup_seen: true });
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+            }
           }}
           onGoSettings={async () => {
             setShowOnboarding(false);
             setSection('workbench');
             setWbTab('workspace');
-            await rpc.call('ui.save_reader_state', { setup_seen: true });
+            try {
+              await rpc.call('ui.save_reader_state', { setup_seen: true });
+            } catch (err) {
+              toast(errorMessage(err), 'error');
+            }
           }}
         />
       )}

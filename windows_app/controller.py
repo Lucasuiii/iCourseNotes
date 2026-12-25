@@ -128,6 +128,8 @@ class Controller:
     @contextmanager
     def _idle_operation(self, label):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if (self._thread and self._thread.is_alive()) or self._exclusive:
                 raise ClientError('请等当前任务完成或暂停后重试。')
             self._exclusive = label
@@ -179,6 +181,7 @@ class Controller:
     def import_project(self, path):
         with self._idle_operation('settings'):
             self.work.import_project(path)
+            self._found = {}
             return self.settings()
 
     def save_settings(self, payload, *, prompts=None):
@@ -485,6 +488,8 @@ class Controller:
 
     def approve(self, note_id, version=None):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if self._exclusive:
                 raise ClientError('请等当前操作完成。')
             job = self._local_job(note_id)

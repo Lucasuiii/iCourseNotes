@@ -73,6 +73,8 @@ def _pid_alive(pid: int) -> bool:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
+                encoding='utf-8',
+                errors='replace',
                 timeout=5,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
@@ -80,7 +82,7 @@ def _pid_alive(pid: int) -> bool:
                 if len(row) >= 2 and row[1].strip() == str(pid):
                     return True
             return False
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             return False
     try:
         os.kill(pid, 0)

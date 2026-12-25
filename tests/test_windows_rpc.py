@@ -2389,5 +2389,130 @@ class Stage5PackagingAndBoundaryTests(unittest.TestCase):
         self.assertNotIn('feat/windows-tauri', tauri_text)
 
 
+class AuditRemediationTests(unittest.TestCase):
+    def test_review_blocked_error_code_contract(self):
+        self.assertEqual(rpc.REVIEW_BLOCKED, -32010)
+
+    def test_cuda_pid_alive_uses_utf8_replace_and_catches_unicode_error(self):
+        from windows_app import cuda_setup
+
+        with patch('windows_app.cuda_setup.os.name', 'nt'), \
+             patch('windows_app.cuda_setup.subprocess.run') as mock_run:
+            mock_run.return_value = types.SimpleNamespace(stdout='"python.exe","12345","Console","1","100 K"\n')
+            self.assertTrue(cuda_setup._pid_alive(12345))
+            _, kwargs = mock_run.call_args
+            self.assertEqual(kwargs.get('encoding'), 'utf-8')
+            self.assertEqual(kwargs.get('errors'), 'replace')
+
+            mock_run.side_effect = UnicodeDecodeError('gbk', b'\xff', 0, 1, 'illegal multibyte')
+            self.assertFalse(cuda_setup._pid_alive(12345))
+
+    def test_normalize_helpers_prefer_term_label_over_raw_term_code(self):
+        raw_term = '2025-20262'
+        label = '2025-2026 春季学期'
+        note = rpc._normalize_note({'id': 'n1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
+        ready = rpc._normalize_ready_lecture({'id': 'r1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
+        course = rpc._normalize_course({'id': '101', 'term': raw_term, 'term_label': label, 'title': '数据结构'})
+        self.assertEqual(note['term'], label)
+        self.assertEqual(ready['term'], label)
+        self.assertEqual(course['term'], label)
+
+    def test_rpc_server_and_controller_reject_operations_after_close(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = rpc.RpcServer(FakeController, root, max_workers=1)
+            server.close()
+            with self.assertRaises(ClientError):
+                server.controller()
+
+            ctrl = Controller(root)
+            ctrl.close()
+            with self.assertRaises(ClientError):
+                with ctrl._idle_operation('settings'):
+                    pass
+            with self.assertRaises(ClientError):
+                ctrl.approve('local:missing')
+
+    def test_enrollment_step_retains_pending_otp_secret_on_save_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls: list[dict[str, str]] = []
+
+            class FlakySaveController(FakeController):
+                def save_settings(self, payload, *, prompts=None):
+                    calls.append(dict(payload))
+                    if len(calls) == 1:
+                        raise ClientError('请等当前任务完成或暂停后重试。')
+                    return {'saved': True}
+
+            class FakeEnrollment:
+                def __init__(self):
+                    self.session = types.SimpleNamespace(close=lambda: None)
+
+                def step(self, action, value):
+                    return {'secret': 'JBSWY3DPEHPK3PXP', 'stage': 'bound'}
+
+            server = rpc.RpcServer(FlakySaveController, Path(tmp), max_workers=1)
+            try:
+                server._enrollment = FakeEnrollment()
+                server._last_ready = [{'id': 'stale'}]
+                first = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'enrollment.step',
+                    'params': {'action': 'bind', 'value': '123456'},
+                })
+                self.assertIn('error', first)
+                self.assertEqual(server._pending_otp_secret, 'JBSWY3DPEHPK3PXP')
+
+                retry = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'enrollment.step',
+                    'params': {'action': 'save'},
+                })
+                self.assertEqual(retry['result'], {'stage': 'done', 'bound': True})
+                self.assertIsNone(server._pending_otp_secret)
+                self.assertEqual(server._last_ready, [])
+                self.assertEqual(calls, [
+                    {'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'},
+                    {'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'},
+                ])
+            finally:
+                server.close()
+
+    def test_settings_import_project_clears_scan_cache_and_enriches_snapshot(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=1)
+            try:
+                ctrl._found = {'2001': {'id': '2001', 'title': '旧课次'}}
+                server._last_ready = [{'id': '2001', 'title': '旧课次'}]
+
+                def fake_import(_path):
+                    return None
+
+                fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': str(root), 'message': 'none'}
+                with patch.object(ctrl.work, 'import_project', side_effect=fake_import), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=fake_cuda):
+                    res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'settings.import_project',
+                        'params': {'path': str(root)},
+                    })
+                self.assertIn('result', res, f'Expected enriched result, got: {res}')
+                self.assertEqual(ctrl._found, {})
+                self.assertEqual(server._last_ready, [])
+                self.assertIn('cuda_env', res['result'])
+                self.assertIn('ai', res['result'])
+            finally:
+                server.close()
+
+
 if __name__ == '__main__':
     unittest.main()

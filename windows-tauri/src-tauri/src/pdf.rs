@@ -50,7 +50,11 @@ pub(crate) fn build_render_script(source: &PdfRenderSource) -> Result<String, St
         PdfRenderSource::Note { payload, options } => {
             let payload_json =
                 serde_json::to_string(payload).map_err(|e| format!("序列化笔记数据失败: {e}"))?;
-            let mut opts = options.clone();
+            let mut opts = if options.is_object() {
+                options.clone()
+            } else {
+                serde_json::json!({})
+            };
             if let Some(obj) = opts.as_object_mut() {
                 obj.insert("print".into(), Value::Bool(true));
             }
@@ -105,11 +109,19 @@ const PRINT_INIT_SCRIPT: &str = r#"
               ? document.fonts.ready
               : Promise.resolve();
             waitFonts.catch(function () {}).then(function () {
+              // Force synchronous layout and race double-rAF against a timer fallback so
+              // hidden/occluded Windows WebView2 windows never stall until timeout.
+              try { void document.body.offsetHeight; } catch (_) {}
+              var fired = false;
+              var emit = function () {
+                if (fired) return;
+                fired = true;
+                window.__icsPrintSeq += 1;
+                setStatus('__ICS_PRINT_READY__:' + window.__icsPrintSeq);
+              };
+              setTimeout(emit, 120);
               requestAnimationFrame(function () {
-                requestAnimationFrame(function () {
-                  window.__icsPrintSeq += 1;
-                  setStatus('__ICS_PRINT_READY__:' + window.__icsPrintSeq);
-                });
+                requestAnimationFrame(emit);
               });
             });
           }
@@ -138,12 +150,14 @@ impl Drop for WebviewCloseGuard {
 }
 
 #[cfg(target_os = "windows")]
-struct TempFileGuard(std::path::PathBuf);
+struct CleanupFilesGuard(Vec<std::path::PathBuf>);
 
 #[cfg(target_os = "windows")]
-impl Drop for TempFileGuard {
+impl Drop for CleanupFilesGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        for path in self.0.drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -227,6 +241,8 @@ async fn export_render_tasks(
         })
         .build()
         .map_err(|e| format!("创建导出 WebView2 窗口失败: {e}"))?;
+    // Declare cleanup before win_guard so LIFO drop closes WebView2 (releasing handles) first.
+    let mut cleanup_files = CleanupFilesGuard(Vec::new());
     let win_guard = WebviewCloseGuard(Some(win));
     let win = win_guard.0.as_ref().unwrap();
 
@@ -249,21 +265,20 @@ async fn export_render_tasks(
     for task in tasks {
         seq += 1;
         let expected_title = format!("__ICS_PRINT_READY__:{seq}");
-        let target_pdf = PathBuf::from(&task.output_path);
+        let raw_target = PathBuf::from(&task.output_path);
+        let target_pdf = std::path::absolute(&raw_target)
+            .map_err(|e| format!("解析输出路径失败 ({}): {e}", task.output_path))?;
         if task.no_overwrite && target_pdf.exists() {
             return Err(format!("目标文件已存在，已拒绝覆盖：{}", task.output_path));
         }
         if let Some(parent) = target_pdf.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建输出目录失败: {e}"))?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建输出目录失败: {e}"))?;
+            }
         }
-        let temp_pdf = target_pdf.with_file_name(format!(
-            ".{}.part-{stamp}-{export_id}-{seq}.pdf",
-            target_pdf
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("note")
-        ));
-        let temp_guard = TempFileGuard(temp_pdf.clone());
+        // Keep temp filename short to avoid hitting Windows MAX_PATH on long lecture titles.
+        let temp_pdf = target_pdf.with_file_name(format!(".icn-{export_id}-{seq}.tmp.pdf"));
+        cleanup_files.0.push(temp_pdf.clone());
 
         let script = build_render_script(&task.source)?;
         win.eval(&script)
@@ -345,7 +360,7 @@ async fn export_render_tasks(
         }
         std::fs::rename(&temp_pdf, &target_pdf)
             .map_err(|e| format!("保存导出 PDF 失败: {e}"))?;
-        std::mem::forget(temp_guard);
+        cleanup_files.0.pop();
         exported.push(task.output_path);
     }
 
@@ -453,5 +468,15 @@ mod tests {
         assert!(summary_script.ends_with(");"));
         assert!(summary_script.contains("最大流 \\\"最小割\\\""));
         assert!(summary_script.contains("\"全部课程 · 标记汇总\""));
+
+        let null_opts = build_render_script(&PdfRenderSource::Note {
+            payload: json!({ "id": "local:2" }),
+            options: serde_json::Value::Null,
+        })
+        .unwrap();
+        assert_eq!(
+            null_opts,
+            "window.ICSApp.load({\"id\":\"local:2\"}, {\"print\":true});"
+        );
     }
 }

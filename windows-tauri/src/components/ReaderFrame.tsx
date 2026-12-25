@@ -125,6 +125,7 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
   handlersRef.current = props;
   const lastSyncedAnnotationsRef = useRef<AnnotationItem[] | null>(null);
   const loadedNoteIdRef = useRef<string | null>(null);
+  const consumedPendingRef = useRef<ReaderLocationRequest | null>(null);
   const boundPostMessageRef = useRef<((msg: ReaderMessage) => void) | null>(null);
 
   if (!boundPostMessageRef.current) {
@@ -247,6 +248,7 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
       },
     };
     loadedNoteIdRef.current = null;
+    consumedPendingRef.current = null;
     lastSyncedAnnotationsRef.current = null;
     setReadySeq((seq) => seq + 1);
     applyReaderTheme(win);
@@ -282,21 +284,28 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     if (!win?.ICSApp) return;
     if (!note) {
       loadedNoteIdRef.current = null;
+      consumedPendingRef.current = null;
       lastSyncedAnnotationsRef.current = null;
       win.ICSApp.clear();
       return;
     }
+    const isSameNoteRefresh = loadedNoteIdRef.current === note.id;
     const trimmedQuery = searchQuery?.trim() || '';
-    const request = pendingRequest ?? (trimmedQuery ? { query: trimmedQuery } : null);
-    if (pendingRequest) {
+    const freshPending = pendingRequest && consumedPendingRef.current !== pendingRequest ? pendingRequest : null;
+    const request = freshPending ?? (isSameNoteRefresh ? null : trimmedQuery ? { query: trimmedQuery } : null);
+    if (freshPending) {
+      consumedPendingRef.current = freshPending;
       onConsumePendingRequest?.();
     }
+    const position = isSameNoteRefresh
+      ? win.ICSApp.currentPosition?.() ?? initialPosition ?? null
+      : initialPosition ?? null;
     win.ICSApp.load(normalizeReaderNotePayload(note), {
       readerID: note.id,
       relatedLookup: true,
       includeAnnotations: true,
       allAnnotations,
-      position: initialPosition ?? null,
+      position,
       request,
       transcript: note.transcript || '',
     });
@@ -304,7 +313,24 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     lastSyncedAnnotationsRef.current = allAnnotations;
     applyReaderTheme(win);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readySeq, note?.id, note?.handout_edition, note?.summary, note?.status]);
+  }, [readySeq, note]);
+
+  useEffect(() => {
+    if (!pendingRequest) {
+      consumedPendingRef.current = null;
+      return;
+    }
+    if (readySeq === 0 || !note) return;
+    if (loadedNoteIdRef.current !== note.id) return;
+    if (consumedPendingRef.current === pendingRequest) return;
+    const win = getWin();
+    if (!win?.ICSApp) return;
+    consumedPendingRef.current = pendingRequest;
+    onConsumePendingRequest?.();
+    win.ICSApp.closeAnnotationsSummary?.();
+    win.ICSApp.openLocation(pendingRequest);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readySeq, note?.id, pendingRequest]);
 
   useEffect(() => {
     if (readySeq === 0 || !note) return;

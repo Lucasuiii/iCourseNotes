@@ -306,7 +306,7 @@ export function EnrollmentModal({
 
   const handleClose = () => {
     if (busy) return;
-    void rpc.call('enrollment.cancel');
+    void rpc.call('enrollment.cancel').catch(() => {});
     onClose();
   };
 

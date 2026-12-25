@@ -80,7 +80,8 @@ describe('rpc demo transport', () => {
     } catch (err) {
       expect(err).toBeInstanceOf(RpcError);
       expect(isReviewBlockedError(err)).toBe(true);
-      expect((err as RpcError).code).toBe(-32001);
+      expect((err as RpcError).code).toBe(-32010);
+      expect(isReviewBlockedError({ code: -32001, message: 'legacy code' })).toBe(false);
       expect((err as RpcError).message).toBe('请确认后再继续重试');
       expect((err as RpcError).data).toEqual({ error_type: 'ClientError' });
     }

@@ -5,7 +5,7 @@ export type TransportMode = 'tauri' | 'dev-rpc' | 'demo';
 export const RPC_ERROR_CODES = {
   INVALID_PARAMS: -32602,
   APP_ERROR: -32000,
-  REVIEW_BLOCKED: -32001,
+  REVIEW_BLOCKED: -32010,
 } as const;
 
 export class RpcError extends Error {
@@ -84,8 +84,19 @@ async function invokeDemo(method: string, params: Record<string, unknown>): Prom
   return mod.demoDispatch(method, params);
 }
 
+function initialTransportMode(): TransportMode {
+  if (typeof window !== 'undefined') {
+    if (isTauriRuntime()) return 'tauri';
+    if (import.meta.env.DEV) {
+      const forceDemo = new URLSearchParams(window.location.search).get('demo') === '1';
+      return forceDemo ? 'demo' : 'dev-rpc';
+    }
+  }
+  return 'tauri';
+}
+
 class RpcClient {
-  mode: TransportMode = import.meta.env.DEV ? 'demo' : 'tauri';
+  mode: TransportMode = initialTransportMode();
   private initialized = false;
 
   setMode(mode: TransportMode): void {
@@ -96,18 +107,7 @@ class RpcClient {
   detectInitialMode(): TransportMode {
     if (this.initialized) return this.mode;
     this.initialized = true;
-    if (typeof window !== 'undefined') {
-      if (isTauriRuntime()) {
-        this.mode = 'tauri';
-        return this.mode;
-      }
-      if (import.meta.env.DEV) {
-        const forceDemo = new URLSearchParams(window.location.search).get('demo') === '1';
-        this.mode = forceDemo ? 'demo' : 'dev-rpc';
-        return this.mode;
-      }
-    }
-    this.mode = 'tauri';
+    this.mode = initialTransportMode();
     return this.mode;
   }
 

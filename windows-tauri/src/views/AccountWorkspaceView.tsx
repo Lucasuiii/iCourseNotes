@@ -6,9 +6,9 @@ import type { AccountInfo, SettingsSnapshot } from '../lib/types';
 interface AccountWorkspaceViewProps {
   settings: SettingsSnapshot;
   accounts: AccountInfo[];
-  onSaveWorkspace: (payload: Record<string, unknown>) => void;
-  onImportProject: (path: string) => void;
-  onCreateAccount: (name: string) => void;
+  onSaveWorkspace: (payload: Record<string, unknown>) => Promise<void> | void;
+  onImportProject: (path: string) => Promise<void> | void;
+  onCreateAccount: (name: string) => Promise<void> | void;
 }
 
 export function AccountWorkspaceView({
@@ -22,6 +22,7 @@ export function AccountWorkspaceView({
   const [dbKey, setDbKey] = useState('');
   const [ghToken, setGhToken] = useState('');
   const [newAcc, setNewAcc] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setRepo(settings.repository);
@@ -29,13 +30,19 @@ export function AccountWorkspaceView({
 
   const dirty = repo !== settings.repository || Boolean(dbKey.trim() || ghToken.trim());
 
-  const save = () => {
+  const save = async () => {
+    if (saving) return;
     const payload: Record<string, unknown> = { GITHUB_REPOSITORY: repo };
     if (dbKey.trim()) payload.DB_ENCRYPTION_KEY = dbKey.trim();
     if (ghToken.trim()) payload.GH_TOKEN = ghToken.trim();
-    onSaveWorkspace(payload);
-    setDbKey('');
-    setGhToken('');
+    setSaving(true);
+    try {
+      await onSaveWorkspace(payload);
+      setDbKey('');
+      setGhToken('');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -109,8 +116,8 @@ export function AccountWorkspaceView({
               >
                 还原
               </button>
-              <button type="button" className="btn btn-sm btn-primary" onClick={save}>
-                保存工作区配置
+              <button type="button" className="btn btn-sm btn-primary" disabled={saving} onClick={() => void save()}>
+                {saving ? '保存中…' : '保存工作区配置'}
               </button>
             </div>
           </div>

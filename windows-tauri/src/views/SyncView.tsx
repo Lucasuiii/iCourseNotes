@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, CloudDownload, Edit3, GitCompare, Upload } from 'lucide-react';
 import { isReviewableNote } from '../lib/notesUtils';
 import type { NoteMeta, QueueStatus, SyncState } from '../lib/types';
@@ -37,6 +37,24 @@ export function SyncView({
   const pushable = notes.filter((n) => n.source === 'local' && n.status === 'approved');
   const published = notes.filter((n) => n.source === 'remote' || n.status === 'published').slice(0, 6);
   const [selected, setSelected] = useState<Set<string>>(() => new Set(pushable.map((n) => n.id)));
+  const knownPushableIdsRef = useRef<Set<string>>(new Set(pushable.map((n) => n.id)));
+  const pushableKey = pushable.map((n) => n.id).join('\n');
+
+  useEffect(() => {
+    const validIds = new Set(pushableKey ? pushableKey.split('\n') : []);
+    const prevKnown = knownPushableIdsRef.current;
+    setSelected((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+      }
+      for (const id of validIds) {
+        if (!prevKnown.has(id)) next.add(id);
+      }
+      return next;
+    });
+    knownPushableIdsRef.current = validIds;
+  }, [pushableKey]);
 
   const syncState: SyncState =
     queue.sync_state ??

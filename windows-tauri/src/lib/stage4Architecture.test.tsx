@@ -3,8 +3,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalModal, ExportModal } from '../components/Modals';
 import { useThemePreferences } from '../hooks/useThemePreferences';
-import { executeAnnotationSummaryExport, executeNoteExport, type ExportDeps } from './exportActions';
+import { NotesScreen } from '../views/NotesScreen';
+import { executeAnnotationSummaryExport, executeNoteExport, sanitizeFilename, type ExportDeps } from './exportActions';
 import type { AnnotationItem, NotePayload } from './types';
+
+const mockTauriInvoke = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (...args: unknown[]) => mockTauriInvoke(...args),
+}));
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -226,5 +232,98 @@ describe('Stage 4 architecture, modals, export actions, and theme listener', () 
     expect(themeValue).toBe('dark');
     expect(document.documentElement.dataset.theme).toBe('dark');
     vi.unstubAllGlobals();
+  });
+
+  it('executeNoteExport refuses empty currentNote scope instead of exporting all notes and sanitizes filenames', async () => {
+    const note = makeNote('n1', '101');
+    const deps: ExportDeps = {
+      callRpc: vi.fn().mockResolvedValue({ count: 1 }) as ExportDeps['callRpc'],
+      saveFile: vi.fn().mockResolvedValue('/tmp/out.md'),
+      pickDirectory: vi.fn().mockResolvedValue('/tmp/dir'),
+      exportNotePdf: vi.fn().mockResolvedValue('/tmp/out.pdf'),
+      exportBatchPdf: vi.fn().mockResolvedValue(['/tmp/1.pdf']),
+      exportMergedPdf: vi.fn().mockResolvedValue('/tmp/merged.pdf'),
+      exportAnnotationSummaryPdf: vi.fn().mockResolvedValue('/tmp/summary.pdf'),
+    };
+
+    const res = await executeNoteExport(
+      { scope: 'current', format: 'markdown', includeAnnotations: true, includeHandout: true, includeFigures: true, includeTranscript: false },
+      [note],
+      null,
+      deps
+    );
+    expect(res?.kind).toBe('info');
+    expect(deps.callRpc).not.toHaveBeenCalled();
+    expect(deps.exportBatchPdf).not.toHaveBeenCalled();
+    expect(sanitizeFilename('a\\b/c:d*e?f"g<h>i|j')).toBe('a_b_c_d_e_f_g_h_i_j');
+  });
+
+  it('useThemePreferences falls back to none material when Tauri apply_material rejects', async () => {
+    (window as { __TAURI_INTERNALS__?: { invoke: unknown } }).__TAURI_INTERNALS__ = { invoke: mockTauriInvoke };
+    mockTauriInvoke.mockRejectedValueOnce(new Error('Mica unsupported'));
+    try {
+      function Probe() {
+        useThemePreferences(vi.fn());
+        return null;
+      }
+      mountNode(<Probe />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockTauriInvoke).toHaveBeenCalledWith('apply_window_material', expect.any(Object));
+      expect(document.documentElement.dataset.material).toBe('none');
+    } finally {
+      mockTauriInvoke.mockReset();
+      delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+
+  it('NotesScreen matches notes across all terms when searching', () => {
+    const autumnNote = { ...makeNote('a1', '201'), course_title: '操作系统', term: '2026-2027 秋季学期', title: '进程调度', source: 'remote' as const };
+    const springNote = { ...makeNote('s1', '101'), course_title: '数据结构', term: '2025-2026 春季学期', title: '最大流算法', source: 'remote' as const };
+    const { container } = mountNode(
+      <NotesScreen
+        notes={[autumnNote, springNote]}
+        selectedNoteId="a1"
+        activeNote={autumnNote}
+        annotations={[]}
+        profile={null}
+        sidebarOpen
+        sidebarWidth={280}
+        onResizeSidebar={vi.fn()}
+        searchInputRef={{ current: null }}
+        searchQuery="最大流"
+        onSearchChange={vi.fn()}
+        searchMatchIds={new Set(['s1'])}
+        courseOrder={{}}
+        onUpdateCourseOrder={vi.fn()}
+        onSelectNote={vi.fn()}
+        onApproveNote={vi.fn()}
+        onReprocess={vi.fn()}
+        onRestoreOriginal={vi.fn()}
+        onGoToSync={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onOpenMaterials={vi.fn()}
+        onAnnotationUpsert={vi.fn()}
+        onAnnotationDelete={vi.fn()}
+        onSummaryViewChanged={vi.fn()}
+        onAnnotationsVisibility={vi.fn()}
+        onTocDrawerChange={vi.fn()}
+        onPosition={vi.fn()}
+        onLookupRelated={vi.fn()}
+        onOpenRelatedTarget={vi.fn()}
+        onOpenAnnotationTarget={vi.fn()}
+        onHandoutClick={vi.fn()}
+        onExportAnnotationSummary={vi.fn()}
+        theme="light"
+        surface="paper"
+        accent="clay"
+        scale={1}
+        readerRef={{ current: null }}
+      />
+    );
+    expect(container.textContent).toContain('最大流算法');
+    expect(container.textContent).toContain('数据结构');
   });
 });

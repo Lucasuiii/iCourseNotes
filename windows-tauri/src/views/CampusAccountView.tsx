@@ -4,7 +4,7 @@ import type { SettingsSnapshot } from '../lib/types';
 
 interface CampusAccountViewProps {
   settings: SettingsSnapshot;
-  onSaveCampus: (payload: Record<string, unknown>) => void;
+  onSaveCampus: (payload: Record<string, unknown>) => Promise<void> | void;
   onOpenEnrollment: (stuid: string) => void;
 }
 
@@ -12,8 +12,26 @@ export function CampusAccountView({ settings, onSaveCampus, onOpenEnrollment }: 
   const [stuid, setStuid] = useState('');
   const [password, setPassword] = useState('');
   const [otpSecret, setOtpSecret] = useState('');
+  const [saving, setSaving] = useState(false);
   const configured = new Set(settings.configured);
   const dirty = Boolean(stuid.trim() || password.trim() || otpSecret.trim());
+
+  const handleSave = async () => {
+    if (saving) return;
+    const payload: Record<string, unknown> = {};
+    if (stuid.trim()) payload.STUID = stuid.trim();
+    if (password.trim()) payload.UISPSW = password.trim();
+    if (otpSecret.trim()) payload.UIS_OTP_SECRET = otpSecret.trim();
+    setSaving(true);
+    try {
+      await onSaveCampus(payload);
+      setStuid('');
+      setPassword('');
+      setOtpSecret('');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <>
@@ -71,18 +89,10 @@ export function CampusAccountView({ settings, onSaveCampus, onOpenEnrollment }: 
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                onClick={() => {
-                  const payload: Record<string, unknown> = {};
-                  if (stuid.trim()) payload.STUID = stuid.trim();
-                  if (password.trim()) payload.UISPSW = password.trim();
-                  if (otpSecret.trim()) payload.UIS_OTP_SECRET = otpSecret.trim();
-                  onSaveCampus(payload);
-                  setStuid('');
-                  setPassword('');
-                  setOtpSecret('');
-                }}
+                disabled={saving}
+                onClick={() => void handleSave()}
               >
-                保存校园凭据
+                {saving ? '保存中…' : '保存校园凭据'}
               </button>
             </div>
           </div>

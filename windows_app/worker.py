@@ -35,7 +35,10 @@ def _read_low_memory_asr(root):
 
 def configure(settings, *, model_download=False, root=None):
     from windows_app import cuda_setup
-    cuda_setup.ensure_managed_paths()
+    try:
+        cuda_setup.ensure_managed_paths()
+    except RuntimeError:
+        pass
     try:
         local_bin = str(Path.home() / '.local' / 'bin')
         if Path(local_bin).is_dir() and local_bin.casefold() not in os.environ.get('PATH', '').casefold():

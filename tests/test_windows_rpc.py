@@ -3255,7 +3255,7 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
 
         msg = worker._error_message(RuntimeError('All LLM models failed:\ndeepseek/deepseek-flash: AI output limit reached'))
         self.assertIn('max_tokens', msg)
-        self.assertIn('16384', msg)
+        self.assertIn('65536', msg)
         self.assertNotIn('deepseek-flash', msg)
         self.assertEqual(
             worker._error_message(RuntimeError('Incomplete AI response')),

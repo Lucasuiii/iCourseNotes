@@ -784,7 +784,7 @@ def _error_message(error):
     if auth is None or not isinstance(error, auth.AuthenticationError):
         msg = str(error or '')
         if 'AI output limit reached' in msg:
-            return 'AI 输出达到上限（max_tokens）。请在「AI 服务」中调大该服务的输出上限（长课或推理模型建议 16384–32768）后点击继续。'
+            return 'AI 输出达到上限（max_tokens）。请在「AI 服务」中调大该服务的输出上限（长课或推理模型建议 32768–65536）后点击继续。'
         if 'Incomplete AI response' in msg:
             return 'AI 返回内容不完整，请重试或检查模型服务状态。'
         return f'任务未完成（{type(error).__name__}）。'

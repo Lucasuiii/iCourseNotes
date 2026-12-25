@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import csv
 import json
 import os
 from pathlib import Path
@@ -67,7 +68,7 @@ def _pid_alive(pid: int) -> bool:
     if os.name == 'nt':
         try:
             out = subprocess.run(
-                ['tasklist', '/FI', f'PID eq {pid}', '/NH'],
+                ['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -75,7 +76,10 @@ def _pid_alive(pid: int) -> bool:
                 timeout=5,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
-            return str(pid) in (out.stdout or '')
+            for row in csv.reader((out.stdout or '').splitlines()):
+                if len(row) >= 2 and row[1].strip() == str(pid):
+                    return True
+            return False
         except (OSError, subprocess.SubprocessError):
             return False
     try:

@@ -482,6 +482,12 @@ def main():
             if command == 'doctor':
                 result = diagnostic(settings['values'], ai=settings.get('ai'))
             elif command == 'prepare_model':
+                mirror = data.get('mirror')
+                if mirror == 'cn':
+                    from windows_app.cuda_setup import CN_HF_ENDPOINT
+                    os.environ['HF_ENDPOINT'] = CN_HF_ENDPOINT
+                elif mirror == 'official':
+                    os.environ.pop('HF_ENDPOINT', None)
                 result = prepare_model(settings)
             elif command == 'courses':
                 result = current_courses(settings)

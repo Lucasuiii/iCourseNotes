@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+import inspect
 import json
 import math
 import os
@@ -61,18 +62,9 @@ DEFAULT_READER_STATE: dict[str, Any] = {
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp')
+    from src.runtime.files import atomic
     raw = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
-    try:
-        tmp.write_bytes(raw)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    atomic(path, raw)
 
 
 def _read_json(path: Path, fallback: Any) -> Any:
@@ -1345,6 +1337,8 @@ class RpcServer:
         ctrl: Any,
         status: dict[str, Any],
         current: dict[str, Any] | None = None,
+        *,
+        cuda_env: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         out = dict(status or {})
         if current is None:
@@ -1363,7 +1357,7 @@ class RpcServer:
             if 'cloud_courses' not in out:
                 out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
         out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
-        out['cuda_env'] = cuda_setup.cuda_status(check_gpu=True)
+        out['cuda_env'] = cuda_env if cuda_env is not None else cuda_setup.cuda_status(check_gpu=True)
         out['ffmpeg_path'] = shutil.which('ffmpeg') or ''
         return out
 
@@ -1388,18 +1382,20 @@ class RpcServer:
 
     def _handle_prepare_model(self, params: dict[str, Any]) -> Any:
         mirror = str(params.get('mirror') or 'official')
-        prev = os.environ.get('HF_ENDPOINT')
+        if mirror not in ('cn', 'official'):
+            raise _RpcError(INVALID_PARAMS, '不支持的镜像源选项。')
+        fn = self.controller().prepare_model
         try:
-            if mirror == 'cn':
-                os.environ['HF_ENDPOINT'] = cuda_setup.CN_HF_ENDPOINT
-            elif prev is not None and mirror == 'official':
-                os.environ.pop('HF_ENDPOINT', None)
-            return self.controller().prepare_model()
-        finally:
-            if prev is None:
-                os.environ.pop('HF_ENDPOINT', None)
-            else:
-                os.environ['HF_ENDPOINT'] = prev
+            sig = inspect.signature(fn)
+            accepts_mirror = (
+                'mirror' in sig.parameters
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            )
+        except (TypeError, ValueError):
+            accepts_mirror = False
+        if accepts_mirror:
+            return fn(mirror=mirror)
+        return fn()
 
     def _handle_install_cuda(self, params: dict[str, Any]) -> dict[str, Any]:
         mirror = str(params.get('mirror') or 'cn')
@@ -1425,8 +1421,36 @@ class RpcServer:
         cuda_setup.ensure_managed_paths()
         ctrl = self.controller()
         current = ctrl.work.load()
-        status = diagnostic(current.get('values', {}), ai=current.get('ai'))
-        return self._enrich_settings_snapshot(ctrl, status, current=current)
+        # Probe torch/CUDA/qwen_asr exclusively in a fresh subprocess so the
+        # long-lived RPC process never loads cuda-site DLLs or caches stale modules.
+        cuda_env = cuda_setup.cuda_status(check_gpu=True)
+        status = dict(diagnostic(current.get('values', {}), check_gpu=False, ai=current.get('ai')) or {})
+        missing = list(status.get('missing') or [])
+        rec_missing = list(status.get('recognition_missing') or [])
+
+        if cuda_env.get('gpu_available'):
+            status['gpu'] = cuda_env.get('gpu_name')
+            missing = [m for m in missing if m != 'cuda']
+            rec_missing = [m for m in rec_missing if m != 'cuda']
+        else:
+            status['gpu'] = None
+            if 'cuda' not in missing:
+                missing.append('cuda')
+            if 'cuda' not in rec_missing:
+                rec_missing.append('cuda')
+
+        if cuda_env.get('deps_installed'):
+            missing = [m for m in missing if m != 'qwen_asr']
+            rec_missing = [m for m in rec_missing if m != 'qwen_asr']
+        else:
+            if 'qwen_asr' not in missing:
+                missing.append('qwen_asr')
+            if 'qwen_asr' not in rec_missing:
+                rec_missing.append('qwen_asr')
+
+        status['missing'] = missing
+        status['recognition_missing'] = rec_missing
+        return self._enrich_settings_snapshot(ctrl, status, current=current, cuda_env=cuda_env)
 
     def _prefs_path(self) -> Path:
         return self.workspace / 'ui-preferences.json'
@@ -1656,7 +1680,7 @@ class RpcServer:
                 futures = [f for f in futures if not f.done()]
         finally:
             if futures:
-                wait_futures(futures, timeout=15)
+                wait_futures(futures, timeout=5)
             self.close()
 
 

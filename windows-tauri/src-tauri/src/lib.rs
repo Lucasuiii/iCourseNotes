@@ -112,8 +112,15 @@ async fn run_smoke_test(
     ];
 
     // 3. Export all notes and merge into merged.pdf with real bookmarks via notes.merge_pdf.
+    struct TempDirCleanup(PathBuf);
+    impl Drop for TempDirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let temp_dir = out_dir.join("_merge_parts");
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("创建合并临时目录失败: {e}"))?;
+    let _temp_cleanup = TempDirCleanup(temp_dir.clone());
     let mut merge_items = Vec::new();
     for (idx, item) in note_arr.iter().enumerate() {
         let nid = item.get("id").and_then(|v| v.as_str()).unwrap_or("");

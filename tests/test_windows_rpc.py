@@ -308,11 +308,17 @@ class RpcServerTests(unittest.TestCase):
                 def settings(self):
                     return {'missing': [], 'repository': 'Lucasuiii/iCourseNotes', 'ai': ai_cfg}
 
-            fake_diag = lambda _values, ai=None: {'missing': ['cuda'], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+            doctor_calls = []
+
+            def fake_diag(_values, *, check_gpu=True, ai=None):
+                doctor_calls.append(check_gpu)
+                return {'missing': ['cuda'], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+
             server = rpc.RpcServer(SecretController, Path(tmp), max_workers=1)
             try:
                 with patch('windows_app.settings.diagnostic', fake_diag):
                     doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertEqual(doctor_calls, [False])
                 self.assertNotIn(secret_key, json.dumps(doc))
                 self.assertNotIn('key', doc['ai']['services'][0])
                 self.assertTrue(doc['ai']['services'][0]['has_key'])
@@ -1107,9 +1113,10 @@ class RpcServerTests(unittest.TestCase):
                         'ai': {'primary': 's1', 'services': [{'id': 's1', 'name': 'DS', 'kind': 'deepseek', 'model': 'deepseek-chat', 'key': 'sk-1'}], 'tasks': {}},
                     })
 
-            fake_diag = lambda _values, ai=None: {
-                'missing': [], 'gpu': None, 'repository': 'owner/notes', 'course_ids': '101,102',
-            }
+            def fake_diag(_values, *, check_gpu=True, ai=None):
+                self.assertFalse(check_gpu)
+                return {'missing': [], 'gpu': None, 'repository': 'owner/notes', 'course_ids': '101,102'}
+
             fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': '/tmp', 'message': 'none'}
             server = rpc.RpcServer(SubController, Path(tmp), max_workers=1)
             try:
@@ -1747,6 +1754,126 @@ class RealControllerRpcContractTests(unittest.TestCase):
                 self.assertIn('课次列表已变化', enq_err['error']['message'])
             finally:
                 server.close()
+
+    def test_controller_close_blocks_concurrent_resume(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = Controller(Path(tmp))
+            ctrl._state = {'paused': True, 'jobs': []}
+            ctrl._save()
+            ctrl.close()
+            with self.assertRaisesRegex(ClientError, '正在关闭'):
+                ctrl.resume()
+            self.assertIsNone(ctrl._thread)
+
+
+class Stage2IsolationAndLifecycleTests(unittest.TestCase):
+    def test_tauri_nsis_default_install_dir_isolated_from_user_data_and_pyside6(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        conf = json.loads((repo_root / 'windows-tauri' / 'src-tauri' / 'tauri.conf.json').read_text(encoding='utf-8'))
+        product_name = conf['productName']
+        nsis = conf['bundle']['windows']['nsis']
+        self.assertEqual(nsis['installMode'], 'currentUser')
+
+        iss_text = (repo_root / 'windows_app' / 'packaging' / 'installer.iss').read_text(encoding='utf-8')
+        self.assertIn(r'DefaultDirName={localappdata}\Programs\iCourseNotes', iss_text)
+
+        tauri_default = f'%LOCALAPPDATA%\\{product_name}'.casefold()
+        user_data = r'%LOCALAPPDATA%\iCourseNotes'.casefold()
+        pyside6_default = r'%LOCALAPPDATA%\Programs\iCourseNotes'.casefold()
+        self.assertNotEqual(tauri_default, user_data)
+        self.assertNotEqual(tauri_default, pyside6_default)
+
+    def test_env_doctor_never_imports_torch_in_process_and_reconciles_cuda_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class DiagController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {'values': {}, 'ai': {}})
+
+            server = rpc.RpcServer(DiagController, Path(tmp), max_workers=1)
+            try:
+                seen_check_gpu = []
+
+                def fake_diag(_values, *, check_gpu=True, ai=None):
+                    seen_check_gpu.append(check_gpu)
+                    return {'missing': ['ffmpeg', 'cuda', 'qwen_asr'], 'recognition_missing': ['ffmpeg', 'cuda', 'qwen_asr'], 'gpu': None, 'repository': 'owner/repo'}
+
+                ready_cuda = {
+                    'state': 'ready',
+                    'deps_installed': True,
+                    'cuda_build': True,
+                    'gpu_available': True,
+                    'gpu_name': 'RTX 4070',
+                    'site_dir': '/tmp/cuda-site',
+                    'message': 'ready',
+                }
+                with patch('windows_app.settings.diagnostic', fake_diag), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=ready_cuda) as mock_cuda:
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertEqual(seen_check_gpu, [False])
+                mock_cuda.assert_called_once_with(check_gpu=True)
+                self.assertEqual(doc['gpu'], 'RTX 4070')
+                self.assertEqual(doc['missing'], ['ffmpeg'])
+                self.assertEqual(doc['recognition_missing'], ['ffmpeg'])
+
+                missing_cuda = {
+                    'state': 'not_installed',
+                    'deps_installed': False,
+                    'cuda_build': False,
+                    'gpu_available': False,
+                    'gpu_name': None,
+                    'site_dir': '/tmp/cuda-site',
+                    'message': 'missing',
+                }
+                with patch('windows_app.settings.diagnostic', lambda _v, *, check_gpu=True, ai=None: {'missing': [], 'recognition_missing': [], 'gpu': None, 'repository': 'owner/repo'}), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=missing_cuda):
+                    doc2 = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'env.doctor'})['result']
+                self.assertIsNone(doc2['gpu'])
+                self.assertIn('cuda', doc2['missing'])
+                self.assertIn('qwen_asr', doc2['missing'])
+                self.assertIn('cuda', doc2['recognition_missing'])
+                self.assertIn('qwen_asr', doc2['recognition_missing'])
+            finally:
+                server.close()
+
+    def test_prepare_model_passes_mirror_without_mutating_process_env(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen_mirrors = []
+
+            class MirrorController(FakeController):
+                def prepare_model(self, mirror=None):
+                    seen_mirrors.append((mirror, os.environ.get('HF_ENDPOINT')))
+                    return {'model_path': '/models/qwen'}
+
+            server = rpc.RpcServer(MirrorController, Path(tmp), max_workers=1)
+            prev = os.environ.get('HF_ENDPOINT')
+            try:
+                os.environ.pop('HF_ENDPOINT', None)
+                res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.prepare_model', 'params': {'mirror': 'cn'}})
+                self.assertIn('result', res)
+                self.assertEqual(seen_mirrors, [('cn', None)])
+                self.assertIsNone(os.environ.get('HF_ENDPOINT'))
+
+                bad = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'env.prepare_model', 'params': {'mirror': 'evil'}})
+                self.assertEqual(bad['error']['code'], rpc.INVALID_PARAMS)
+            finally:
+                if prev is not None:
+                    os.environ['HF_ENDPOINT'] = prev
+                server.close()
+
+    def test_cuda_setup_pid_alive_exact_csv_match(self):
+        from windows_app import cuda_setup
+
+        csv_out = '"python.exe","1234","Console","1","12,340 K"\n'
+        with patch.object(cuda_setup.os, 'name', 'nt'), \
+             patch('windows_app.cuda_setup.subprocess.run', return_value=types.SimpleNamespace(returncode=0, stdout=csv_out)):
+            self.assertFalse(cuda_setup._pid_alive(12))
+            self.assertFalse(cuda_setup._pid_alive(340))
+            self.assertTrue(cuda_setup._pid_alive(1234))
 
 
 if __name__ == '__main__':

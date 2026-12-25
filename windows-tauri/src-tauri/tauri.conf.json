@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "iCourseNotes",
+  "productName": "iCourseNotes Desktop",
   "version": "2.2.0",
   "identifier": "io.github.lucasuiii.icoursenotes.windows",
   "build": {
@@ -31,6 +31,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "resources": ["runtime-bundle/"]
+    "resources": ["runtime-bundle/"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   }
 }

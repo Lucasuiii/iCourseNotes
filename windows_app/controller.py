@@ -52,6 +52,7 @@ class Controller:
         self._active = {}
         self._confirmed_review_jobs = set()
         self._exclusive = None
+        self._closed = False
         self._found = {}
         self._hardware = HardwareSampler()
         try:
@@ -68,9 +69,15 @@ class Controller:
             raise
 
     def close(self):
-        self.pause()
-        if self._thread is not None:
-            self._thread.join()
+        with self._lock:
+            self._closed = True
+            if self._active or any(r['status'] == 'queued' for r in self._state['jobs']):
+                self._pause_locked()
+                self._save()
+                self._idle.notify_all()
+            thread = self._thread
+        if thread is not None:
+            thread.join()
         with self._idle:
             self._idle.wait_for(lambda: self._exclusive is None)
         self._ownership.__exit__(None, None, None)
@@ -164,9 +171,10 @@ class Controller:
         with self._idle_operation('settings'):
             self.work.update_cloud(repo, ids)
 
-    def prepare_model(self):
+    def prepare_model(self, mirror=None):
+        extra = {'mirror': mirror} if mirror else None
         with self._idle_operation('model_download'):
-            return self._request('prepare_model')
+            return self._request('prepare_model', extra=extra)
 
     def import_project(self, path):
         with self._idle_operation('settings'):
@@ -256,6 +264,8 @@ class Controller:
 
     def _add(self, targets):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if self._exclusive:
                 raise ClientError('请等当前操作完成后再加入队列。')
             known = {job.get('sub_id') for job in self._state['jobs']}
@@ -296,7 +306,7 @@ class Controller:
                            'date': datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()}])
 
     def _start(self):
-        if (self._state['paused'] or self._exclusive or (self._thread and self._thread.is_alive())
+        if (self._closed or self._state['paused'] or self._exclusive or (self._thread and self._thread.is_alive())
                 or not any(job['status'] == 'queued' for job in self._state['jobs'])):
             return
         self._thread = threading.Thread(target=self._run_queue, name='icourse-windows-queue', daemon=True)
@@ -375,6 +385,8 @@ class Controller:
 
     def resume(self, confirmed_review_ids=()):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if self._exclusive or (self._thread and self._thread.is_alive()):
                 raise ClientError('正在保存检查点，请稍候。')
             blocked = {job['id'] for job in blocked_reviews(self._state['jobs'])}

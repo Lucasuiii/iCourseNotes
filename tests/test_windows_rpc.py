@@ -2837,6 +2837,71 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['sub_id'], '9002')
 
+    def test_personal_campus_job_freezes_personal_repository_and_repairs_legacy_manifest(self):
+        import os
+        from scripts.local_history.storage import Store
+        from src.engine.manifest import CHECKPOINT_COMPAT_VERSION, frozen_job
+        from windows_app import worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = '1' * 64
+            job = {'id': '1001', 'kind': 'campus', 'course_id': '38146', 'sub_id': '730144', 'date': '2026-12-15'}
+            settings = {'local_key': key, 'workspace_mode': 'personal', 'values': {'GITHUB_REPOSITORY': 'owner/repo'}}
+            model_dir = root / 'model'
+            model_dir.mkdir()
+            identity = {'kind': 'torch_cuda', 'name': 'RTX 4050'}
+            seen_manifests = []
+
+            def fake_process(st, manifest, target, _deadline, **_kwargs):
+                seen_manifests.append(dict(manifest))
+                tag = f"{target['course_id']}-{target['sub_id']}"
+                cand = st.root / tag / 'candidate.db'
+                cand.parent.mkdir(parents=True, exist_ok=True)
+                cand.write_bytes(b'sqlite')
+                return 'complete'
+
+            def fake_note_payload(_cand, cid, sid):
+                return {'course_id': cid, 'sub_id': sid, 'title': '第1讲', 'summary': 'ok'}
+
+            store = Store(root / 'jobs' / job['id'], key)
+            with patch('scripts.local_history.runtime.process', side_effect=fake_process), \
+                 patch('scripts.local_history.runtime.check_actions', side_effect=AssertionError('must not call check_actions')), \
+                 patch('windows_app.library.note_payload', side_effect=fake_note_payload), \
+                 patch('windows_app.worker.configure_ai'), \
+                 patch('windows_app.worker._summary_provider_snapshot', return_value={'agy_enabled': False, 'agy_model': None, 'routes': None, 'providers': None}), \
+                 patch.dict('os.environ', {'GITHUB_REPOSITORY': 'owner/repo'}):
+                # Case 1: Fresh personal job freezes repository='personal'
+                res1 = worker._campus(store, settings, job, model_dir, identity, lambda: False)
+                self.assertEqual(res1, {'status': 'complete'})
+                self.assertEqual(seen_manifests[-1]['repository'], 'personal')
+                note1 = store.read('note.enc')
+                self.assertIs(note1['publishable'], False)
+
+                # Case 2: Unstarted legacy personal manifest with stale repository is repaired
+                store2 = Store(root / 'jobs' / '1002', key)
+                job2 = dict(job, id='1002')
+                target2 = worker._target(job2)
+                rules = {name: os.environ.get(name, '') for name in (
+                    'COURSE_IDS', 'COURSE_SESSION_RULES', 'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES',
+                )}
+                stale = dict(
+                    frozen_job(
+                        run_id=job2['id'], model_path=str(model_dir), backend=identity,
+                        targets=[target2], repository='owner/repo', cloud_review=False, session_rules=rules,
+                    ),
+                    baseline_revision='personal',
+                    source_sha256='0' * 64,
+                    initial_source_sha256='0' * 64,
+                    checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+                )
+                store2.save('manifest.enc', stale)
+                res2 = worker._campus(store2, settings, job2, model_dir, identity, lambda: False)
+                self.assertEqual(res2, {'status': 'complete'})
+                self.assertEqual(seen_manifests[-1]['repository'], 'personal')
+                self.assertEqual(store2.read('manifest.enc')['repository'], 'personal')
+                self.assertIs(store2.read('note.enc')['publishable'], False)
+
     def test_torch_cuda_adaptive_batch_selection_and_oom_halving(self):
         from windows_app import torch_backend
 

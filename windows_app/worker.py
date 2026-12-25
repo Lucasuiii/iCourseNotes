@@ -34,6 +34,8 @@ def _read_low_memory_asr(root):
 
 
 def configure(settings, *, model_download=False, root=None):
+    from windows_app import cuda_setup
+    cuda_setup.ensure_managed_paths()
     try:
         local_bin = str(Path.home() / '.local' / 'bin')
         if Path(local_bin).is_dir() and local_bin.casefold() not in os.environ.get('PATH', '').casefold():
@@ -463,7 +465,7 @@ def _campus(store, settings, job, model, identity, paused):
               'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}
     from src.engine.manifest import frozen_job
     frozen = frozen_job(run_id=job['id'], model_path=str(model), backend=identity,
-                        targets=[target], repository=os.environ['GITHUB_REPOSITORY'],
+                        targets=[target], repository='personal' if personal else os.environ['GITHUB_REPOSITORY'],
                         cloud_review=bool(config.DOUBAO_ASR_API_KEY), session_rules=rules)
     source_hash = tree_hash(ROOT, ['src/**/*.py', 'scripts/local_history/*.py', 'windows_app/torch_backend.py',
                                    'windows_app/worker.py', 'prompts/**/*'])
@@ -476,14 +478,21 @@ def _campus(store, settings, job, model, identity, paused):
     summary_provider = _summary_provider_snapshot(settings, config)
     if store.exists('manifest.enc'):
         manifest = store.read('manifest.enc')
+        has_finalized = store.exists('review.enc') or store.exists('note.enc')
+        repaired_repo = False
+        if (personal and manifest.get('baseline_revision') == 'personal'
+                and manifest.get('repository') != 'personal'
+                and not resuming and not has_finalized):
+            manifest = dict(manifest, repository='personal')
+            repaired_repo = True
         manifest, migrated = reconcile_campus_manifest(
             manifest,
             frozen=frozen,
             source_hash=source_hash,
-            has_finalized_output=store.exists('review.enc') or store.exists('note.enc'),
+            has_finalized_output=has_finalized,
             summary_provider=summary_provider,
         )
-        if migrated:
+        if migrated or repaired_repo:
             store.save('manifest.enc', manifest)
     else:
         with TemporaryDirectory(dir=store.root) as temp:
@@ -655,7 +664,7 @@ def run_job(root, settings, job):
     store = Store(root / 'jobs' / job['id'], settings['local_key'])
     with store.lock():
         if store.exists('note.enc'):
-            return {'status': 'awaiting_content_review' if job['kind'] == 'campus' else 'complete'}
+            return {'status': 'complete' if (_is_personal_workspace(settings) or job['kind'] != 'campus') else 'awaiting_content_review'}
         paused = (store.root / 'pause').is_file
         if paused():
             return {'status':'paused'}

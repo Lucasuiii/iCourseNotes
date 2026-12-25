@@ -17,7 +17,7 @@ from scripts.local_history.storage import Store
 from windows_app.materials import Materials
 from windows_app.library import list_remote, read_remote, remote_summaries
 from windows_app.note_features import export_payload, write_markdown
-from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
+from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, resolve_workspace_mode, worker_executable
 from windows_app.telemetry import HardwareSampler
 
 from src.engine.queue import MAX_PARALLEL, can_launch
@@ -52,6 +52,7 @@ class Controller:
         self._active = {}
         self._confirmed_review_jobs = set()
         self._exclusive = None
+        self._closed = False
         self._found = {}
         self._hardware = HardwareSampler()
         try:
@@ -68,9 +69,15 @@ class Controller:
             raise
 
     def close(self):
-        self.pause()
-        if self._thread is not None:
-            self._thread.join()
+        with self._lock:
+            self._closed = True
+            if self._active or any(r['status'] == 'queued' for r in self._state['jobs']):
+                self._pause_locked()
+                self._save()
+                self._idle.notify_all()
+            thread = self._thread
+        if thread is not None:
+            thread.join()
         with self._idle:
             self._idle.wait_for(lambda: self._exclusive is None)
         self._ownership.__exit__(None, None, None)
@@ -121,6 +128,8 @@ class Controller:
     @contextmanager
     def _idle_operation(self, label):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if (self._thread and self._thread.is_alive()) or self._exclusive:
                 raise ClientError('请等当前任务完成或暂停后重试。')
             self._exclusive = label
@@ -131,12 +140,17 @@ class Controller:
                 self._exclusive = None
                 self._idle.notify_all()
 
+    def has_active_jobs(self):
+        with self._lock:
+            return bool(self._thread and self._thread.is_alive())
+
     def settings(self):
         status = self._request('doctor')
         current = self.work.load()
         from windows_app.ai_services import public_profiles
         status['ai'] = public_profiles(current.get('ai', {}))
         status['local_course_mode'] = current.get('local_course_mode', 'follow')
+        status['workspace_mode'] = resolve_workspace_mode(current)
         status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
         return status
 
@@ -164,13 +178,17 @@ class Controller:
         with self._idle_operation('settings'):
             self.work.update_cloud(repo, ids)
 
-    def prepare_model(self):
-        with self._idle_operation('model_download'):
-            return self._request('prepare_model')
+    def prepare_model(self, mirror=None):
+        extra = {'mirror': mirror} if mirror else None
+        with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
+        return self._request('prepare_model', extra=extra)
 
     def import_project(self, path):
         with self._idle_operation('settings'):
             self.work.import_project(path)
+            self._found = {}
             return self.settings()
 
     def save_settings(self, payload, *, prompts=None):
@@ -256,6 +274,8 @@ class Controller:
 
     def _add(self, targets):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if self._exclusive:
                 raise ClientError('请等当前操作完成后再加入队列。')
             known = {job.get('sub_id') for job in self._state['jobs']}
@@ -296,7 +316,7 @@ class Controller:
                            'date': datetime.now(ZoneInfo('Asia/Taipei')).date().isoformat()}])
 
     def _start(self):
-        if (self._state['paused'] or self._exclusive or (self._thread and self._thread.is_alive())
+        if (self._closed or self._state['paused'] or self._exclusive or (self._thread and self._thread.is_alive())
                 or not any(job['status'] == 'queued' for job in self._state['jobs'])):
             return
         self._thread = threading.Thread(target=self._run_queue, name='icourse-windows-queue', daemon=True)
@@ -375,6 +395,8 @@ class Controller:
 
     def resume(self, confirmed_review_ids=()):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if self._exclusive or (self._thread and self._thread.is_alive()):
                 raise ClientError('正在保存检查点，请稍候。')
             blocked = {job['id'] for job in blocked_reviews(self._state['jobs'])}
@@ -473,6 +495,8 @@ class Controller:
 
     def approve(self, note_id, version=None):
         with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
             if self._exclusive:
                 raise ClientError('请等当前操作完成。')
             job = self._local_job(note_id)

@@ -13,7 +13,9 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+import inspect
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -27,8 +29,8 @@ from typing import Any, Callable, TextIO
 import urllib.request
 from uuid import uuid4
 
-from windows_app import cuda_setup, note_features
-from windows_app.settings import ClientError, default_workspace
+from windows_app import cuda_setup, mcp_config, note_features
+from windows_app.settings import ClientError, default_workspace, resolve_workspace_mode
 
 PROTOCOL_VERSION = '1.1'
 
@@ -60,18 +62,9 @@ DEFAULT_READER_STATE: dict[str, Any] = {
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid4().hex[:6]}.tmp')
+    from src.runtime.files import atomic
     raw = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
-    try:
-        tmp.write_bytes(raw)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    atomic(path, raw)
 
 
 def _read_json(path: Path, fallback: Any) -> Any:
@@ -154,6 +147,351 @@ def _normalize_note_status(raw_status: Any, approved: bool, source: Any, publish
     return 'local_only'
 
 
+_CAMPUS_STEPS = ('acquisition', 'vad', 'ppt', 'asr', 'summary', 'candidate_validation', 'review')
+_FILE_STEPS = ('acquisition', 'vad', 'asr', 'candidate_validation')
+_STEP_ALIASES = {
+    'starting': 'acquisition',
+    'queued': 'acquisition',
+    'authentication': 'acquisition',
+    'source_selection': 'acquisition',
+    'gpu_wait': 'asr',
+    'asr_fallback': 'asr',
+    'transcript_ready': 'asr',
+    'awaiting_content_review': 'review',
+    'awaiting_review': 'review',
+    'awaiting_publication': 'review',
+    'complete': 'review',
+    'completed': 'review',
+    'published': 'review',
+    'superseded': 'review',
+    'no_content': 'review',
+}
+_STAGE_LABELS = {
+    'queued': '等待识别',
+    'starting': '正在准备',
+    'authentication': '登录校园',
+    'source_selection': '核对回放',
+    'acquisition': '获取音频',
+    'vad': '切分音频',
+    'ppt': '读取课件',
+    'gpu_wait': '等待 GPU',
+    'asr': '本机识别',
+    'asr_fallback': '检查识别缺口',
+    'summary': '生成笔记',
+    'candidate_validation': '验证结果',
+    'transcript_ready': '整理转录',
+    'review': '待审核',
+    'awaiting_content_review': '待审核',
+    'awaiting_publication': '待推送',
+    'complete': '已完成',
+    'completed': '已完成',
+    'published': '已推送',
+    'superseded': '已保留云端',
+    'no_content': '无有效内容',
+    'paused': '已暂停',
+    'blocked': '等待云端任务',
+    'failed': '未完成',
+}
+_ACQUISITION_STEP_LABELS = {
+    'waiting_slot': '等待音频下载',
+    'playback_url': '获取回放地址',
+    'aac_probe': '检测音频流',
+    'aac_decode': '正在解码 AAC 音频',
+    'mp4_prepare': '准备回放音频',
+    'mp4_fallback': '正在解码回放音频',
+    'mp4_decode': '正在解码回放音频',
+    'audio_decode': '正在解码音频',
+    'audio_validation': '正在校验音频完整性',
+}
+_RESUMING_STAGES = frozenset({
+    'starting', 'authentication', 'source_selection', 'acquisition', 'vad', 'ppt',
+})
+_DEFAULT_ASR_MODEL = 'Qwen3-ASR-1.7B · CUDA'
+
+
+def _finite_nonneg(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    if not math.isfinite(f) or f < 0:
+        return None
+    return f
+
+
+def _nonneg_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if value >= 0 else 0
+    if isinstance(value, float) and math.isfinite(value) and value >= 0:
+        return int(value)
+    return 0
+
+
+def _term_label_from_date(course_id: str, lecture_date: str) -> str:
+    if not lecture_date:
+        return ''
+    try:
+        from scripts.local_history import note_cache
+        return note_cache.term_label(note_cache.term_for(course_id, lecture_date, {}))
+    except Exception:
+        return ''
+
+
+def _current_term_label() -> str:
+    try:
+        from scripts.local_history import note_cache
+        from src.api.personal_courses import terms
+        year, season = terms()[0]
+        code = f'{year}-{year + 1}1' if season == 'fall' else f'{year - 1}-{year}2'
+        return note_cache.term_label(code)
+    except Exception:
+        return ''
+
+
+def _read_local_sync_meta(ctrl: Any) -> tuple[str | None, float | None]:
+    workspace = getattr(ctrl, 'workspace', None)
+    key = getattr(ctrl, '_key', None)
+    if not workspace or not key:
+        return None, None
+    cache_dir = Path(workspace) / 'notes-cache'
+    if not (cache_dir / 'index.enc').is_file():
+        return None, None
+    try:
+        from scripts.local_history.storage import Store
+        index = Store(cache_dir, key).read('index.enc')
+        if not isinstance(index, dict):
+            return None, None
+        rev = index.get('revision')
+        rev_str = rev.strip() if isinstance(rev, str) and rev.strip() else None
+        synced_at = _finite_nonneg(index.get('synced_at'))
+        return rev_str, synced_at
+    except Exception:
+        return None, None
+
+
+def _normalize_ready_lecture(row: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    rid = str(row.get('id') or row.get('sub_id') or '')
+    sub_id = str(row.get('sub_id') or rid)
+    course_id = str(row.get('course_id') or '')
+    lecture_date = str(row.get('lecture_date') or row.get('date') or '')
+    term = str(row.get('term_label') or row.get('term') or _term_label_from_date(course_id, lecture_date))
+    out: dict[str, Any] = {
+        'id': rid,
+        'sub_id': sub_id,
+        'course_id': course_id,
+        'course_title': str(row.get('course_title') or course_id or '未命名课程'),
+        'title': str(row.get('title') or ''),
+        'lecture_date': lecture_date,
+        'date': lecture_date,
+        'term': term,
+    }
+    if row.get('duration_min') is not None:
+        out['duration_min'] = row['duration_min']
+    if row.get('source') is not None:
+        out['source'] = str(row['source'])
+    return out
+
+
+def _normalize_job_status(raw_status: str) -> str:
+    if raw_status in ('queued', 'pending'):
+        return 'queued'
+    if raw_status == 'running':
+        return 'running'
+    if raw_status == 'paused':
+        return 'paused'
+    if raw_status == 'blocked':
+        return 'blocked'
+    if raw_status == 'failed':
+        return 'failed'
+    if raw_status in ('awaiting_content_review', 'awaiting_review'):
+        return 'awaiting_review'
+    if raw_status == 'awaiting_publication':
+        return 'awaiting_publication'
+    if raw_status in ('complete', 'completed', 'published', 'superseded', 'no_content'):
+        return 'completed'
+    return 'queued'
+
+
+def _normalize_job(
+    row: dict[str, Any],
+    *,
+    now: float | None = None,
+    default_model: str = _DEFAULT_ASR_MODEL,
+) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    from src.engine.stages import normalize_stage
+
+    job_id = str(row.get('id') or '')
+    kind = 'file' if row.get('kind') == 'file' else 'campus'
+    raw_status = str(row.get('raw_status') or row.get('status') or 'queued')
+    status = _normalize_job_status(raw_status)
+    steps = _FILE_STEPS if kind == 'file' else _CAMPUS_STEPS
+    stage_total = len(steps)
+
+    raw_stage_val = row.get('stage_key') or row.get('stage')
+    stage_key = normalize_stage(raw_stage_val) if isinstance(raw_stage_val, str) else None
+    if not stage_key:
+        if status == 'queued':
+            stage_key = 'queued'
+        elif status == 'running':
+            stage_key = 'starting'
+        elif status in ('awaiting_review', 'awaiting_publication', 'completed'):
+            stage_key = 'candidate_validation' if kind == 'file' else raw_status
+        else:
+            stage_key = raw_status
+
+    mapped_step = _STEP_ALIASES.get(stage_key, stage_key)
+    if kind == 'file' and mapped_step == 'review':
+        stage_index = stage_total - 1
+    elif mapped_step in steps:
+        stage_index = steps.index(mapped_step)
+    elif status in ('awaiting_review', 'awaiting_publication', 'completed'):
+        stage_index = stage_total - 1
+    else:
+        raw_idx = row.get('stage_index')
+        if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and 0 <= raw_idx < stage_total:
+            stage_index = raw_idx
+        else:
+            stage_index = 0
+
+    acq_step = row.get('acquisition_step')
+    acq_label = _ACQUISITION_STEP_LABELS.get(acq_step) if isinstance(acq_step, str) else None
+    resuming = bool(row.get('resuming')) and status == 'running' and stage_key in _RESUMING_STAGES
+    stage_label = acq_label or _STAGE_LABELS.get(stage_key) or _STAGE_LABELS.get(raw_status) or str(stage_key)
+
+    if status == 'queued':
+        status_label = '排队中'
+    elif status == 'running':
+        if resuming:
+            status_label = '断点恢复中'
+        elif stage_label.startswith('正在'):
+            status_label = stage_label
+        else:
+            status_label = f'正在{stage_label}'
+    elif status == 'paused':
+        status_label = '已暂停'
+    elif status == 'blocked':
+        status_label = '等待云端任务'
+    elif status == 'failed':
+        status_label = '需处理'
+    elif status == 'awaiting_review':
+        status_label = '待审核'
+    elif status == 'awaiting_publication':
+        status_label = '待推送'
+    else:
+        if raw_status == 'published':
+            status_label = '已推送'
+        elif raw_status == 'superseded':
+            status_label = '已保留云端'
+        elif raw_status == 'no_content':
+            status_label = '无有效内容'
+        else:
+            status_label = '已完成'
+
+    done_blocks = _nonneg_int(row.get('saved_blocks') if 'saved_blocks' in row else row.get('done_blocks'))
+    total_blocks = _nonneg_int(row.get('planned_blocks') if 'planned_blocks' in row else row.get('total_blocks'))
+    if total_blocks > 0:
+        progress: float | None = min(1.0, done_blocks / total_blocks)
+    else:
+        raw_prog = _finite_nonneg(row.get('progress'))
+        if raw_prog is not None:
+            progress = min(1.0, raw_prog)
+        elif status in ('awaiting_review', 'awaiting_publication', 'completed'):
+            progress = 1.0
+        else:
+            progress = None
+
+    elapsed_raw = _finite_nonneg(row.get('elapsed_seconds') if 'elapsed_seconds' in row else row.get('elapsed_s'))
+    elapsed_s = round(elapsed_raw, 1) if elapsed_raw is not None else None
+
+    eta_raw = _finite_nonneg(row.get('eta_seconds') if 'eta_seconds' in row else row.get('eta_s'))
+    eta_s = round(eta_raw, 1) if eta_raw is not None and eta_raw > 0 else None
+
+    checkpoint_at = _finite_nonneg(row.get('checkpoint_at'))
+    if checkpoint_at is not None:
+        current_ts = time.time() if now is None else now
+        checkpoint_age_s: float | None = round(max(0.0, current_ts - checkpoint_at), 1)
+    else:
+        cp_age = _finite_nonneg(row.get('checkpoint_age_s'))
+        checkpoint_age_s = round(cp_age, 1) if cp_age is not None else None
+
+    error = str(row['error']) if row.get('error') else None
+    review_blocked = bool(raw_status == 'failed' and 'SummaryReviewBlocked' in str(error or ''))
+
+    raw_note_id = row.get('note_id')
+    if raw_note_id:
+        note_id: str | None = str(raw_note_id)
+    elif status in ('awaiting_review', 'awaiting_publication', 'completed') and raw_status != 'no_content' and job_id:
+        note_id = f'local:{job_id}'
+    else:
+        note_id = None
+
+    lecture_date = str(row.get('lecture_date') or row.get('date') or '')
+
+    return {
+        'id': job_id,
+        'kind': kind,
+        'title': str(row.get('title') or ''),
+        'course_title': str(row.get('course_title') or '本机识别'),
+        'lecture_date': lecture_date,
+        'status': status,
+        'raw_status': raw_status,
+        'status_label': status_label,
+        'stage_key': stage_key,
+        'stage': stage_label,
+        'stage_index': stage_index,
+        'stage_total': stage_total,
+        'done_blocks': done_blocks,
+        'total_blocks': total_blocks,
+        'progress': progress,
+        'elapsed_s': elapsed_s,
+        'eta_s': eta_s,
+        'checkpoint_age_s': checkpoint_age_s,
+        'resuming': resuming,
+        'model': str(row.get('model') or default_model),
+        'error': error,
+        'review_blocked': review_blocked,
+        'note_id': note_id,
+        'claim': row.get('claim'),
+    }
+
+
+def _normalize_local_title(row: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    lecture_date = str(row.get('lecture_date') or row.get('date') or '')
+    return {
+        'sub_id': str(row.get('sub_id') or ''),
+        'course_id': str(row.get('course_id') or ''),
+        'course_title': str(row.get('course_title') or ''),
+        'lecture_date': lecture_date,
+        'date': lecture_date,
+        'title': str(row.get('title') or ''),
+        'shared_topic': str(row.get('shared_topic') or ''),
+        'local_topic': str(row.get('local_topic') or ''),
+    }
+
+
+def _normalize_course(row: dict[str, Any], *, default_term: str | None = None) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    fallback_term = _current_term_label() if default_term is None else default_term
+    out: dict[str, Any] = {
+        'id': str(row.get('id') or ''),
+        'title': str(row.get('title') or ''),
+        'teacher': str(row.get('teacher') or ''),
+        'term': str(row.get('term_label') or row.get('term') or fallback_term),
+    }
+    count = row.get('count')
+    if isinstance(count, int) and not isinstance(count, bool):
+        out['count'] = count
+    return out
+
+
 def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(row, dict):
         return {}
@@ -169,7 +507,7 @@ def _normalize_note(row: dict[str, Any]) -> dict[str, Any]:
     out['can_reprocess'] = bool(out.get('can_reprocess'))
     out['approved'] = approved
     out['lecture_date'] = str(out.get('lecture_date') or out.get('date') or '')
-    out['term'] = str(out.get('term') or out.get('term_label') or '')
+    out['term'] = str(out.get('term_label') or out.get('term') or '')
     out['version'] = out.get('version') or out.get('review_version') or ''
     out['status'] = _normalize_note_status(raw_status, approved, source, publishable)
     raw_figs = out.get('figures')
@@ -267,22 +605,37 @@ def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
             'builtin': True,
         })
     courses: dict[str, str] = {}
+    course_meta: dict[str, dict[str, str]] = {}
     for cid, entry in (snap.get('course_instructions') or {}).items():
+        key = str(cid)
         if isinstance(entry, dict):
-            courses[str(cid)] = str(entry.get('instructions') or '')
+            courses[key] = str(entry.get('instructions') or '')
+            meta: dict[str, str] = {}
+            if entry.get('course_title'):
+                meta['course_title'] = str(entry['course_title'])
+            if entry.get('term_label'):
+                meta['term_label'] = str(entry['term_label'])
+            if meta:
+                course_meta[key] = meta
         elif isinstance(entry, str):
-            courses[str(cid)] = entry
+            courses[key] = entry
     active_id = str(snap.get('active_profile') or 'default')
     if not any(p['id'] == active_id for p in profiles):
         active_id = 'default'
-    return {
+    out: dict[str, Any] = {
         'active_profile_id': active_id,
         'profiles': profiles,
         'courses': courses,
     }
+    if course_meta:
+        out['course_meta'] = course_meta
+    return out
 
 
-def _denormalize_prompts_to_backend(payload: dict[str, Any]) -> dict[str, Any]:
+def _denormalize_prompts_to_backend(
+    payload: dict[str, Any],
+    existing_course_instructions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Convert UI SummaryPromptsSnapshot into src.ai.summary_prompts.normalize_config shape."""
     if 'course_instructions' in payload and 'active_profile' in payload:
         return payload
@@ -299,10 +652,26 @@ def _denormalize_prompts_to_backend(payload: dict[str, Any]) -> dict[str, Any]:
             'name': str(p.get('name') or '').strip(),
             'content': str(p.get('content') if 'content' in p else p.get('instructions') or ''),
         })
-    course_instructions: dict[str, str] = {}
+    incoming_meta = payload.get('course_meta') if isinstance(payload.get('course_meta'), dict) else {}
+    existing_ci = existing_course_instructions if isinstance(existing_course_instructions, dict) else {}
+    course_instructions: dict[str, Any] = {}
     for cid, text in (payload.get('courses') or {}).items():
-        if isinstance(text, str) and text.strip():
-            course_instructions[str(cid)] = text
+        if not isinstance(text, str) or not text.strip():
+            continue
+        key = str(cid)
+        meta_in = incoming_meta.get(key) if isinstance(incoming_meta.get(key), dict) else {}
+        prev_in = existing_ci.get(key) if isinstance(existing_ci.get(key), dict) else {}
+        course_title = str(meta_in.get('course_title') or prev_in.get('course_title') or '').strip()
+        term_label = str(meta_in.get('term_label') or prev_in.get('term_label') or '').strip()
+        if course_title or term_label:
+            entry: dict[str, str] = {'instructions': text}
+            if course_title:
+                entry['course_title'] = course_title
+            if term_label:
+                entry['term_label'] = term_label
+            course_instructions[key] = entry
+        else:
+            course_instructions[key] = text
     return {
         'active_profile': active_id,
         'profiles': custom_profiles,
@@ -534,16 +903,22 @@ class RpcServer:
         self._controller_lock = threading.Lock()
         self._materials_lock = threading.Lock()
         self._shutdown_event = threading.Event()
+        self._closed = False
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='icn-rpc')
         self._enrollment_lock = threading.Lock()
         self._enrollment: Any | None = None
+        self._pending_otp_secret: str | None = None
         self._state_lock = threading.Lock()
         self._last_ready: list[dict[str, Any]] = []
         self._last_scan: str = ''
+        self._last_sync_remote_sha: str | None = None
+        self._last_sync_local_sha: str | None = None
         self._handlers: dict[str, Callable[[dict[str, Any]], Any]] = self._build_handlers()
 
     def controller(self) -> Any:
         with self._controller_lock:
+            if self._closed:
+                raise ClientError('服务正在关闭。')
             if self._controller is None:
                 self._controller = self._controller_factory(self.workspace)
             return self._controller
@@ -552,15 +927,18 @@ class RpcServer:
         self._shutdown_event.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
         with self._enrollment_lock:
-            self._close_enrollment_locked()
+            self._close_enrollment_locked(clear_secret=True)
         with self._controller_lock:
+            self._closed = True
             if self._controller is not None:
                 try:
                     self._controller.close()
                 finally:
                     self._controller = None
 
-    def _close_enrollment_locked(self) -> None:
+    def _close_enrollment_locked(self, *, clear_secret: bool = True) -> None:
+        if clear_secret:
+            self._pending_otp_secret = None
         if self._enrollment is not None:
             session = getattr(self._enrollment, 'session', None)
             close = getattr(session, 'close', None)
@@ -594,7 +972,7 @@ class RpcServer:
             'notes.list': lambda _p: [_normalize_note(n) for n in (self.controller().list_notes() or [])],
             'notes.read': lambda p: _normalize_note(self.controller().read_note(str(p['note_id']))),
             'notes.display': lambda p: _normalize_note(self.controller().display_note(str(p['note_id']))),
-            'notes.related_corpus': lambda p: self.controller().related_corpus(p.get('catalog') or []),
+            'notes.related_corpus': self._handle_notes_related_corpus,
             'notes.search': self._handle_notes_search,
             'notes.approve': lambda p: self.controller().approve(str(p['note_id']), p.get('version')),
             'notes.approve_many': lambda p: self.controller().approve_many(dict(p.get('versions') or {})),
@@ -613,44 +991,26 @@ class RpcServer:
                 str(p['note_id']), p.get('note')
             ),
             'annotations.upsert': self._handle_annotation_upsert,
-            'annotations.delete': lambda p: self.controller().delete_annotation(str(p['id'])),
-            'annotations.export_markdown': lambda p: self.controller().export_annotations_markdown(str(p['path'])),
+            'annotations.delete': self._handle_annotation_delete,
+            'annotations.export_markdown': self._handle_export_annotations_markdown,
 
             # Recognition & Queue
-            'courses.list': lambda p: self.controller().courses(p.get('campus')),
+            'courses.list': self._handle_courses_list,
             'queue.scan': self._handle_scan,
             'queue.enqueue': self._handle_enqueue,
-            'queue.enqueue_file': lambda p: self.controller().enqueue_file(
-                str(p['path']), p.get('title', ''), p.get('course_title', '')
-            ),
-            'queue.pause': lambda _p: self.controller().pause(),
-            'queue.resume': lambda p: self.controller().resume(p.get('confirmed_review_ids') or ()),
+            'queue.enqueue_file': self._handle_enqueue_file,
+            'queue.pause': self._handle_pause,
+            'queue.resume': self._handle_resume,
 
             # Sync & Publication
-            'sync.notes': lambda p: self.controller().sync_notes(
-                share_titles=bool(p.get('share_titles', False)),
-                update_shared_titles=bool(p.get('update_shared_titles', False)),
-            ),
+            'sync.notes': self._handle_sync_notes,
             'sync.compare_remote': lambda p: _normalize_compare_remote(
                 str(p['note_id']), self.controller().compare_remote(str(p['note_id']))
             ),
-            'sync.keep_remote': lambda p: self.controller().keep_remote(
-                str(p['note_id']),
-                remote_sha256=str(p['remote_sha256']),
-            ),
-            'sync.publish': lambda p: self.controller().publish(
-                str(p['note_id']),
-                overwrite_sha256=p.get('overwrite_sha256'),
-                expected_sha256=p.get('expected_sha256'),
-                email=False,
-                dry_run=bool(p.get('dry_run', False)),
-            ),
-            'sync.publish_many': lambda p: self.controller().publish_many(
-                list(p.get('requests') or []),
-                email=False,
-                dry_run=bool(p.get('dry_run', False)),
-            ),
-            'sync.local_titles': lambda _p: self.controller().local_title_candidates(),
+            'sync.keep_remote': self._handle_keep_remote,
+            'sync.publish': self._handle_publish,
+            'sync.publish_many': self._handle_publish_many,
+            'sync.local_titles': self._handle_local_titles,
             'sync.save_local_title': lambda p: self.controller().save_local_title(
                 str(p['sub_id']), str(p.get('topic', ''))
             ),
@@ -665,17 +1025,21 @@ class RpcServer:
             # Settings, AI & Prompts
             'settings.get': self._handle_settings_get,
             'settings.save': self._handle_settings_save,
-            'settings.import_project': lambda p: self.controller().import_project(str(p['path'])),
+            'settings.import_project': self._handle_settings_import_project,
             'settings.update_cloud': lambda p: self.controller().update_cloud(str(p['repo']), str(p.get('ids', ''))),
             'ai.list_models': self._handle_ai_list_models,
             'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
-            'prompts.save': lambda p: _normalize_prompts(
-                self.controller().save_summary_prompts(_denormalize_prompts_to_backend(dict(p.get('payload') or {})))
-            ),
+            'prompts.save': self._handle_prompts_save,
             'env.prepare_model': self._handle_prepare_model,
             'env.install_cuda': self._handle_install_cuda,
             'env.install_ffmpeg': self._handle_install_ffmpeg,
+            'env.progress': lambda _p: cuda_setup.read_env_progress(),
             'env.doctor': self._handle_env_doctor,
+
+            # Read-only MCP agent integration (does not acquire controller lock)
+            'mcp.status': lambda _p: mcp_config.mcp_status_payload(self.workspace),
+            'mcp.install': lambda p: mcp_config.install_mcp(self.workspace, p.get('agent')),
+            'mcp.uninstall': lambda p: mcp_config.uninstall_mcp(self.workspace, p.get('agent')),
 
             # Profile, UI preferences, Reader state, Accounts
             'profile.github': lambda _p: _github_profile(),
@@ -698,32 +1062,166 @@ class RpcServer:
         self._shutdown_event.set()
         return {'ok': True}
 
-    def _handle_status(self, _params: dict[str, Any]) -> dict[str, Any]:
-        raw = self.controller().status() or {}
-        if not isinstance(raw, dict):
-            return {'jobs': [], 'paused': False, 'ready': []}
+    def _normalize_queue_status(self, raw: Any) -> dict[str, Any]:
+        ctrl = self.controller()
+        payload = raw if isinstance(raw, dict) else {}
+        now = time.time()
+        jobs = [_normalize_job(j, now=now) for j in (payload.get('jobs') or []) if isinstance(j, dict)]
+        running = bool(payload.get('running')) or any(j['status'] == 'running' for j in jobs)
+        paused = bool(payload.get('paused'))
+        with self._state_lock:
+            cached_ready = list(self._last_ready)
+            cached_scan = self._last_scan
+            cached_local_sha = self._last_sync_local_sha
+            cached_remote_sha = self._last_sync_remote_sha
+        if 'ready' in payload and isinstance(payload.get('ready'), list):
+            ready = [_normalize_ready_lecture(r) for r in payload['ready'] if isinstance(r, dict)]
+        else:
+            ready = cached_ready
+        local_meta_sha, synced_at = _read_local_sync_meta(ctrl)
+        raw_local_sha = payload.get('sync_local_sha')
+        raw_remote_sha = payload.get('sync_remote_sha')
+        local_sha = (
+            (raw_local_sha.strip() if isinstance(raw_local_sha, str) and raw_local_sha.strip() else None)
+            or local_meta_sha
+            or cached_local_sha
+        )
+        remote_sha = (
+            (raw_remote_sha.strip() if isinstance(raw_remote_sha, str) and raw_remote_sha.strip() else None)
+            or cached_remote_sha
+        )
+        if local_sha and remote_sha:
+            sync_state = 'up_to_date' if local_sha == remote_sha else 'outdated'
+        else:
+            sync_state = 'unknown'
         return {
-            **raw,
-            'jobs': list(raw.get('jobs') or []),
-            'paused': bool(raw.get('paused')),
-            'ready': list(raw.get('ready') if 'ready' in raw else self._last_ready),
-            'last_scan': raw.get('last_scan') or self._last_scan,
+            'jobs': jobs,
+            'running': running,
+            'busy': bool(payload.get('busy')) or running,
+            'paused': paused,
+            'pausing': bool(running and paused),
+            'active_job': str(payload['active_job']) if payload.get('active_job') is not None else None,
+            'active_jobs': [str(x) for x in (payload.get('active_jobs') or [])],
+            'ready': ready,
+            'last_scan': str(payload.get('last_scan') or cached_scan or ''),
+            'sync_state': sync_state,
+            'sync_local_sha': local_sha,
+            'sync_remote_sha': remote_sha,
+            'sync_synced_at': synced_at,
         }
+
+    def _handle_status(self, _params: dict[str, Any]) -> dict[str, Any]:
+        return self._normalize_queue_status(self.controller().status())
+
+    def _handle_courses_list(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = self.controller().courses(params.get('campus')) or []
+        default_term = _current_term_label()
+        return [_normalize_course(r, default_term=default_term) for r in rows if isinstance(r, dict)]
+
+    def _handle_local_titles(self, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = self.controller().local_title_candidates() or []
+        return [_normalize_local_title(r) for r in rows if isinstance(r, dict)]
+
+    def _handle_sync_notes(self, params: dict[str, Any]) -> Any:
+        try:
+            result = self.controller().sync_notes(
+                share_titles=bool(params.get('share_titles', False)),
+                update_shared_titles=bool(params.get('update_shared_titles', False)),
+            )
+        except Exception:
+            with self._state_lock:
+                self._last_sync_remote_sha = None
+            raise
+        if isinstance(result, dict):
+            notes_res = result.get('notes')
+            notes_ok = (notes_res.get('ok') is True) if isinstance(notes_res, dict) else bool(result.get('ok', True))
+            rev = result.get('revision') or (notes_res.get('revision') if isinstance(notes_res, dict) else None)
+            with self._state_lock:
+                if notes_ok and isinstance(rev, str) and rev.strip():
+                    clean_rev = rev.strip()
+                    self._last_sync_local_sha = clean_rev
+                    self._last_sync_remote_sha = clean_rev
+                elif not notes_ok:
+                    self._last_sync_remote_sha = None
+        return result
+
+    def _handle_keep_remote(self, params: dict[str, Any]) -> Any:
+        result = self.controller().keep_remote(
+            str(params['note_id']),
+            remote_sha256=str(params['remote_sha256']),
+        )
+        with self._state_lock:
+            self._last_sync_remote_sha = None
+        return result
+
+    def _handle_publish(self, params: dict[str, Any]) -> Any:
+        dry_run = bool(params.get('dry_run', False))
+        result = self.controller().publish(
+            str(params['note_id']),
+            overwrite_sha256=params.get('overwrite_sha256'),
+            expected_sha256=params.get('expected_sha256'),
+            email=False,
+            dry_run=dry_run,
+        )
+        if not dry_run and isinstance(result, dict) and result.get('status') == 'published':
+            with self._state_lock:
+                self._last_sync_remote_sha = None
+        return result
+
+    def _handle_publish_many(self, params: dict[str, Any]) -> Any:
+        dry_run = bool(params.get('dry_run', False))
+        result = self.controller().publish_many(
+            list(params.get('requests') or []),
+            email=False,
+            dry_run=dry_run,
+        )
+        if not dry_run and isinstance(result, dict):
+            rows = result.get('results') or []
+            if any(isinstance(r, dict) and r.get('status') == 'published' for r in rows):
+                with self._state_lock:
+                    self._last_sync_remote_sha = None
+        return result
 
     def _handle_scan(self, params: dict[str, Any]) -> dict[str, Any]:
         rows = self.controller().scan(params.get('course_ids')) or []
+        normalized = [_normalize_ready_lecture(r) for r in rows if isinstance(r, dict)]
+        scan_time = time.strftime('%H:%M:%S')
         with self._state_lock:
-            self._last_ready = list(rows)
-            self._last_scan = time.strftime('%H:%M:%S')
-        return {'found': list(rows)}
+            self._last_ready = list(normalized)
+            self._last_scan = scan_time
+        return {'found': list(normalized), 'last_scan': scan_time}
 
     def _handle_enqueue(self, params: dict[str, Any]) -> Any:
         lecture_ids = list(params.get('lecture_ids') or [])
         plans = params.get('plans')
         result = self.controller().enqueue(lecture_ids, plans=plans)
-        chosen = set(lecture_ids)
+        chosen = {str(x) for x in lecture_ids}
         with self._state_lock:
-            self._last_ready = [r for r in self._last_ready if r.get('id') not in chosen]
+            self._last_ready = [r for r in self._last_ready if str(r.get('id')) not in chosen]
+        if isinstance(result, dict) and 'jobs' in result:
+            return self._normalize_queue_status(result)
+        return result
+
+    def _handle_enqueue_file(self, params: dict[str, Any]) -> Any:
+        result = self.controller().enqueue_file(
+            str(params['path']),
+            params.get('title', ''),
+            params.get('course_title', ''),
+        )
+        if isinstance(result, dict) and 'jobs' in result:
+            return self._normalize_queue_status(result)
+        return result
+
+    def _handle_pause(self, _params: dict[str, Any]) -> Any:
+        result = self.controller().pause()
+        if isinstance(result, dict) and 'jobs' in result:
+            return self._normalize_queue_status(result)
+        return result
+
+    def _handle_resume(self, params: dict[str, Any]) -> Any:
+        result = self.controller().resume(params.get('confirmed_review_ids') or ())
+        if isinstance(result, dict) and 'jobs' in result:
+            return self._normalize_queue_status(result)
         return result
 
     def _handle_notes_search(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -767,27 +1265,15 @@ class RpcServer:
     def _handle_export_markdown_batch(self, params: dict[str, Any]) -> dict[str, Any]:
         note_ids = list(params.get('note_ids') or [])
         out_dir = Path(str(params['directory']))
-        out_dir.mkdir(parents=True, exist_ok=True)
-        include_annotations = bool(params.get('include_annotations', True))
-        handouts = bool(params.get('handouts', True))
-        images = bool(params.get('images', True))
-        transcript = bool(params.get('transcript', False))
-        ctrl = self.controller()
-        exported: list[str] = []
-        for nid in note_ids:
-            note = note_features.export_payload(ctrl, str(nid), handouts=handouts, images=images, transcript=transcript)
-            stem = f"{note.get('course_title', 'note')}-{note.get('lecture_date') or note.get('date') or ''}-{note.get('title', nid)}"
-            safe_stem = re.sub(r'[\\/:*?"<>|]+', '_', stem).strip(' _') or str(nid)
-            target = note_features.unique_path(out_dir, safe_stem, '.md')
-            anns = ctrl.annotations_for_note(str(nid), note) if include_annotations else []
-            note_features.write_markdown(
-                note,
-                target,
-                annotations=anns,
-                include_annotations=include_annotations,
-                include_transcript=transcript,
-            )
-            exported.append(str(target))
+        exported = note_features.export_markdown_batch(
+            self.controller(),
+            note_ids,
+            out_dir,
+            include_annotations=bool(params.get('include_annotations', True)),
+            handouts=bool(params.get('handouts', True)),
+            images=bool(params.get('images', True)),
+            transcript=bool(params.get('transcript', False)),
+        )
         return {'ok': True, 'count': len(exported), 'paths': exported}
 
     def _handle_export_payload(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -826,11 +1312,48 @@ class RpcServer:
         note_features.merge_pdf(entries, output)
         return {'ok': True, 'path': output}
 
+    def _handle_notes_related_corpus(self, params: dict[str, Any]) -> Any:
+        ctrl = self.controller()
+        raw_catalog = params.get('catalog')
+        if raw_catalog is None:
+            raw_catalog = ctrl.list_notes() or []
+        elif not isinstance(raw_catalog, list):
+            raise _RpcError(INVALID_PARAMS, 'catalog 必须为列表。')
+        catalog: list[dict[str, Any]] = []
+        for entry in raw_catalog:
+            if not isinstance(entry, dict):
+                continue
+            row = dict(entry)
+            if not row.get('date') and row.get('lecture_date'):
+                row['date'] = row['lecture_date']
+            if not row.get('term_label') and row.get('term'):
+                row['term_label'] = row['term']
+            catalog.append(row)
+        return ctrl.related_corpus(catalog)
+
     def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
         payload = params['payload'] if 'payload' in params else params
         if not isinstance(payload, dict):
             raise _RpcError(INVALID_PARAMS, 'annotation payload 必须为对象。')
-        return self.controller().upsert_annotation(dict(payload))
+        try:
+            return self.controller().upsert_annotation(dict(payload))
+        except ValueError as err:
+            raise _RpcError(INVALID_PARAMS, str(err)) from None
+
+    def _handle_annotation_delete(self, params: dict[str, Any]) -> Any:
+        try:
+            return self.controller().delete_annotation(str(params['id']))
+        except ValueError as err:
+            raise _RpcError(INVALID_PARAMS, str(err)) from None
+
+    def _handle_export_annotations_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
+        path = str(params['path'])
+        items = params.get('items')
+        if items is not None and not isinstance(items, list):
+            raise _RpcError(INVALID_PARAMS, 'items 必须为列表。')
+        title = str(params.get('title') or '课程标记与疑点汇总')
+        self.controller().export_annotations_markdown(path, items=items, title=title)
+        return {'ok': True, 'path': path}
 
     def _handle_materials_references(self, _params: dict[str, Any]) -> Any:
         with self._materials_lock:
@@ -864,14 +1387,36 @@ class RpcServer:
             return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references())}
 
     def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
+        from src.ai.handouts import InvalidHandout
         note_id = str(params['note_id'])
         plan = dict(params['plan'])
         if isinstance(plan.get('file'), dict):
             plan['file'] = _canonical_material_ref(plan['file'])
-        with self._materials_lock:
-            ctrl = self.controller()
+        ctrl = self.controller()
+        # Do not hold `_materials_lock` across multi-minute PDF rendering and LLM calls;
+        # `Materials.generate` verifies base note identity before saving atomically.
+        try:
             ctrl.materials.generate(ctrl, note_id, plan)
-            return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+        except InvalidHandout as err:
+            raise _RpcError(APP_ERROR, str(err), {'error_type': 'InvalidHandout'}) from None
+        return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+
+    def _handle_prompts_save(self, params: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(params.get('payload') or {})
+        ctrl = self.controller()
+        existing_ci: dict[str, Any] | None = None
+        try:
+            current = ctrl.summary_prompts()
+            if isinstance(current, dict) and isinstance(current.get('course_instructions'), dict):
+                existing_ci = current['course_instructions']
+        except Exception:
+            existing_ci = None
+        backend_payload = _denormalize_prompts_to_backend(payload, existing_course_instructions=existing_ci)
+        try:
+            saved = ctrl.save_summary_prompts(backend_payload)
+        except ValueError as err:
+            raise _RpcError(INVALID_PARAMS, str(err), {'error_type': 'ValueError'}) from None
+        return _normalize_prompts(saved)
 
     def _handle_materials_restore(self, params: dict[str, Any]) -> dict[str, Any]:
         note_id = str(params['note_id'])
@@ -893,6 +1438,8 @@ class RpcServer:
         ctrl: Any,
         status: dict[str, Any],
         current: dict[str, Any] | None = None,
+        *,
+        cuda_env: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         out = dict(status or {})
         if current is None:
@@ -907,17 +1454,28 @@ class RpcServer:
                     current = None
         if isinstance(current, dict):
             out.setdefault('local_course_mode', current.get('local_course_mode', 'follow'))
+            out.setdefault('workspace_mode', resolve_workspace_mode(current))
             repo = out.get('repository')
             if 'cloud_courses' not in out:
                 out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
         out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
-        out['cuda_env'] = cuda_setup.cuda_status(check_gpu=True)
+        out['cuda_env'] = cuda_env if cuda_env is not None else cuda_setup.cuda_status(check_gpu=True)
         out['ffmpeg_path'] = shutil.which('ffmpeg') or ''
+        out['local_cli_agents'] = _detect_local_cli_agents()
         return out
 
     def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
         ctrl = self.controller()
         return self._enrich_settings_snapshot(ctrl, dict(ctrl.settings() or {}))
+
+    def _handle_settings_import_project(self, params: dict[str, Any]) -> dict[str, Any]:
+        ctrl = self.controller()
+        result = ctrl.import_project(str(params['path']))
+        with self._state_lock:
+            self._last_ready = []
+        if isinstance(result, dict):
+            return self._enrich_settings_snapshot(ctrl, result)
+        return {'ok': True}
 
     def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
         payload = dict(params.get('payload') or {})
@@ -925,6 +1483,8 @@ class RpcServer:
             payload['ai_profiles'] = _denormalize_ai_to_backend(payload['ai_profiles'])
         ctrl = self.controller()
         result = ctrl.save_settings(payload)
+        with self._state_lock:
+            self._last_ready = []
         if isinstance(result, dict):
             out = dict(result)
             if 'ai' in out:
@@ -934,36 +1494,32 @@ class RpcServer:
 
     def _handle_prepare_model(self, params: dict[str, Any]) -> Any:
         mirror = str(params.get('mirror') or 'official')
-        prev = os.environ.get('HF_ENDPOINT')
+        if mirror not in ('cn', 'official'):
+            raise _RpcError(INVALID_PARAMS, '不支持的镜像源选项。')
+        fn = self.controller().prepare_model
         try:
-            if mirror == 'cn':
-                os.environ['HF_ENDPOINT'] = cuda_setup.CN_HF_ENDPOINT
-            elif prev is not None and mirror == 'official':
-                os.environ.pop('HF_ENDPOINT', None)
-            return self.controller().prepare_model()
-        finally:
-            if prev is None:
-                os.environ.pop('HF_ENDPOINT', None)
-            else:
-                os.environ['HF_ENDPOINT'] = prev
+            sig = inspect.signature(fn)
+            accepts_mirror = (
+                'mirror' in sig.parameters
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            )
+        except (TypeError, ValueError):
+            accepts_mirror = False
+        if accepts_mirror:
+            return fn(mirror=mirror)
+        return fn()
 
     def _handle_install_cuda(self, params: dict[str, Any]) -> dict[str, Any]:
         mirror = str(params.get('mirror') or 'cn')
         repair = bool(params.get('repair', False))
         ctrl = self.controller()
-        idle_op = getattr(ctrl, '_idle_operation', None)
-        if callable(idle_op):
-            with idle_op('cuda_setup'):
-                return cuda_setup.install_cuda(mirror=mirror, repair=repair)
+        has_active = getattr(ctrl, 'has_active_jobs', None)
+        if callable(has_active) and has_active():
+            raise ClientError('请等当前识别任务完成或暂停后再安装 CUDA 依赖。')
         return cuda_setup.install_cuda(mirror=mirror, repair=repair)
 
     def _handle_install_ffmpeg(self, params: dict[str, Any]) -> dict[str, Any]:
         mirror = str(params.get('mirror') or 'cn')
-        ctrl = self.controller()
-        idle_op = getattr(ctrl, '_idle_operation', None)
-        if callable(idle_op):
-            with idle_op('ffmpeg_setup'):
-                return cuda_setup.install_ffmpeg(mirror=mirror)
         return cuda_setup.install_ffmpeg(mirror=mirror)
 
     def _handle_env_doctor(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -971,8 +1527,48 @@ class RpcServer:
         cuda_setup.ensure_managed_paths()
         ctrl = self.controller()
         current = ctrl.work.load()
-        status = diagnostic(current.get('values', {}), ai=current.get('ai'))
-        return self._enrich_settings_snapshot(ctrl, status, current=current)
+        ws_mode = resolve_workspace_mode(current)
+        # Probe torch/CUDA/qwen_asr exclusively in a fresh subprocess so the
+        # long-lived RPC process never loads cuda-site DLLs or caches stale modules.
+        cuda_env = cuda_setup.cuda_status(check_gpu=True)
+        try:
+            sig = inspect.signature(diagnostic)
+            accepts_ws = 'workspace_mode' in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_ws = False
+        diag_kwargs: dict[str, Any] = {'check_gpu': False, 'ai': current.get('ai')}
+        if accepts_ws:
+            diag_kwargs['workspace_mode'] = ws_mode
+        status = dict(diagnostic(current.get('values', {}), **diag_kwargs) or {})
+        status.setdefault('workspace_mode', ws_mode)
+        missing = list(status.get('missing') or [])
+        rec_missing = list(status.get('recognition_missing') or [])
+
+        if cuda_env.get('gpu_available'):
+            status['gpu'] = cuda_env.get('gpu_name')
+            missing = [m for m in missing if m != 'cuda']
+            rec_missing = [m for m in rec_missing if m != 'cuda']
+        else:
+            status['gpu'] = None
+            if 'cuda' not in missing:
+                missing.append('cuda')
+            if 'cuda' not in rec_missing:
+                rec_missing.append('cuda')
+
+        if cuda_env.get('deps_installed'):
+            missing = [m for m in missing if m != 'qwen_asr']
+            rec_missing = [m for m in rec_missing if m != 'qwen_asr']
+        else:
+            if 'qwen_asr' not in missing:
+                missing.append('qwen_asr')
+            if 'qwen_asr' not in rec_missing:
+                rec_missing.append('qwen_asr')
+
+        status['missing'] = missing
+        status['recognition_missing'] = rec_missing
+        return self._enrich_settings_snapshot(ctrl, status, current=current, cuda_env=cuda_env)
 
     def _prefs_path(self) -> Path:
         return self.workspace / 'ui-preferences.json'
@@ -1079,7 +1675,7 @@ class RpcServer:
         return {'id': uid, 'name': name, 'path': str(path)}
 
     def _handle_enrollment_start(self, params: dict[str, Any]) -> dict[str, Any]:
-        from scripts.mac_otp_enrollment import Enrollment
+        from scripts.mac_otp_enrollment import Enrollment, EnrollmentError
         stuid = str(params.get('stuid') or '').strip()
         password = str(params.get('password') or '')
         if not stuid or not password:
@@ -1087,22 +1683,40 @@ class RpcServer:
         with self._enrollment_lock:
             self._close_enrollment_locked()
             self._enrollment = Enrollment()
-            result = self._enrollment.step('login', {'student': stuid, 'password': password})
+            try:
+                result = self._enrollment.step('login', {'student': stuid, 'password': password})
+            except EnrollmentError as err:
+                raise _RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
             return dict(result) if isinstance(result, dict) else {'stage': 'unknown'}
 
     def _handle_enrollment_step(self, params: dict[str, Any]) -> dict[str, Any]:
         action = str(params.get('action') or '').strip()
         value = params.get('value', '')
         with self._enrollment_lock:
+            if self._pending_otp_secret and action in ('bind', 'save'):
+                secret = self._pending_otp_secret
+                self.controller().save_settings({'UIS_OTP_SECRET': secret})
+                with self._state_lock:
+                    self._last_ready = []
+                self._close_enrollment_locked(clear_secret=True)
+                return {'stage': 'done', 'bound': True}
             if self._enrollment is None:
                 raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
-            result = self._enrollment.step(action, value)
+            try:
+                result = self._enrollment.step(action, value)
+            except Exception as err:
+                if type(err).__name__ == 'EnrollmentError' and type(err).__module__ == 'scripts.mac_otp_enrollment':
+                    raise _RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
+                raise
             if not isinstance(result, dict):
                 return {'stage': 'unknown'}
             secret = result.get('secret')
             if secret:
-                self.controller().save_settings({'UIS_OTP_SECRET': secret})
-                self._close_enrollment_locked()
+                self._pending_otp_secret = str(secret)
+                self.controller().save_settings({'UIS_OTP_SECRET': self._pending_otp_secret})
+                with self._state_lock:
+                    self._last_ready = []
+                self._close_enrollment_locked(clear_secret=True)
                 # Never send raw OTP secret back over IPC once persisted.
                 sanitized = {k: v for k, v in result.items() if k != 'secret'}
                 sanitized['stage'] = 'done'
@@ -1200,8 +1814,32 @@ class RpcServer:
                 futures = [f for f in futures if not f.done()]
         finally:
             if futures:
-                wait_futures(futures, timeout=15)
+                wait_futures(futures, timeout=5)
             self.close()
+
+
+def _detect_local_cli_agents() -> dict[str, dict[str, Any]]:
+    from src.ai.agy_provider import find_agy_executable
+    from src.ai.cli_provider import executable as find_cli_executable
+
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        agy_path = find_agy_executable()
+        results['antigravity'] = {
+            'available': bool(agy_path),
+            'path': str(agy_path) if agy_path else '',
+            'label': 'Antigravity',
+        }
+    except Exception:
+        results['antigravity'] = {'available': False, 'path': '', 'label': 'Antigravity'}
+
+    for kind, label in (('claude', 'Claude Code'), ('codex', 'Codex')):
+        try:
+            exe = find_cli_executable(kind)
+            results[kind] = {'available': bool(exe), 'path': str(exe) if exe else '', 'label': label}
+        except Exception:
+            results[kind] = {'available': False, 'path': '', 'label': label}
+    return results
 
 
 def _error_response(req_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:

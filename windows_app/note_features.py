@@ -96,6 +96,38 @@ def write_markdown(note, path, *, annotations=None, include_annotations=True, in
         output = append_markdown_annotations(output, annotations)
     path.write_text(output, encoding='utf-8')
 
+
+def export_markdown_batch(
+    controller,
+    note_ids,
+    directory,
+    *,
+    include_annotations=True,
+    handouts=True,
+    images=True,
+    transcript=False,
+):
+    out_dir = Path(directory)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    used = set()
+    exported = []
+    for nid in note_ids:
+        note = export_payload(controller, str(nid), handouts=handouts, images=images, transcript=transcript)
+        note_for_name = dict(note)
+        note_for_name['date'] = note.get('date') or note.get('lecture_date') or ''
+        target = unique_path(out_dir, note_for_name, '.md', used)
+        anns = controller.annotations_for_note(str(nid), note) if include_annotations else []
+        write_markdown(
+            note,
+            target,
+            annotations=anns,
+            include_annotations=include_annotations,
+            include_transcript=transcript,
+        )
+        exported.append(str(target))
+    return exported
+
+
 def export_payload(controller, note_id, *, handouts=True, images=True, transcript=False):
     read = getattr(controller, 'display_note', controller.read_note) if handouts else controller.read_note
     note = dict(read(note_id))

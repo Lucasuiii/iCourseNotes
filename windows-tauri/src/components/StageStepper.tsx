@@ -12,12 +12,15 @@ interface StageStepperProps {
 
 export function StageStepper({ kind, activeIndex, failed, completed }: StageStepperProps) {
   const steps = kind === 'file' ? FILE_STEPS : CAMPUS_STEPS;
+  const safeIndex = Number.isFinite(activeIndex)
+    ? Math.max(0, Math.min(steps.length - 1, Math.trunc(activeIndex)))
+    : 0;
 
   return (
     <div className="stepper" style={{ gridTemplateColumns: `repeat(${steps.length}, 1fr)` }}>
       {steps.map((label, idx) => {
-        const isDone = completed || idx < activeIndex;
-        const isActive = !completed && idx === activeIndex;
+        const isDone = completed || idx < safeIndex;
+        const isActive = !completed && idx === safeIndex;
         const isFailed = Boolean(failed && isActive);
         return (
           <div key={label} className="stepper-node">

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import csv
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,11 @@ PINNED_QWEN_ASR_VERSION = '0.0.6'
 PINNED_IMAGEIO_FFMPEG = 'imageio-ffmpeg==0.6.0'
 
 _PROCESS_LOCK = threading.Lock()
+_TASK_LOCKS: dict[str, threading.Lock] = {
+    'cuda': _PROCESS_LOCK,
+    'ffmpeg': threading.Lock(),
+}
+_PROGRESS_LOCK = threading.Lock()
 
 
 def app_data_root() -> Path:
@@ -43,6 +49,170 @@ def app_data_root() -> Path:
         base = os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
         return Path(base) / 'iCourseNotes'
     return Path.home() / '.local' / 'share' / 'iCourseNotes'
+
+
+def env_progress_path() -> Path:
+    return app_data_root() / 'env-progress.json'
+
+
+def _idle_env_progress() -> dict:
+    return {
+        'task': '',
+        'active': False,
+        'stage': 'idle',
+        'stage_label': '',
+        'percent': None,
+        'downloaded_bytes': None,
+        'total_bytes': None,
+        'detail': '',
+        'elapsed_s': 0.0,
+        'started_at': None,
+        'updated_at': None,
+        'error': None,
+    }
+
+
+def _pick_summary_task(tasks: dict[str, dict]) -> dict:
+    active_items = [v for v in tasks.values() if isinstance(v, dict) and v.get('active')]
+    if active_items:
+        return max(active_items, key=lambda v: float(v.get('updated_at') or 0))
+    all_items = [v for v in tasks.values() if isinstance(v, dict) and v.get('task')]
+    if all_items:
+        return max(all_items, key=lambda v: float(v.get('updated_at') or 0))
+    return _idle_env_progress()
+
+
+def write_env_progress(
+    task: str,
+    *,
+    active: bool,
+    stage: str,
+    stage_label: str,
+    percent: float | None = None,
+    downloaded_bytes: int | None = None,
+    total_bytes: int | None = None,
+    detail: str = '',
+    started_at: float | None = None,
+    error: str | None = None,
+) -> dict:
+    now = time.time()
+    start_ts = float(started_at) if started_at is not None else now
+    clamped_pct: float | None = None
+    if percent is not None:
+        clamped_pct = round(max(0.0, min(100.0, float(percent))), 1)
+    snapshot = {
+        'task': task,
+        'active': bool(active),
+        'stage': stage,
+        'stage_label': stage_label,
+        'percent': clamped_pct,
+        'downloaded_bytes': int(downloaded_bytes) if downloaded_bytes is not None else None,
+        'total_bytes': int(total_bytes) if total_bytes is not None else None,
+        'detail': str(detail or '')[:240],
+        'elapsed_s': round(max(0.0, now - start_ts), 1),
+        'started_at': start_ts,
+        'updated_at': now,
+        'error': str(error)[:400] if error else None,
+    }
+    path = env_progress_path()
+    with _PROGRESS_LOCK:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tasks: dict[str, dict] = {}
+            if path.is_file():
+                try:
+                    existing = json.loads(path.read_text(encoding='utf-8'))
+                    if isinstance(existing, dict):
+                        if isinstance(existing.get('tasks'), dict):
+                            tasks = {str(k): v for k, v in existing['tasks'].items() if isinstance(v, dict)}
+                        elif existing.get('task'):
+                            tasks[str(existing['task'])] = {k: v for k, v in existing.items() if k != 'tasks'}
+                except (OSError, ValueError):
+                    tasks = {}
+            tasks[task] = snapshot
+            summary = dict(_pick_summary_task(tasks))
+            summary['tasks'] = tasks
+            tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+            tmp.write_text(json.dumps(summary, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    return snapshot
+
+
+def read_env_progress() -> dict:
+    path = env_progress_path()
+    if not path.is_file():
+        out = _idle_env_progress()
+        out['tasks'] = {}
+        return out
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(raw, dict):
+            out = _idle_env_progress()
+            out['tasks'] = {}
+            return out
+    except (OSError, ValueError):
+        out = _idle_env_progress()
+        out['tasks'] = {}
+        return out
+    now = time.time()
+    tasks: dict[str, dict] = {}
+    if isinstance(raw.get('tasks'), dict):
+        for k, v in raw['tasks'].items():
+            if not isinstance(v, dict):
+                continue
+            item = _idle_env_progress()
+            item.update(v)
+            if item.get('active') and isinstance(item.get('started_at'), (int, float)):
+                item['elapsed_s'] = round(max(0.0, now - float(item['started_at'])), 1)
+            tasks[str(k)] = item
+    elif raw.get('task'):
+        item = _idle_env_progress()
+        item.update({k: v for k, v in raw.items() if k != 'tasks'})
+        if item.get('active') and isinstance(item.get('started_at'), (int, float)):
+            item['elapsed_s'] = round(max(0.0, now - float(item['started_at'])), 1)
+        tasks[str(item['task'])] = item
+    out = dict(_pick_summary_task(tasks)) if tasks else _idle_env_progress()
+    if not tasks:
+        out.update({k: v for k, v in raw.items() if k != 'tasks'})
+    if out.get('active') and isinstance(out.get('started_at'), (int, float)):
+        out['elapsed_s'] = round(max(0.0, now - float(out['started_at'])), 1)
+    out['tasks'] = tasks
+    return out
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    total = 0
+    try:
+        for root_dir, _dirs, files in os.walk(path):
+            for fname in files:
+                try:
+                    total += os.path.getsize(os.path.join(root_dir, fname))
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
+
+
+def _parse_pip_progress_line(line: str) -> tuple[str | None, str]:
+    text = line.strip()
+    if not text:
+        return None, ''
+    if text.startswith('Collecting '):
+        return 'collecting', text[len('Collecting '):].split('(', 1)[0].strip()
+    if text.startswith('Downloading '):
+        return 'downloading', text[len('Downloading '):].strip()
+    if text.startswith('Using cached '):
+        return 'downloading', f'复用缓存：{text[len("Using cached "):].strip()}'
+    if text.startswith('Installing collected packages:'):
+        return 'installing', '正在解压并写入依赖包…'
+    if text.startswith('Successfully installed'):
+        return 'verifying', '依赖写入完成，准备校验…'
+    return None, ''
 
 
 def cuda_site_dir() -> Path:
@@ -57,8 +227,8 @@ def pip_cache_dir() -> Path:
     return app_data_root() / 'pip-cache'
 
 
-def _lock_file_path() -> Path:
-    return app_data_root() / 'cuda-setup.lock'
+def _lock_file_path(task: str = 'cuda') -> Path:
+    return app_data_root() / ('cuda-setup.lock' if task == 'cuda' else f'{task}-setup.lock')
 
 
 def _pid_alive(pid: int) -> bool:
@@ -67,16 +237,21 @@ def _pid_alive(pid: int) -> bool:
     if os.name == 'nt':
         try:
             out = subprocess.run(
-                ['tasklist', '/FI', f'PID eq {pid}', '/NH'],
+                ['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
+                encoding='utf-8',
+                errors='replace',
                 timeout=5,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
-            return str(pid) in (out.stdout or '')
-        except (OSError, subprocess.SubprocessError):
+            for row in csv.reader((out.stdout or '').splitlines()):
+                if len(row) >= 2 and row[1].strip() == str(pid):
+                    return True
+            return False
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             return False
     try:
         os.kill(pid, 0)
@@ -90,11 +265,13 @@ def _pid_alive(pid: int) -> bool:
 
 
 @contextmanager
-def _cuda_install_lock():
-    """Prevent concurrent CUDA/FFmpeg installs across threads and separate client processes."""
-    if not _PROCESS_LOCK.acquire(blocking=False):
-        raise ClientError('CUDA 依赖正在安装中，请勿重复启动。')
-    lock_path = _lock_file_path()
+def _env_task_lock(task: str):
+    """Prevent duplicate installs of the same task while allowing CUDA & FFmpeg in parallel."""
+    proc_lock = _TASK_LOCKS.setdefault(task, threading.Lock())
+    label = 'CUDA 依赖' if task == 'cuda' else 'FFmpeg 组件'
+    if not proc_lock.acquire(blocking=False):
+        raise ClientError(f'{label}正在安装中，请勿重复启动。')
+    lock_path = _lock_file_path(task)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     acquired_fd: int | None = None
     try:
@@ -110,14 +287,14 @@ def _cuda_install_lock():
                 except OSError:
                     other_pid = 0
                 if other_pid and _pid_alive(other_pid):
-                    raise ClientError('另一个窗口正在安装 CUDA 依赖，请等待完成或暂停后重试。') from None
+                    raise ClientError(f'另一个窗口正在安装{label}，请等待完成后重试。') from None
                 # Stale lock from a crashed process — remove once and retry.
                 try:
                     lock_path.unlink(missing_ok=True)
                 except OSError:
                     raise ClientError('无法清理残留的安装锁文件，请稍后重试。') from None
         if acquired_fd is None:
-            raise ClientError('CUDA 依赖正在安装中，请勿重复启动。')
+            raise ClientError(f'{label}正在安装中，请勿重复启动。')
         yield
     finally:
         if acquired_fd is not None:
@@ -129,7 +306,13 @@ def _cuda_install_lock():
                 lock_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        _PROCESS_LOCK.release()
+        proc_lock.release()
+
+
+@contextmanager
+def _cuda_install_lock():
+    with _env_task_lock('cuda'):
+        yield
 
 
 def ensure_managed_paths() -> None:
@@ -340,32 +523,122 @@ def _run_with_retry(
     max_attempts: int = 3,
     label: str = 'pip',
     timeout: int = 1800,
+    on_line=None,
+    watch_dirs: tuple[Path, ...] = (),
+    on_bytes=None,
 ) -> None:
     last_err = ''
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    for attempt in range(1, max_attempts + 1):
+    stream_mode = (runner is subprocess.run) and (on_line is not None or (watch_dirs and on_bytes is not None))
+    run_cmd = list(cmd)
+    if stream_mode and 'pip' in run_cmd and '--progress-bar' not in run_cmd:
         try:
-            result = runner(
-                cmd,
-                cwd=str(ROOT),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                timeout=timeout,
-                creationflags=flags,
-            )
-        except subprocess.TimeoutExpired:
+            pip_idx = run_cmd.index('pip')
+            if pip_idx + 1 < len(run_cmd) and run_cmd[pip_idx + 1] == 'install':
+                run_cmd.insert(pip_idx + 2, '--progress-bar')
+                run_cmd.insert(pip_idx + 3, 'off')
+        except ValueError:
+            pass
+
+    for attempt in range(1, max_attempts + 1):
+        if not stream_mode:
+            try:
+                result = runner(
+                    run_cmd,
+                    cwd=str(ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=timeout,
+                    creationflags=flags,
+                )
+            except subprocess.TimeoutExpired:
+                last_err = f'超过 {timeout} 秒仍未完成'
+                if attempt < max_attempts:
+                    time.sleep(2 * attempt)
+                    continue
+                raise ClientError(f'{label} 安装超时（{timeout} 秒），原有环境已保留。可稍后重试以利用缓存恢复。') from None
+            if result.returncode == 0:
+                return
+            last_err = (result.stderr or result.stdout or f'exit {result.returncode}').strip()[-400:]
+            if attempt < max_attempts:
+                time.sleep(2 * attempt)
+            continue
+
+        # Live streaming mode using Popen + optional 1s directory byte-delta sampler.
+        stop_evt = threading.Event()
+        tail_lines: list[str] = []
+        base_bytes = sum(_dir_size_bytes(d) for d in watch_dirs) if (watch_dirs and on_bytes is not None) else 0
+
+        def sample_bytes() -> None:
+            while not stop_evt.wait(1.0):
+                try:
+                    cur = sum(_dir_size_bytes(d) for d in watch_dirs)
+                    on_bytes(max(0, cur - base_bytes))
+                except Exception:
+                    pass
+
+        sampler: threading.Thread | None = None
+        proc = subprocess.Popen(
+            run_cmd,
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            bufsize=1,
+            creationflags=flags,
+        )
+        timed_out = False
+
+        def watchdog() -> None:
+            nonlocal timed_out
+            if not stop_evt.wait(timeout):
+                timed_out = True
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+        timer_thread = threading.Thread(target=watchdog, daemon=True)
+        timer_thread.start()
+        if watch_dirs and on_bytes is not None:
+            sampler = threading.Thread(target=sample_bytes, daemon=True)
+            sampler.start()
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip('\r\n')
+                if line:
+                    tail_lines.append(line)
+                    if len(tail_lines) > 40:
+                        tail_lines.pop(0)
+                    if on_line is not None:
+                        try:
+                            on_line(line)
+                        except Exception:
+                            pass
+            rc = proc.wait()
+        finally:
+            stop_evt.set()
+            if sampler is not None:
+                sampler.join(timeout=2)
+            timer_thread.join(timeout=1)
+
+        if timed_out:
             last_err = f'超过 {timeout} 秒仍未完成'
             if attempt < max_attempts:
                 time.sleep(2 * attempt)
                 continue
             raise ClientError(f'{label} 安装超时（{timeout} 秒），原有环境已保留。可稍后重试以利用缓存恢复。') from None
-        if result.returncode == 0:
+        if rc == 0:
             return
-        last_err = (result.stderr or result.stdout or f'exit {result.returncode}').strip()[-400:]
+        last_err = ('\n'.join(tail_lines) or f'exit {rc}').strip()[-400:]
         if attempt < max_attempts:
             time.sleep(2 * attempt)
     raise ClientError(f'{label} 安装失败（已重试 {max_attempts} 次），原有环境已保留。可再次点击重试以从缓存恢复：{last_err}')
@@ -497,6 +770,7 @@ def build_cuda_pip_command(site: Path, cache: Path, constraint_file: Path, *, mi
     return [
         sys.executable, '-m', 'pip', 'install',
         '--target', str(site),
+        '--no-build-isolation',
         '--upgrade',
         '--upgrade-strategy', 'only-if-needed',
         '--cache-dir', str(cache),
@@ -561,35 +835,145 @@ def install_cuda(*, mirror: str = 'cn', repair: bool = False, runner=subprocess.
         raise ClientError('不支持的镜像源选项。')
 
     with _cuda_install_lock():
+        started_at = time.time()
         root = app_data_root()
         site = cuda_site_dir()
         cache = pip_cache_dir()
         root.mkdir(parents=True, exist_ok=True)
         cache.mkdir(parents=True, exist_ok=True)
 
+        write_env_progress(
+            'cuda',
+            active=True,
+            stage='preparing',
+            stage_label='准备独立 CUDA 环境与版本约束…',
+            percent=2.0,
+            detail='正在创建隔离暂存目录',
+            started_at=started_at,
+        )
+
         # repair=True always builds cleanly in a fresh sibling dir so the existing env stays
         # untouched until the new install finishes and passes strict isolated validation.
         staging = root / f'cuda-site.staging-{os.getpid()}-{uuid4().hex[:6]}'
         staging.mkdir(parents=True, exist_ok=True)
         constraint_path: Path | None = None
+        state = {'stage': 'downloading', 'stage_label': '正在解析并下载 CUDA 依赖…', 'detail': '', 'percent': 5.0, 'bytes': 0, 'items': 0}
+
+        def emit_state() -> None:
+            write_env_progress(
+                'cuda',
+                active=True,
+                stage=state['stage'],
+                stage_label=state['stage_label'],
+                percent=state['percent'],
+                downloaded_bytes=state['bytes'] or None,
+                detail=state['detail'],
+                started_at=started_at,
+            )
+
+        def on_line(line: str) -> None:
+            kind, info = _parse_pip_progress_line(line)
+            if not kind:
+                return
+            if kind == 'collecting':
+                state['stage'] = 'downloading'
+                state['stage_label'] = '正在解析并下载 CUDA 依赖…'
+                state['detail'] = f'解析 {info}'
+                state['items'] += 1
+                state['percent'] = max(state['percent'], min(28.0, 5.0 + state['items'] * 0.6))
+            elif kind == 'downloading':
+                state['stage'] = 'downloading'
+                state['stage_label'] = '正在下载 PyTorch CUDA 与 Qwen3-ASR…'
+                state['detail'] = info
+                state['percent'] = max(state['percent'], min(75.0, state['percent'] + 1.5))
+            elif kind == 'installing':
+                state['stage'] = 'installing'
+                state['stage_label'] = '正在安装并写入依赖包…'
+                state['detail'] = info
+                state['percent'] = max(state['percent'], 78.0)
+            elif kind == 'verifying':
+                state['stage'] = 'verifying'
+                state['stage_label'] = '依赖写入完成，准备隔离校验…'
+                state['detail'] = info
+                state['percent'] = max(state['percent'], 85.0)
+            emit_state()
+
+        def on_bytes(delta: int) -> None:
+            state['bytes'] = delta
+            if state['stage'] == 'downloading':
+                # Soft progress estimate up to 75% based on typical ~2.8-3.2 GB CUDA footprint.
+                est = 5.0 + min(70.0, (delta / (3.0 * 1024 ** 3)) * 70.0)
+                state['percent'] = max(state['percent'], est)
+            emit_state()
+
         try:
             with tempfile.NamedTemporaryFile('w', suffix='.txt', encoding='utf-8', delete=False) as tmp:
                 tmp.write(_build_cuda_constraint_text())
                 constraint_path = Path(tmp.name)
 
             cmd = build_cuda_pip_command(staging, cache, constraint_path, mirror=mirror)
-            _run_with_retry(cmd, runner=runner, label='CUDA PyTorch / Qwen3-ASR', timeout=1800)
+            _run_with_retry(
+                cmd,
+                runner=runner,
+                label='CUDA PyTorch / Qwen3-ASR',
+                timeout=1800,
+                on_line=on_line,
+                watch_dirs=(cache, staging),
+                on_bytes=on_bytes,
+            )
+            write_env_progress(
+                'cuda',
+                active=True,
+                stage='verifying',
+                stage_label='正在隔离校验 PyTorch CUDA 与 Qwen3-ASR…',
+                percent=88.0,
+                downloaded_bytes=state['bytes'] or None,
+                detail='检查版本、CUDA 构建与模块导入',
+                started_at=started_at,
+            )
             _verify_staged_cuda_in_subprocess(staging, site, runner=runner)
+            write_env_progress(
+                'cuda',
+                active=True,
+                stage='swapping',
+                stage_label='正在原子切换至用户目录…',
+                percent=96.0,
+                downloaded_bytes=state['bytes'] or None,
+                detail=str(site),
+                started_at=started_at,
+            )
             _swap_staged_site(staging, site)
-        except Exception:
+        except Exception as err:
             shutil.rmtree(staging, ignore_errors=True)
+            write_env_progress(
+                'cuda',
+                active=False,
+                stage='error',
+                stage_label='CUDA 安装失败',
+                percent=None,
+                downloaded_bytes=state['bytes'] or None,
+                detail='',
+                started_at=started_at,
+                error=str(err),
+            )
             raise
         finally:
             if constraint_path is not None:
                 constraint_path.unlink(missing_ok=True)
 
         # Return fresh subprocess status after swap so stale in-process imports cannot mislead UI.
-        return cuda_status(check_gpu=True, runner=runner)
+        result = cuda_status(check_gpu=True, runner=runner)
+        write_env_progress(
+            'cuda',
+            active=False,
+            stage='done',
+            stage_label='CUDA 依赖安装与校验已完成',
+            percent=100.0,
+            downloaded_bytes=state['bytes'] or None,
+            detail=result.get('message', ''),
+            started_at=started_at,
+        )
+        return result
 
 
 def install_ffmpeg(*, mirror: str = 'cn', runner=subprocess.run) -> dict:
@@ -600,54 +984,153 @@ def install_ffmpeg(*, mirror: str = 'cn', runner=subprocess.run) -> dict:
     if mirror not in ('cn', 'official'):
         raise ClientError('不支持的镜像源选项。')
 
-    with _cuda_install_lock():
+    with _env_task_lock('ffmpeg'):
+        started_at = time.time()
         bin_dir = managed_bin_dir()
         cache = pip_cache_dir()
         bin_dir.mkdir(parents=True, exist_ok=True)
         cache.mkdir(parents=True, exist_ok=True)
 
-        with tempfile.TemporaryDirectory(prefix='icn-ffmpeg-') as temp_site:
-            cmd = [
-                sys.executable, '-m', 'pip', 'install',
-                '--target', temp_site,
-                '--cache-dir', str(cache),
-                '--retries', '5',
-                '--timeout', '120',
-                *_pip_index_args(mirror),
-                PINNED_IMAGEIO_FFMPEG,
-            ]
-            _run_with_retry(cmd, runner=runner, label='FFmpeg', timeout=300)
+        write_env_progress(
+            'ffmpeg',
+            active=True,
+            stage='preparing',
+            stage_label='准备下载 FFmpeg 组件…',
+            percent=5.0,
+            detail=PINNED_IMAGEIO_FFMPEG,
+            started_at=started_at,
+        )
+        state = {'stage': 'downloading', 'stage_label': '正在下载 FFmpeg…', 'detail': '', 'percent': 15.0, 'bytes': 0}
 
-            probe_code = f'import sys; sys.path.insert(0, {temp_site!r}); import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'
-            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-            res = runner(
-                [sys.executable, '-c', probe_code],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                timeout=30,
-                creationflags=flags,
+        def emit_ff() -> None:
+            write_env_progress(
+                'ffmpeg',
+                active=True,
+                stage=state['stage'],
+                stage_label=state['stage_label'],
+                percent=state['percent'],
+                downloaded_bytes=state['bytes'] or None,
+                detail=state['detail'],
+                started_at=started_at,
             )
-            if res.returncode != 0:
-                raise ClientError('FFmpeg 解压校验失败，请重试。')
-            src_exe = Path((res.stdout or '').strip().splitlines()[-1])
-            if not src_exe.is_file():
-                raise ClientError('未找到下载的 FFmpeg 可执行文件。')
-            dst_name = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
-            dst_exe = bin_dir / dst_name
-            tmp_exe = bin_dir / f'.{dst_name}.{os.getpid()}.tmp'
-            try:
-                shutil.copy2(src_exe, tmp_exe)
-                if os.name != 'nt':
-                    tmp_exe.chmod(0o755)
-                os.replace(tmp_exe, dst_exe)
-            finally:
-                tmp_exe.unlink(missing_ok=True)
+
+        def on_ff_line(line: str) -> None:
+            kind, info = _parse_pip_progress_line(line)
+            if not kind:
+                return
+            if kind == 'downloading':
+                state['stage'] = 'downloading'
+                state['stage_label'] = '正在下载 FFmpeg…'
+                state['detail'] = info
+                state['percent'] = max(state['percent'], 40.0)
+            elif kind == 'installing':
+                state['stage'] = 'verifying'
+                state['stage_label'] = '正在解压 FFmpeg…'
+                state['detail'] = info
+                state['percent'] = max(state['percent'], 72.0)
+            emit_ff()
+
+        def on_ff_bytes(delta: int) -> None:
+            state['bytes'] = delta
+            if state['stage'] == 'downloading':
+                est = 15.0 + min(55.0, (delta / (80.0 * 1024 ** 2)) * 55.0)
+                state['percent'] = max(state['percent'], est)
+            emit_ff()
+
+        try:
+            with tempfile.TemporaryDirectory(prefix='icn-ffmpeg-') as temp_site:
+                cmd = [
+                    sys.executable, '-m', 'pip', 'install',
+                    '--target', temp_site,
+                    '--cache-dir', str(cache),
+                    '--retries', '5',
+                    '--timeout', '120',
+                    *_pip_index_args(mirror),
+                    PINNED_IMAGEIO_FFMPEG,
+                ]
+                _run_with_retry(
+                    cmd,
+                    runner=runner,
+                    label='FFmpeg',
+                    timeout=300,
+                    on_line=on_ff_line,
+                    watch_dirs=(cache, Path(temp_site)),
+                    on_bytes=on_ff_bytes,
+                )
+
+                write_env_progress(
+                    'ffmpeg',
+                    active=True,
+                    stage='verifying',
+                    stage_label='正在校验 FFmpeg 可执行文件…',
+                    percent=82.0,
+                    downloaded_bytes=state['bytes'] or None,
+                    detail='',
+                    started_at=started_at,
+                )
+                probe_code = f'import sys; sys.path.insert(0, {temp_site!r}); import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'
+                flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                res = runner(
+                    [sys.executable, '-c', probe_code],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=30,
+                    creationflags=flags,
+                )
+                if res.returncode != 0:
+                    raise ClientError('FFmpeg 解压校验失败，请重试。')
+                src_exe = Path((res.stdout or '').strip().splitlines()[-1])
+                if not src_exe.is_file():
+                    raise ClientError('未找到下载的 FFmpeg 可执行文件。')
+                dst_name = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
+                dst_exe = bin_dir / dst_name
+                tmp_exe = bin_dir / f'.{dst_name}.{os.getpid()}.tmp'
+                write_env_progress(
+                    'ffmpeg',
+                    active=True,
+                    stage='swapping',
+                    stage_label='正在写入用户目录…',
+                    percent=95.0,
+                    downloaded_bytes=state['bytes'] or None,
+                    detail=str(dst_exe),
+                    started_at=started_at,
+                )
+                try:
+                    shutil.copy2(src_exe, tmp_exe)
+                    if os.name != 'nt':
+                        tmp_exe.chmod(0o755)
+                    os.replace(tmp_exe, dst_exe)
+                finally:
+                    tmp_exe.unlink(missing_ok=True)
+        except Exception as err:
+            write_env_progress(
+                'ffmpeg',
+                active=False,
+                stage='error',
+                stage_label='FFmpeg 准备失败',
+                percent=None,
+                downloaded_bytes=state['bytes'] or None,
+                detail='',
+                started_at=started_at,
+                error=str(err),
+            )
+            raise
 
         ensure_managed_paths()
+        write_env_progress(
+            'ffmpeg',
+            active=False,
+            stage='done',
+            stage_label='FFmpeg 已就绪',
+            percent=100.0,
+            downloaded_bytes=state['bytes'] or None,
+            detail=str(dst_exe),
+            started_at=started_at,
+        )
         return {'ok': True, 'ffmpeg_path': str(dst_exe), 'already_installed': False}
 
 

@@ -122,6 +122,9 @@ class Settings:
             raise ClientError('设置格式错误。')
         fields = dict(payload)
         ai = fields.pop('ai_profiles', None)
+        workspace_mode = fields.pop('workspace_mode', None)
+        if workspace_mode not in (None, 'personal', 'project'):
+            raise ClientError('工作区模式无效。')
         mode = fields.pop('local_course_mode', None)
         if mode not in (None, 'follow', 'custom'):
             raise ClientError('本地订阅方式无效。')
@@ -152,6 +155,8 @@ class Settings:
         updated = previous | changed
         if mode:
             current['local_course_mode'] = mode
+        if workspace_mode:
+            current['workspace_mode'] = workspace_mode
         if clear:
             updated.pop('COURSE_IDS', None)
         if fields.get('model') == '':
@@ -237,9 +242,27 @@ def _ensure_local_bin_on_path():
         os.environ['PATH'] = local_bin + os.pathsep + current
 
 
-def diagnostic(values, *, check_gpu=True, ai=None):
+def resolve_workspace_mode(settings_or_values=None, workspace_mode=None):
+    if workspace_mode in ('personal', 'project'):
+        return workspace_mode
+    if isinstance(settings_or_values, dict):
+        explicit = settings_or_values.get('workspace_mode')
+        if explicit in ('personal', 'project'):
+            return explicit
+        values = (
+            settings_or_values.get('values')
+            if isinstance(settings_or_values.get('values'), dict)
+            else settings_or_values
+        )
+        return 'project' if values.get(DATABASE_KEY) else 'personal'
+    return 'personal'
+
+
+def diagnostic(values, *, check_gpu=True, ai=None, workspace_mode=None):
     _ensure_local_bin_on_path()
     from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
+    resolved_mode = resolve_workspace_mode(values, workspace_mode=workspace_mode)
+    is_personal = resolved_mode == 'personal'
     missing = []
     gpu = None
     if check_gpu:
@@ -261,15 +284,23 @@ def diagnostic(values, *, check_gpu=True, ai=None):
     if not vad.is_file():
         missing.append('vad_model')
     configured = {name for name, value in values.items() if value}
-    reader_missing = [name for name in ('git',) if name in missing]
-    if DATABASE_KEY not in configured:
-        reader_missing.append('database_key')
-    campus_missing = reader_missing[:]
-    if 'gh' in missing:
-        campus_missing.append('gh')
-    if not {'STUID', 'UISPSW'} <= configured:
-        campus_missing.append('campus_credentials')
-    recognition_missing = list(dict.fromkeys(campus_missing+missing))
+    if is_personal:
+        reader_missing = []
+        campus_missing = []
+        if not {'STUID', 'UISPSW'} <= configured:
+            campus_missing.append('campus_credentials')
+        rec_extra = [name for name in missing if name not in ('git', 'gh')]
+        recognition_missing = list(dict.fromkeys(campus_missing + rec_extra))
+    else:
+        reader_missing = [name for name in ('git',) if name in missing]
+        if DATABASE_KEY not in configured:
+            reader_missing.append('database_key')
+        campus_missing = reader_missing[:]
+        if 'gh' in missing:
+            campus_missing.append('gh')
+        if not {'STUID', 'UISPSW'} <= configured:
+            campus_missing.append('campus_credentials')
+        recognition_missing = list(dict.fromkeys(campus_missing+missing))
     from src.ai.agy_provider import find_agy_executable, is_agy_enabled, normalize_agy_model
     agy_available = bool(find_agy_executable())
     agy_enabled = is_agy_enabled(values)
@@ -280,6 +311,7 @@ def diagnostic(values, *, check_gpu=True, ai=None):
             'campus_missing': campus_missing, 'recognition_missing': recognition_missing,
             'gpu': gpu, 'missing': missing, 'model_path': model, 'vad_path': str(vad),
             'course_ids': values.get('COURSE_IDS', ''),
+            'workspace_mode': resolved_mode,
             'doubao_enabled': values.get('DOUBAO_ASR_ENABLED') == 'true',
             'agy_enabled': agy_enabled, 'agy_available': agy_available,
             'agy_model': normalize_agy_model(values.get('AGY_MODEL')),

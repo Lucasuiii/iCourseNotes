@@ -4,7 +4,8 @@
 # CUDA/PyTorch/Qwen3-ASR are installed on demand into %LOCALAPPDATA%\iCourseNotes\cuda-site
 # by windows-tauri/packaging/install_cuda.ps1 so they persist across client upgrades.
 pywin32>=306; sys_platform == "win32"
+setuptools
 huggingface-hub
 tzdata
 pypdf>=6,<8
-pypdfium2
+pypdfium2>=4,<6

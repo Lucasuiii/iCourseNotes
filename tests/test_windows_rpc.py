@@ -308,11 +308,17 @@ class RpcServerTests(unittest.TestCase):
                 def settings(self):
                     return {'missing': [], 'repository': 'Lucasuiii/iCourseNotes', 'ai': ai_cfg}
 
-            fake_diag = lambda _values, ai=None: {'missing': ['cuda'], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+            doctor_calls = []
+
+            def fake_diag(_values, *, check_gpu=True, ai=None):
+                doctor_calls.append(check_gpu)
+                return {'missing': ['cuda'], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+
             server = rpc.RpcServer(SecretController, Path(tmp), max_workers=1)
             try:
                 with patch('windows_app.settings.diagnostic', fake_diag):
                     doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertEqual(doctor_calls, [False])
                 self.assertNotIn(secret_key, json.dumps(doc))
                 self.assertNotIn('key', doc['ai']['services'][0])
                 self.assertTrue(doc['ai']['services'][0]['has_key'])
@@ -1107,9 +1113,10 @@ class RpcServerTests(unittest.TestCase):
                         'ai': {'primary': 's1', 'services': [{'id': 's1', 'name': 'DS', 'kind': 'deepseek', 'model': 'deepseek-chat', 'key': 'sk-1'}], 'tasks': {}},
                     })
 
-            fake_diag = lambda _values, ai=None: {
-                'missing': [], 'gpu': None, 'repository': 'owner/notes', 'course_ids': '101,102',
-            }
+            def fake_diag(_values, *, check_gpu=True, ai=None):
+                self.assertFalse(check_gpu)
+                return {'missing': [], 'gpu': None, 'repository': 'owner/notes', 'course_ids': '101,102'}
+
             fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': '/tmp', 'message': 'none'}
             server = rpc.RpcServer(SubController, Path(tmp), max_workers=1)
             try:
@@ -1213,6 +1220,8 @@ class RpcServerTests(unittest.TestCase):
             replace_calls = []
 
             def fail_second_replace(src, dst):
+                if 'cuda-site' not in str(dst):
+                    return real_replace(src, dst)
                 replace_calls.append((src, dst))
                 if len(replace_calls) == 2:
                     raise OSError('disk busy on second move')
@@ -1236,6 +1245,8 @@ class RpcServerTests(unittest.TestCase):
             rb_calls = []
 
             def fail_swap_and_rollback(src, dst):
+                if 'cuda-site' not in str(dst):
+                    return real_replace(src, dst)
                 rb_calls.append((str(src), str(dst)))
                 if len(rb_calls) >= 2:
                     raise OSError('simulated rollback error')
@@ -1349,6 +1360,1907 @@ class RpcServerTests(unittest.TestCase):
                 self.assertEqual(len(reader.outline), 2)
             finally:
                 server.close()
+
+
+class RealControllerRpcContractTests(unittest.TestCase):
+    """End-to-end RPC contract tests backed by a real Controller (no FakeController)."""
+
+    def test_real_controller_scan_enqueue_and_all_job_statuses_contract(self):
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=2)
+            try:
+                scan_rows = [
+                    {
+                        'id': '2001',
+                        'sub_id': '2001',
+                        'course_id': '101',
+                        'date': '2026-12-24',
+                        'title': '图与网络流',
+                        'course_title': '数据结构',
+                    },
+                    {
+                        'id': '2002',
+                        'sub_id': '2002',
+                        'course_id': '102',
+                        'date': '2026-12-23',
+                        'title': '虚拟内存',
+                        'course_title': '操作系统',
+                    },
+                ]
+                with patch.object(ctrl, '_request', return_value=scan_rows):
+                    scan_res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'queue.scan'})['result']
+                self.assertEqual(scan_res['found'][0]['lecture_date'], '2026-12-24')
+                self.assertEqual(scan_res['found'][0]['date'], '2026-12-24')
+                self.assertIn('2026', scan_res['found'][0]['term'])
+                self.assertTrue(scan_res['last_scan'])
+
+                # Verify status.get before any sync reports unknown sync_state.
+                before = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'status.get'})['result']
+                self.assertEqual(len(before['ready']), 2)
+                self.assertEqual(before['ready'][0]['lecture_date'], '2026-12-24')
+                self.assertEqual(before['sync_state'], 'unknown')
+                self.assertIsNone(before['sync_local_sha'])
+                self.assertIsNone(before['sync_remote_sha'])
+
+                # Seed jobs covering all real backend statuses + real progress snapshots.
+                now = time.time()
+                ctrl._state['paused'] = True
+                ctrl._state['jobs'] = [
+                    {'id': '1', 'kind': 'campus', 'course_id': '101', 'sub_id': '1', 'course_title': '数据结构', 'title': '排队课', 'date': '2026-12-20', 'status': 'queued'},
+                    {'id': '2', 'kind': 'campus', 'course_id': '101', 'sub_id': '2', 'course_title': '数据结构', 'title': '识别课', 'date': '2026-12-21', 'status': 'running', 'attempt_started_at': now - 310.2},
+                    {'id': '3', 'kind': 'campus', 'course_id': '101', 'sub_id': '3', 'course_title': '数据结构', 'title': '暂停课', 'date': '2026-12-22', 'status': 'paused', 'attempt_started_at': now - 120, 'attempt_finished_at': now - 60},
+                    {'id': '4', 'kind': 'campus', 'course_id': '101', 'sub_id': '4', 'course_title': '数据结构', 'title': '阻塞课', 'date': '2026-12-22', 'status': 'blocked', 'error': '云端课堂任务正在运行。'},
+                    {'id': '5', 'kind': 'campus', 'course_id': '101', 'sub_id': '5', 'course_title': '数据结构', 'title': '失败课', 'date': '2026-12-22', 'status': 'failed', 'error': 'SummaryReviewBlocked: 请确认'},
+                    {'id': '6', 'kind': 'campus', 'course_id': '101', 'sub_id': '6', 'course_title': '数据结构', 'title': '待审核课', 'date': '2026-12-23', 'status': 'awaiting_content_review'},
+                    {'id': '7', 'kind': 'campus', 'course_id': '101', 'sub_id': '7', 'course_title': '数据结构', 'title': '待推送课', 'date': '2026-12-23', 'status': 'awaiting_publication'},
+                    {'id': '8', 'kind': 'file', 'course_title': '本机导入', 'title': '录音.mp3', 'date': '2026-12-24', 'status': 'complete', 'attempt_started_at': now - 90, 'attempt_finished_at': now - 10},
+                    {'id': '9', 'kind': 'campus', 'course_id': '101', 'sub_id': '9', 'course_title': '数据结构', 'title': '已发布课', 'date': '2026-12-19', 'status': 'published'},
+                    {'id': '10', 'kind': 'campus', 'course_id': '101', 'sub_id': '10', 'course_title': '数据结构', 'title': '保留云端课', 'date': '2026-12-18', 'status': 'superseded'},
+                    {'id': '11', 'kind': 'campus', 'course_id': '101', 'sub_id': '11', 'course_title': '数据结构', 'title': '无内容课', 'date': '2026-12-17', 'status': 'no_content'},
+                ]
+                ctrl._save()
+
+                job2_root = root / 'jobs' / '2'
+                job2_root.mkdir(parents=True, exist_ok=True)
+                (job2_root / 'stage.json').write_text(json.dumps({
+                    'stage': 'asr',
+                    'time': now - 30,
+                    'stage_started_at': now - 200,
+                    'checkpoint_at': now - 8,
+                    'saved_blocks': 6,
+                    'planned_blocks': 20,
+                    'eta_seconds': 125.4,
+                    'progress': 0.3,
+                }), encoding='utf-8')
+                (job2_root / 'resume-state.json').write_text(json.dumps({'resuming': False}), encoding='utf-8')
+
+                # Ensure Controller.status() raw contract for PySide6 stays untouched.
+                raw_status = ctrl.status()
+                raw_by_id = {j['id']: j for j in raw_status['jobs']}
+                self.assertEqual(raw_by_id['1']['status'], 'queued')
+                self.assertEqual(raw_by_id['2']['date'], '2026-12-21')
+                self.assertEqual(raw_by_id['2']['saved_blocks'], 6)
+                self.assertIn('elapsed_seconds', raw_by_id['2'])
+                self.assertEqual(raw_by_id['6']['status'], 'awaiting_content_review')
+
+                # Verify RPC normalized contract.
+                norm = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'status.get'})['result']
+                by_id = {j['id']: j for j in norm['jobs']}
+                self.assertTrue(norm['running'])
+                self.assertTrue(norm['paused'])
+                self.assertTrue(norm['pausing'])
+
+                self.assertEqual(by_id['1']['status'], 'queued')
+                self.assertEqual(by_id['1']['status_label'], '排队中')
+                self.assertEqual(by_id['2']['status'], 'running')
+                self.assertEqual(by_id['2']['stage_index'], 3)
+                self.assertEqual(by_id['2']['stage_total'], 7)
+                self.assertEqual(by_id['2']['done_blocks'], 6)
+                self.assertEqual(by_id['2']['total_blocks'], 20)
+                self.assertIsNotNone(by_id['2']['elapsed_s'])
+                self.assertAlmostEqual(by_id['2']['eta_s'], 125.4, places=1)
+                self.assertIsNotNone(by_id['2']['checkpoint_age_s'])
+                self.assertEqual(by_id['3']['status'], 'paused')
+                self.assertEqual(by_id['4']['status'], 'blocked')
+                self.assertEqual(by_id['4']['status_label'], '等待云端任务')
+                self.assertEqual(by_id['5']['status'], 'failed')
+                self.assertTrue(by_id['5']['review_blocked'])
+                self.assertEqual(by_id['6']['status'], 'awaiting_review')
+                self.assertEqual(by_id['6']['note_id'], 'local:6')
+                self.assertEqual(by_id['7']['status'], 'awaiting_publication')
+                self.assertEqual(by_id['7']['note_id'], 'local:7')
+                self.assertEqual(by_id['8']['status'], 'completed')
+                self.assertEqual(by_id['8']['kind'], 'file')
+                self.assertEqual(by_id['8']['stage_total'], 4)
+                self.assertEqual(by_id['8']['stage_index'], 3)
+                self.assertEqual(by_id['9']['status_label'], '已推送')
+                self.assertEqual(by_id['10']['status_label'], '已保留云端')
+                self.assertEqual(by_id['11']['status_label'], '无有效内容')
+                self.assertIsNone(by_id['11']['note_id'])
+                for job in norm['jobs']:
+                    self.assertTrue(0 <= job['stage_index'] < job['stage_total'])
+                    self.assertTrue(isinstance(job['lecture_date'], str))
+                    self.assertFalse(job['elapsed_s'] is not None and job['elapsed_s'] != job['elapsed_s'])
+
+                # Verify queue.enqueue normalizes result and prunes cached ready list.
+                enq = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'queue.enqueue',
+                    'params': {'lecture_ids': ['2001']},
+                })['result']
+                self.assertEqual([r['id'] for r in enq['ready']], ['2002'])
+                self.assertTrue(any(j['title'] == '图与网络流' and j['status'] == 'queued' for j in enq['jobs']))
+
+                # Verify queue.pause returns normalized QueueStatus.
+                paused = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'queue.pause'})['result']
+                self.assertTrue(paused['paused'])
+                self.assertIn('sync_state', paused)
+                # Touch Store import check for encrypted queue persistence.
+                self.assertTrue(Store(root / 'queue', ctrl._key).exists('queue.enc'))
+            finally:
+                server.close()
+
+    def test_real_controller_export_markdown_batch_dedup_and_no_overwrite(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / 'exports'
+            out_dir.mkdir()
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=2)
+            try:
+                notes_seed = [
+                    ('1', {'id': 'local:1', 'sub_id': '1', 'course_id': '101', 'course_title': '数据结构', 'date': '2026-12-24', 'title': '图论', 'term_label': '2026–2027 秋季学期', 'summary': '# 第一份图论笔记', 'source': 'local', 'publishable': True}),
+                    ('2', {'id': 'local:2', 'sub_id': '2', 'course_id': '101', 'course_title': '数据结构', 'date': '2026-12-24', 'title': '图论', 'term_label': '2026–2027 秋季学期', 'summary': '# 第二份同名图论笔记', 'source': 'local', 'publishable': True}),
+                    ('3', {'id': 'local:3', 'sub_id': '3', 'course_id': '', 'course_title': '', 'date': '', 'title': 'CON', 'term_label': '本机导入', 'summary': '# 保留文件名测试', 'source': 'local', 'publishable': False}),
+                ]
+                for jid, payload in notes_seed:
+                    ctrl._state['jobs'].append({'id': jid, 'kind': 'campus' if jid != '3' else 'file', 'course_id': payload.get('course_id', ''), 'sub_id': payload.get('sub_id', ''), 'course_title': payload['course_title'], 'title': payload['title'], 'date': payload['date'], 'status': 'awaiting_content_review' if jid != '3' else 'complete'})
+                    ctrl._job_store(jid).save('note.enc', payload)
+                ctrl._save()
+
+                existing = out_dir / '2026-12-24 · 数据结构 · 图论.md'
+                existing.write_text('do-not-overwrite', encoding='utf-8')
+
+                res = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'notes.export_markdown_batch',
+                    'params': {
+                        'note_ids': ['local:1', 'local:2', 'local:3'],
+                        'directory': str(out_dir),
+                        'include_annotations': True,
+                        'handouts': False,
+                        'images': False,
+                        'transcript': False,
+                    },
+                })
+                self.assertIn('result', res, f'Expected batch export success, got {res}')
+                paths = [Path(p) for p in res['result']['paths']]
+                self.assertEqual(res['result']['count'], 3)
+                self.assertEqual(len(set(paths)), 3)
+                self.assertEqual(existing.read_text(encoding='utf-8'), 'do-not-overwrite')
+                self.assertTrue(paths[0].name.endswith('(2).md'))
+                self.assertTrue(paths[1].name.endswith('(3).md'))
+                self.assertTrue(paths[2].name.startswith('_CON'))
+                self.assertIn('第一份图论笔记', paths[0].read_text(encoding='utf-8'))
+                self.assertIn('第二份同名图论笔记', paths[1].read_text(encoding='utf-8'))
+                self.assertIn('保留文件名测试', paths[2].read_text(encoding='utf-8'))
+            finally:
+                server.close()
+
+    def test_real_controller_local_titles_courses_and_sync_state(self):
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=2)
+            try:
+                notes_store = Store(root / 'notes-cache', ctrl._key)
+                notes_store.save('index.enc', {
+                    'generation': 'a' * 32,
+                    'revision': 'abcdef1234567890',
+                    'synced_at': 1766540000.0,
+                    'lectures': [
+                        {
+                            'id': 'data:501',
+                            'sub_id': '501',
+                            'course_id': '101',
+                            'course_title': '数据结构',
+                            'date': '2026-12-20',
+                            'title': '原始标题',
+                            'term_label': '2026–2027 秋季学期',
+                            'source': 'remote',
+                            'publishable': False,
+                        }
+                    ],
+                })
+                notes_store.save('shared-titles.enc', {
+                    'schema': 1,
+                    'items': {
+                        '501': {'course_id': '101', 'date': '2026-12-20', 'title': '原始标题', 'topic': '云端共享主题'}
+                    },
+                })
+                notes_store.save('titles.enc', {
+                    'schema': 1,
+                    'items': {
+                        '501': {'course_id': '101', 'date': '2026-12-20', 'title': '原始标题', 'topic': '本机自定义主题'}
+                    },
+                })
+
+                titles = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'sync.local_titles'})['result']
+                self.assertEqual(len(titles), 1)
+                self.assertEqual(titles[0]['lecture_date'], '2026-12-20')
+                self.assertEqual(titles[0]['date'], '2026-12-20')
+                self.assertEqual(titles[0]['title'], '原始标题')
+                self.assertEqual(titles[0]['shared_topic'], '云端共享主题')
+                self.assertEqual(titles[0]['local_topic'], '本机自定义主题')
+
+                server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'sync.save_local_title',
+                    'params': {'sub_id': '501', 'topic': '新课次主题'},
+                })
+                updated = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'sync.local_titles'})['result']
+                self.assertEqual(updated[0]['local_topic'], '新课次主题')
+
+                # courses.list receives raw personal_courses shape without term.
+                raw_courses = [{'id': '101', 'title': '数据结构', 'teacher': '王教授', 'count': 12}]
+                with patch.object(ctrl, '_request', return_value=raw_courses):
+                    courses = server.dispatch({'jsonrpc': '2.0', 'id': 4, 'method': 'courses.list'})['result']
+                self.assertEqual(courses[0]['id'], '101')
+                self.assertEqual(courses[0]['count'], 12)
+                self.assertTrue(courses[0]['term'])
+
+                # Before sync.notes: local SHA known, remote SHA unknown => sync_state must be 'unknown'.
+                st_before = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'status.get'})['result']
+                self.assertEqual(st_before['sync_local_sha'], 'abcdef1234567890')
+                self.assertIsNone(st_before['sync_remote_sha'])
+                self.assertEqual(st_before['sync_state'], 'unknown')
+
+                # After successful sync.notes: both SHAs match => 'up_to_date'.
+                sync_reply = {
+                    'ok': True,
+                    'partial_failure': False,
+                    'revision': 'abcdef1234567890',
+                    'notes': {'ok': True, 'status': 'unchanged', 'revision': 'abcdef1234567890'},
+                    'message': '笔记已是最新（1 堂）',
+                }
+                with patch.object(ctrl, '_request', return_value=sync_reply):
+                    server.dispatch({'jsonrpc': '2.0', 'id': 6, 'method': 'sync.notes'})
+                st_after = server.dispatch({'jsonrpc': '2.0', 'id': 7, 'method': 'status.get'})['result']
+                self.assertEqual(st_after['sync_state'], 'up_to_date')
+                self.assertEqual(st_after['sync_local_sha'], 'abcdef1234567890')
+                self.assertEqual(st_after['sync_remote_sha'], 'abcdef1234567890')
+
+                # Dry-run publish must NOT invalidate cached remote SHA.
+                with patch.object(ctrl, 'publish', return_value={'status': 'published', 'message': '检查通过'}):
+                    server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 8,
+                        'method': 'sync.publish',
+                        'params': {'note_id': 'local:1', 'dry_run': True},
+                    })
+                st_dry = server.dispatch({'jsonrpc': '2.0', 'id': 9, 'method': 'status.get'})['result']
+                self.assertEqual(st_dry['sync_state'], 'up_to_date')
+                self.assertEqual(st_dry['sync_remote_sha'], 'abcdef1234567890')
+
+                # Real publish invalidates cached remote SHA so UI reports 'unknown' instead of stale 'up_to_date'.
+                with patch.object(ctrl, 'publish', return_value={'status': 'published', 'message': '已推送'}):
+                    server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 10,
+                        'method': 'sync.publish',
+                        'params': {'note_id': 'local:1', 'dry_run': False},
+                    })
+                st_pub = server.dispatch({'jsonrpc': '2.0', 'id': 11, 'method': 'status.get'})['result']
+                self.assertEqual(st_pub['sync_state'], 'unknown')
+                self.assertIsNone(st_pub['sync_remote_sha'])
+
+                # Spring/fall academic-year code mapping matches note_cache.term_label.
+                with patch('src.api.personal_courses.terms', return_value=[(2026, 'spring')]):
+                    self.assertEqual(rpc._current_term_label(), '2025–2026 春季学期')
+                with patch('src.api.personal_courses.terms', return_value=[(2026, 'fall')]):
+                    self.assertEqual(rpc._current_term_label(), '2026–2027 秋季学期')
+            finally:
+                server.close()
+
+    def test_real_controller_persisted_queued_restart_and_settings_save_clears_ready(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = Controller(root)
+            try:
+                first._state = {
+                    'paused': False,
+                    'jobs': [
+                        {
+                            'id': '9001',
+                            'kind': 'campus',
+                            'course_id': '101',
+                            'sub_id': '9001',
+                            'course_title': '数据结构',
+                            'title': '异常退出前排队课',
+                            'date': '2026-12-24',
+                            'status': 'queued',
+                        }
+                    ],
+                }
+                first._save()
+            finally:
+                first.close()
+
+            # Simulate abnormal exit where paused=False stayed persisted alongside a queued job.
+            restarted = Controller(root)
+            restarted._state['paused'] = False
+            restarted._save()
+            server = rpc.RpcServer(lambda _ws: restarted, root, max_workers=2)
+            try:
+                st = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'status.get'})['result']
+                self.assertFalse(st['running'])
+                self.assertFalse(st['paused'])
+                self.assertEqual(len(st['jobs']), 1)
+                self.assertEqual(st['jobs'][0]['status'], 'queued')
+
+                # Resume restarts the persisted queued job cleanly (aligned with PySide6).
+                with patch.object(restarted, '_start') as mock_start:
+                    resumed = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'queue.resume'})['result']
+                mock_start.assert_called_once()
+                self.assertFalse(resumed['paused'])
+                self.assertEqual(resumed['jobs'][0]['status'], 'queued')
+
+                # Scan populates ready; settings.save invalidates both Controller._found and RPC _last_ready.
+                scan_rows = [
+                    {
+                        'id': '3001',
+                        'sub_id': '3001',
+                        'course_id': '101',
+                        'date': '2026-12-24',
+                        'title': '旧扫描课次',
+                        'course_title': '数据结构',
+                    }
+                ]
+                with patch.object(restarted, '_request', return_value=scan_rows):
+                    scanned = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'queue.scan'})['result']
+                self.assertEqual(len(scanned['found']), 1)
+
+                fake_doctor = {'configured': [], 'missing': [], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+                with patch.object(restarted, '_request', return_value=fake_doctor):
+                    save_res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 4,
+                        'method': 'settings.save',
+                        'params': {'payload': {'agy_enabled': True}},
+                    })
+                self.assertIn('result', save_res)
+
+                after = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'status.get'})['result']
+                self.assertEqual(after['ready'], [])
+
+                enq_err = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 6,
+                    'method': 'queue.enqueue',
+                    'params': {'lecture_ids': ['3001']},
+                })
+                self.assertIn('error', enq_err)
+                self.assertIn('课次列表已变化', enq_err['error']['message'])
+            finally:
+                server.close()
+
+    def test_controller_close_blocks_concurrent_resume(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = Controller(Path(tmp))
+            ctrl._state = {'paused': True, 'jobs': []}
+            ctrl._save()
+            ctrl.close()
+            with self.assertRaisesRegex(ClientError, '正在关闭'):
+                ctrl.resume()
+            self.assertIsNone(ctrl._thread)
+
+    def test_real_controller_annotations_round_trip_and_validation_errors(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=2)
+            try:
+                created = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'annotations.upsert',
+                    'params': {
+                        'payload': {
+                            'id': 'ann_stage3_01',
+                            'note_id': 'local:2026122401',
+                            'lecture_key': '556677',
+                            'course_id': '101',
+                            'course_title': '数据结构',
+                            'lecture_title': '第 08 讲 图与网络流',
+                            'date': '2026-12-24',
+                            'term_label': '2026-2027 秋季学期',
+                            'kind': 'highlight',
+                            'heading': '三、最大流最小割定理',
+                            'quote': '最大流等于最小割容量',
+                            'note': '期末重点证明',
+                            'tag': '考试重点',
+                            'priority': 1,
+                        }
+                    },
+                })
+                self.assertIn('result', created)
+                ann = created['result']
+                self.assertEqual(ann['lecture_key'], '556677')
+                self.assertIsInstance(ann['created_at'], (int, float))
+                self.assertIsInstance(ann['updated_at'], (int, float))
+
+                # Matching by sub_id works identically for local: and data: note IDs.
+                for_local = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'annotations.for_note',
+                    'params': {'note_id': 'local:2026122401', 'note': {'sub_id': '556677'}},
+                })['result']
+                for_remote = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'annotations.for_note',
+                    'params': {'note_id': 'data:556677', 'note': {'sub_id': '556677'}},
+                })['result']
+                self.assertEqual([a['id'] for a in for_local], ['ann_stage3_01'])
+                self.assertEqual([a['id'] for a in for_remote], ['ann_stage3_01'])
+
+                # Validation error for overly long note body surfaces INVALID_PARAMS + Chinese message.
+                too_long = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'annotations.upsert',
+                    'params': {
+                        'payload': {
+                            'note_id': 'local:2026122401',
+                            'kind': 'highlight',
+                            'quote': '摘录',
+                            'note': 'x' * 8001,
+                        }
+                    },
+                })
+                self.assertEqual(too_long['error']['code'], rpc.INVALID_PARAMS)
+                self.assertIn('8000', too_long['error']['message'])
+
+                # Validation error for missing quote/formula_tex surfaces INVALID_PARAMS.
+                missing_quote = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 5,
+                    'method': 'annotations.upsert',
+                    'params': {
+                        'payload': {
+                            'note_id': 'local:2026122401',
+                            'kind': 'highlight',
+                            'quote': '',
+                        }
+                    },
+                })
+                self.assertEqual(missing_quote['error']['code'], rpc.INVALID_PARAMS)
+                self.assertIn('quote', missing_quote['error']['message'])
+
+                # Invalid delete ID surfaces INVALID_PARAMS.
+                bad_del = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 6,
+                    'method': 'annotations.delete',
+                    'params': {'id': ''},
+                })
+                self.assertEqual(bad_del['error']['code'], rpc.INVALID_PARAMS)
+
+                # Deleting existing annotation removes it from active list.
+                deleted = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 7,
+                    'method': 'annotations.delete',
+                    'params': {'id': 'ann_stage3_01'},
+                })
+                self.assertTrue(deleted['result'])
+                remaining = server.dispatch({'jsonrpc': '2.0', 'id': 8, 'method': 'annotations.list'})['result']
+                self.assertEqual(remaining, [])
+            finally:
+                server.close()
+
+    def test_real_controller_export_annotations_markdown_filtered_and_title(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=2)
+            try:
+                first = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'annotations.upsert',
+                    'params': {'payload': {
+                        'id': 'ann_keep_01',
+                        'note_id': 'data:1001',
+                        'course_id': '101',
+                        'course_title': '数据结构',
+                        'lecture_title': '最大流',
+                        'date': '2026-12-20',
+                        'kind': 'highlight',
+                        'quote': 'KEEP-TOKEN-111',
+                        'tag': '考试重点',
+                    }},
+                })['result']
+                server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'annotations.upsert',
+                    'params': {'payload': {
+                        'id': 'ann_skip_02',
+                        'note_id': 'data:1002',
+                        'course_id': '102',
+                        'course_title': '操作系统',
+                        'lecture_title': '分页',
+                        'date': '2026-12-21',
+                        'kind': 'highlight',
+                        'quote': 'SKIP-TOKEN-222',
+                        'tag': '已掌握',
+                    }},
+                })
+
+                filtered_path = ws / 'filtered.md'
+                res_filtered = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'annotations.export_markdown',
+                    'params': {'path': str(filtered_path), 'items': [first], 'title': '数据结构 · 考前清单'},
+                })
+                self.assertTrue(res_filtered['result']['ok'])
+                text_filtered = filtered_path.read_text(encoding='utf-8')
+                self.assertIn('数据结构 · 考前清单', text_filtered)
+                self.assertIn('KEEP-TOKEN-111', text_filtered)
+                self.assertNotIn('SKIP-TOKEN-222', text_filtered)
+
+                all_path = ws / 'all.md'
+                server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'annotations.export_markdown',
+                    'params': {'path': str(all_path)},
+                })
+                text_all = all_path.read_text(encoding='utf-8')
+                self.assertIn('KEEP-TOKEN-111', text_all)
+                self.assertIn('SKIP-TOKEN-222', text_all)
+
+                bad_items = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 5,
+                    'method': 'annotations.export_markdown',
+                    'params': {'path': str(ws / 'bad.md'), 'items': 'not-a-list'},
+                })
+                self.assertEqual(bad_items['error']['code'], rpc.INVALID_PARAMS)
+            finally:
+                server.close()
+
+    def test_real_controller_related_corpus_accepts_normalized_catalog_and_default(self):
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            Store(ws / 'jobs' / '2026122401', ctrl._key).save('note.enc', {
+                'id': 'local:2026122401',
+                'course_id': '101',
+                'course_title': '数据结构',
+                'term_label': '2026-2027 秋季学期',
+                'title': '第 08 讲 图与网络流',
+                'date': '2026-12-24',
+                'source': 'local',
+                'publishable': True,
+                'summary': '## 最大流最小割\n\n残差网络增广路径定理。',
+                'figures': {'figures': []},
+            })
+            ctrl._state = {
+                'paused': False,
+                'jobs': [{
+                    'id': '2026122401',
+                    'kind': 'file',
+                    'title': '第 08 讲 图与网络流',
+                    'course_title': '数据结构',
+                    'date': '2026-12-24',
+                    'status': 'awaiting_content_review',
+                }],
+            }
+            ctrl._save()
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=2)
+            try:
+                listed = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']
+                normalized_meta = [{
+                    'id': row['id'],
+                    'course_id': row['course_id'],
+                    'course_title': row['course_title'],
+                    'title': row['title'],
+                    'lecture_date': row['lecture_date'],
+                    'term': row['term'],
+                } for row in listed]
+
+                corpus = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'notes.related_corpus',
+                    'params': {'catalog': normalized_meta},
+                })['result']
+                self.assertEqual(len(corpus), 1)
+                self.assertEqual(corpus[0]['id'], 'local:2026122401')
+                self.assertEqual(corpus[0]['date'], '2026-12-24')
+                self.assertEqual(corpus[0]['term'], '2026-2027 秋季学期')
+                self.assertIn('残差网络', corpus[0]['summary'])
+
+                default_corpus = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'notes.related_corpus',
+                    'params': {},
+                })['result']
+                self.assertEqual(len(default_corpus), 1)
+                self.assertEqual(default_corpus[0]['term'], '2026-2027 秋季学期')
+            finally:
+                server.close()
+
+
+class Stage2IsolationAndLifecycleTests(unittest.TestCase):
+    def test_tauri_nsis_default_install_dir_isolated_from_user_data_and_pyside6(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        conf = json.loads((repo_root / 'windows-tauri' / 'src-tauri' / 'tauri.conf.json').read_text(encoding='utf-8'))
+        product_name = conf['productName']
+        nsis = conf['bundle']['windows']['nsis']
+        self.assertEqual(nsis['installMode'], 'currentUser')
+
+        iss_text = (repo_root / 'windows_app' / 'packaging' / 'installer.iss').read_text(encoding='utf-8')
+        self.assertIn(r'DefaultDirName={localappdata}\Programs\iCourseNotes', iss_text)
+
+        tauri_default = f'%LOCALAPPDATA%\\{product_name}'.casefold()
+        user_data = r'%LOCALAPPDATA%\iCourseNotes'.casefold()
+        pyside6_default = r'%LOCALAPPDATA%\Programs\iCourseNotes'.casefold()
+        self.assertNotEqual(tauri_default, user_data)
+        self.assertNotEqual(tauri_default, pyside6_default)
+
+    def test_env_doctor_never_imports_torch_in_process_and_reconciles_cuda_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            class DiagController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.work = types.SimpleNamespace(load=lambda: {'values': {}, 'ai': {}})
+
+            server = rpc.RpcServer(DiagController, Path(tmp), max_workers=1)
+            try:
+                seen_check_gpu = []
+
+                def fake_diag(_values, *, check_gpu=True, ai=None):
+                    seen_check_gpu.append(check_gpu)
+                    return {'missing': ['ffmpeg', 'cuda', 'qwen_asr'], 'recognition_missing': ['ffmpeg', 'cuda', 'qwen_asr'], 'gpu': None, 'repository': 'owner/repo'}
+
+                ready_cuda = {
+                    'state': 'ready',
+                    'deps_installed': True,
+                    'cuda_build': True,
+                    'gpu_available': True,
+                    'gpu_name': 'RTX 4070',
+                    'site_dir': '/tmp/cuda-site',
+                    'message': 'ready',
+                }
+                with patch('windows_app.settings.diagnostic', fake_diag), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=ready_cuda) as mock_cuda:
+                    doc = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.doctor'})['result']
+                self.assertEqual(seen_check_gpu, [False])
+                mock_cuda.assert_called_once_with(check_gpu=True)
+                self.assertEqual(doc['gpu'], 'RTX 4070')
+                self.assertEqual(doc['missing'], ['ffmpeg'])
+                self.assertEqual(doc['recognition_missing'], ['ffmpeg'])
+
+                missing_cuda = {
+                    'state': 'not_installed',
+                    'deps_installed': False,
+                    'cuda_build': False,
+                    'gpu_available': False,
+                    'gpu_name': None,
+                    'site_dir': '/tmp/cuda-site',
+                    'message': 'missing',
+                }
+                with patch('windows_app.settings.diagnostic', lambda _v, *, check_gpu=True, ai=None: {'missing': [], 'recognition_missing': [], 'gpu': None, 'repository': 'owner/repo'}), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=missing_cuda):
+                    doc2 = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'env.doctor'})['result']
+                self.assertIsNone(doc2['gpu'])
+                self.assertIn('cuda', doc2['missing'])
+                self.assertIn('qwen_asr', doc2['missing'])
+                self.assertIn('cuda', doc2['recognition_missing'])
+                self.assertIn('qwen_asr', doc2['recognition_missing'])
+            finally:
+                server.close()
+
+    def test_prepare_model_passes_mirror_without_mutating_process_env(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen_mirrors = []
+
+            class MirrorController(FakeController):
+                def prepare_model(self, mirror=None):
+                    seen_mirrors.append((mirror, os.environ.get('HF_ENDPOINT')))
+                    return {'model_path': '/models/qwen'}
+
+            server = rpc.RpcServer(MirrorController, Path(tmp), max_workers=1)
+            prev = os.environ.get('HF_ENDPOINT')
+            try:
+                os.environ.pop('HF_ENDPOINT', None)
+                res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.prepare_model', 'params': {'mirror': 'cn'}})
+                self.assertIn('result', res)
+                self.assertEqual(seen_mirrors, [('cn', None)])
+                self.assertIsNone(os.environ.get('HF_ENDPOINT'))
+
+                bad = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'env.prepare_model', 'params': {'mirror': 'evil'}})
+                self.assertEqual(bad['error']['code'], rpc.INVALID_PARAMS)
+            finally:
+                if prev is not None:
+                    os.environ['HF_ENDPOINT'] = prev
+                server.close()
+
+    def test_cuda_setup_pid_alive_exact_csv_match(self):
+        from windows_app import cuda_setup
+
+        csv_out = '"python.exe","1234","Console","1","12,340 K"\n'
+        with patch.object(cuda_setup.os, 'name', 'nt'), \
+             patch('windows_app.cuda_setup.subprocess.run', return_value=types.SimpleNamespace(returncode=0, stdout=csv_out)):
+            self.assertFalse(cuda_setup._pid_alive(12))
+            self.assertFalse(cuda_setup._pid_alive(340))
+            self.assertTrue(cuda_setup._pid_alive(1234))
+
+
+class Stage4RpcGovernanceTests(unittest.TestCase):
+    def test_domain_errors_surface_real_messages_and_codes(self):
+        from scripts.mac_otp_enrollment import EnrollmentError
+        from src.ai.handouts import InvalidHandout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            class ErrorController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.materials = types.SimpleNamespace(
+                        generate=self._gen,
+                        references=lambda: {},
+                    )
+
+                def _gen(self, _ctrl, _note_id, _plan):
+                    raise InvalidHandout('补充位置、引用或排版未通过检查，保留原文。')
+
+                def save_summary_prompts(self, _payload):
+                    raise ValueError('课程提示词不能超过 2000 个字符')
+
+            server = rpc.RpcServer(ErrorController, Path(tmp), max_workers=2)
+            try:
+                # EnrollmentError on start & step
+                with patch('scripts.mac_otp_enrollment.Enrollment') as mock_cls:
+                    mock_cls.return_value.step.side_effect = EnrollmentError('短信验证码错误或已过期。')
+                    start_res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'enrollment.start',
+                        'params': {'stuid': '2026001', 'password': 'secret'},
+                    })
+                    self.assertEqual(start_res['error']['code'], rpc.APP_ERROR)
+                    self.assertEqual(start_res['error']['message'], '短信验证码错误或已过期。')
+                    self.assertEqual(start_res['error']['data']['error_type'], 'EnrollmentError')
+
+                    server._enrollment = mock_cls.return_value
+                    step_res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'method': 'enrollment.step',
+                        'params': {'action': 'bind', 'value': '123456'},
+                    })
+                    self.assertEqual(step_res['error']['message'], '短信验证码错误或已过期。')
+                    self.assertEqual(step_res['error']['data']['error_type'], 'EnrollmentError')
+
+                # InvalidHandout on materials.generate
+                gen_res = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'materials.generate',
+                    'params': {'note_id': 'local:1', 'plan': {'file': {'path': 'a.pdf', 'id': '1', 'digest': 'd'}}},
+                })
+                self.assertEqual(gen_res['error']['code'], rpc.APP_ERROR)
+                self.assertIn('补充位置', gen_res['error']['message'])
+                self.assertEqual(gen_res['error']['data']['error_type'], 'InvalidHandout')
+
+                # ValueError on prompts.save
+                prm_res = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'prompts.save',
+                    'params': {'payload': {'active_profile_id': 'default', 'profiles': [], 'courses': {'101': 'x'}}},
+                })
+                self.assertEqual(prm_res['error']['code'], rpc.INVALID_PARAMS)
+                self.assertIn('2000', prm_res['error']['message'])
+                self.assertEqual(prm_res['error']['data']['error_type'], 'ValueError')
+            finally:
+                server.close()
+
+    def test_prompts_save_preserves_existing_course_metadata(self):
+        from src.ai import summary_prompts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file = Path(tmp) / 'summary-prompts.json'
+            summary_prompts.save_config({
+                'active_profile': 'default',
+                'profiles': [],
+                'course_instructions': {
+                    '101': {
+                        'instructions': '旧指令',
+                        'course_title': '数据结构与算法',
+                        'term_label': '2026-2027 秋季学期',
+                    }
+                },
+            }, path=prompt_file)
+
+            class PromptController(FakeController):
+                def summary_prompts(self):
+                    return summary_prompts.load_config(prompt_file)
+
+                def save_summary_prompts(self, payload):
+                    return summary_prompts.save_config(payload, path=prompt_file)
+
+            server = rpc.RpcServer(PromptController, Path(tmp), max_workers=1)
+            try:
+                got = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'prompts.get'})['result']
+                self.assertEqual(got['course_meta']['101']['course_title'], '数据结构与算法')
+                self.assertEqual(got['course_meta']['101']['term_label'], '2026-2027 秋季学期')
+
+                # Simulate UI sending only edited course text without course_meta.
+                saved = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'prompts.save',
+                    'params': {'payload': {
+                        'active_profile_id': 'default',
+                        'profiles': got['profiles'],
+                        'courses': {'101': '新指令：强化证明过程'},
+                    }},
+                })['result']
+                self.assertEqual(saved['courses']['101'], '新指令：强化证明过程')
+                self.assertEqual(saved['course_meta']['101']['course_title'], '数据结构与算法')
+                self.assertEqual(saved['course_meta']['101']['term_label'], '2026-2027 秋季学期')
+
+                persisted = summary_prompts.load_config(prompt_file)
+                self.assertEqual(persisted['course_instructions']['101']['course_title'], '数据结构与算法')
+                self.assertEqual(persisted['course_instructions']['101']['term_label'], '2026-2027 秋季学期')
+            finally:
+                server.close()
+
+    def test_materials_generate_does_not_hold_materials_lock(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entered = threading.Event()
+            release = threading.Event()
+
+            class ConcurrentMaterialsController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.materials = types.SimpleNamespace(
+                        generate=self._gen,
+                        references=lambda: {'101': []},
+                    )
+
+                def _gen(self, _ctrl, _note_id, _plan):
+                    entered.set()
+                    release.wait(timeout=3)
+
+                def display_note(self, note_id):
+                    return {'id': note_id, 'title': 'ok', 'course_id': '101', 'date': '2026-12-24'}
+
+            server = rpc.RpcServer(ConcurrentMaterialsController, Path(tmp), max_workers=2)
+            try:
+                gen_result = {}
+
+                def run_gen():
+                    gen_result['res'] = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'materials.generate',
+                        'params': {'note_id': 'local:1', 'plan': {}},
+                    })
+
+                t = threading.Thread(target=run_gen)
+                t.start()
+                self.assertTrue(entered.wait(timeout=2))
+
+                # Concurrent materials.references must return immediately without waiting for LLM generation.
+                refs_res = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'materials.references'})
+                self.assertEqual(refs_res['result'], {'101': []})
+
+                release.set()
+                t.join(timeout=2)
+                self.assertTrue(gen_result['res']['result']['ok'])
+            finally:
+                release.set()
+                server.close()
+
+
+class Stage5PackagingAndBoundaryTests(unittest.TestCase):
+    def test_tauri_backend_imports_without_pyside6(self):
+        import importlib.util
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[1]
+        modules = [
+            'windows_app.rpc',
+            'windows_app.materials',
+            'windows_app.note_features',
+            'windows_app.ai_services',
+            'windows_app.cuda_setup',
+            'windows_app.telemetry',
+        ]
+        if importlib.util.find_spec('Crypto') is not None:
+            modules.extend(['windows_app.controller', 'windows_app.library', 'windows_app.worker'])
+        code = (
+            "import importlib, sys\n"
+            "sys.modules['PySide6'] = None\n"
+            "sys.modules['shiboken6'] = None\n"
+            f"for mod in {modules!r}:\n"
+            "    importlib.import_module(mod)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+    def test_stage_tauri_omits_frontend_pyside6_ui_and_script_tests(self):
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / 'bundle'
+            proc = subprocess.run(
+                [sys.executable, str(repo_root / 'windows-tauri' / 'packaging' / 'stage_tauri.py'), '--output', str(out_dir)],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+            # Required runtime files stay intact.
+            for rel in (
+                'windows_app/rpc.py',
+                'windows_app/controller.py',
+                'windows_app/materials.py',
+                'src/ai/handouts.py',
+                'scripts/local_history/annotations.py',
+                'prompts/lecture_summary_contract.md',
+                'install_cuda.ps1',
+                'RUNTIME_INFO.txt',
+            ):
+                self.assertTrue((out_dir / rel).is_file(), f'missing staged file: {rel}')
+
+            # Duplicate frontend assets, legacy PySide6 UI modules, and script tests are excluded.
+            self.assertFalse((out_dir / 'frontend').exists())
+            for rel in (
+                'windows_app/ui.py',
+                'windows_app/reader_view.py',
+                'windows_app/recognize_view.py',
+                'windows_app/setup_ui.py',
+                'scripts/test_frontend_annotations.cjs',
+                'scripts/retrieval_eval_main.swift',
+                'scripts/ci_local.sh',
+            ):
+                self.assertFalse((out_dir / rel).exists(), f'unexpected staged artifact: {rel}')
+
+    def test_ci_workflows_cover_bridge_tests_and_tauri_contract_paths(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        ci_text = (repo_root / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+        tauri_text = (repo_root / '.github' / 'workflows' / 'windows-tauri.yml').read_text(encoding='utf-8')
+
+        self.assertIn('macos-app/bridge/tests', ci_text)
+        self.assertIn('ruff==', ci_text)
+
+        for entry in (
+            'windows_app/*.py',
+            'frontend/reader/**',
+            'scripts/local_history/**',
+            'requirements/constraints.txt',
+            'PROD_BUNDLE_DEMO_FREE_OK',
+        ):
+            self.assertIn(entry, tauri_text)
+        self.assertNotIn('feat/windows-tauri', tauri_text)
+
+
+class AuditRemediationTests(unittest.TestCase):
+    def test_review_blocked_error_code_contract(self):
+        self.assertEqual(rpc.REVIEW_BLOCKED, -32010)
+
+    def test_cuda_pid_alive_uses_utf8_replace_and_catches_unicode_error(self):
+        from windows_app import cuda_setup
+
+        with patch('windows_app.cuda_setup.os.name', 'nt'), \
+             patch('windows_app.cuda_setup.subprocess.run') as mock_run:
+            mock_run.return_value = types.SimpleNamespace(stdout='"python.exe","12345","Console","1","100 K"\n')
+            self.assertTrue(cuda_setup._pid_alive(12345))
+            _, kwargs = mock_run.call_args
+            self.assertEqual(kwargs.get('encoding'), 'utf-8')
+            self.assertEqual(kwargs.get('errors'), 'replace')
+
+            mock_run.side_effect = UnicodeDecodeError('gbk', b'\xff', 0, 1, 'illegal multibyte')
+            self.assertFalse(cuda_setup._pid_alive(12345))
+
+    def test_normalize_helpers_prefer_term_label_over_raw_term_code(self):
+        raw_term = '2025-20262'
+        label = '2025-2026 春季学期'
+        note = rpc._normalize_note({'id': 'n1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
+        ready = rpc._normalize_ready_lecture({'id': 'r1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
+        course = rpc._normalize_course({'id': '101', 'term': raw_term, 'term_label': label, 'title': '数据结构'})
+        self.assertEqual(note['term'], label)
+        self.assertEqual(ready['term'], label)
+        self.assertEqual(course['term'], label)
+
+    def test_rpc_server_and_controller_reject_operations_after_close(self):
+        import io
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Pipelined requests sent alongside rpc.shutdown must drain cleanly before close().
+            batched = rpc.RpcServer(FakeController, root, max_workers=2)
+            reqs = [
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'notes.list'},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'rpc.shutdown'},
+            ]
+            out = io.StringIO()
+            batched.serve(io.StringIO('\n'.join(json.dumps(r) for r in reqs) + '\n'), out)
+            responses = {obj['id']: obj for obj in (json.loads(line) for line in out.getvalue().splitlines() if line.strip())}
+            for rid in (1, 2, 3):
+                self.assertIn('result', responses.get(rid, {}), f'Expected result for req {rid}, got {responses.get(rid)}')
+            with self.assertRaises(ClientError):
+                batched.controller()
+
+            server = rpc.RpcServer(FakeController, root, max_workers=1)
+            server.close()
+            with self.assertRaises(ClientError):
+                server.controller()
+
+            ctrl = Controller(root)
+            ctrl.close()
+            with self.assertRaises(ClientError):
+                with ctrl._idle_operation('settings'):
+                    pass
+            with self.assertRaises(ClientError):
+                ctrl.approve('local:missing')
+
+    def test_enrollment_step_retains_pending_otp_secret_on_save_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls: list[dict[str, str]] = []
+
+            class FlakySaveController(FakeController):
+                def save_settings(self, payload, *, prompts=None):
+                    calls.append(dict(payload))
+                    if len(calls) == 1:
+                        raise ClientError('请等当前任务完成或暂停后重试。')
+                    return {'saved': True}
+
+            class FakeEnrollment:
+                def __init__(self):
+                    self.session = types.SimpleNamespace(close=lambda: None)
+
+                def step(self, action, value):
+                    return {'secret': 'JBSWY3DPEHPK3PXP', 'stage': 'bound'}
+
+            server = rpc.RpcServer(FlakySaveController, Path(tmp), max_workers=1)
+            try:
+                server._enrollment = FakeEnrollment()
+                server._last_ready = [{'id': 'stale'}]
+                first = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'enrollment.step',
+                    'params': {'action': 'bind', 'value': '123456'},
+                })
+                self.assertIn('error', first)
+                self.assertEqual(server._pending_otp_secret, 'JBSWY3DPEHPK3PXP')
+
+                retry = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'enrollment.step',
+                    'params': {'action': 'save'},
+                })
+                self.assertEqual(retry['result'], {'stage': 'done', 'bound': True})
+                self.assertIsNone(server._pending_otp_secret)
+                self.assertEqual(server._last_ready, [])
+                self.assertEqual(calls, [
+                    {'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'},
+                    {'UIS_OTP_SECRET': 'JBSWY3DPEHPK3PXP'},
+                ])
+            finally:
+                server.close()
+
+    def test_settings_import_project_clears_scan_cache_and_enriches_snapshot(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root)
+            server = rpc.RpcServer(lambda _ws: ctrl, root, max_workers=1)
+            try:
+                ctrl._found = {'2001': {'id': '2001', 'title': '旧课次'}}
+                server._last_ready = [{'id': '2001', 'title': '旧课次'}]
+
+                def fake_import(_path):
+                    return None
+
+                fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': str(root), 'message': 'none'}
+                with patch.object(ctrl.work, 'import_project', side_effect=fake_import), \
+                     patch('windows_app.cuda_setup.cuda_status', return_value=fake_cuda):
+                    res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'settings.import_project',
+                        'params': {'path': str(root)},
+                    })
+                self.assertIn('result', res, f'Expected enriched result, got: {res}')
+                self.assertEqual(ctrl._found, {})
+                self.assertEqual(server._last_ready, [])
+                self.assertIn('cuda_env', res['result'])
+                self.assertIn('ai', res['result'])
+            finally:
+                server.close()
+
+
+class EnvProgressAndLocalCliTests(unittest.TestCase):
+    def test_env_progress_roundtrip_and_rpc_handler(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root):
+                idle = cuda_setup.read_env_progress()
+                self.assertFalse(idle['active'])
+                self.assertEqual(idle['stage'], 'idle')
+
+                cuda_setup.write_env_progress(
+                    'cuda',
+                    active=True,
+                    stage='downloading',
+                    stage_label='正在下载 PyTorch CUDA 与 Qwen3-ASR…',
+                    percent=42.5,
+                    downloaded_bytes=120 * 1024 * 1024,
+                    total_bytes=300 * 1024 * 1024,
+                    detail='torch-2.11.0+cu128.whl',
+                )
+                server = rpc.RpcServer(FakeController, root, max_workers=1)
+                try:
+                    resp = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.progress'})
+                    self.assertIn('result', resp)
+                    self.assertEqual(resp['result']['task'], 'cuda')
+                    self.assertTrue(resp['result']['active'])
+                    self.assertEqual(resp['result']['percent'], 42.5)
+                    self.assertEqual(resp['result']['detail'], 'torch-2.11.0+cu128.whl')
+                finally:
+                    server.close()
+
+    def test_install_cuda_and_ffmpeg_emit_progress_stages(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = root / 'cuda-site'
+            cache = root / 'pip-cache'
+            bin_dir = root / 'bin'
+            snapshots: list[dict] = []
+            orig_write = cuda_setup.write_env_progress
+
+            def capture(*args, **kwargs):
+                snap = orig_write(*args, **kwargs)
+                snapshots.append(snap)
+                return snap
+
+            def fake_ok(cmd, **_kwargs):
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        'torch_version': '2.11.0+cu128',
+                        'cuda_version': '12.8',
+                        'torch_from_staging': True,
+                        'qwen_asr_version': '0.0.6',
+                        'qwen_from_staging': True,
+                        'qwen_import_ok': True,
+                        'gpu_name': None,
+                        'gpu_error': None,
+                        'error': None,
+                    }),
+                    stderr='',
+                )
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.managed_bin_dir', return_value=bin_dir), \
+                 patch('windows_app.cuda_setup.write_env_progress', side_effect=capture):
+                cuda_setup.install_cuda(mirror='cn', repair=False, runner=fake_ok)
+
+            stages = [s['stage'] for s in snapshots if s['task'] == 'cuda']
+            self.assertIn('preparing', stages)
+            self.assertIn('verifying', stages)
+            self.assertIn('swapping', stages)
+            self.assertEqual(stages[-1], 'done')
+            self.assertEqual(snapshots[-1]['percent'], 100.0)
+            self.assertFalse(snapshots[-1]['active'])
+
+            # Failure path emits error snapshot.
+            snapshots.clear()
+
+            def fake_fail(cmd, **_kwargs):
+                return types.SimpleNamespace(returncode=1, stdout='', stderr='boom')
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.managed_bin_dir', return_value=bin_dir), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.shutil.which', return_value=None), \
+                 patch('windows_app.cuda_setup.time.sleep'), \
+                 patch('windows_app.cuda_setup.write_env_progress', side_effect=capture):
+                with self.assertRaises(ClientError):
+                    cuda_setup.install_ffmpeg(mirror='cn', runner=fake_fail)
+
+            self.assertEqual(snapshots[-1]['task'], 'ffmpeg')
+            self.assertEqual(snapshots[-1]['stage'], 'error')
+            self.assertFalse(snapshots[-1]['active'])
+            self.assertTrue(snapshots[-1]['error'])
+
+    def test_prepare_model_reports_tqdm_bytes_and_percent(self):
+        from windows_app import cuda_setup, worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = root / 'model'
+            model_dir.mkdir()
+            (model_dir / 'config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'preprocessor_config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'tokenizer_config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'model.safetensors').write_bytes(b'x')
+
+            def fake_snapshot(_repo, *, revision=None, allow_patterns=None, tqdm_class=None):
+                self.assertIsNotNone(tqdm_class)
+                with tqdm_class(total=2, desc='Fetching 2 files') as outer:
+                    with tqdm_class(total=1000, unit='B', desc='model.safetensors') as bar:
+                        bar.update(400)
+                    outer.update(1)
+                    with tqdm_class(total=1000, unit='B', desc='config.json') as bar2:
+                        bar2.update(1000)
+                    outer.update(1)
+                return str(model_dir)
+
+            fake_hf = types.SimpleNamespace(snapshot_download=fake_snapshot)
+            snapshots: list[dict] = []
+            orig_write = cuda_setup.write_env_progress
+
+            def capture(*args, **kwargs):
+                snap = orig_write(*args, **kwargs)
+                snapshots.append(snap)
+                return snap
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.write_env_progress', side_effect=capture), \
+                 patch.dict('sys.modules', {'huggingface_hub': fake_hf}), \
+                 patch('windows_app.cuda.resolve_model', return_value=model_dir):
+                res = worker.prepare_model({'values': {}})
+
+            self.assertEqual(res['model_path'], str(model_dir))
+            dl = [s for s in snapshots if s['task'] == 'model' and s['stage'] == 'downloading']
+            self.assertTrue(dl)
+            self.assertEqual(dl[-1]['downloaded_bytes'], 1400)
+            self.assertEqual(dl[-1]['total_bytes'], 2000)
+            self.assertGreater(dl[-1]['percent'], 60.0)
+            self.assertEqual(snapshots[-1]['stage'], 'done')
+            self.assertEqual(snapshots[-1]['percent'], 100.0)
+
+    def test_settings_get_and_env_doctor_report_all_local_cli_agents(self):
+        class SettingsController(FakeController):
+            def settings(self):
+                return {'repository': 'Lucasuiii/iCourseNotes'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': tmp, 'message': 'none'}
+            server = rpc.RpcServer(SettingsController, Path(tmp), max_workers=1)
+            try:
+                with patch('windows_app.cuda_setup.cuda_status', return_value=fake_cuda), \
+                     patch('src.ai.agy_provider.find_agy_executable', return_value=Path('/usr/bin/agy')), \
+                     patch('src.ai.cli_provider.executable', side_effect=lambda k: Path(f'/usr/bin/{k}') if k == 'claude' else (_ for _ in ()).throw(RuntimeError('missing'))):
+                    snap = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'settings.get'})['result']
+                agents = snap['local_cli_agents']
+                self.assertTrue(agents['antigravity']['available'])
+                self.assertTrue(agents['claude']['available'])
+                self.assertFalse(agents['codex']['available'])
+                self.assertEqual(agents['claude']['label'], 'Claude Code')
+                self.assertEqual(agents['codex']['label'], 'Codex')
+            finally:
+                server.close()
+
+    def test_cuda_setuptools_and_no_build_isolation_contract(self):
+        from windows_app import cuda_setup
+
+        repo_root = Path(__file__).resolve().parents[1]
+        in_text = (repo_root / 'requirements' / 'tauri-runtime.in').read_text(encoding='utf-8')
+        self.assertIn('setuptools', in_text)
+        cmd = cuda_setup.build_cuda_pip_command(Path('/tmp/site'), Path('/tmp/cache'), Path('/tmp/c.txt'))
+        self.assertIn('--no-build-isolation', cmd)
+
+    def test_env_progress_tracks_concurrent_tasks_independently(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root):
+                cuda_setup.write_env_progress(
+                    'cuda', active=True, stage='downloading', stage_label='CUDA 下载中', percent=30.0
+                )
+                cuda_setup.write_env_progress(
+                    'model', active=True, stage='downloading', stage_label='模型下载中', percent=65.0
+                )
+                snap = cuda_setup.read_env_progress()
+                self.assertIn('cuda', snap['tasks'])
+                self.assertIn('model', snap['tasks'])
+                self.assertEqual(snap['tasks']['cuda']['percent'], 30.0)
+                self.assertEqual(snap['tasks']['model']['percent'], 65.0)
+
+    def test_cli_provider_finds_windows_npm_native_codex_exe(self):
+        from src.ai import cli_provider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp)
+            codex_exe = (
+                appdata
+                / 'npm'
+                / 'node_modules'
+                / '@openai'
+                / 'codex'
+                / 'node_modules'
+                / '@openai'
+                / 'codex-win32-x64'
+                / 'vendor'
+                / 'x86_64-pc-windows-msvc'
+                / 'bin'
+                / 'codex.exe'
+            )
+            codex_exe.parent.mkdir(parents=True, exist_ok=True)
+            codex_exe.write_bytes(b'MZ')
+            host_path_cls = type(Path())
+            with patch('src.ai.cli_provider.os.name', 'nt'), \
+                 patch('src.ai.cli_provider.Path', host_path_cls), \
+                 patch('src.ai.cli_provider.shutil.which', return_value=None), \
+                 patch.dict('os.environ', {'APPDATA': str(appdata), 'HOME': str(appdata), 'USERPROFILE': str(appdata)}):
+                found = cli_provider.executable('codex')
+            self.assertEqual(found, codex_exe)
+            self.assertTrue(str(found).endswith('.exe'))
+
+    def test_personal_workspace_skips_git_gh_and_remote_baseline(self):
+        from windows_app import settings as win_settings, worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            with patch('windows_app.settings.shutil.which', return_value=None), \
+                 patch('windows_app.settings.importlib.util.find_spec', return_value=None):
+                diag = win_settings.diagnostic({}, check_gpu=False, workspace_mode='personal')
+            self.assertEqual(diag['workspace_mode'], 'personal')
+            self.assertEqual(diag['reader_missing'], [])
+            self.assertNotIn('git', diag['campus_missing'])
+            self.assertNotIn('gh', diag['campus_missing'])
+            self.assertNotIn('database_key', diag['campus_missing'])
+            self.assertNotIn('git', diag['recognition_missing'])
+            self.assertNotIn('gh', diag['recognition_missing'])
+
+            fake_client = types.SimpleNamespace(
+                get_course_detail=lambda cid: {
+                    'title': '测试课',
+                    'lectures': [{'sub_id': '9001', 'sub_title': '第 1 讲', 'date': '2026-12-20', 'has_playback': True}],
+                },
+                get_video_url=lambda _cid, _sid: 'https://example.invalid/v.m3u8',
+                close_media_session=lambda: None,
+            )
+            fake_vpn = types.SimpleNamespace(session=types.SimpleNamespace(close=lambda: None))
+            with patch('src.runtime.config.STUDENT_ID', '2026'), \
+                 patch('src.runtime.config.PASSWORD', 'pw'), \
+                 patch('src.runtime.config.COURSE_IDS', [101]), \
+                 patch('src.api.auth_recovery.initial_authenticated_session', return_value=fake_vpn), \
+                 patch('src.api.media_client.create_media_client', return_value=fake_client), \
+                 patch('src.runtime.campus_access.choose_access_mode', return_value='direct'), \
+                 patch('scripts.local_history.runtime.check_actions', side_effect=AssertionError('must not call check_actions')), \
+                 patch('scripts.local_history.scan_baseline.load_scan_catalog', side_effect=AssertionError('must not call load_scan_catalog')):
+                rows = worker.scan(
+                    ws,
+                    {'local_key': '0' * 64, 'workspace_mode': 'personal', 'values': {'STUID': '2026', 'UISPSW': 'pw', 'COURSE_IDS': '101'}},
+                    course_ids=['101'],
+                )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['sub_id'], '9001')
+
+    def test_implicit_personal_workspace_mode_and_scan_fallback(self):
+        from windows_app import worker
+
+        self.assertTrue(worker._is_personal_workspace({'values': {'STUID': '2030', 'UISPSW': 'pw'}}))
+        self.assertFalse(worker._is_personal_workspace({'values': {'DB_ENCRYPTION_KEY': 'x' * 32}}))
+        self.assertTrue(worker._is_personal_workspace({'workspace_mode': 'personal', 'values': {'DB_ENCRYPTION_KEY': 'x' * 32}}))
+        self.assertFalse(worker._is_personal_workspace({'workspace_mode': 'project', 'values': {}}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            fake_client = types.SimpleNamespace(
+                get_course_detail=lambda cid: {
+                    'title': '自动课表课程',
+                    'lectures': [{'sub_id': '9002', 'sub_title': '第 2 讲', 'date': '2026-12-20', 'has_playback': True}],
+                },
+                get_video_url=lambda _cid, _sid: 'https://example.invalid/v2.m3u8',
+                close_media_session=lambda: None,
+            )
+            fake_vpn = types.SimpleNamespace(session=types.SimpleNamespace(close=lambda: None))
+            with patch('src.runtime.config.STUDENT_ID', '2030'), \
+                 patch('src.runtime.config.PASSWORD', 'pw'), \
+                 patch('src.runtime.config.COURSE_IDS', [202]), \
+                 patch('windows_app.worker.current_courses', return_value=[{'id': '202', 'title': '自动课表课程'}]) as mock_courses, \
+                 patch('src.api.auth_recovery.initial_authenticated_session', return_value=fake_vpn), \
+                 patch('src.api.media_client.create_media_client', return_value=fake_client), \
+                 patch('src.runtime.campus_access.choose_access_mode', return_value='direct'), \
+                 patch('scripts.local_history.runtime.check_actions', side_effect=AssertionError('must not call check_actions')), \
+                 patch('scripts.local_history.scan_baseline.load_scan_catalog', side_effect=AssertionError('must not call load_scan_catalog')):
+                rows = worker.scan(
+                    ws,
+                    {'local_key': '0' * 64, 'values': {'STUID': '2030', 'UISPSW': 'pw'}},
+                )
+            mock_courses.assert_called_once()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['sub_id'], '9002')
+
+    def test_personal_campus_job_freezes_personal_repository_and_repairs_legacy_manifest(self):
+        import os
+        from scripts.local_history.storage import Store
+        from src.engine.manifest import CHECKPOINT_COMPAT_VERSION, frozen_job
+        from windows_app import worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = '1' * 64
+            job = {'id': '1001', 'kind': 'campus', 'course_id': '38146', 'sub_id': '730144', 'date': '2026-12-15'}
+            settings = {'local_key': key, 'workspace_mode': 'personal', 'values': {'GITHUB_REPOSITORY': 'owner/repo'}}
+            model_dir = root / 'model'
+            model_dir.mkdir()
+            identity = {'kind': 'torch_cuda', 'name': 'RTX 4050'}
+            seen_manifests = []
+
+            def fake_process(st, manifest, target, _deadline, **_kwargs):
+                seen_manifests.append(dict(manifest))
+                tag = f"{target['course_id']}-{target['sub_id']}"
+                cand = st.root / tag / 'candidate.db'
+                cand.parent.mkdir(parents=True, exist_ok=True)
+                cand.write_bytes(b'sqlite')
+                return 'complete'
+
+            def fake_note_payload(_cand, cid, sid):
+                return {'course_id': cid, 'sub_id': sid, 'title': '第1讲', 'summary': 'ok'}
+
+            store = Store(root / 'jobs' / job['id'], key)
+            with patch('scripts.local_history.runtime.process', side_effect=fake_process), \
+                 patch('scripts.local_history.runtime.check_actions', side_effect=AssertionError('must not call check_actions')), \
+                 patch('windows_app.library.note_payload', side_effect=fake_note_payload), \
+                 patch('windows_app.worker.configure_ai'), \
+                 patch('windows_app.worker._summary_provider_snapshot', return_value={'agy_enabled': False, 'agy_model': None, 'routes': None, 'providers': None}), \
+                 patch.dict('os.environ', {'GITHUB_REPOSITORY': 'owner/repo'}):
+                # Case 1: Fresh personal job freezes repository='personal'
+                res1 = worker._campus(store, settings, job, model_dir, identity, lambda: False)
+                self.assertEqual(res1, {'status': 'complete'})
+                self.assertEqual(seen_manifests[-1]['repository'], 'personal')
+                note1 = store.read('note.enc')
+                self.assertIs(note1['publishable'], False)
+
+                # Case 2: Unstarted legacy personal manifest with stale repository is repaired
+                store2 = Store(root / 'jobs' / '1002', key)
+                job2 = dict(job, id='1002')
+                target2 = worker._target(job2)
+                rules = {name: os.environ.get(name, '') for name in (
+                    'COURSE_IDS', 'COURSE_SESSION_RULES', 'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES',
+                )}
+                stale = dict(
+                    frozen_job(
+                        run_id=job2['id'], model_path=str(model_dir), backend=identity,
+                        targets=[target2], repository='owner/repo', cloud_review=False, session_rules=rules,
+                    ),
+                    baseline_revision='personal',
+                    source_sha256='0' * 64,
+                    initial_source_sha256='0' * 64,
+                    checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+                )
+                store2.save('manifest.enc', stale)
+                res2 = worker._campus(store2, settings, job2, model_dir, identity, lambda: False)
+                self.assertEqual(res2, {'status': 'complete'})
+                self.assertEqual(seen_manifests[-1]['repository'], 'personal')
+                self.assertEqual(store2.read('manifest.enc')['repository'], 'personal')
+                self.assertIs(store2.read('note.enc')['publishable'], False)
+
+    def test_torch_cuda_adaptive_batch_selection_and_oom_halving(self):
+        from windows_app import torch_backend
+
+        gib = 1024 ** 3
+        self.assertEqual(torch_backend.select_cuda_batch_size(24 * gib), 8)
+        self.assertEqual(torch_backend.select_cuda_batch_size(12 * gib), 4)
+        self.assertEqual(torch_backend.select_cuda_batch_size(6 * gib), 2)
+        self.assertEqual(torch_backend.select_cuda_batch_size(4 * gib), 1)
+        self.assertEqual(torch_backend.select_cuda_batch_size(24 * gib, low_memory=True), 1)
+
+    def test_resolve_model_requires_preprocessor_and_tokenizer_configs(self):
+        from windows_app.cuda import resolve_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = Path(tmp) / 'qwen'
+            model_dir.mkdir()
+            (model_dir / 'config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'tokenizer_config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'model.safetensors').write_bytes(b'x')
+            with self.assertRaises(FileNotFoundError) as ctx:
+                resolve_model(str(model_dir))
+            self.assertIn('preprocessor_config.json', str(ctx.exception))
+
+            (model_dir / 'preprocessor_config.json').write_text('{}', encoding='utf-8')
+            self.assertEqual(resolve_model(str(model_dir)), model_dir.resolve())
+
+    def test_pre_asr_manifest_resets_when_frozen_weights_change_but_stays_strict_after_asr(self):
+        import os
+        from scripts.local_history.storage import Store
+        from src.engine.manifest import CHECKPOINT_COMPAT_VERSION, frozen_job
+        from windows_app import settings as win_settings, worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = '2' * 64
+            job = {'id': '2001', 'kind': 'campus', 'course_id': '38146', 'sub_id': '730144', 'date': '2026-12-15'}
+            settings = {'local_key': key, 'workspace_mode': 'personal', 'values': {}}
+            model_dir = root / 'model'
+            model_dir.mkdir()
+            old_identity = {'kind': 'torch_cuda', 'name': 'RTX 4050', 'weights_hash': 'oldhash'}
+            new_identity = {'kind': 'torch_cuda', 'name': 'RTX 4050', 'weights_hash': 'newhash'}
+            rules = {name: os.environ.get(name, '') for name in (
+                'COURSE_IDS', 'COURSE_SESSION_RULES', 'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES',
+            )}
+            tag = f"{job['course_id']}-{job['sub_id']}"
+            seen = []
+
+            def fake_process(st, manifest, target, _deadline, **_kwargs):
+                seen.append(dict(manifest))
+                cand = st.root / tag / 'candidate.db'
+                cand.parent.mkdir(parents=True, exist_ok=True)
+                cand.write_bytes(b'sqlite')
+                return 'complete'
+
+            def fake_note_payload(_cand, cid, sid):
+                return {'course_id': cid, 'sub_id': sid, 'title': '第1讲', 'summary': 'ok'}
+
+            # Case 1: 0 ASR rows -> stale manifest with old weights_hash is cleanly reset.
+            store = Store(root / 'jobs' / job['id'], key)
+            stale = dict(
+                frozen_job(
+                    run_id=job['id'], model_path=str(model_dir), backend=old_identity,
+                    targets=[worker._target(job)], repository='personal', cloud_review=False, session_rules=rules,
+                ),
+                baseline_revision='personal',
+                source_sha256='0' * 64,
+                initial_source_sha256='0' * 64,
+                checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+            )
+            store.save('manifest.enc', stale)
+            store.save(tag + '.enc', {'rows': [], 'review': {}})
+            (store.root / tag).mkdir(parents=True, exist_ok=True)
+            (store.root / tag / 'candidate.db').write_bytes(b'stale')
+
+            with patch('scripts.local_history.runtime.process', side_effect=fake_process), \
+                 patch('windows_app.library.note_payload', side_effect=fake_note_payload), \
+                 patch('windows_app.worker.configure_ai'), \
+                 patch('windows_app.worker._summary_provider_snapshot', return_value={'agy_enabled': False, 'agy_model': None, 'routes': None, 'providers': None}):
+                res = worker._campus(store, settings, job, model_dir, new_identity, lambda: False)
+            self.assertEqual(res, {'status': 'complete'})
+            self.assertEqual(seen[-1]['backend']['weights_hash'], 'newhash')
+
+            # Case 2: non-empty ASR rows -> mismatch still raises ClientError strictly.
+            store2 = Store(root / 'jobs' / '2002', key)
+            job2 = dict(job, id='2002')
+            stale2 = dict(
+                frozen_job(
+                    run_id=job2['id'], model_path=str(model_dir), backend=old_identity,
+                    targets=[worker._target(job2)], repository='personal', cloud_review=False, session_rules=rules,
+                ),
+                baseline_revision='personal',
+                source_sha256='0' * 64,
+                initial_source_sha256='0' * 64,
+                checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+            )
+            store2.save('manifest.enc', stale2)
+            store2.save(tag + '.enc', {'rows': [{'index': 0, 'text': 'hello'}], 'review': {}})
+            with patch('windows_app.worker.configure_ai'), \
+                 patch('windows_app.worker._summary_provider_snapshot', return_value={'agy_enabled': False, 'agy_model': None, 'routes': None, 'providers': None}):
+                with self.assertRaises(win_settings.ClientError) as ctx:
+                    worker._campus(store2, settings, job2, model_dir, new_identity, lambda: False)
+            self.assertIn('模型、课程或设置与原任务不一致', str(ctx.exception))
+
+    def test_windows_mcp_server_read_only_tools_and_concurrent_controller_lock(self):
+        import base64
+        from scripts.local_history import annotations as ann_mod, note_cache
+        from scripts.local_history.storage import Store
+        from windows_app.controller import Controller
+        from windows_app.mcp_server import MCPServer, NotesRepository
+        from windows_app.settings import Settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            key = Settings(ws).load()['local_key']
+            # Seed one encrypted remote note with a figure and one encrypted local note
+            cache_store = Store(ws / 'notes-cache', key)
+            fig_bytes = base64.b64encode(b'\x89PNG\r\n\x1a\nfake').decode('ascii')
+            remote_payload = {
+                'id': 'data:555',
+                'sub_id': '555',
+                'course_id': '101',
+                'course_title': '数值分析',
+                'date': '2026-12-10',
+                'title': '牛顿迭代法',
+                'term_label': '2026-2027 秋季学期',
+                'source': 'data',
+                'summary': '## 收敛阶\n\n牛顿法具有局部二阶收敛性。',
+                'transcript': '老师讲解了二阶收敛证明。',
+                'figures': {
+                    'figures': [{
+                        'id': 'abcdef1234567890',
+                        'caption': '收敛曲线示意',
+                        'seconds': 125,
+                        'mime': 'image/png',
+                        'data': fig_bytes,
+                    }],
+                },
+            }
+            cache_store.save('lecture-555.enc', remote_payload)
+            cache_store.save('index.enc', {
+                'lectures': [{
+                    'id': 'data:555',
+                    'sub_id': '555',
+                    'course_id': '101',
+                    'course_title': '数值分析',
+                    'date': '2026-12-10',
+                    'title': '牛顿迭代法',
+                    'term_label': '2026-2027 秋季学期',
+                    'source': 'data',
+                }],
+            })
+
+            q_store = Store(ws / 'queue', key)
+            q_store.save('queue.enc', {
+                'paused': False,
+                'jobs': [{'id': '9001', 'kind': 'campus', 'course_id': '202', 'sub_id': '888', 'title': '特征值', 'course_title': '矩阵论', 'date': '2026-12-12', 'status': 'complete'}],
+            })
+            Store(ws / 'jobs' / '9001', key).save('note.enc', {
+                'id': 'local:9001',
+                'sub_id': '888',
+                'course_id': '202',
+                'course_title': '矩阵论',
+                'date': '2026-12-12',
+                'title': '特征值',
+                'term_label': '个人笔记',
+                'source': 'local',
+                'summary': '## 谱定理\n\n实对称矩阵可正交对角化。',
+                'transcript': '',
+            })
+
+            ann_store = Store(ws / 'annotations', key)
+            ann_mod.upsert_item(ann_store, {
+                'note_id': 'data:555',
+                'sub_id': '555',
+                'course_id': '101',
+                'course_title': '数值分析',
+                'date': '2026-12-10',
+                'lecture_title': '牛顿迭代法',
+                'kind': 'highlight',
+                'tag': '待复习',
+                'quote': '局部二阶收敛性',
+                'note': '考试常考',
+            })
+
+            # Hold the live Controller open (locking queue/run.lock) while MCP queries all tools!
+            ctrl = Controller(ws)
+            try:
+                srv = MCPServer(NotesRepository(ws))
+                init = srv.handle_message({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}})
+                self.assertEqual(init['result']['serverInfo']['name'], 'icoursenotes-local')
+                tools = srv.handle_message({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})['result']['tools']
+                self.assertEqual([t['name'] for t in tools], ['list_notes', 'search_notes', 'read_note', 'list_annotations', 'get_note_figure'])
+
+                listed = json.loads(srv.handle_message({
+                    'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                    'params': {'name': 'list_notes', 'arguments': {}},
+                })['result']['content'][0]['text'])
+                self.assertEqual(listed['total'], 2)
+
+                searched = json.loads(srv.handle_message({
+                    'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+                    'params': {'name': 'search_notes', 'arguments': {'query': '二阶收敛'}},
+                })['result']['content'][0]['text'])
+                self.assertEqual(searched['count'], 1)
+                self.assertEqual(searched['results'][0]['note_id'], 'data:555')
+
+                read_res = srv.handle_message({
+                    'jsonrpc': '2.0', 'id': 5, 'method': 'tools/call',
+                    'params': {'name': 'read_note', 'arguments': {'note_id': 'data:555'}},
+                })['result']['content'][0]['text']
+                self.assertIn('收敛曲线示意', read_res)
+                self.assertNotIn(fig_bytes, read_res)
+                self.assertIn('考试常考', read_res)
+
+                anns = json.loads(srv.handle_message({
+                    'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call',
+                    'params': {'name': 'list_annotations', 'arguments': {'unresolved_only': True}},
+                })['result']['content'][0]['text'])
+                self.assertEqual(anns['total'], 1)
+                self.assertEqual(anns['unresolved_count'], 1)
+
+                fig_res = srv.handle_message({
+                    'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call',
+                    'params': {'name': 'get_note_figure', 'arguments': {'note_id': 'data:555', 'figure_id': 'abcdef'}},
+                })['result']
+                self.assertFalse(fig_res['isError'])
+                self.assertEqual(fig_res['content'][1]['type'], 'image')
+                self.assertEqual(fig_res['content'][1]['mimeType'], 'image/png')
+                self.assertEqual(fig_res['content'][1]['data'], fig_bytes)
+            finally:
+                ctrl.close()
+
+    def test_windows_mcp_config_install_uninstall_and_rpc_handlers(self):
+        import os
+        import tomllib
+        from windows_app import mcp_config, rpc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = base / 'workspace'
+            ws.mkdir()
+            home = base / 'home'
+            appdata = base / 'appdata'
+            (home / '.gemini' / 'config').mkdir(parents=True)
+            (home / '.codex').mkdir(parents=True)
+            appdata.mkdir(parents=True)
+
+            # Seed existing user settings in JSON and TOML
+            ag_cfg = home / '.gemini' / 'config' / 'mcp_config.json'
+            ag_cfg.write_text(json.dumps({'mcpServers': {'other': {'command': 'foo'}}}), encoding='utf-8')
+            codex_cfg = home / '.codex' / 'config.toml'
+            codex_cfg.write_text('model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "bar"\n', encoding='utf-8')
+
+            with patch.dict(os.environ, {'ICOURSE_MCP_HOME': str(home), 'ICOURSE_MCP_APPDATA': str(appdata)}):
+                status0 = mcp_config.mcp_status_payload(ws)
+                self.assertEqual(status0['detected_count'], 2)
+                self.assertEqual(status0['connected_count'], 0)
+
+                srv = rpc.RpcServer(lambda _w: None, ws, max_workers=1)
+                try:
+                    installed = srv.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'mcp.install'})['result']
+                    self.assertTrue(installed['up_to_date'])
+                    self.assertEqual(installed['connected_count'], 2)
+
+                    ag_data = json.loads(ag_cfg.read_text(encoding='utf-8'))
+                    self.assertIn('other', ag_data['mcpServers'])
+                    self.assertEqual(ag_data['mcpServers']['icoursenotes']['args'][1], 'windows_app.mcp_server')
+
+                    codex_data = tomllib.loads(codex_cfg.read_text(encoding='utf-8'))
+                    self.assertEqual(codex_data['model'], 'gpt-5')
+                    self.assertIn('other', codex_data['mcp_servers'])
+                    self.assertEqual(codex_data['mcp_servers']['icoursenotes']['args'][1], 'windows_app.mcp_server')
+
+                    # Idempotent re-install
+                    installed2 = srv.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'mcp.install'})['result']
+                    self.assertTrue(installed2['up_to_date'])
+
+                    # Uninstall preserves unrelated entries
+                    uninstalled = srv.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'mcp.uninstall', 'params': {'agent': 'codex'}})['result']
+                    self.assertEqual(uninstalled['connected_count'], 1)
+                    codex_after = tomllib.loads(codex_cfg.read_text(encoding='utf-8'))
+                    self.assertIn('other', codex_after['mcp_servers'])
+                    self.assertNotIn('icoursenotes', codex_after['mcp_servers'])
+
+                    # Malformed JSON/TOML refused without overwriting
+                    ag_cfg.write_text('{bad json', encoding='utf-8')
+                    err = srv.dispatch({'jsonrpc': '2.0', 'id': 4, 'method': 'mcp.install', 'params': {'agent': 'antigravity'}})
+                    self.assertIn('error', err)
+                    self.assertEqual(ag_cfg.read_text(encoding='utf-8'), '{bad json')
+                finally:
+                    srv.close()
+
+            # Verify Windows npm-installed codex.exe detection uses host Path class
+            host_path_cls = type(Path())
+            codex_exe = (
+                appdata / 'npm' / 'node_modules' / '@openai' / 'codex' / 'node_modules' / '@openai'
+                / 'codex-win32-x64' / 'vendor' / 'x86_64-pc-windows-msvc' / 'bin' / 'codex.exe'
+            )
+            codex_exe.parent.mkdir(parents=True, exist_ok=True)
+            codex_exe.write_bytes(b'MZ')
+            with patch('src.ai.cli_provider.os.name', 'nt'), \
+                 patch('src.ai.cli_provider.Path', host_path_cls), \
+                 patch('windows_app.mcp_config.os.name', 'nt'), \
+                 patch('windows_app.mcp_config.Path', host_path_cls), \
+                 patch('src.ai.cli_provider.shutil.which', return_value=None), \
+                 patch.dict(os.environ, {'APPDATA': str(appdata), 'HOME': str(home), 'USERPROFILE': str(home), 'ICOURSE_MCP_HOME': ''}):
+                catalog = {a['id']: a for a in mcp_config.mcp_agents_catalog()}
+                self.assertTrue(catalog['codex']['detected'])
+
+    def test_release_model_runs_gc_and_frees_gpu_before_exclusive_lock_exit(self):
+        import gc
+        import inspect
+        from windows_app.torch_backend import TorchCudaTranscriber
+        from scripts.local_history import runtime as rt
+
+        events = []
+
+        class FakeTorch:
+            class cuda:
+                @staticmethod
+                def empty_cache():
+                    events.append('empty_cache')
+
+                @staticmethod
+                def ipc_collect():
+                    events.append('ipc_collect')
+
+        backend = TorchCudaTranscriber.__new__(TorchCudaTranscriber)
+        backend._model = object()
+        backend._torch = FakeTorch
+        with patch.object(gc, 'collect', side_effect=lambda: events.append('gc')):
+            backend.release_model()
+        self.assertIsNone(backend._model)
+        self.assertIsNone(backend._torch)
+        self.assertEqual(events, ['gc', 'empty_cache', 'ipc_collect'])
+
+        # Verify runtime.process calls transcriber.release_model() inside exclusive_gpu's finally block.
+        src = inspect.getsource(rt.process)
+        lock_idx = src.index('with exclusive_gpu(')
+        transcribe_idx = src.index('transcribe_pending(', lock_idx)
+        release_idx = src.index('transcriber.release_model()', transcribe_idx)
+        summary_idx = src.index('stage(stage_names.SUMMARY)', release_idx)
+        self.assertLess(lock_idx, transcribe_idx)
+        self.assertLess(transcribe_idx, release_idx)
+        self.assertLess(release_idx, summary_idx)
+
+    def test_worker_error_message_surfaces_ai_output_limit_guidance(self):
+        from windows_app import worker
+
+        msg = worker._error_message(RuntimeError('All LLM models failed:\ndeepseek/deepseek-flash: AI output limit reached'))
+        self.assertIn('max_tokens', msg)
+        self.assertIn('65536', msg)
+        self.assertNotIn('deepseek-flash', msg)
+        self.assertEqual(
+            worker._error_message(RuntimeError('Incomplete AI response')),
+            'AI 返回内容不完整，请重试或检查模型服务状态。',
+        )
 
 
 if __name__ == '__main__':

@@ -28,6 +28,25 @@ def executable(kind):
         found = shutil.which(kind + '.exe')
         if found and os.path.isabs(found):
             return Path(found)
+        try:
+            local_bin = Path.home() / '.local' / 'bin' / f'{kind}.exe'
+            if local_bin.is_file():
+                return local_bin
+        except (RuntimeError, OSError, NotImplementedError):
+            pass
+        if kind == 'codex':
+            appdata = os.environ.get('APPDATA', '')
+            if appdata:
+                npm_openai = Path(appdata) / 'npm' / 'node_modules' / '@openai'
+                for pattern in (
+                    'codex/node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe',
+                    'codex/node_modules/@openai/codex-win32-*/vendor/*/codex/codex.exe',
+                    'codex-win32-*/vendor/*/bin/codex.exe',
+                    'codex-win32-*/vendor/*/codex/codex.exe',
+                ):
+                    for candidate in sorted(npm_openai.glob(pattern)):
+                        if candidate.is_file():
+                            return candidate
         raise RuntimeError(f'请安装 {kind}.exe 并加入 PATH。')
     home = Path.home()
     paths = [home/'.local/bin'/kind, Path('/opt/homebrew/bin')/kind, Path('/usr/local/bin')/kind]

@@ -12,23 +12,31 @@ import {
   TextQuote,
   UserCircle2,
 } from 'lucide-react';
+import { type RecognitionMonitor, useReadyCount } from '../lib/recognitionMonitor';
 import type { GithubProfile, WorkbenchTab } from '../lib/types';
+
+function ReadyNavBadge({ monitor }: { monitor: RecognitionMonitor }) {
+  const readyCount = useReadyCount(monitor);
+  return readyCount > 0 ? <span className="wb-nav-badge">{readyCount}</span> : null;
+}
 
 interface WorkbenchScreenProps {
   activeTab: WorkbenchTab;
   onSelectTab: (tab: WorkbenchTab) => void;
-  readyCount: number;
+  monitor: RecognitionMonitor;
   unpushedCount: number;
   profile: GithubProfile | null;
+  workspaceMode?: 'personal' | 'project';
   children: React.ReactNode;
 }
 
 export function WorkbenchScreen({
   activeTab,
   onSelectTab,
-  readyCount,
+  monitor,
   unpushedCount,
   profile,
+  workspaceMode,
   children,
 }: WorkbenchScreenProps) {
   const scrollRef = useRef<HTMLElement>(null);
@@ -45,7 +53,7 @@ export function WorkbenchScreen({
       title: '工作台',
       primary: true,
       items: [
-        { key: 'recognize', label: '识别', icon: Activity, badge: readyCount || undefined },
+        { key: 'recognize', label: '识别', icon: Activity },
         { key: 'sync', label: '同步', icon: RefreshCw, badge: unpushedCount || undefined },
         { key: 'materials', label: '课程资料', icon: FolderOpen },
       ],
@@ -87,7 +95,11 @@ export function WorkbenchScreen({
                   >
                     <Icon size={15} />
                     <span>{item.label}</span>
-                    {item.badge ? <span className="wb-nav-badge">{item.badge}</span> : null}
+                    {item.key === 'recognize' ? (
+                      <ReadyNavBadge monitor={monitor} />
+                    ) : item.badge ? (
+                      <span className="wb-nav-badge">{item.badge}</span>
+                    ) : null}
                   </button>
                 );
               })}
@@ -105,7 +117,7 @@ export function WorkbenchScreen({
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {profile?.name || '项目工作区'}
+              {profile?.name || (workspaceMode === 'personal' ? '个人工作区' : '项目工作区')}
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>
               {profile?.login ? `@${profile.login}` : '本机 DPAPI 保护'}

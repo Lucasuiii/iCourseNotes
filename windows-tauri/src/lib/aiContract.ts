@@ -1,7 +1,7 @@
 import type { AIServiceKind, AIServiceProfile, AISettings, AITaskKey } from './types';
 
 export const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
-export const DEFAULT_MAX_TOKENS = 8192;
+export const DEFAULT_MAX_TOKENS = 65536;
 export const MIN_MAX_TOKENS = 256;
 export const MAX_MAX_TOKENS = 131072;
 

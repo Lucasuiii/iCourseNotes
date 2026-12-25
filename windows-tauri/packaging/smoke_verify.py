@@ -19,17 +19,20 @@ def verify_pdfs(pdf_dir: Path) -> int:
     full_path = pdf_dir / 'full.pdf'
     clean_path = pdf_dir / 'clean.pdf'
     merged_path = pdf_dir / 'merged.pdf'
-    for p in (full_path, clean_path, merged_path):
+    summary_path = pdf_dir / 'summary.pdf'
+    for p in (full_path, clean_path, merged_path, summary_path):
         if not p.is_file() or p.stat().st_size <= 1024:
             raise SystemExit(f'Missing or tiny PDF: {p}')
 
     full_reader = PdfReader(str(full_path))
     clean_reader = PdfReader(str(clean_path))
     merged_reader = PdfReader(str(merged_path))
+    summary_reader = PdfReader(str(summary_path))
 
     full_text = '\n'.join(page.extract_text() or '' for page in full_reader.pages)
     clean_text = '\n'.join(page.extract_text() or '' for page in clean_reader.pages)
     merged_text = '\n'.join(page.extract_text() or '' for page in merged_reader.pages)
+    summary_text = '\n'.join(page.extract_text() or '' for page in summary_reader.pages)
 
     if 'LECTURE-ALPHA' not in full_text:
         raise SystemExit(f'full.pdf missing LECTURE-ALPHA: {full_text[:300]}')
@@ -52,6 +55,11 @@ def verify_pdfs(pdf_dir: Path) -> int:
     if len(merged_reader.outline) < 2:
         raise SystemExit(f'merged.pdf expected >=2 bookmarks, got {len(merged_reader.outline)}')
 
+    if 'ANNOTATION-ONLY-TOKEN-9912' not in summary_text:
+        raise SystemExit(f'summary.pdf missing annotation token: {summary_text[:500]}')
+    if '标记汇总烟雾测试' not in summary_text:
+        raise SystemExit(f'summary.pdf missing title: {summary_text[:500]}')
+
     print('PDF_CONTENT_OK', json.dumps({
         'full_pages': len(full_reader.pages),
         'full_bytes': full_path.stat().st_size,
@@ -60,6 +68,8 @@ def verify_pdfs(pdf_dir: Path) -> int:
         'merged_pages': len(merged_reader.pages),
         'merged_bytes': merged_path.stat().st_size,
         'merged_bookmarks': len(merged_reader.outline),
+        'summary_pages': len(summary_reader.pages),
+        'summary_bytes': summary_path.stat().st_size,
     }))
     return 0
 

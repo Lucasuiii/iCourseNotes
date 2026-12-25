@@ -7,6 +7,7 @@ from uuid import UUID
 from src.ai.qwen_model import MODEL, REVISION
 
 MODEL_FILES = ['*.json', '*.safetensors', '*.txt', '*.model']
+REQUIRED_MODEL_FILES = ('config.json', 'preprocessor_config.json', 'tokenizer_config.json')
 
 
 class CudaUnavailable(RuntimeError):
@@ -54,8 +55,10 @@ def resolve_model(configured=None):
             path = Path(snapshot_download(MODEL, revision=REVISION, local_files_only=True, allow_patterns=MODEL_FILES))
         except (LocalEntryNotFoundError, OSError, ValueError):
             raise FileNotFoundError('Qwen 权重尚未下载。') from None
-    if not (path / 'config.json').is_file() or not any(path.glob('*.safetensors')):
-        raise FileNotFoundError('Qwen 权重目录不完整。')
+    missing_required = [name for name in REQUIRED_MODEL_FILES if not (path / name).is_file()]
+    if missing_required or not any(path.glob('*.safetensors')):
+        detail = f'（缺少 {", ".join(missing_required)}）' if missing_required else ''
+        raise FileNotFoundError(f'Qwen 权重目录不完整{detail}，请重新点击下载模型权重以补全文件。')
     index = path/'model.safetensors.index.json'
     if index.is_file():
         try:

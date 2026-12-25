@@ -12,11 +12,33 @@ from tempfile import TemporaryDirectory
 import time
 from zoneinfo import ZoneInfo
 
-from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, worker_executable
+from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, resolve_workspace_mode, worker_executable
 from src.engine.manifest import CHECKPOINT_COMPAT_VERSION
 
 
-def configure(settings, *, model_download=False):
+def _is_personal_workspace(settings):
+    return resolve_workspace_mode(settings) == 'personal'
+
+
+def _read_low_memory_asr(root):
+    if not root:
+        return False
+    prefs_path = Path(root) / 'ui-preferences.json'
+    if not prefs_path.is_file():
+        return False
+    try:
+        data = json.loads(prefs_path.read_text(encoding='utf-8'))
+        return bool(isinstance(data, dict) and data.get('low_memory_asr'))
+    except (OSError, ValueError):
+        return False
+
+
+def configure(settings, *, model_download=False, root=None):
+    from windows_app import cuda_setup
+    try:
+        cuda_setup.ensure_managed_paths()
+    except RuntimeError:
+        pass
     try:
         local_bin = str(Path.home() / '.local' / 'bin')
         if Path(local_bin).is_dir() and local_bin.casefold() not in os.environ.get('PATH', '').casefold():
@@ -28,25 +50,191 @@ def configure(settings, *, model_download=False):
     for old, active in (('STUID', 'StuId'), ('UISPSW', 'UISPsw')):
         if old in values:
             os.environ[active] = values[old]
+    low_mem = '1' if _read_low_memory_asr(root) else '0'
     os.environ.update(GITHUB_REPOSITORY=values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY),
                       DB_ENCRYPTION_KEY=values.get('DB_ENCRYPTION_KEY', ''),
                       SILERO_VAD_PATH=values.get('vad_model') or str(DEFAULT_VAD),
                       AGY_ENABLED=values.get('AGY_ENABLED', 'false'),
                       AGY_MODEL=values.get('AGY_MODEL', ''),
+                      ICOURSE_QWEN_LOW_MEMORY=low_mem,
                       SEND_EMAIL='false', PUBLISH_RESULTS='false', SUMMARY_FIGURES='true',
                       HF_HUB_OFFLINE='0' if model_download else '1',
                       HF_HUB_DISABLE_TELEMETRY='1', GIT_TERMINAL_PROMPT='0')
 
 
 def prepare_model(settings):
+    import threading
+    import huggingface_hub
     from huggingface_hub import snapshot_download
     from src.ai.qwen_model import MODEL, REVISION
-    from windows_app.cuda import MODEL_FILES, resolve_model
+    from windows_app import cuda_setup
+    from windows_app.cuda import MODEL_FILES, REQUIRED_MODEL_FILES, resolve_model
 
     if settings['values'].get('model'):
         raise ClientError('已选择本机模型目录。请在设置中选择使用自动缓存后再下载。')
-    path = snapshot_download(MODEL, revision=REVISION, allow_patterns=MODEL_FILES)
-    return {'model_path': str(resolve_model(path))}
+
+    started_at = time.time()
+    cuda_setup.write_env_progress(
+        'model',
+        active=True,
+        stage='preparing',
+        stage_label='正在连接模型仓库…',
+        percent=0.0,
+        detail=MODEL,
+        started_at=started_at,
+    )
+
+    state_lock = threading.Lock()
+    file_bars: dict[int, dict] = {}
+    overall = {'done': 0, 'total': 0, 'last_emit': 0.0, 'detail': ''}
+
+    def emit(force: bool = False) -> None:
+        now = time.monotonic()
+        with state_lock:
+            if not force and (now - overall['last_emit']) < 0.25:
+                return
+            overall['last_emit'] = now
+            downloaded = sum(b['current'] for b in file_bars.values())
+            total = sum(b['total'] for b in file_bars.values() if b['total'] > 0)
+            detail = overall['detail']
+            if overall['total'] > 0:
+                prefix = f'({overall["done"]}/{overall["total"]}) '
+                detail = (prefix + detail).strip() if detail else f'已完成 {overall["done"]}/{overall["total"]} 个文件'
+            pct: float | None = None
+            if total > 0:
+                pct = min(97.0, (downloaded / total) * 97.0)
+            elif overall['total'] > 0:
+                pct = min(97.0, (overall['done'] / overall['total']) * 97.0)
+        cuda_setup.write_env_progress(
+            'model',
+            active=True,
+            stage='downloading',
+            stage_label='正在下载 Qwen3-ASR-1.7B 权重…',
+            percent=pct,
+            downloaded_bytes=downloaded if downloaded > 0 else None,
+            total_bytes=total if total > 0 else None,
+            detail=detail,
+            started_at=started_at,
+        )
+
+    class _SnapshotProgressTqdm:
+        _cls_lock = threading.RLock()
+
+        def __init__(self, *args, **kwargs):
+            self._is_bytes = kwargs.get('unit') == 'B'
+            self._desc = str(kwargs.get('desc') or '').strip()
+            self._total = int(kwargs.get('total') or 0)
+            self._current = int(kwargs.get('initial') or 0)
+            self._id = id(self)
+            with state_lock:
+                if self._is_bytes:
+                    file_bars[self._id] = {'current': self._current, 'total': self._total}
+                    if self._desc:
+                        overall['detail'] = self._desc
+                else:
+                    if self._total > 0:
+                        overall['total'] = max(overall['total'], self._total)
+                    overall['done'] = max(overall['done'], self._current)
+            emit(force=False)
+
+        def update(self, n=1):
+            delta = int(n or 0)
+            with state_lock:
+                self._current += delta
+                if self._is_bytes:
+                    entry = file_bars.setdefault(self._id, {'current': 0, 'total': self._total})
+                    entry['current'] = self._current
+                    if self._total > 0:
+                        entry['total'] = self._total
+                else:
+                    overall['done'] = self._current
+            emit(force=False)
+
+        def set_description(self, desc=None, refresh=True):
+            if desc:
+                with state_lock:
+                    self._desc = str(desc).strip()
+                    if self._is_bytes:
+                        overall['detail'] = self._desc
+            if refresh:
+                emit(force=False)
+
+        def set_postfix_str(self, *_args, **_kwargs):
+            pass
+
+        def refresh(self, **_kwargs):
+            emit(force=False)
+
+        def close(self):
+            emit(force=True)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+            return False
+
+        @classmethod
+        def get_lock(cls):
+            return cls._cls_lock
+
+        @classmethod
+        def set_lock(cls, lock):
+            cls._cls_lock = lock
+
+    try:
+        # Sync huggingface_hub's cached ENDPOINT with the runtime mirror choice.
+        hf_constants = getattr(huggingface_hub, 'constants', None)
+        if hf_constants is not None and hasattr(hf_constants, 'ENDPOINT'):
+            hf_constants.ENDPOINT = os.environ.get('HF_ENDPOINT') or 'https://huggingface.co'
+        path = snapshot_download(
+            MODEL,
+            revision=REVISION,
+            allow_patterns=MODEL_FILES,
+            tqdm_class=_SnapshotProgressTqdm,
+        )
+        # Self-heal partial cached snapshots missing required config files (e.g. preprocessor_config.json).
+        missing_required = [name for name in REQUIRED_MODEL_FILES if not (Path(path) / name).is_file()]
+        if missing_required:
+            hf_download = getattr(huggingface_hub, 'hf_hub_download', None)
+            if hf_download is None:
+                from huggingface_hub import hf_hub_download as hf_download
+            for filename in missing_required:
+                hf_download(MODEL, filename=filename, revision=REVISION, force_download=True)
+        cuda_setup.write_env_progress(
+            'model',
+            active=True,
+            stage='verifying',
+            stage_label='正在校验模型权重完整性…',
+            percent=98.0,
+            detail=MODEL,
+            started_at=started_at,
+        )
+        resolved = str(resolve_model(path))
+    except Exception as err:
+        cuda_setup.write_env_progress(
+            'model',
+            active=False,
+            stage='error',
+            stage_label='模型下载失败',
+            percent=None,
+            detail='',
+            started_at=started_at,
+            error=str(err),
+        )
+        raise
+
+    cuda_setup.write_env_progress(
+        'model',
+        active=False,
+        stage='done',
+        stage_label='Qwen3-ASR-1.7B 权重已就绪',
+        percent=100.0,
+        detail=resolved,
+        started_at=started_at,
+    )
+    return {'model_path': resolved}
 
 
 def claim_job(root, settings, job):
@@ -127,6 +315,22 @@ def scan_courses(course_ids, meta, defaults):
     return [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, defaults))]
 
 
+def _build_local_scan_catalog(root, settings):
+    from scripts.local_history.storage import Store
+    from src.data.replay_catalog import ReplayCatalog, ReplayState
+
+    lectures = {}
+    q_store = Store(root / 'queue', settings['local_key'])
+    if q_store.exists('queue.enc'):
+        state = q_store.read('queue.enc')
+        for row in (state.get('jobs') or []):
+            sid = str(row.get('sub_id') or '').strip()
+            cid = str(row.get('course_id') or '').strip()
+            if sid and cid and row.get('status') in ('complete', 'published', 'awaiting_content_review', 'awaiting_publication', 'no_content'):
+                lectures[sid] = ReplayState(cid, True, False)
+    return ReplayCatalog({}, lectures)
+
+
 def scan(root, settings, course_ids=None):
     from scripts.local_history.runtime import check_actions
     from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
@@ -138,24 +342,35 @@ def scan(root, settings, course_ids=None):
     from src.runtime.campus_access import choose_access_mode
     from src.runtime.session_rules import lecture_is_selected
 
-    if course_ids is None and settings.get('local_course_mode') == 'custom':
-        course_ids = list(filter(None, settings['values'].get('COURSE_IDS', '').split(',')))
-        if not course_ids:
+    personal = _is_personal_workspace(settings)
+    if course_ids is None and (personal or settings.get('local_course_mode') == 'custom'):
+        raw_local = settings['values'].get('COURSE_IDS', '')
+        course_ids = list(filter(None, raw_local.split(','))) if raw_local else None
+        if not personal and not course_ids:
             raise ClientError('请先选择本地课程，或使用本学期选课。')
-    require_remote(settings)
     if not (config.STUDENT_ID and config.PASSWORD):
         raise ClientError('请先填写校园账号。')
-    actions_budget = ScanReadBudget(18)
-    try:
-        check_actions(os.environ['GITHUB_REPOSITORY'], read=actions_budget.read)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise ClientError('无法检查 GitHub Actions 状态，请检查网络和 GitHub 登录后重试。') from None
-    with TemporaryDirectory(dir=root) as temp:
-        baseline = Path(temp) / 'baseline.db'
+    if personal:
+        catalog = _build_local_scan_catalog(root, settings)
+        if not course_ids:
+            # In personal mode without explicit IDs, fall back to enrolled semester courses.
+            enrolled = current_courses(settings)
+            course_ids = [str(c.get('id') or '') for c in enrolled if c.get('id')]
+            if not course_ids:
+                raise ClientError('本学期未查询到选课，请在「课程订阅」填写课程 ID。')
+    else:
+        require_remote(settings)
+        actions_budget = ScanReadBudget(18)
         try:
-            _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
-        except ScanBaselineUnavailable as error:
-            raise ClientError(str(error)) from None
+            check_actions(os.environ['GITHUB_REPOSITORY'], read=actions_budget.read)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ClientError('无法检查 GitHub Actions 状态，请检查网络和 GitHub 登录后重试。') from None
+        with TemporaryDirectory(dir=root) as temp:
+            baseline = Path(temp) / 'baseline.db'
+            try:
+                _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
+            except ScanBaselineUnavailable as error:
+                raise ClientError(str(error)) from None
     courses = scan_courses(course_ids, catalog.subscriptions, config.COURSE_IDS)
     if not courses:
         raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
@@ -258,13 +473,15 @@ def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.providers import create_transcriber
 
     configure_ai(settings)
-    require_remote(settings)
+    personal = _is_personal_workspace(settings)
+    if not personal:
+        require_remote(settings)
     target = _target(job)
     rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
               'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}
     from src.engine.manifest import frozen_job
     frozen = frozen_job(run_id=job['id'], model_path=str(model), backend=identity,
-                        targets=[target], repository=os.environ['GITHUB_REPOSITORY'],
+                        targets=[target], repository='personal' if personal else os.environ['GITHUB_REPOSITORY'],
                         cloud_review=bool(config.DOUBAO_ASR_API_KEY), session_rules=rules)
     source_hash = tree_hash(ROOT, ['src/**/*.py', 'scripts/local_history/*.py', 'windows_app/torch_backend.py',
                                    'windows_app/worker.py', 'prompts/**/*'])
@@ -275,26 +492,46 @@ def _campus(store, settings, job, model, identity, paused):
     ))
     _write_resume_state(store.root, resuming)
     summary_provider = _summary_provider_snapshot(settings, config)
+    manifest = None
     if store.exists('manifest.enc'):
-        manifest = store.read('manifest.enc')
-        manifest, migrated = reconcile_campus_manifest(
-            manifest,
-            frozen=frozen,
-            source_hash=source_hash,
-            has_finalized_output=store.exists('review.enc') or store.exists('note.enc'),
-            summary_provider=summary_provider,
-        )
-        if migrated:
-            store.save('manifest.enc', manifest)
-    else:
+        existing_manifest = store.read('manifest.enc')
+        has_asr_progress = bool(isinstance(prior, dict) and (prior.get('rows') or prior.get('final_rows')))
+        has_finalized = store.exists('review.enc') or store.exists('note.enc')
+        try:
+            manifest, migrated = reconcile_campus_manifest(
+                existing_manifest,
+                frozen=frozen,
+                source_hash=source_hash,
+                has_finalized_output=has_finalized,
+                summary_provider=summary_provider,
+            )
+            if migrated:
+                store.save('manifest.enc', manifest)
+        except ClientError:
+            if has_asr_progress or has_finalized:
+                raise
+            # No ASR blocks or finalized outputs exist yet: safe to rebuild after model repair or setting change.
+            for stale_name in ('manifest.enc', 'baseline.db.enc', tag + '.enc'):
+                (store.root / stale_name).unlink(missing_ok=True)
+            for db_name in ('candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
+                (store.root / tag / db_name).unlink(missing_ok=True)
+            resuming = False
+            _write_resume_state(store.root, False)
+    if manifest is None:
         with TemporaryDirectory(dir=store.root) as temp:
             baseline = Path(temp) / 'baseline.db'
-            revision = load_remote(baseline)
-            with closing(sqlite3.connect(baseline)) as conn:
-                row = conn.execute('select course_id,summary,deleted_at from lectures where sub_id=?',
-                                   (job['sub_id'],)).fetchone()
-            if row and (str(row[0]) != job['course_id'] or row[1] or row[2]):
-                raise ClientError('云端已处理或忽略这堂课，请重新检查新回放。')
+            if personal:
+                from src.data.database import Database
+                with closing(Database(str(baseline)).conn):
+                    pass
+                revision = 'personal'
+            else:
+                revision = load_remote(baseline)
+                with closing(sqlite3.connect(baseline)) as conn:
+                    row = conn.execute('select course_id,summary,deleted_at from lectures where sub_id=?',
+                                       (job['sub_id'],)).fetchone()
+                if row and (str(row[0]) != job['course_id'] or row[1] or row[2]):
+                    raise ClientError('云端已处理或忽略这堂课，请重新检查新回放。')
             store.save_bytes('baseline.db.enc', baseline.read_bytes())
         manifest = dict(
             frozen,
@@ -306,7 +543,7 @@ def _campus(store, settings, job, model, identity, paused):
             checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
         )
         store.save('manifest.enc', manifest)
-    if not paused():
+    if not paused() and not personal:
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
                       transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity),
@@ -318,10 +555,10 @@ def _campus(store, settings, job, model, identity, paused):
         return {'status': 'no_content'}
     note = note_payload(candidate, job['course_id'], job['sub_id'])
     store.save_bytes('candidate.db.enc', candidate.read_bytes())
-    store.save('note.enc', dict(note, id='local:'+job['id'], publishable=True))
+    store.save('note.enc', dict(note, id='local:'+job['id'], publishable=not personal))
     for name in ('audio.raw', 'candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
         (candidate.parent / name).unlink(missing_ok=True)
-    return {'status': 'awaiting_content_review'}
+    return {'status': 'complete' if personal else 'awaiting_content_review'}
 
 
 def _local_file(store, settings, job, model, identity, paused):
@@ -404,8 +641,12 @@ def _local_file(store, settings, job, model, identity, paused):
     progress.stage('gpu_wait')
     with exclusive_gpu(check=remaining):
         progress.begin_asr(plan, state['rows'])
-        recognize_pcm_blocks(create_transcriber('torch_cuda', model, identity=identity), plan, audio,
-                             state['rows'], save_rows, timeout_remaining=remaining, batch_size=1)
+        local_transcriber = create_transcriber('torch_cuda', model, identity=identity)
+        try:
+            recognize_pcm_blocks(local_transcriber, plan, audio,
+                                 state['rows'], save_rows, timeout_remaining=remaining, batch_size=1)
+        finally:
+            local_transcriber.release_model()
     remaining()
     progress.stage('asr_fallback')
     material = finalize_recognition({'plan': plan, 'media_seconds': plan['audio_seconds'], 'review_scope': 'theory'},
@@ -450,7 +691,7 @@ def run_job(root, settings, job):
     store = Store(root / 'jobs' / job['id'], settings['local_key'])
     with store.lock():
         if store.exists('note.enc'):
-            return {'status': 'awaiting_content_review' if job['kind'] == 'campus' else 'complete'}
+            return {'status': 'complete' if (_is_personal_workspace(settings) or job['kind'] != 'campus') else 'awaiting_content_review'}
         paused = (store.root / 'pause').is_file
         if paused():
             return {'status':'paused'}
@@ -477,11 +718,17 @@ def main():
         root = Path(data['root'])
         settings = data['settings']
         command = data['command']
-        configure(settings, model_download=command == 'prepare_model')
+        configure(settings, model_download=command == 'prepare_model', root=root)
         with open(os.devnull, 'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
             if command == 'doctor':
-                result = diagnostic(settings['values'], ai=settings.get('ai'))
+                result = diagnostic(settings['values'], ai=settings.get('ai'), workspace_mode=settings.get('workspace_mode'))
             elif command == 'prepare_model':
+                mirror = data.get('mirror')
+                if mirror == 'cn':
+                    from windows_app.cuda_setup import CN_HF_ENDPOINT
+                    os.environ['HF_ENDPOINT'] = CN_HF_ENDPOINT
+                elif mirror == 'official':
+                    os.environ.pop('HF_ENDPOINT', None)
                 result = prepare_model(settings)
             elif command == 'courses':
                 result = current_courses(settings)
@@ -535,6 +782,11 @@ def _error_message(error):
     # has applied the settings snapshot, and only for an authentication failure.
     auth = sys.modules.get('src.api.webvpn')
     if auth is None or not isinstance(error, auth.AuthenticationError):
+        msg = str(error or '')
+        if 'AI output limit reached' in msg:
+            return 'AI 输出达到上限（max_tokens）。请在「AI 服务」中调大该服务的输出上限（长课或推理模型建议 32768–65536）后点击继续。'
+        if 'Incomplete AI response' in msg:
+            return 'AI 返回内容不完整，请重试或检查模型服务状态。'
         return f'任务未完成（{type(error).__name__}）。'
     reasons = {
         'second_factor_required': '复旦 UIS 要求二次验证。请在「识别设置 → 校园账号」配置已绑定验证器的 Base32 密钥。',

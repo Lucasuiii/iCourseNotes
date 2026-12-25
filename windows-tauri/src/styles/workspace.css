@@ -561,6 +561,16 @@
   transition: width 320ms var(--ease-fluent);
 }
 
+.progress-fill.indeterminate {
+  width: 36%;
+  animation: ics-progress-slide 1.35s ease-in-out infinite;
+}
+
+@keyframes ics-progress-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+
 /* Hardware Telemetry Grid */
 .metrics-grid {
   display: grid;

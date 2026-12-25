@@ -196,7 +196,12 @@ export default function App() {
   const [batchReviewOpen, setBatchReviewOpen] = useState(false);
   const [localTitles, setLocalTitles] = useState<LocalTitleItem[] | null>(null);
   const [coursePickerTarget, setCoursePickerTarget] = useState<'scan' | 'local' | 'cloud' | null>(null);
-  const [serviceEditor, setServiceEditor] = useState<{ open: boolean; initial?: AIServiceProfile }>({ open: false });
+  const [serviceEditor, setServiceEditor] = useState<{
+    open: boolean;
+    initial?: AIServiceProfile;
+    presetKind?: AIServiceProfile['kind'];
+    presetName?: string;
+  }>({ open: false });
   const [enrollmentStuid, setEnrollmentStuid] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [blockedReviewIds, setBlockedReviewIds] = useState<string[] | null>(null);
@@ -731,7 +736,7 @@ export default function App() {
                       await applyQueueResponse(res);
                       toast('已加入本地识别队列', 'success');
                     } catch (err) {
-                      toast(String(err), 'error');
+                      toast(errorMessage(err), 'error');
                     }
                   }}
                   onEnqueue={async (lectureIds) => {
@@ -932,6 +937,7 @@ export default function App() {
                   agyAvailable={settings.agy_available}
                   agyEnabled={settings.agy_enabled}
                   agyModel={settings.agy_model}
+                  localCliAgents={settings.local_cli_agents}
                   onToggleAgy={async (enabled) => {
                     try {
                       await saveSettings({ agy_enabled: enabled });
@@ -951,6 +957,9 @@ export default function App() {
                     }
                   }}
                   onEditService={(srv) => setServiceEditor({ open: true, initial: srv })}
+                  onQuickAddLocal={(kind, label) =>
+                    setServiceEditor({ open: true, presetKind: kind, presetName: `${label}（本机 CLI）` })
+                  }
                   onDeleteService={async (id) => {
                     try {
                       await mutateAiProfiles((current) => removeServiceFromAi(current, id));
@@ -1356,6 +1365,9 @@ export default function App() {
       {serviceEditor.open && settings && (
         <ServiceEditorModal
           initial={serviceEditor.initial}
+          presetKind={serviceEditor.presetKind}
+          presetName={serviceEditor.presetName}
+          localCliAgents={settings.local_cli_agents}
           onClose={() => setServiceEditor({ open: false })}
           onSave={async (srv) => {
             await mutateAiProfiles((current) => {

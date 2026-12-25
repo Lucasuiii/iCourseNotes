@@ -16,20 +16,26 @@ import {
   SERVICE_KIND_OPTIONS,
 } from '../../lib/aiContract';
 import { errorMessage, rpc } from '../../lib/ipc';
-import type { AIServiceKind, AIServiceProfile, ModelCatalogItem } from '../../lib/types';
+import type { AIServiceKind, AIServiceProfile, LocalCliAgentStatus, ModelCatalogItem } from '../../lib/types';
 import { ModalShell } from './ModalShell';
 
 export function ServiceEditorModal({
   initial,
+  presetKind,
+  presetName,
+  localCliAgents,
   onClose,
   onSave,
 }: {
   initial?: AIServiceProfile;
+  presetKind?: AIServiceKind;
+  presetName?: string;
+  localCliAgents?: Partial<Record<'antigravity' | 'claude' | 'codex', LocalCliAgentStatus>>;
   onClose: () => void;
   onSave: (service: AIServiceProfile) => Promise<void>;
 }) {
-  const initialKind: AIServiceKind = initial?.kind || 'openai';
-  const [name, setName] = useState(initial?.name || '');
+  const initialKind: AIServiceKind = initial?.kind || presetKind || 'openai';
+  const [name, setName] = useState(initial?.name || presetName || '');
   const [kind, setKind] = useState<AIServiceKind>(initialKind);
   const [base, setBase] = useState(() =>
     isLocalAiKind(initialKind)
@@ -190,6 +196,17 @@ export function ServiceEditorModal({
           </select>
         </div>
       </div>
+
+      {isLocal &&
+        (kind === 'antigravity' || kind === 'claude' || kind === 'codex') &&
+        localCliAgents?.[kind]?.available === false && (
+          <div
+            className="card-subtle"
+            style={{ fontSize: 12, color: 'var(--status-warn)', padding: '8px 10px' }}
+          >
+            当前未在 PATH 或 <code>~/.local/bin</code> 检测到 <code>{kind === 'antigravity' ? 'agy' : kind}</code> 可执行文件；仍可先行保存配置，安装并登录后即可使用。
+          </div>
+        )}
 
       {!isLocal && (
         <div className="field">

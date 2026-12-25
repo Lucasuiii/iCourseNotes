@@ -1033,6 +1033,7 @@ class RpcServer:
             'env.prepare_model': self._handle_prepare_model,
             'env.install_cuda': self._handle_install_cuda,
             'env.install_ffmpeg': self._handle_install_ffmpeg,
+            'env.progress': lambda _p: cuda_setup.read_env_progress(),
             'env.doctor': self._handle_env_doctor,
 
             # Profile, UI preferences, Reader state, Accounts
@@ -1454,6 +1455,7 @@ class RpcServer:
         out['ai'] = _sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
         out['cuda_env'] = cuda_env if cuda_env is not None else cuda_setup.cuda_status(check_gpu=True)
         out['ffmpeg_path'] = shutil.which('ffmpeg') or ''
+        out['local_cli_agents'] = _detect_local_cli_agents()
         return out
 
     def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -1802,6 +1804,30 @@ class RpcServer:
             if futures:
                 wait_futures(futures, timeout=5)
             self.close()
+
+
+def _detect_local_cli_agents() -> dict[str, dict[str, Any]]:
+    from src.ai.agy_provider import find_agy_executable
+    from src.ai.cli_provider import executable as find_cli_executable
+
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        agy_path = find_agy_executable()
+        results['antigravity'] = {
+            'available': bool(agy_path),
+            'path': str(agy_path) if agy_path else '',
+            'label': 'Antigravity',
+        }
+    except Exception:
+        results['antigravity'] = {'available': False, 'path': '', 'label': 'Antigravity'}
+
+    for kind, label in (('claude', 'Claude Code'), ('codex', 'Codex')):
+        try:
+            exe = find_cli_executable(kind)
+            results[kind] = {'available': bool(exe), 'path': str(exe) if exe else '', 'label': label}
+        except Exception:
+            results[kind] = {'available': False, 'path': '', 'label': label}
+    return results
 
 
 def _error_response(req_id: Any, code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -457,6 +457,21 @@ export function demoDispatch(method: string, params: Record<string, unknown>): u
       ];
     case 'env.doctor':
       return structuredClone(demoState.settings);
+    case 'env.progress':
+      return {
+        task: '',
+        active: false,
+        stage: 'idle',
+        stage_label: '',
+        percent: null,
+        downloaded_bytes: null,
+        total_bytes: null,
+        detail: '',
+        elapsed_s: 0,
+        started_at: null,
+        updated_at: null,
+        error: null,
+      };
     case 'env.prepare_model':
       return { ok: true, model_path: demoState.settings.model_path };
     case 'env.install_cuda':

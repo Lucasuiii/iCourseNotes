@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Copy, Cpu, Download, FolderOpen, RefreshCw, RotateCcw, Wrench } from 'lucide-react';
-import { errorMessage, native } from '../lib/ipc';
-import type { SettingsSnapshot } from '../lib/types';
+import { errorMessage, native, rpc } from '../lib/ipc';
+import type { EnvInstallProgress, SettingsSnapshot } from '../lib/types';
 
 export type MirrorMode = 'cn' | 'official';
 
@@ -13,6 +13,7 @@ interface LocalEnvViewProps {
   onPrepareModel: (mirror: MirrorMode) => Promise<void>;
   onSavePath: (key: 'model' | 'vad_model', path: string) => Promise<void>;
   onCopyReport: () => void;
+  pollProgress?: () => Promise<EnvInstallProgress>;
 }
 
 const OTHER_CHECKS = [
@@ -20,6 +21,74 @@ const OTHER_CHECKS = [
   { key: 'git', label: 'Git' },
   { key: 'gh', label: 'GitHub CLI' },
 ];
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function formatElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function EnvProgressStrip({
+  progress,
+  fallbackLabel,
+  localElapsed,
+}: {
+  progress: EnvInstallProgress | null;
+  fallbackLabel: string;
+  localElapsed: number;
+}) {
+  const pct = progress?.percent;
+  const determinate = typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 && pct <= 100;
+  const downloaded = formatBytes(progress?.downloaded_bytes);
+  const total = formatBytes(progress?.total_bytes);
+  const byteText = downloaded ? (total ? `${downloaded} / ${total}` : `已下载 ${downloaded}`) : '';
+  const elapsed = Math.max(localElapsed, progress?.elapsed_s || 0);
+  return (
+    <div
+      className="card-subtle stack"
+      role="status"
+      aria-live="polite"
+      style={{ gap: 7, padding: '10px 12px' }}
+    >
+      <div className="row-between" style={{ gap: 10 }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+          {progress?.stage_label || fallbackLabel}
+        </span>
+        <span className="mono tabular" style={{ fontSize: 11.5, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+          {determinate ? `${Math.round(pct)}% · ` : ''}
+          {formatElapsed(elapsed)}
+        </span>
+      </div>
+      <div className="progress-track">
+        <div
+          className={`progress-fill${determinate ? '' : ' indeterminate'}`}
+          style={determinate ? { width: `${Math.max(2, Math.min(100, pct))}%` } : undefined}
+        />
+      </div>
+      {(byteText || progress?.detail) && (
+        <div className="row-between" style={{ gap: 10, fontSize: 11.5, color: 'var(--text-muted)' }}>
+          <span
+            className="mono"
+            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            title={progress?.detail || ''}
+          >
+            {progress?.detail || ''}
+          </span>
+          {byteText && <span className="mono tabular" style={{ whiteSpace: 'nowrap' }}>{byteText}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function LocalEnvView({
   settings,
@@ -29,10 +98,19 @@ export function LocalEnvView({
   onPrepareModel,
   onSavePath,
   onCopyReport,
+  pollProgress,
 }: LocalEnvViewProps) {
   const [mirror, setMirror] = useState<MirrorMode>('cn');
   const [busyTask, setBusyTask] = useState<'' | 'doctor' | 'cuda' | 'ffmpeg' | 'model'>('');
   const [actionError, setActionError] = useState('');
+  const [progress, setProgress] = useState<EnvInstallProgress | null>(null);
+  const [localElapsed, setLocalElapsed] = useState(0);
+  const startedAtRef = useRef<number | null>(null);
+  const pollInFlightRef = useRef(false);
+  const fetchProgressRef = useRef<() => Promise<EnvInstallProgress>>(
+    pollProgress || (() => rpc.call<EnvInstallProgress>('env.progress'))
+  );
+  fetchProgressRef.current = pollProgress || (() => rpc.call<EnvInstallProgress>('env.progress'));
 
   const missing = new Set(settings.missing);
   const cuda = settings.cuda_env;
@@ -41,15 +119,105 @@ export function LocalEnvView({
   const ffmpegOk = Boolean(settings.ffmpeg_path) || !missing.has('ffmpeg');
   const weightsOk = !missing.has('qwen_weights');
 
+  const activeProgressTask: '' | 'cuda' | 'ffmpeg' | 'model' =
+    busyTask === 'cuda' || busyTask === 'ffmpeg' || busyTask === 'model'
+      ? busyTask
+      : progress?.active && (progress.task === 'cuda' || progress.task === 'ffmpeg' || progress.task === 'model')
+      ? progress.task
+      : '';
+
+  // One-shot check on mount to pick up an install that may already be active.
+  useEffect(() => {
+    let cancelled = false;
+    void fetchProgressRef
+      .current()
+      .then((snap) => {
+        if (!cancelled && snap && snap.active && snap.task) {
+          setProgress(snap);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Controlled non-reentrant polling while CUDA/FFmpeg/Qwen3-ASR task is active.
+  useEffect(() => {
+    if (!activeProgressTask) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    if (startedAtRef.current === null) startedAtRef.current = Date.now();
+
+    const tick = async () => {
+      if (cancelled || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        const snap = await fetchProgressRef.current();
+        if (!cancelled && snap) {
+          setProgress(snap);
+        }
+      } catch {
+        // Ignore transient polling failures while main install RPC is running.
+      } finally {
+        pollInFlightRef.current = false;
+        if (!cancelled) {
+          timer = window.setTimeout(() => void tick(), 800);
+        }
+      }
+    };
+
+    const clock = window.setInterval(() => {
+      if (!cancelled && startedAtRef.current !== null) {
+        setLocalElapsed(Math.max(0, (Date.now() - startedAtRef.current) / 1000));
+      }
+    }, 1000);
+
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      window.clearInterval(clock);
+    };
+  }, [activeProgressTask]);
+
   const run = async (task: 'doctor' | 'cuda' | 'ffmpeg' | 'model', fn: () => Promise<void>) => {
     setBusyTask(task);
     setActionError('');
+    if (task === 'cuda' || task === 'ffmpeg' || task === 'model') {
+      startedAtRef.current = Date.now();
+      setLocalElapsed(0);
+      setProgress({
+        task,
+        active: true,
+        stage: 'preparing',
+        stage_label:
+          task === 'cuda'
+            ? '正在准备 CUDA 依赖安装…'
+            : task === 'ffmpeg'
+            ? '正在准备 FFmpeg 组件…'
+            : '正在连接模型仓库…',
+        percent: 0,
+        downloaded_bytes: null,
+        total_bytes: null,
+        detail: '',
+        elapsed_s: 0,
+        started_at: Date.now() / 1000,
+        updated_at: Date.now() / 1000,
+        error: null,
+      });
+    }
     try {
       await fn();
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
       setBusyTask('');
+      if (task === 'cuda' || task === 'ffmpeg' || task === 'model') {
+        startedAtRef.current = null;
+        setProgress(null);
+        setLocalElapsed(0);
+      }
     }
   };
 
@@ -154,6 +322,14 @@ export function LocalEnvView({
           </span>
         </div>
 
+        {activeProgressTask === 'cuda' && (
+          <EnvProgressStrip
+            progress={progress?.task === 'cuda' ? progress : null}
+            fallbackLabel="正在准备 CUDA 依赖安装…"
+            localElapsed={localElapsed}
+          />
+        )}
+
         <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
           <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>
             安装目录：{cuda?.site_dir || '%LOCALAPPDATA%\\iCourseNotes\\cuda-site'}
@@ -205,6 +381,13 @@ export function LocalEnvView({
             )}
           </div>
         </div>
+        {activeProgressTask === 'ffmpeg' && (
+          <EnvProgressStrip
+            progress={progress?.task === 'ffmpeg' ? progress : null}
+            fallbackLabel="正在准备 FFmpeg 组件…"
+            localElapsed={localElapsed}
+          />
+        )}
       </section>
 
       <section className="card stack" style={{ gap: 14 }}>
@@ -256,6 +439,14 @@ export function LocalEnvView({
             </button>
           </div>
         </div>
+
+        {activeProgressTask === 'model' && (
+          <EnvProgressStrip
+            progress={progress?.task === 'model' ? progress : null}
+            fallbackLabel="正在连接模型仓库…"
+            localElapsed={localElapsed}
+          />
+        )}
 
         <div className="field">
           <span className="field-label">Silero VAD 模型文件</span>

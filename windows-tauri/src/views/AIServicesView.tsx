@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, Sparkles, Terminal, Trash2 } from 'lucide-react';
 import { isLocalAiKind } from '../lib/aiContract';
-import type { AIServiceProfile, AISettings, AITaskKey } from '../lib/types';
+import type { AIServiceKind, AIServiceProfile, AISettings, AITaskKey, LocalCliAgentStatus } from '../lib/types';
 
 const TASK_LABELS: Array<{ key: AITaskKey; label: string; desc: string }> = [
   { key: 'summary', label: '课程摘要', desc: '主结构化笔记成稿' },
@@ -12,14 +12,22 @@ const TASK_LABELS: Array<{ key: AITaskKey; label: string; desc: string }> = [
   { key: 'handout', label: '讲义润色', desc: '本地 PDF 讲义补充版本' },
 ];
 
+const LOCAL_CLI_ITEMS: ReadonlyArray<{ kind: 'antigravity' | 'claude' | 'codex'; label: string; desc: string }> = [
+  { kind: 'antigravity', label: 'Antigravity', desc: '免 API Key 复用本机 Antigravity CLI，仅传递脱敏文本与合规路径' },
+  { kind: 'claude', label: 'Claude Code', desc: '复用本机 claude.exe，需提前在本机完成登录' },
+  { kind: 'codex', label: 'Codex', desc: '复用本机 codex.exe，需提前在本机完成登录' },
+];
+
 interface AIServicesViewProps {
   ai: AISettings;
   agyAvailable: boolean;
   agyEnabled: boolean;
   agyModel: string;
+  localCliAgents?: Partial<Record<'antigravity' | 'claude' | 'codex', LocalCliAgentStatus>>;
   onToggleAgy: (enabled: boolean) => Promise<void>;
   onChangeAgyModel: (model: string) => Promise<void>;
   onEditService: (service?: AIServiceProfile) => void;
+  onQuickAddLocal?: (kind: 'claude' | 'codex', label: string) => void;
   onDeleteService: (id: string) => Promise<void>;
   onSetPrimary: (id: string) => Promise<void>;
   onSetTaskRoute: (task: AITaskKey, patch: { service?: string; model?: string }) => Promise<void>;
@@ -30,15 +38,27 @@ export function AIServicesView({
   agyAvailable,
   agyEnabled,
   agyModel,
+  localCliAgents,
   onToggleAgy,
   onChangeAgyModel,
   onEditService,
+  onQuickAddLocal,
   onDeleteService,
   onSetPrimary,
   onSetTaskRoute,
 }: AIServicesViewProps) {
   const [agyModelDraft, setAgyModelDraft] = useState(agyModel);
   const [modelDrafts, setModelDrafts] = useState<Partial<Record<AITaskKey, string>>>({});
+
+  const cliStatusFor = (kind: AIServiceKind): LocalCliAgentStatus | undefined => {
+    if (kind === 'antigravity') {
+      return localCliAgents?.antigravity ?? { available: agyAvailable, path: '', label: 'Antigravity' };
+    }
+    if (kind === 'claude' || kind === 'codex') {
+      return localCliAgents?.[kind];
+    }
+    return undefined;
+  };
 
   useEffect(() => {
     setAgyModelDraft(agyModel);
@@ -86,45 +106,81 @@ export function AIServicesView({
         </button>
       </div>
 
-      <section className="card stack" style={{ gap: 12 }}>
+      <section className="card stack" style={{ gap: 10 }}>
         <div className="row-between">
-          <div>
-            <h3 className="section-heading">Antigravity 本机成稿</h3>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-              免 API Key 复用本机 Antigravity CLI，仅传递脱敏文本与合规路径
-            </div>
+          <div className="row" style={{ gap: 7 }}>
+            <Terminal size={15} style={{ color: 'var(--text-muted)' }} />
+            <h3 className="section-heading">本机命令行 AI（免 API Key）</h3>
           </div>
-          <div className="row" style={{ gap: 10 }}>
-            <span className={`pill ${agyAvailable ? 'pill-ok' : 'pill-muted'}`}>
-              {agyAvailable ? 'CLI 已就绪' : '未检测到'}
-            </span>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={agyEnabled}
-              onChange={(e) => void onToggleAgy(e.target.checked)}
-              aria-label="启用 Antigravity 本机成稿"
-            />
-          </div>
+          <span className="field-hint">自动检测本机 CLI 可执行文件</span>
         </div>
-        {agyEnabled && (
-          <div className="row" style={{ gap: 10 }}>
-            <span className="field-label" style={{ whiteSpace: 'nowrap' }}>默认模型档位</span>
-            <input
-              className="input mono"
-              style={{ maxWidth: 320 }}
-              value={agyModelDraft}
-              onChange={(e) => setAgyModelDraft(e.target.value)}
-              onBlur={() => void commitAgyModel()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.currentTarget.blur();
-                }
-              }}
-              placeholder="gemini-4-neon-medium"
-            />
-          </div>
-        )}
+
+        <div className="stack" style={{ gap: 8 }}>
+          {LOCAL_CLI_ITEMS.map((item) => {
+            const status = cliStatusFor(item.kind);
+            const available = Boolean(status?.available);
+            const existing = item.kind === 'antigravity' ? undefined : ai.services.find((s) => s.kind === item.kind);
+            return (
+              <div key={item.kind} className="card-subtle stack" style={{ gap: 10 }}>
+                <div className="row-between" style={{ gap: 12 }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{item.desc}</div>
+                  </div>
+                  <div className="row" style={{ gap: 10, flexShrink: 0 }}>
+                    <span
+                      className={`pill ${available ? 'pill-ok' : 'pill-muted'}`}
+                      title={status?.path || (available ? '已检测到可执行文件' : '未在 PATH 或 ~/.local/bin 检测到')}
+                    >
+                      {available ? 'CLI 已就绪' : '未检测到'}
+                    </span>
+                    {item.kind === 'antigravity' ? (
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={agyEnabled}
+                        onChange={(e) => void onToggleAgy(e.target.checked)}
+                        aria-label="启用 Antigravity 本机成稿"
+                      />
+                    ) : existing ? (
+                      <button type="button" className="btn btn-sm" onClick={() => onEditService(existing)}>
+                        配置
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          onQuickAddLocal ? onQuickAddLocal(item.kind as 'claude' | 'codex', item.label) : onEditService()
+                        }
+                      >
+                        <Plus size={12} /> 添加服务
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {item.kind === 'antigravity' && agyEnabled && (
+                  <div className="row" style={{ gap: 10 }}>
+                    <span className="field-label" style={{ whiteSpace: 'nowrap' }}>默认模型档位</span>
+                    <input
+                      className="input mono"
+                      style={{ maxWidth: 320 }}
+                      value={agyModelDraft}
+                      onChange={(e) => setAgyModelDraft(e.target.value)}
+                      onBlur={() => void commitAgyModel()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      placeholder="gemini-4-neon-medium"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </section>
 
       <section className="card">
@@ -137,6 +193,12 @@ export function AIServicesView({
           {ai.services.map((srv) => {
             const isPrimary = ai.primary === srv.id;
             const local = isLocalAiKind(srv.kind);
+            const cliStatus = local ? cliStatusFor(srv.kind) : undefined;
+            const localHint = cliStatus
+              ? cliStatus.available
+                ? ' · 本机命令行（CLI 已就绪）'
+                : ' · 本机命令行（未检测到 CLI）'
+              : ' · 本机命令行（免密钥）';
             return (
               <div
                 key={srv.id}
@@ -161,7 +223,7 @@ export function AIServicesView({
                       模型 <span className="mono">{srv.model}</span>
                       {srv.effort ? ` · 推理强度 ${srv.effort}` : ''}
                       {!local && srv.maxTokens ? ` · 上限 ${srv.maxTokens}` : ''}
-                      {local ? ' · 本机命令行（免密钥）' : srv.has_key ? ' · 凭据已就绪' : ' · 未配置密钥'}
+                      {local ? localHint : srv.has_key ? ' · 凭据已就绪' : ' · 未配置密钥'}
                     </div>
                   </div>
                 </div>

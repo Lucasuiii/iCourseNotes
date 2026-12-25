@@ -405,6 +405,11 @@ export const DEMO_SETTINGS: SettingsSnapshot = {
   repository: 'Lucasuiii/iCourseNotes',
   suggested_project: null,
   ffmpeg_path: '',
+  local_cli_agents: {
+    antigravity: { available: true, path: 'C:\\Users\\Student\\.local\\bin\\agy.exe', label: 'Antigravity' },
+    claude: { available: true, path: 'C:\\Users\\Student\\.local\\bin\\claude.exe', label: 'Claude Code' },
+    codex: { available: false, path: '', label: 'Codex' },
+  },
   cuda_env: {
     state: 'not_installed',
     deps_installed: false,

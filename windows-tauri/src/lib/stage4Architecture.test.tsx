@@ -3,9 +3,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalModal, ExportModal } from '../components/Modals';
 import { useThemePreferences } from '../hooks/useThemePreferences';
+import { AIServicesView } from '../views/AIServicesView';
+import { LocalEnvView } from '../views/LocalEnvView';
 import { NotesScreen } from '../views/NotesScreen';
 import { executeAnnotationSummaryExport, executeNoteExport, sanitizeFilename, type ExportDeps } from './exportActions';
-import type { AnnotationItem, NotePayload } from './types';
+import type { AnnotationItem, EnvInstallProgress, NotePayload, SettingsSnapshot } from './types';
 
 const mockTauriInvoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -325,5 +327,138 @@ describe('Stage 4 architecture, modals, export actions, and theme listener', () 
     );
     expect(container.textContent).toContain('最大流算法');
     expect(container.textContent).toContain('数据结构');
+  });
+
+  it('LocalEnvView polls env.progress and renders stage label, percent, MB progress, and detail', async () => {
+    let resolveInstall!: () => void;
+    const onInstallCuda = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveInstall = resolve;
+        })
+    );
+    const snap: EnvInstallProgress = {
+      task: 'cuda',
+      active: true,
+      stage: 'downloading',
+      stage_label: '正在下载 PyTorch CUDA 与 Qwen3-ASR…',
+      percent: 42,
+      downloaded_bytes: 256 * 1024 * 1024,
+      total_bytes: 600 * 1024 * 1024,
+      detail: 'torch-2.11.0+cu128.whl',
+      elapsed_s: 15,
+      started_at: 1,
+      updated_at: 16,
+      error: null,
+    };
+    const pollProgress = vi.fn().mockResolvedValue(snap);
+    const settings: SettingsSnapshot = {
+      configured: [],
+      reader_missing: [],
+      campus_missing: [],
+      recognition_missing: ['cuda'],
+      gpu: null,
+      missing: ['cuda', 'ffmpeg', 'qwen_weights'],
+      model_path: '',
+      vad_path: 'silero_vad.onnx',
+      course_ids: '',
+      cloud_courses: '',
+      local_course_mode: 'follow',
+      doubao_enabled: false,
+      agy_enabled: false,
+      agy_available: false,
+      agy_model: 'gemini-4-neon-medium',
+      repository: 'Lucasuiii/iCourseNotes',
+      suggested_project: null,
+      ai: { primary: '', tasks: {}, services: [] },
+      cuda_env: {
+        state: 'not_installed',
+        deps_installed: false,
+        cuda_build: false,
+        gpu_available: false,
+        site_dir: 'C:\\Users\\test\\AppData\\Local\\iCourseNotes\\cuda-site',
+        message: '未安装',
+      },
+      ffmpeg_path: '',
+    };
+
+    const { container } = mountNode(
+      <LocalEnvView
+        settings={settings}
+        onRefreshDoctor={vi.fn().mockResolvedValue(undefined)}
+        onInstallCuda={onInstallCuda}
+        onInstallFfmpeg={vi.fn().mockResolvedValue(undefined)}
+        onPrepareModel={vi.fn().mockResolvedValue(undefined)}
+        onSavePath={vi.fn().mockResolvedValue(undefined)}
+        onCopyReport={vi.fn()}
+        pollProgress={pollProgress}
+      />
+    );
+
+    const installBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('一键安装 CUDA 依赖')
+    )!;
+    await act(async () => {
+      installBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(pollProgress).toHaveBeenCalled();
+    expect(container.textContent).toContain('正在下载 PyTorch CUDA 与 Qwen3-ASR…');
+    expect(container.textContent).toContain('42%');
+    expect(container.textContent).toContain('256.0 MB / 600.0 MB');
+    expect(container.textContent).toContain('torch-2.11.0+cu128.whl');
+
+    await act(async () => {
+      resolveInstall();
+    });
+  });
+
+  it('AIServicesView displays detection status for Antigravity, Claude Code, and Codex', () => {
+    const onQuickAddLocal = vi.fn();
+    const onEditService = vi.fn();
+    const { container } = mountNode(
+      <AIServicesView
+        ai={{
+          primary: 'srv-ds',
+          tasks: {},
+          services: [
+            { id: 'srv-ds', name: 'DeepSeek', kind: 'deepseek', model: 'deepseek-chat', has_key: true },
+            { id: 'srv-claude', name: 'Claude Code', kind: 'claude', model: 'claude-sonnet-4' },
+          ],
+        }}
+        agyAvailable={false}
+        agyEnabled={false}
+        agyModel="gemini-4-neon-medium"
+        localCliAgents={{
+          antigravity: { available: false, path: '', label: 'Antigravity' },
+          claude: { available: true, path: 'C:\\bin\\claude.exe', label: 'Claude Code' },
+          codex: { available: false, path: '', label: 'Codex' },
+        }}
+        onToggleAgy={vi.fn().mockResolvedValue(undefined)}
+        onChangeAgyModel={vi.fn().mockResolvedValue(undefined)}
+        onEditService={onEditService}
+        onQuickAddLocal={onQuickAddLocal}
+        onDeleteService={vi.fn().mockResolvedValue(undefined)}
+        onSetPrimary={vi.fn().mockResolvedValue(undefined)}
+        onSetTaskRoute={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    expect(container.textContent).toContain('Antigravity');
+    expect(container.textContent).toContain('Claude Code');
+    expect(container.textContent).toContain('Codex');
+    expect(container.textContent).toContain('CLI 已就绪');
+    expect(container.textContent).toContain('未检测到');
+
+    const codexRow = Array.from(container.querySelectorAll('.card-subtle')).find((el) =>
+      el.textContent?.includes('codex.exe')
+    )!;
+    const codexAddBtn = Array.from(codexRow.querySelectorAll('button')).find((b) => b.textContent?.includes('添加服务'))!;
+    act(() => {
+      codexAddBtn.click();
+    });
+    expect(onQuickAddLocal).toHaveBeenCalledWith('codex', 'Codex');
   });
 });

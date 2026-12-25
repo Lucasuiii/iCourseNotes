@@ -28,6 +28,9 @@ def executable(kind):
         found = shutil.which(kind + '.exe')
         if found and os.path.isabs(found):
             return Path(found)
+        local_bin = Path.home() / '.local' / 'bin' / f'{kind}.exe'
+        if local_bin.is_file():
+            return local_bin
         raise RuntimeError(f'请安装 {kind}.exe 并加入 PATH。')
     home = Path.home()
     paths = [home/'.local/bin'/kind, Path('/opt/homebrew/bin')/kind, Path('/usr/local/bin')/kind]

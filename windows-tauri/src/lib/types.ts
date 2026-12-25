@@ -273,6 +273,27 @@ export interface CudaEnvStatus {
   message: string;
 }
 
+export interface LocalCliAgentStatus {
+  available: boolean;
+  path: string;
+  label: string;
+}
+
+export interface EnvInstallProgress {
+  task: '' | 'cuda' | 'ffmpeg' | 'model';
+  active: boolean;
+  stage: string;
+  stage_label: string;
+  percent: number | null;
+  downloaded_bytes: number | null;
+  total_bytes: number | null;
+  detail: string;
+  elapsed_s: number;
+  started_at: number | null;
+  updated_at: number | null;
+  error: string | null;
+}
+
 export interface SettingsSnapshot {
   configured: string[];
   reader_missing: string[];
@@ -294,6 +315,7 @@ export interface SettingsSnapshot {
   ai: AISettings;
   cuda_env?: CudaEnvStatus;
   ffmpeg_path?: string;
+  local_cli_agents?: Partial<Record<'antigravity' | 'claude' | 'codex', LocalCliAgentStatus>>;
 }
 
 export interface SummaryStyleProfile {

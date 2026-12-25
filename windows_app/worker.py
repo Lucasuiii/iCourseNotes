@@ -39,14 +39,165 @@ def configure(settings, *, model_download=False):
 
 
 def prepare_model(settings):
+    import threading
     from huggingface_hub import snapshot_download
     from src.ai.qwen_model import MODEL, REVISION
+    from windows_app import cuda_setup
     from windows_app.cuda import MODEL_FILES, resolve_model
 
     if settings['values'].get('model'):
         raise ClientError('已选择本机模型目录。请在设置中选择使用自动缓存后再下载。')
-    path = snapshot_download(MODEL, revision=REVISION, allow_patterns=MODEL_FILES)
-    return {'model_path': str(resolve_model(path))}
+
+    started_at = time.time()
+    cuda_setup.write_env_progress(
+        'model',
+        active=True,
+        stage='preparing',
+        stage_label='正在连接模型仓库…',
+        percent=0.0,
+        detail=MODEL,
+        started_at=started_at,
+    )
+
+    state_lock = threading.Lock()
+    file_bars: dict[int, dict] = {}
+    overall = {'done': 0, 'total': 0, 'last_emit': 0.0, 'detail': ''}
+
+    def emit(force: bool = False) -> None:
+        now = time.monotonic()
+        with state_lock:
+            if not force and (now - overall['last_emit']) < 0.25:
+                return
+            overall['last_emit'] = now
+            downloaded = sum(b['current'] for b in file_bars.values())
+            total = sum(b['total'] for b in file_bars.values() if b['total'] > 0)
+            detail = overall['detail']
+            if overall['total'] > 0:
+                prefix = f'({overall["done"]}/{overall["total"]}) '
+                detail = (prefix + detail).strip() if detail else f'已完成 {overall["done"]}/{overall["total"]} 个文件'
+            pct: float | None = None
+            if total > 0:
+                pct = min(97.0, (downloaded / total) * 97.0)
+            elif overall['total'] > 0:
+                pct = min(97.0, (overall['done'] / overall['total']) * 97.0)
+        cuda_setup.write_env_progress(
+            'model',
+            active=True,
+            stage='downloading',
+            stage_label='正在下载 Qwen3-ASR-1.7B 权重…',
+            percent=pct,
+            downloaded_bytes=downloaded if downloaded > 0 else None,
+            total_bytes=total if total > 0 else None,
+            detail=detail,
+            started_at=started_at,
+        )
+
+    class _SnapshotProgressTqdm:
+        _cls_lock = threading.RLock()
+
+        def __init__(self, *args, **kwargs):
+            self._is_bytes = kwargs.get('unit') == 'B'
+            self._desc = str(kwargs.get('desc') or '').strip()
+            self._total = int(kwargs.get('total') or 0)
+            self._current = int(kwargs.get('initial') or 0)
+            self._id = id(self)
+            with state_lock:
+                if self._is_bytes:
+                    file_bars[self._id] = {'current': self._current, 'total': self._total}
+                    if self._desc:
+                        overall['detail'] = self._desc
+                else:
+                    if self._total > 0:
+                        overall['total'] = max(overall['total'], self._total)
+                    overall['done'] = max(overall['done'], self._current)
+            emit(force=False)
+
+        def update(self, n=1):
+            delta = int(n or 0)
+            with state_lock:
+                self._current += delta
+                if self._is_bytes:
+                    entry = file_bars.setdefault(self._id, {'current': 0, 'total': self._total})
+                    entry['current'] = self._current
+                    if self._total > 0:
+                        entry['total'] = self._total
+                else:
+                    overall['done'] = self._current
+            emit(force=False)
+
+        def set_description(self, desc=None, refresh=True):
+            if desc:
+                with state_lock:
+                    self._desc = str(desc).strip()
+                    if self._is_bytes:
+                        overall['detail'] = self._desc
+            if refresh:
+                emit(force=False)
+
+        def set_postfix_str(self, *_args, **_kwargs):
+            pass
+
+        def refresh(self, **_kwargs):
+            emit(force=False)
+
+        def close(self):
+            emit(force=True)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+            return False
+
+        @classmethod
+        def get_lock(cls):
+            return cls._cls_lock
+
+        @classmethod
+        def set_lock(cls, lock):
+            cls._cls_lock = lock
+
+    try:
+        path = snapshot_download(
+            MODEL,
+            revision=REVISION,
+            allow_patterns=MODEL_FILES,
+            tqdm_class=_SnapshotProgressTqdm,
+        )
+        cuda_setup.write_env_progress(
+            'model',
+            active=True,
+            stage='verifying',
+            stage_label='正在校验模型权重完整性…',
+            percent=98.0,
+            detail=MODEL,
+            started_at=started_at,
+        )
+        resolved = str(resolve_model(path))
+    except Exception as err:
+        cuda_setup.write_env_progress(
+            'model',
+            active=False,
+            stage='error',
+            stage_label='模型下载失败',
+            percent=None,
+            detail='',
+            started_at=started_at,
+            error=str(err),
+        )
+        raise
+
+    cuda_setup.write_env_progress(
+        'model',
+        active=False,
+        stage='done',
+        stage_label='Qwen3-ASR-1.7B 权重已就绪',
+        percent=100.0,
+        detail=resolved,
+        started_at=started_at,
+    )
+    return {'model_path': resolved}
 
 
 def claim_job(root, settings, job):

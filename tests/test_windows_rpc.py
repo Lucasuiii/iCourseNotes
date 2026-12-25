@@ -1220,6 +1220,8 @@ class RpcServerTests(unittest.TestCase):
             replace_calls = []
 
             def fail_second_replace(src, dst):
+                if 'cuda-site' not in str(dst):
+                    return real_replace(src, dst)
                 replace_calls.append((src, dst))
                 if len(replace_calls) == 2:
                     raise OSError('disk busy on second move')
@@ -1243,6 +1245,8 @@ class RpcServerTests(unittest.TestCase):
             rb_calls = []
 
             def fail_swap_and_rollback(src, dst):
+                if 'cuda-site' not in str(dst):
+                    return real_replace(src, dst)
                 rb_calls.append((str(src), str(dst)))
                 if len(rb_calls) >= 2:
                     raise OSError('simulated rollback error')
@@ -2526,6 +2530,176 @@ class AuditRemediationTests(unittest.TestCase):
                 self.assertEqual(server._last_ready, [])
                 self.assertIn('cuda_env', res['result'])
                 self.assertIn('ai', res['result'])
+            finally:
+                server.close()
+
+
+class EnvProgressAndLocalCliTests(unittest.TestCase):
+    def test_env_progress_roundtrip_and_rpc_handler(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root):
+                idle = cuda_setup.read_env_progress()
+                self.assertFalse(idle['active'])
+                self.assertEqual(idle['stage'], 'idle')
+
+                cuda_setup.write_env_progress(
+                    'cuda',
+                    active=True,
+                    stage='downloading',
+                    stage_label='正在下载 PyTorch CUDA 与 Qwen3-ASR…',
+                    percent=42.5,
+                    downloaded_bytes=120 * 1024 * 1024,
+                    total_bytes=300 * 1024 * 1024,
+                    detail='torch-2.11.0+cu128.whl',
+                )
+                server = rpc.RpcServer(FakeController, root, max_workers=1)
+                try:
+                    resp = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'env.progress'})
+                    self.assertIn('result', resp)
+                    self.assertEqual(resp['result']['task'], 'cuda')
+                    self.assertTrue(resp['result']['active'])
+                    self.assertEqual(resp['result']['percent'], 42.5)
+                    self.assertEqual(resp['result']['detail'], 'torch-2.11.0+cu128.whl')
+                finally:
+                    server.close()
+
+    def test_install_cuda_and_ffmpeg_emit_progress_stages(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = root / 'cuda-site'
+            cache = root / 'pip-cache'
+            bin_dir = root / 'bin'
+            snapshots: list[dict] = []
+            orig_write = cuda_setup.write_env_progress
+
+            def capture(*args, **kwargs):
+                snap = orig_write(*args, **kwargs)
+                snapshots.append(snap)
+                return snap
+
+            def fake_ok(cmd, **_kwargs):
+                if '-m' in cmd and 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+                return types.SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        'torch_version': '2.11.0+cu128',
+                        'cuda_version': '12.8',
+                        'torch_from_staging': True,
+                        'qwen_asr_version': '0.0.6',
+                        'qwen_from_staging': True,
+                        'qwen_import_ok': True,
+                        'gpu_name': None,
+                        'gpu_error': None,
+                        'error': None,
+                    }),
+                    stderr='',
+                )
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.managed_bin_dir', return_value=bin_dir), \
+                 patch('windows_app.cuda_setup.write_env_progress', side_effect=capture):
+                cuda_setup.install_cuda(mirror='cn', repair=False, runner=fake_ok)
+
+            stages = [s['stage'] for s in snapshots if s['task'] == 'cuda']
+            self.assertIn('preparing', stages)
+            self.assertIn('verifying', stages)
+            self.assertIn('swapping', stages)
+            self.assertEqual(stages[-1], 'done')
+            self.assertEqual(snapshots[-1]['percent'], 100.0)
+            self.assertFalse(snapshots[-1]['active'])
+
+            # Failure path emits error snapshot.
+            snapshots.clear()
+
+            def fake_fail(cmd, **_kwargs):
+                return types.SimpleNamespace(returncode=1, stdout='', stderr='boom')
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.managed_bin_dir', return_value=bin_dir), \
+                 patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
+                 patch('windows_app.cuda_setup.shutil.which', return_value=None), \
+                 patch('windows_app.cuda_setup.time.sleep'), \
+                 patch('windows_app.cuda_setup.write_env_progress', side_effect=capture):
+                with self.assertRaises(ClientError):
+                    cuda_setup.install_ffmpeg(mirror='cn', runner=fake_fail)
+
+            self.assertEqual(snapshots[-1]['task'], 'ffmpeg')
+            self.assertEqual(snapshots[-1]['stage'], 'error')
+            self.assertFalse(snapshots[-1]['active'])
+            self.assertTrue(snapshots[-1]['error'])
+
+    def test_prepare_model_reports_tqdm_bytes_and_percent(self):
+        from windows_app import cuda_setup, worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = root / 'model'
+            model_dir.mkdir()
+            (model_dir / 'config.json').write_text('{}', encoding='utf-8')
+            (model_dir / 'model.safetensors').write_bytes(b'x')
+
+            def fake_snapshot(_repo, *, revision=None, allow_patterns=None, tqdm_class=None):
+                self.assertIsNotNone(tqdm_class)
+                with tqdm_class(total=2, desc='Fetching 2 files') as outer:
+                    with tqdm_class(total=1000, unit='B', desc='model.safetensors') as bar:
+                        bar.update(400)
+                    outer.update(1)
+                    with tqdm_class(total=1000, unit='B', desc='config.json') as bar2:
+                        bar2.update(1000)
+                    outer.update(1)
+                return str(model_dir)
+
+            fake_hf = types.SimpleNamespace(snapshot_download=fake_snapshot)
+            snapshots: list[dict] = []
+            orig_write = cuda_setup.write_env_progress
+
+            def capture(*args, **kwargs):
+                snap = orig_write(*args, **kwargs)
+                snapshots.append(snap)
+                return snap
+
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                 patch('windows_app.cuda_setup.write_env_progress', side_effect=capture), \
+                 patch.dict('sys.modules', {'huggingface_hub': fake_hf}), \
+                 patch('windows_app.cuda.resolve_model', return_value=model_dir):
+                res = worker.prepare_model({'values': {}})
+
+            self.assertEqual(res['model_path'], str(model_dir))
+            dl = [s for s in snapshots if s['task'] == 'model' and s['stage'] == 'downloading']
+            self.assertTrue(dl)
+            self.assertEqual(dl[-1]['downloaded_bytes'], 1400)
+            self.assertEqual(dl[-1]['total_bytes'], 2000)
+            self.assertGreater(dl[-1]['percent'], 60.0)
+            self.assertEqual(snapshots[-1]['stage'], 'done')
+            self.assertEqual(snapshots[-1]['percent'], 100.0)
+
+    def test_settings_get_and_env_doctor_report_all_local_cli_agents(self):
+        class SettingsController(FakeController):
+            def settings(self):
+                return {'repository': 'Lucasuiii/iCourseNotes'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cuda = {'state': 'not_installed', 'deps_installed': False, 'cuda_build': False, 'gpu_available': False, 'site_dir': tmp, 'message': 'none'}
+            server = rpc.RpcServer(SettingsController, Path(tmp), max_workers=1)
+            try:
+                with patch('windows_app.cuda_setup.cuda_status', return_value=fake_cuda), \
+                     patch('src.ai.agy_provider.find_agy_executable', return_value=Path('/usr/bin/agy')), \
+                     patch('src.ai.cli_provider.executable', side_effect=lambda k: Path(f'/usr/bin/{k}') if k == 'claude' else (_ for _ in ()).throw(RuntimeError('missing'))):
+                    snap = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'settings.get'})['result']
+                agents = snap['local_cli_agents']
+                self.assertTrue(agents['antigravity']['available'])
+                self.assertTrue(agents['claude']['available'])
+                self.assertFalse(agents['codex']['available'])
+                self.assertEqual(agents['claude']['label'], 'Claude Code')
+                self.assertEqual(agents['codex']['label'], 'Codex')
             finally:
                 server.close()
 

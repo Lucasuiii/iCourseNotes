@@ -15,10 +15,12 @@ import {
 import type { ReaderFrameHandle } from './components/ReaderFrame';
 import { TitleBar } from './components/TitleBar';
 import { ToastStack } from './components/ToastStack';
+import { useReaderWorkspace } from './hooks/useReaderWorkspace';
 import { useShortcuts } from './hooks/useShortcuts';
+import { useThemePreferences } from './hooks/useThemePreferences';
 import { createSerialQueue, removeServiceFromAi, resolveHandoutDestination, stripTransientAiKeys } from './lib/aiContract';
-import { DEMO_HARDWARE_HISTORY } from './lib/demoData';
-import { native, rpc } from './lib/ipc';
+import { executeAnnotationSummaryExport, executeNoteExport } from './lib/exportActions';
+import { errorMessage, isReviewBlockedError, loadDemoHardwareHistory, native, rpc } from './lib/ipc';
 import {
   createLatestRequestGuard,
   isReviewableNote,
@@ -27,20 +29,12 @@ import {
   type PublishManyItemResult,
 } from './lib/notesUtils';
 import {
-  buildLocationRequestForAnnotation,
-  buildLocationRequestForRelated,
-  resolveAnnotationTargetNote,
-  resolveHandoutClick,
-  resolveRelatedTargetNote,
-} from './lib/readerBridge';
-import {
   type QueueSettledEvent,
   RecognitionMonitor,
   useHardwareHistory,
   useQueueSnapshot,
   useSyncStatus,
 } from './lib/recognitionMonitor';
-import { applyThemeToDocument, DEFAULT_PREFERENCES } from './lib/theme';
 import type {
   AccountInfo,
   AIServiceProfile,
@@ -56,7 +50,6 @@ import type {
   NoteMeta,
   NotePayload,
   QueueStatus,
-  ReaderLocationRequest,
   ReaderState,
   RemoteComparison,
   SettingsSnapshot,
@@ -170,8 +163,6 @@ function SyncTab({
 export default function App() {
   const [section, setSection] = useState<AppSection>('notes');
   const [wbTab, setWbTab] = useState<WorkbenchTab>('recognize');
-  const [prefs, setPrefs] = useState<UiPreferences>(DEFAULT_PREFERENCES);
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(252);
 
@@ -208,8 +199,6 @@ export default function App() {
   const [serviceEditor, setServiceEditor] = useState<{ open: boolean; initial?: AIServiceProfile }>({ open: false });
   const [enrollmentStuid, setEnrollmentStuid] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [returnTarget, setReturnTarget] = useState<{ noteId: string; position: unknown } | null>(null);
-  const [pendingLocation, setPendingLocation] = useState<{ noteId: string; request: ReaderLocationRequest } | null>(null);
   const [blockedReviewIds, setBlockedReviewIds] = useState<string[] | null>(null);
 
   const readerRef = useRef<ReaderFrameHandle | null>(null);
@@ -218,13 +207,6 @@ export default function App() {
   const noteLoadGuardRef = useRef(createLatestRequestGuard());
   const selectedNoteIdRef = useRef(selectedNoteId);
   selectedNoteIdRef.current = selectedNoteId;
-  const activeNoteIdRef = useRef<string>('');
-  activeNoteIdRef.current = activeNote?.id || '';
-  const pendingLocationRef = useRef(pendingLocation);
-  pendingLocationRef.current = pendingLocation;
-  const readerPositionsRef = useRef<Record<string, unknown>>({});
-  const catalogGenerationRef = useRef(0);
-  const indexedGenerationRef = useRef(-1);
   const aiStateRef = useRef<AISettings | null>(settings?.ai || null);
   aiStateRef.current = settings?.ai || null;
   const aiSaveQueueRef = useRef(createSerialQueue());
@@ -252,6 +234,28 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, kind === 'error' ? 5200 : 3200);
   }, []);
+
+  const { prefs, resolvedTheme, hydratePrefs, updatePrefs } = useThemePreferences(toast);
+
+  const openMaterialsForCourse = useCallback((courseId: string) => {
+    setMaterialsCourseId(courseId);
+    setSection('workbench');
+    setWbTab('materials');
+  }, []);
+
+  const readerWorkspace = useReaderWorkspace({
+    notes,
+    selectedNoteId,
+    setSelectedNoteId,
+    activeNote,
+    annotations,
+    setAnnotations,
+    materials,
+    readerRef,
+    toast,
+    onOpenMaterials: openMaterialsForCourse,
+  });
+  const { bumpCatalogGeneration, hydratePositions } = readerWorkspace;
 
   const saveSettings = useCallback(
     async <T = unknown>(payload: Record<string, unknown>): Promise<T> => {
@@ -289,20 +293,22 @@ export default function App() {
         rpc.call<AnnotationItem[]>('annotations.list'),
       ]);
       setNotes(noteList);
-      catalogGenerationRef.current += 1;
+      bumpCatalogGeneration();
       if (queueState && Array.isArray(queueState.jobs)) {
         monitor.applyQueue(queueState, { fromMutation: false, expectedEpoch: queueEpoch });
       }
       setAttention(attList);
       setAnnotations(anns);
-      if (rpc.mode === 'demo') {
-        monitor.seedHardware(DEMO_HARDWARE_HISTORY);
+      if (rpc.mode === 'demo' && import.meta.env.DEV) {
+        void loadDemoHardwareHistory().then((history) => {
+          if (history.length > 0) monitor.seedHardware(history);
+        });
       }
       setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
     } catch (err) {
-      toast(String(err), 'error');
+      toast(errorMessage(err), 'error');
     }
-  }, [monitor, toast]);
+  }, [bumpCatalogGeneration, monitor, toast]);
 
   queueSettledRef.current = (event: QueueSettledEvent) => {
     if (event.pausedNow) {
@@ -315,7 +321,7 @@ export default function App() {
           rpc.call<AttentionItem[]>('attention.list'),
         ]);
         setNotes(noteList);
-        catalogGenerationRef.current += 1;
+        bumpCatalogGeneration();
         setAttention(attList);
         setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
         const currentId = selectedNoteIdRef.current;
@@ -348,10 +354,10 @@ export default function App() {
     (async () => {
       try {
         const savedPrefs = await rpc.call<UiPreferences>('ui.get_preferences');
-        if (active && savedPrefs) setPrefs({ ...DEFAULT_PREFERENCES, ...savedPrefs });
+        if (active && savedPrefs) hydratePrefs(savedPrefs);
         const readerState = await rpc.call<ReaderState>('ui.get_reader_state');
         if (active && readerState) {
-          readerPositionsRef.current = { ...(readerState.positions || {}) };
+          hydratePositions(readerState.positions);
           setCourseOrder(readerState.course_order || {});
           if (readerState.last_note) setSelectedNoteId(readerState.last_note);
           if (!readerState.setup_seen) setShowOnboarding(true);
@@ -377,19 +383,13 @@ export default function App() {
           if (active) setCourses(crs || []);
         }
       } catch (err) {
-        if (active) toast(String(err), 'error');
+        if (active) toast(errorMessage(err), 'error');
       }
     })();
     return () => {
       active = false;
     };
-  }, [refreshCore, toast]);
-
-  useEffect(() => {
-    const mode = applyThemeToDocument(prefs);
-    setResolvedTheme(mode);
-    void native.applyMaterial(prefs.material, mode === 'dark');
-  }, [prefs]);
+  }, [hydratePositions, hydratePrefs, refreshCore, toast]);
 
   useEffect(() => {
     if (!selectedNoteId) {
@@ -441,21 +441,6 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [searchQuery]);
-
-  const updatePrefs = useCallback(async (patch: Partial<UiPreferences>) => {
-    let previous: UiPreferences | null = null;
-    setPrefs((prev) => {
-      previous = prev;
-      return { ...prev, ...patch };
-    });
-    try {
-      const saved = await rpc.call<UiPreferences>('ui.save_preferences', patch);
-      if (saved) setPrefs(saved);
-    } catch (err) {
-      if (previous) setPrefs(previous);
-      toast(String(err), 'error');
-    }
-  }, [toast]);
 
   const handleUpdateCourseOrder = useCallback(async (term: string, order: string[]) => {
     setCourseOrder((prev) => ({ ...prev, [term]: order }));
@@ -549,27 +534,6 @@ export default function App() {
     onBatchExport: () => setExportOpen(true),
   });
 
-  const navigateToReaderLocation = useCallback((targetNoteId: string, request: ReaderLocationRequest) => {
-    if (activeNoteIdRef.current === targetNoteId && selectedNoteIdRef.current === targetNoteId) {
-      readerRef.current?.closeAnnotationsSummary();
-      readerRef.current?.openLocation(request);
-    } else {
-      setPendingLocation({ noteId: targetNoteId, request });
-      setSelectedNoteId(targetNoteId);
-    }
-  }, []);
-
-  const handleSelectNote = useCallback((id: string) => {
-    if (pendingLocationRef.current && pendingLocationRef.current.noteId !== id) {
-      setPendingLocation(null);
-    }
-    setSelectedNoteId(id);
-  }, []);
-
-  const handleReaderReady = useCallback(() => {
-    indexedGenerationRef.current = -1;
-  }, []);
-
   const reviewCount = notes.filter((n) => isReviewableNote(n)).length;
   const unpushedCount = notes.filter((n) => n.source === 'local' && n.status === 'approved').length;
   const primaryService = settings?.ai.services.find((s) => s.id === settings.ai.primary);
@@ -598,17 +562,8 @@ export default function App() {
           await rpc.call('attention.acknowledge', { ids });
           await refreshCore();
         }}
-        canReturnPosition={Boolean(returnTarget)}
-        onReturnPosition={() => {
-          if (!returnTarget) return;
-          const prev = returnTarget;
-          setReturnTarget(null);
-          if (!notes.some((n) => n.id === prev.noteId)) {
-            toast('原笔记已不在本机笔记库中', 'info');
-            return;
-          }
-          navigateToReaderLocation(prev.noteId, { position: prev.position });
-        }}
+        canReturnPosition={readerWorkspace.canReturnPosition}
+        onReturnPosition={readerWorkspace.handleReturnPosition}
         showTocButton={showTocButton}
         onToggleToc={() => readerRef.current?.toggleToc()}
         annotationSummaryOpen={annotationSummaryOpen}
@@ -642,11 +597,11 @@ export default function App() {
             searchMatchIds={searchMatchIds}
             courseOrder={courseOrder}
             onUpdateCourseOrder={(term, order) => void handleUpdateCourseOrder(term, order)}
-            onSelectNote={handleSelectNote}
-            initialPosition={selectedNoteId ? readerPositionsRef.current[selectedNoteId] : undefined}
-            pendingRequest={pendingLocation && activeNote && pendingLocation.noteId === activeNote.id ? pendingLocation.request : null}
-            onConsumePendingRequest={() => setPendingLocation(null)}
-            onReaderReady={handleReaderReady}
+            onSelectNote={readerWorkspace.handleSelectNote}
+            initialPosition={readerWorkspace.initialPosition}
+            pendingRequest={readerWorkspace.pendingRequest}
+            onConsumePendingRequest={readerWorkspace.consumePendingRequest}
+            onReaderReady={readerWorkspace.handleReaderReady}
             onApproveNote={async (note) => {
               // Match reader_view.py: approving while viewing a handout edition first switches back to the original note.
               if (note.handout_edition) {
@@ -701,148 +656,27 @@ export default function App() {
               setSection('workbench');
               setWbTab('workspace');
             }}
-            onOpenMaterials={(courseId) => {
-              setMaterialsCourseId(courseId);
-              setSection('workbench');
-              setWbTab('materials');
-            }}
-            onAnnotationUpsert={async (item) => {
-              const previous = annotations;
-              try {
-                await rpc.call('annotations.upsert', {
-                  payload: { ...item, note_id: item.note_id || selectedNoteId },
-                });
-                const next = await rpc.call<AnnotationItem[]>('annotations.list');
-                setAnnotations(next);
-              } catch (err) {
-                toast(String(err), 'error');
-                try {
-                  const fresh = await rpc.call<AnnotationItem[]>('annotations.list');
-                  setAnnotations(fresh);
-                } catch {
-                  setAnnotations([...previous]);
-                }
-              }
-            }}
-            onAnnotationDelete={async (id) => {
-              const previous = annotations;
-              try {
-                await rpc.call('annotations.delete', { id });
-                const next = await rpc.call<AnnotationItem[]>('annotations.list');
-                setAnnotations(next);
-              } catch (err) {
-                toast(String(err), 'error');
-                try {
-                  const fresh = await rpc.call<AnnotationItem[]>('annotations.list');
-                  setAnnotations(fresh);
-                } catch {
-                  setAnnotations([...previous]);
-                }
-              }
-            }}
+            onOpenMaterials={openMaterialsForCourse}
+            onAnnotationUpsert={readerWorkspace.handleAnnotationUpsert}
+            onAnnotationDelete={readerWorkspace.handleAnnotationDelete}
             onSummaryViewChanged={setAnnotationSummaryOpen}
             onAnnotationsVisibility={setAnnotationsHidden}
             onTocDrawerChange={(active) => setShowTocButton(active)}
-            onPosition={(noteId, position) => {
-              readerPositionsRef.current[noteId] = position;
-              void rpc.call('ui.save_reader_state', { positions: { [noteId]: position } });
-            }}
-            onLookupRelated={async (payload) => {
-              const source = selectedNoteIdRef.current;
-              if (!source || payload.sourceNoteId !== source) return;
-              const generation = catalogGenerationRef.current;
-              if (payload.annotationsOnly || indexedGenerationRef.current === generation) {
-                readerRef.current?.respondRelatedLookup(payload, null);
-                return;
-              }
+            onPosition={readerWorkspace.handlePosition}
+            onLookupRelated={readerWorkspace.handleLookupRelated}
+            onOpenRelatedTarget={readerWorkspace.handleOpenRelatedTarget}
+            onOpenAnnotationTarget={readerWorkspace.handleOpenAnnotationTarget}
+            onHandoutClick={readerWorkspace.handleHandoutClick}
+            onExportAnnotationSummary={async (payload) => {
               try {
-                const corpus = await rpc.call<unknown[]>('notes.related_corpus', { catalog: notes });
-                if (selectedNoteIdRef.current !== source || catalogGenerationRef.current !== generation) return;
-                indexedGenerationRef.current = generation;
-                readerRef.current?.respondRelatedLookup(payload, Array.isArray(corpus) ? corpus : []);
-              } catch {
-                if (selectedNoteIdRef.current !== source || catalogGenerationRef.current !== generation) return;
-                readerRef.current?.respondRelatedLookup(payload, false);
-              }
-            }}
-            onOpenRelatedTarget={(payload) => {
-              const target = resolveRelatedTargetNote(payload.noteId, notes);
-              if (!target) {
-                toast('该段落的原笔记不在本机，仍可查看引用摘录', 'info');
-                return;
-              }
-              if (!returnTarget && selectedNoteId) {
-                setReturnTarget({
-                  noteId: selectedNoteId,
-                  position: payload.returnPosition ?? readerRef.current?.currentPosition(),
+                const outcome = await executeAnnotationSummaryExport(payload, {
+                  callRpc: (method, params) => rpc.call(method, params),
+                  saveFile: native.saveFile,
+                  exportAnnotationSummaryPdf: native.exportAnnotationSummaryPdf,
                 });
-              }
-              navigateToReaderLocation(target.id, buildLocationRequestForRelated(payload));
-            }}
-            onOpenAnnotationTarget={(payload) => {
-              const target = resolveAnnotationTargetNote(payload, notes);
-              if (!target) {
-                toast('未在本机笔记库中找到对应课次', 'info');
-                return;
-              }
-              if (payload.returnPosition && !returnTarget && selectedNoteId && target.id !== selectedNoteId) {
-                setReturnTarget({
-                  noteId: selectedNoteId,
-                  position: payload.returnPosition,
-                });
-              }
-              navigateToReaderLocation(target.id, buildLocationRequestForAnnotation(payload));
-            }}
-            onHandoutClick={(index, page) => {
-              const resolution = resolveHandoutClick(activeNote, materials, index, page);
-              if (resolution.kind === 'ignore') return;
-              if (resolution.kind === 'open_materials') {
-                setMaterialsCourseId(resolution.courseId);
-                setSection('workbench');
-                setWbTab('materials');
-                return;
-              }
-              if (resolution.kind === 'missing') {
-                toast(resolution.message, resolution.isError ? 'error' : 'info');
-                return;
-              }
-              void native.openPath(resolution.path).catch((err) => toast(String(err), 'error'));
-              if (resolution.page > 0) {
-                toast(`引用页 · 第 ${resolution.page} 页`, 'info');
-              }
-            }}
-            onExportAnnotationSummary={async ({ format, title, items }) => {
-              if (!items || items.length === 0) {
-                toast('当前没有可导出的标记', 'info');
-                return;
-              }
-              const safeTitle = title || '课程标记与疑点汇总';
-              try {
-                if (format === 'pdf') {
-                  const target = await native.saveFile({
-                    title: '导出标记汇总 PDF',
-                    default_name: `${safeTitle}.pdf`,
-                    extensions: ['pdf'],
-                  });
-                  if (!target) return;
-                  await native.exportAnnotationSummaryPdf(items, safeTitle, target);
-                  toast(`已导出标记汇总 PDF 至 ${target}`, 'success');
-                } else {
-                  const target = await native.saveFile({
-                    title: '导出标记汇总 Markdown',
-                    default_name: `${safeTitle}.md`,
-                    extensions: ['md'],
-                  });
-                  if (!target) return;
-                  await rpc.call('annotations.export_markdown', {
-                    path: target,
-                    items,
-                    title: safeTitle,
-                  });
-                  toast(`已导出标记汇总至 ${target}`, 'success');
-                }
+                if (outcome) toast(outcome.text, outcome.kind);
               } catch (err) {
-                toast(String(err), 'error');
+                toast(errorMessage(err), 'error');
               }
             }}
             theme={resolvedTheme}
@@ -911,15 +745,14 @@ export default function App() {
                       await applyQueueResponse(res);
                       toast('识别队列已继续', 'success');
                     } catch (err) {
-                      const msg = String(err);
-                      if (msg.includes('SummaryReviewBlocked')) {
+                      if (isReviewBlockedError(err)) {
                         const jobs = monitor.getQueue().jobs;
-                        const blocked = jobs
-                          .filter((j) => j.review_blocked || (j.status === 'failed' && String(j.error || '').includes('SummaryReviewBlocked')))
-                          .map((j) => j.id);
-                        setBlockedReviewIds(blocked.length > 0 ? blocked : jobs.filter((j) => j.status === 'failed').map((j) => j.id));
+                        const blocked = jobs.filter((j) => j.review_blocked).map((j) => j.id);
+                        setBlockedReviewIds(
+                          blocked.length > 0 ? blocked : jobs.filter((j) => j.status === 'failed').map((j) => j.id)
+                        );
                       } else {
-                        toast(msg, 'error');
+                        toast(errorMessage(err), 'error');
                       }
                     }
                   }}
@@ -1292,153 +1125,20 @@ export default function App() {
           defaultIncludeAnnotations={prefs.export_annotations}
           onClose={() => setExportOpen(false)}
           onExport={async (opts) => {
-            setExportOpen(false);
-            const scopeNotes =
-              opts.scope === 'current'
-                ? activeNote ? [activeNote] : []
-                : opts.scope === 'course' && activeNote
-                ? notes.filter((n) => n.course_id === activeNote.course_id)
-                : notes;
-            if (scopeNotes.length === 0) return;
-
             try {
-              if (opts.format === 'markdown') {
-                if (opts.scope === 'current' && activeNote) {
-                  const target = await native.saveFile({
-                    title: '导出 Markdown 笔记',
-                    default_name: `${activeNote.course_title}-${activeNote.title}.md`,
-                    extensions: ['md'],
-                  });
-                  if (target) {
-                    await rpc.call('notes.export_markdown', {
-                      note_id: activeNote.id,
-                      path: target,
-                      include_annotations: opts.includeAnnotations,
-                      handouts: opts.includeHandout,
-                      images: opts.includeFigures,
-                      transcript: opts.includeTranscript,
-                    });
-                    toast(`已导出至 ${target}`, 'success');
-                  }
-                } else {
-                  const dir = await native.pickDirectory('选择批量导出目录');
-                  if (dir) {
-                    const res = await rpc.call<{ count: number }>('notes.export_markdown_batch', {
-                      note_ids: scopeNotes.map((n) => n.id),
-                      directory: dir,
-                      include_annotations: opts.includeAnnotations,
-                      handouts: opts.includeHandout,
-                      images: opts.includeFigures,
-                      transcript: opts.includeTranscript,
-                    });
-                    toast(`已批量导出 ${res.count} 讲 Markdown 至 ${dir}`, 'success');
-                  }
-                }
-              } else if (opts.format === 'pdf') {
-                type ExportPayloadRes = {
-                  note: Record<string, unknown>;
-                  annotations: AnnotationItem[];
-                  stem: string;
-                };
-                if (opts.scope === 'current' && activeNote) {
-                  const target = await native.saveFile({
-                    title: '导出 PDF 笔记',
-                    default_name: `${activeNote.course_title}-${activeNote.title}.pdf`,
-                    extensions: ['pdf'],
-                  });
-                  if (!target) return;
-                  const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
-                    note_id: activeNote.id,
-                    include_annotations: opts.includeAnnotations,
-                    handouts: opts.includeHandout,
-                    images: opts.includeFigures,
-                    transcript: opts.includeTranscript,
-                  });
-                  await native.exportNotePdf(
-                    exp.note,
-                    {
-                      print: true,
-                      includeAnnotations: opts.includeAnnotations,
-                      annotations: exp.annotations,
-                      transcript: opts.includeTranscript,
-                    },
-                    target
-                  );
-                  toast(`已导出 PDF 至 ${target}`, 'success');
-                } else {
-                  const dir = await native.pickDirectory('选择批量 PDF 导出目录');
-                  if (!dir) return;
-                  const payloads: ExportPayloadRes[] = [];
-                  for (const n of scopeNotes) {
-                    const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
-                      note_id: n.id,
-                      include_annotations: opts.includeAnnotations,
-                      handouts: opts.includeHandout,
-                      images: opts.includeFigures,
-                      transcript: opts.includeTranscript,
-                    });
-                    payloads.push(exp);
-                  }
-                  const planned = await rpc.call<{ paths: string[] }>('notes.plan_export_paths', {
-                    directory: dir,
-                    notes: payloads.map((p) => p.note),
-                    suffix: '.pdf',
-                  });
-                  const jobs = payloads.map((exp, idx) => ({
-                    payload: exp.note,
-                    options: {
-                      print: true,
-                      includeAnnotations: opts.includeAnnotations,
-                      annotations: exp.annotations,
-                      transcript: opts.includeTranscript,
-                    },
-                    output_path: planned.paths[idx],
-                    no_overwrite: true,
-                  }));
-                  const paths = await native.exportBatchPdf(jobs);
-                  toast(`已导出 ${paths.length} 份 PDF 至 ${dir}`, 'success');
-                }
-              } else {
-                type ExportPayloadRes = {
-                  note: Record<string, unknown>;
-                  annotations: AnnotationItem[];
-                  stem: string;
-                };
-                const defaultName =
-                  opts.scope === 'course' && activeNote
-                    ? `${activeNote.course_title}-合集.pdf`
-                    : 'iCourseNotes-全部笔记合集.pdf';
-                const target = await native.saveFile({
-                  title: '导出合并 PDF',
-                  default_name: defaultName,
-                  extensions: ['pdf'],
-                });
-                if (!target) return;
-                const entries = [];
-                for (const n of scopeNotes) {
-                  const exp = await rpc.call<ExportPayloadRes>('notes.export_payload', {
-                    note_id: n.id,
-                    include_annotations: opts.includeAnnotations,
-                    handouts: opts.includeHandout,
-                    images: opts.includeFigures,
-                    transcript: opts.includeTranscript,
-                  });
-                  entries.push({
-                    note: exp.note,
-                    payload: exp.note,
-                    options: {
-                      print: true,
-                      includeAnnotations: opts.includeAnnotations,
-                      annotations: exp.annotations,
-                      transcript: opts.includeTranscript,
-                    },
-                  });
-                }
-                await native.exportMergedPdf(entries, target);
-                toast(`已合并导出 ${entries.length} 讲 PDF 至 ${target}`, 'success');
-              }
+              const outcome = await executeNoteExport(opts, notes, activeNote, {
+                callRpc: (method, params) => rpc.call(method, params),
+                saveFile: native.saveFile,
+                pickDirectory: native.pickDirectory,
+                exportNotePdf: native.exportNotePdf,
+                exportBatchPdf: native.exportBatchPdf,
+                exportMergedPdf: native.exportMergedPdf,
+                exportAnnotationSummaryPdf: native.exportAnnotationSummaryPdf,
+              });
+              setExportOpen(false);
+              if (outcome) toast(outcome.text, outcome.kind);
             } catch (err) {
-              toast(String(err), 'error');
+              toast(errorMessage(err), 'error');
             }
           }}
         />

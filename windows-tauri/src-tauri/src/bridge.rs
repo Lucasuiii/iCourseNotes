@@ -9,10 +9,55 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
+
+const APP_ERROR_CODE: i64 = -32000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RpcErrorPayload {
+    pub code: i64,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl RpcErrorPayload {
+    pub fn transport(message: impl Into<String>) -> Self {
+        Self {
+            code: APP_ERROR_CODE,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    pub fn from_json_error(err: &Value) -> Self {
+        let code = err
+            .get("code")
+            .and_then(|c| c.as_i64())
+            .unwrap_or(APP_ERROR_CODE);
+        let message = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("后端处理失败")
+            .to_string();
+        let data = err.get("data").cloned();
+        Self {
+            code,
+            message,
+            data,
+        }
+    }
+}
+
+impl std::fmt::Display for RpcErrorPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -109,7 +154,7 @@ struct Lifecycle {
     job: Option<WindowsJob>,
 }
 
-type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
+type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, RpcErrorPayload>>>;
 
 pub struct PythonBridge {
     workspace: Option<PathBuf>,
@@ -228,7 +273,7 @@ impl PythonBridge {
     async fn fail_all_pending(pending: &Arc<Mutex<PendingMap>>, message: &str) {
         let mut guard = pending.lock().await;
         for (_, tx) in guard.drain() {
-            let _ = tx.send(Err(message.to_string()));
+            let _ = tx.send(Err(RpcErrorPayload::transport(message)));
         }
     }
 
@@ -354,12 +399,7 @@ impl PythonBridge {
                 };
                 if let Some(tx) = tx {
                     if let Some(err) = parsed.get("error") {
-                        let msg = err
-                            .get("message")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("后端处理失败")
-                            .to_string();
-                        let _ = tx.send(Err(msg));
+                        let _ = tx.send(Err(RpcErrorPayload::from_json_error(err)));
                     } else {
                         let result = parsed.get("result").cloned().unwrap_or(Value::Null);
                         let _ = tx.send(Ok(result));
@@ -404,6 +444,16 @@ impl PythonBridge {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_structured(method, params)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    pub async fn call_structured(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcErrorPayload> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let payload = json!({
             "jsonrpc": "2.0",
@@ -411,13 +461,15 @@ impl PythonBridge {
             "method": method,
             "params": params,
         });
-        let mut line =
-            serde_json::to_string(&payload).map_err(|e| format!("序列化请求失败: {e}"))?;
+        let mut line = serde_json::to_string(&payload)
+            .map_err(|e| RpcErrorPayload::transport(format!("序列化请求失败: {e}")))?;
         line.push('\n');
 
         let mut attempt = 0;
         let rx = loop {
-            self.ensure_started().await?;
+            self.ensure_started()
+                .await
+                .map_err(RpcErrorPayload::transport)?;
             let (tx, rx) = oneshot::channel();
             {
                 let mut pending_guard = self.pending.lock().await;
@@ -443,23 +495,25 @@ impl PythonBridge {
                 }
                 Err(None) => {
                     self.pending.lock().await.remove(&id);
-                    return Err("Python 后端 stdin 不可用。".into());
+                    return Err(RpcErrorPayload::transport("Python 后端 stdin 不可用。"));
                 }
                 Err(Some(e)) => {
                     self.pending.lock().await.remove(&id);
                     self.kill_and_clear_child().await;
                     Self::fail_all_pending(&self.pending, "Python 后端连接已中断。").await;
-                    return Err(format!("写入 Python 后端失败: {e}"));
+                    return Err(RpcErrorPayload::transport(format!(
+                        "写入 Python 后端失败: {e}"
+                    )));
                 }
             }
         };
 
         match tokio::time::timeout(Self::timeout_for(method), rx).await {
             Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err("等待后端响应被中断。".into()),
+            Ok(Err(_)) => Err(RpcErrorPayload::transport("等待后端响应被中断。")),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
-                Err(format!("后端请求超时: {method}"))
+                Err(RpcErrorPayload::transport(format!("后端请求超时: {method}")))
             }
         }
     }
@@ -509,9 +563,31 @@ impl PythonBridge {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_log_line, PythonBridge};
+    use super::{append_log_line, PythonBridge, RpcErrorPayload};
+    use serde_json::json;
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn rpc_error_payload_preserves_code_message_and_data() {
+        let raw = json!({
+            "code": -32001,
+            "message": "需要确认摘要审查",
+            "data": { "error_type": "ClientError" }
+        });
+        let parsed = RpcErrorPayload::from_json_error(&raw);
+        assert_eq!(parsed.code, -32001);
+        assert_eq!(parsed.message, "需要确认摘要审查");
+        assert_eq!(
+            parsed.data,
+            Some(json!({ "error_type": "ClientError" }))
+        );
+        let wire = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(wire["code"], -32001);
+        assert_eq!(wire["message"], "需要确认摘要审查");
+        assert_eq!(wire["data"]["error_type"], "ClientError");
+        assert_eq!(parsed.to_string(), "需要确认摘要审查");
+    }
 
     #[test]
     fn timeout_scaling_matches_operation_class() {

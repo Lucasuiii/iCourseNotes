@@ -2125,5 +2125,175 @@ class Stage2IsolationAndLifecycleTests(unittest.TestCase):
             self.assertTrue(cuda_setup._pid_alive(1234))
 
 
+class Stage4RpcGovernanceTests(unittest.TestCase):
+    def test_domain_errors_surface_real_messages_and_codes(self):
+        from scripts.mac_otp_enrollment import EnrollmentError
+        from src.ai.handouts import InvalidHandout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            class ErrorController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.materials = types.SimpleNamespace(
+                        generate=self._gen,
+                        references=lambda: {},
+                    )
+
+                def _gen(self, _ctrl, _note_id, _plan):
+                    raise InvalidHandout('补充位置、引用或排版未通过检查，保留原文。')
+
+                def save_summary_prompts(self, _payload):
+                    raise ValueError('课程提示词不能超过 2000 个字符')
+
+            server = rpc.RpcServer(ErrorController, Path(tmp), max_workers=2)
+            try:
+                # EnrollmentError on start & step
+                with patch('scripts.mac_otp_enrollment.Enrollment') as mock_cls:
+                    mock_cls.return_value.step.side_effect = EnrollmentError('短信验证码错误或已过期。')
+                    start_res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'enrollment.start',
+                        'params': {'stuid': '2026001', 'password': 'secret'},
+                    })
+                    self.assertEqual(start_res['error']['code'], rpc.APP_ERROR)
+                    self.assertEqual(start_res['error']['message'], '短信验证码错误或已过期。')
+                    self.assertEqual(start_res['error']['data']['error_type'], 'EnrollmentError')
+
+                    server._enrollment = mock_cls.return_value
+                    step_res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'method': 'enrollment.step',
+                        'params': {'action': 'bind', 'value': '123456'},
+                    })
+                    self.assertEqual(step_res['error']['message'], '短信验证码错误或已过期。')
+                    self.assertEqual(step_res['error']['data']['error_type'], 'EnrollmentError')
+
+                # InvalidHandout on materials.generate
+                gen_res = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 3,
+                    'method': 'materials.generate',
+                    'params': {'note_id': 'local:1', 'plan': {'file': {'path': 'a.pdf', 'id': '1', 'digest': 'd'}}},
+                })
+                self.assertEqual(gen_res['error']['code'], rpc.APP_ERROR)
+                self.assertIn('补充位置', gen_res['error']['message'])
+                self.assertEqual(gen_res['error']['data']['error_type'], 'InvalidHandout')
+
+                # ValueError on prompts.save
+                prm_res = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 4,
+                    'method': 'prompts.save',
+                    'params': {'payload': {'active_profile_id': 'default', 'profiles': [], 'courses': {'101': 'x'}}},
+                })
+                self.assertEqual(prm_res['error']['code'], rpc.INVALID_PARAMS)
+                self.assertIn('2000', prm_res['error']['message'])
+                self.assertEqual(prm_res['error']['data']['error_type'], 'ValueError')
+            finally:
+                server.close()
+
+    def test_prompts_save_preserves_existing_course_metadata(self):
+        from src.ai import summary_prompts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file = Path(tmp) / 'summary-prompts.json'
+            summary_prompts.save_config({
+                'active_profile': 'default',
+                'profiles': [],
+                'course_instructions': {
+                    '101': {
+                        'instructions': '旧指令',
+                        'course_title': '数据结构与算法',
+                        'term_label': '2026-2027 秋季学期',
+                    }
+                },
+            }, path=prompt_file)
+
+            class PromptController(FakeController):
+                def summary_prompts(self):
+                    return summary_prompts.load_config(prompt_file)
+
+                def save_summary_prompts(self, payload):
+                    return summary_prompts.save_config(payload, path=prompt_file)
+
+            server = rpc.RpcServer(PromptController, Path(tmp), max_workers=1)
+            try:
+                got = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'prompts.get'})['result']
+                self.assertEqual(got['course_meta']['101']['course_title'], '数据结构与算法')
+                self.assertEqual(got['course_meta']['101']['term_label'], '2026-2027 秋季学期')
+
+                # Simulate UI sending only edited course text without course_meta.
+                saved = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 2,
+                    'method': 'prompts.save',
+                    'params': {'payload': {
+                        'active_profile_id': 'default',
+                        'profiles': got['profiles'],
+                        'courses': {'101': '新指令：强化证明过程'},
+                    }},
+                })['result']
+                self.assertEqual(saved['courses']['101'], '新指令：强化证明过程')
+                self.assertEqual(saved['course_meta']['101']['course_title'], '数据结构与算法')
+                self.assertEqual(saved['course_meta']['101']['term_label'], '2026-2027 秋季学期')
+
+                persisted = summary_prompts.load_config(prompt_file)
+                self.assertEqual(persisted['course_instructions']['101']['course_title'], '数据结构与算法')
+                self.assertEqual(persisted['course_instructions']['101']['term_label'], '2026-2027 秋季学期')
+            finally:
+                server.close()
+
+    def test_materials_generate_does_not_hold_materials_lock(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entered = threading.Event()
+            release = threading.Event()
+
+            class ConcurrentMaterialsController(FakeController):
+                def __init__(self, ws):
+                    super().__init__(ws)
+                    self.materials = types.SimpleNamespace(
+                        generate=self._gen,
+                        references=lambda: {'101': []},
+                    )
+
+                def _gen(self, _ctrl, _note_id, _plan):
+                    entered.set()
+                    release.wait(timeout=3)
+
+                def display_note(self, note_id):
+                    return {'id': note_id, 'title': 'ok', 'course_id': '101', 'date': '2026-12-24'}
+
+            server = rpc.RpcServer(ConcurrentMaterialsController, Path(tmp), max_workers=2)
+            try:
+                gen_result = {}
+
+                def run_gen():
+                    gen_result['res'] = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'materials.generate',
+                        'params': {'note_id': 'local:1', 'plan': {}},
+                    })
+
+                t = threading.Thread(target=run_gen)
+                t.start()
+                self.assertTrue(entered.wait(timeout=2))
+
+                # Concurrent materials.references must return immediately without waiting for LLM generation.
+                refs_res = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'materials.references'})
+                self.assertEqual(refs_res['result'], {'101': []})
+
+                release.set()
+                t.join(timeout=2)
+                self.assertTrue(gen_result['res']['result']['ok'])
+            finally:
+                release.set()
+                server.close()
+
+
 if __name__ == '__main__':
     unittest.main()

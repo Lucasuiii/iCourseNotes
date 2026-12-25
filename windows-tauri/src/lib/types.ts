@@ -307,6 +307,7 @@ export interface SummaryPromptsSnapshot {
   active_profile_id: string;
   profiles: SummaryStyleProfile[];
   courses: Record<string, string>;
+  course_meta?: Record<string, { course_title?: string; term_label?: string }>;
 }
 
 export interface RemoteComparison {

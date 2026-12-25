@@ -605,22 +605,37 @@ def _normalize_prompts(snap: dict[str, Any]) -> dict[str, Any]:
             'builtin': True,
         })
     courses: dict[str, str] = {}
+    course_meta: dict[str, dict[str, str]] = {}
     for cid, entry in (snap.get('course_instructions') or {}).items():
+        key = str(cid)
         if isinstance(entry, dict):
-            courses[str(cid)] = str(entry.get('instructions') or '')
+            courses[key] = str(entry.get('instructions') or '')
+            meta: dict[str, str] = {}
+            if entry.get('course_title'):
+                meta['course_title'] = str(entry['course_title'])
+            if entry.get('term_label'):
+                meta['term_label'] = str(entry['term_label'])
+            if meta:
+                course_meta[key] = meta
         elif isinstance(entry, str):
-            courses[str(cid)] = entry
+            courses[key] = entry
     active_id = str(snap.get('active_profile') or 'default')
     if not any(p['id'] == active_id for p in profiles):
         active_id = 'default'
-    return {
+    out: dict[str, Any] = {
         'active_profile_id': active_id,
         'profiles': profiles,
         'courses': courses,
     }
+    if course_meta:
+        out['course_meta'] = course_meta
+    return out
 
 
-def _denormalize_prompts_to_backend(payload: dict[str, Any]) -> dict[str, Any]:
+def _denormalize_prompts_to_backend(
+    payload: dict[str, Any],
+    existing_course_instructions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Convert UI SummaryPromptsSnapshot into src.ai.summary_prompts.normalize_config shape."""
     if 'course_instructions' in payload and 'active_profile' in payload:
         return payload
@@ -637,10 +652,26 @@ def _denormalize_prompts_to_backend(payload: dict[str, Any]) -> dict[str, Any]:
             'name': str(p.get('name') or '').strip(),
             'content': str(p.get('content') if 'content' in p else p.get('instructions') or ''),
         })
-    course_instructions: dict[str, str] = {}
+    incoming_meta = payload.get('course_meta') if isinstance(payload.get('course_meta'), dict) else {}
+    existing_ci = existing_course_instructions if isinstance(existing_course_instructions, dict) else {}
+    course_instructions: dict[str, Any] = {}
     for cid, text in (payload.get('courses') or {}).items():
-        if isinstance(text, str) and text.strip():
-            course_instructions[str(cid)] = text
+        if not isinstance(text, str) or not text.strip():
+            continue
+        key = str(cid)
+        meta_in = incoming_meta.get(key) if isinstance(incoming_meta.get(key), dict) else {}
+        prev_in = existing_ci.get(key) if isinstance(existing_ci.get(key), dict) else {}
+        course_title = str(meta_in.get('course_title') or prev_in.get('course_title') or '').strip()
+        term_label = str(meta_in.get('term_label') or prev_in.get('term_label') or '').strip()
+        if course_title or term_label:
+            entry: dict[str, str] = {'instructions': text}
+            if course_title:
+                entry['course_title'] = course_title
+            if term_label:
+                entry['term_label'] = term_label
+            course_instructions[key] = entry
+        else:
+            course_instructions[key] = text
     return {
         'active_profile': active_id,
         'profiles': custom_profiles,
@@ -991,9 +1022,7 @@ class RpcServer:
             'settings.update_cloud': lambda p: self.controller().update_cloud(str(p['repo']), str(p.get('ids', ''))),
             'ai.list_models': self._handle_ai_list_models,
             'prompts.get': lambda _p: _normalize_prompts(self.controller().summary_prompts()),
-            'prompts.save': lambda p: _normalize_prompts(
-                self.controller().save_summary_prompts(_denormalize_prompts_to_backend(dict(p.get('payload') or {})))
-            ),
+            'prompts.save': self._handle_prompts_save,
             'env.prepare_model': self._handle_prepare_model,
             'env.install_cuda': self._handle_install_cuda,
             'env.install_ffmpeg': self._handle_install_ffmpeg,
@@ -1345,14 +1374,36 @@ class RpcServer:
             return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references())}
 
     def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
+        from src.ai.handouts import InvalidHandout
         note_id = str(params['note_id'])
         plan = dict(params['plan'])
         if isinstance(plan.get('file'), dict):
             plan['file'] = _canonical_material_ref(plan['file'])
-        with self._materials_lock:
-            ctrl = self.controller()
+        ctrl = self.controller()
+        # Do not hold `_materials_lock` across multi-minute PDF rendering and LLM calls;
+        # `Materials.generate` verifies base note identity before saving atomically.
+        try:
             ctrl.materials.generate(ctrl, note_id, plan)
-            return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+        except InvalidHandout as err:
+            raise _RpcError(APP_ERROR, str(err), {'error_type': 'InvalidHandout'}) from None
+        return {'ok': True, 'note': _normalize_note(ctrl.display_note(note_id))}
+
+    def _handle_prompts_save(self, params: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(params.get('payload') or {})
+        ctrl = self.controller()
+        existing_ci: dict[str, Any] | None = None
+        try:
+            current = ctrl.summary_prompts()
+            if isinstance(current, dict) and isinstance(current.get('course_instructions'), dict):
+                existing_ci = current['course_instructions']
+        except Exception:
+            existing_ci = None
+        backend_payload = _denormalize_prompts_to_backend(payload, existing_course_instructions=existing_ci)
+        try:
+            saved = ctrl.save_summary_prompts(backend_payload)
+        except ValueError as err:
+            raise _RpcError(INVALID_PARAMS, str(err), {'error_type': 'ValueError'}) from None
+        return _normalize_prompts(saved)
 
     def _handle_materials_restore(self, params: dict[str, Any]) -> dict[str, Any]:
         note_id = str(params['note_id'])
@@ -1594,7 +1645,7 @@ class RpcServer:
         return {'id': uid, 'name': name, 'path': str(path)}
 
     def _handle_enrollment_start(self, params: dict[str, Any]) -> dict[str, Any]:
-        from scripts.mac_otp_enrollment import Enrollment
+        from scripts.mac_otp_enrollment import Enrollment, EnrollmentError
         stuid = str(params.get('stuid') or '').strip()
         password = str(params.get('password') or '')
         if not stuid or not password:
@@ -1602,7 +1653,10 @@ class RpcServer:
         with self._enrollment_lock:
             self._close_enrollment_locked()
             self._enrollment = Enrollment()
-            result = self._enrollment.step('login', {'student': stuid, 'password': password})
+            try:
+                result = self._enrollment.step('login', {'student': stuid, 'password': password})
+            except EnrollmentError as err:
+                raise _RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
             return dict(result) if isinstance(result, dict) else {'stage': 'unknown'}
 
     def _handle_enrollment_step(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1611,7 +1665,12 @@ class RpcServer:
         with self._enrollment_lock:
             if self._enrollment is None:
                 raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
-            result = self._enrollment.step(action, value)
+            try:
+                result = self._enrollment.step(action, value)
+            except Exception as err:
+                if type(err).__name__ == 'EnrollmentError' and type(err).__module__ == 'scripts.mac_otp_enrollment':
+                    raise _RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
+                raise
             if not isinstance(result, dict):
                 return {'stage': 'unknown'}
             secret = result.get('secret')

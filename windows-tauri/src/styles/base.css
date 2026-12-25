@@ -1,0 +1,324 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-paper);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input, textarea, select, code, pre, .selectable {
+  user-select: text;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input[type="checkbox"]:not(.switch),
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 1px;
+}
+
+/* Custom crisp scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 110, 95, 0.22);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 110, 95, 0.36);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* App Shell */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  background: var(--bg-paper);
+  position: relative;
+  overflow: hidden;
+}
+
+/* Allow Windows 11 Mica / Acrylic vibrancy to show through chrome when enabled */
+:root[data-material="mica"],
+:root[data-material="mica"] body,
+:root[data-material="mica"] #root,
+:root[data-material="mica"] .app-shell,
+:root[data-material="acrylic"],
+:root[data-material="acrylic"] body,
+:root[data-material="acrylic"] #root,
+:root[data-material="acrylic"] .app-shell {
+  background: transparent;
+}
+
+:root[data-material="mica"] .sidebar,
+:root[data-material="mica"] .wb-sidebar,
+:root[data-material="acrylic"] .sidebar,
+:root[data-material="acrylic"] .wb-sidebar {
+  background: var(--bg-titlebar);
+  backdrop-filter: blur(16px) saturate(135%);
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+}
+
+.app-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.section-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-height: 0;
+  transition: opacity var(--duration-fast) var(--ease-fluent);
+}
+
+.section-layer.hidden {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+/* Unified Fluent Titlebar — true 3-column grid keeps principal nav visually centered */
+.titlebar {
+  height: var(--titlebar-height);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  background: var(--bg-titlebar);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 40;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.titlebar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.segmented-control {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.segmented-item {
+  border: none;
+  background: transparent;
+  padding: 4px 16px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent), box-shadow var(--duration-fast) var(--ease-fluent);
+}
+
+.segmented-item:hover:not(.active) {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.segmented-item.active {
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(40, 30, 15, 0.08), 0 0 0 0.5px var(--border);
+}
+
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+
+.titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+}
+
+.titlebar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 3px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 12px;
+  flex-shrink: 0;
+  transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent), border-color var(--duration-fast) var(--ease-fluent);
+}
+
+.icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attention-quiet {
+  color: var(--text-muted);
+}
+
+.attention-quiet.has-items {
+  color: var(--status-warn);
+  padding: 0 7px;
+}
+
+.attention-quiet.has-problem {
+  color: var(--status-danger);
+}
+
+/* Understated background recognition progress — no loud pill competing with reading */
+.running-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent);
+}
+
+.running-quiet:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pulse-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  position: relative;
+  flex-shrink: 0;
+}
+
+.pulse-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  opacity: 0;
+  animation: pulse-ring 1.8s var(--ease-fluent) infinite;
+}
+
+@keyframes pulse-ring {
+  0% { transform: scale(0.7); opacity: 0.7; }
+  100% { transform: scale(1.6); opacity: 0; }
+}
+
+/* Windows 11 Caption Controls */
+.caption-controls {
+  display: flex;
+  align-items: stretch;
+  height: var(--titlebar-height);
+  flex-shrink: 0;
+}
+
+.caption-btn {
+  width: 44px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  transition: background var(--duration-fast) var(--ease-fluent), color var(--duration-fast) var(--ease-fluent);
+}
+
+.caption-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.caption-btn.close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+

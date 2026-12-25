@@ -19,10 +19,10 @@ pub async fn rpc_call(
     state: State<'_, AppState>,
     method: String,
     params: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, crate::bridge::RpcErrorPayload> {
     state
         .bridge
-        .call(&method, params.unwrap_or(Value::Object(Default::default())))
+        .call_structured(&method, params.unwrap_or(Value::Object(Default::default())))
         .await
 }
 

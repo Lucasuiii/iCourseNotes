@@ -251,7 +251,7 @@ def _current_term_label() -> str:
         from scripts.local_history import note_cache
         from src.api.personal_courses import terms
         year, season = terms()[0]
-        code = f"{year}-{year + 1}{'1' if season == 'fall' else '2'}"
+        code = f'{year}-{year + 1}1' if season == 'fall' else f'{year - 1}-{year}2'
         return note_cache.term_label(code)
     except Exception:
         return ''
@@ -977,22 +977,9 @@ class RpcServer:
             'sync.compare_remote': lambda p: _normalize_compare_remote(
                 str(p['note_id']), self.controller().compare_remote(str(p['note_id']))
             ),
-            'sync.keep_remote': lambda p: self.controller().keep_remote(
-                str(p['note_id']),
-                remote_sha256=str(p['remote_sha256']),
-            ),
-            'sync.publish': lambda p: self.controller().publish(
-                str(p['note_id']),
-                overwrite_sha256=p.get('overwrite_sha256'),
-                expected_sha256=p.get('expected_sha256'),
-                email=False,
-                dry_run=bool(p.get('dry_run', False)),
-            ),
-            'sync.publish_many': lambda p: self.controller().publish_many(
-                list(p.get('requests') or []),
-                email=False,
-                dry_run=bool(p.get('dry_run', False)),
-            ),
+            'sync.keep_remote': self._handle_keep_remote,
+            'sync.publish': self._handle_publish,
+            'sync.publish_many': self._handle_publish_many,
             'sync.local_titles': self._handle_local_titles,
             'sync.save_local_title': lambda p: self.controller().save_local_title(
                 str(p['sub_id']), str(p.get('topic', ''))
@@ -1102,19 +1089,63 @@ class RpcServer:
         return [_normalize_local_title(r) for r in rows if isinstance(r, dict)]
 
     def _handle_sync_notes(self, params: dict[str, Any]) -> Any:
-        result = self.controller().sync_notes(
-            share_titles=bool(params.get('share_titles', False)),
-            update_shared_titles=bool(params.get('update_shared_titles', False)),
-        )
+        try:
+            result = self.controller().sync_notes(
+                share_titles=bool(params.get('share_titles', False)),
+                update_shared_titles=bool(params.get('update_shared_titles', False)),
+            )
+        except Exception:
+            with self._state_lock:
+                self._last_sync_remote_sha = None
+            raise
         if isinstance(result, dict):
             notes_res = result.get('notes')
             notes_ok = (notes_res.get('ok') is True) if isinstance(notes_res, dict) else bool(result.get('ok', True))
             rev = result.get('revision') or (notes_res.get('revision') if isinstance(notes_res, dict) else None)
-            if notes_ok and isinstance(rev, str) and rev.strip():
-                clean_rev = rev.strip()
-                with self._state_lock:
+            with self._state_lock:
+                if notes_ok and isinstance(rev, str) and rev.strip():
+                    clean_rev = rev.strip()
                     self._last_sync_local_sha = clean_rev
                     self._last_sync_remote_sha = clean_rev
+                elif not notes_ok:
+                    self._last_sync_remote_sha = None
+        return result
+
+    def _handle_keep_remote(self, params: dict[str, Any]) -> Any:
+        result = self.controller().keep_remote(
+            str(params['note_id']),
+            remote_sha256=str(params['remote_sha256']),
+        )
+        with self._state_lock:
+            self._last_sync_remote_sha = None
+        return result
+
+    def _handle_publish(self, params: dict[str, Any]) -> Any:
+        dry_run = bool(params.get('dry_run', False))
+        result = self.controller().publish(
+            str(params['note_id']),
+            overwrite_sha256=params.get('overwrite_sha256'),
+            expected_sha256=params.get('expected_sha256'),
+            email=False,
+            dry_run=dry_run,
+        )
+        if not dry_run and isinstance(result, dict) and result.get('status') == 'published':
+            with self._state_lock:
+                self._last_sync_remote_sha = None
+        return result
+
+    def _handle_publish_many(self, params: dict[str, Any]) -> Any:
+        dry_run = bool(params.get('dry_run', False))
+        result = self.controller().publish_many(
+            list(params.get('requests') or []),
+            email=False,
+            dry_run=dry_run,
+        )
+        if not dry_run and isinstance(result, dict):
+            rows = result.get('results') or []
+            if any(isinstance(r, dict) and r.get('status') == 'published' for r in rows):
+                with self._state_lock:
+                    self._last_sync_remote_sha = None
         return result
 
     def _handle_scan(self, params: dict[str, Any]) -> dict[str, Any]:

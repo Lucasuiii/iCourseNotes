@@ -106,7 +106,9 @@ export class RecognitionMonitor {
   private hardwareTimer: ReturnType<typeof setTimeout> | null = null;
   private statusInFlight = false;
   private hardwareInFlight = false;
+  private active = true;
   private disposed = false;
+  private visibilityBound = false;
   private epoch = 0;
 
   private initialized = false;
@@ -114,7 +116,7 @@ export class RecognitionMonitor {
   private lastSettledSignature = '';
 
   private readonly handleVisibilityChange = () => {
-    if (this.disposed) return;
+    if (!this.active || this.disposed) return;
     if (!isDocumentHidden()) {
       if (isQueueActive(this.queue)) {
         this.clearStatusTimer();
@@ -137,10 +139,36 @@ export class RecognitionMonitor {
     this.activeIntervalMs = options.activeIntervalMs ?? 1500;
     this.hiddenIntervalMs = options.hiddenIntervalMs ?? 5000;
     this.hardwareIntervalMs = options.hardwareIntervalMs ?? 2000;
+    this.bindVisibility();
+  }
 
-    if (typeof document !== 'undefined') {
+  private bindVisibility(): void {
+    if (typeof document !== 'undefined' && !this.visibilityBound) {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      this.visibilityBound = true;
     }
+  }
+
+  private unbindVisibility(): void {
+    if (typeof document !== 'undefined' && this.visibilityBound) {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      this.visibilityBound = false;
+    }
+  }
+
+  start(): void {
+    this.active = true;
+    this.disposed = false;
+    this.bindVisibility();
+    this.reconcileStatusTimer();
+    this.reconcileHardwareTimer();
+  }
+
+  stop(): void {
+    this.active = false;
+    this.clearStatusTimer();
+    this.clearHardwareTimer();
+    this.unbindVisibility();
   }
 
   getQueue = (): QueueStatus => this.queue;
@@ -267,14 +295,10 @@ export class RecognitionMonitor {
   }
 
   dispose(): void {
+    this.stop();
     this.disposed = true;
-    this.clearStatusTimer();
-    this.clearHardwareTimer();
     this.queueListeners.clear();
     this.hardwareListeners.clear();
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    }
   }
 
   private notifyQueue(): void {
@@ -300,8 +324,8 @@ export class RecognitionMonitor {
   }
 
   private reconcileStatusTimer(): void {
-    if (this.disposed || this.statusInFlight || !isQueueActive(this.queue)) {
-      if (!isQueueActive(this.queue)) {
+    if (!this.active || this.disposed || this.statusInFlight || !isQueueActive(this.queue)) {
+      if (!this.active || !isQueueActive(this.queue)) {
         this.clearStatusTimer();
       }
       return;
@@ -315,8 +339,8 @@ export class RecognitionMonitor {
   }
 
   private reconcileHardwareTimer(): void {
-    if (this.disposed || this.hardwareInFlight || !isRunning(this.queue) || isDocumentHidden()) {
-      if (!isRunning(this.queue) || isDocumentHidden()) {
+    if (!this.active || this.disposed || this.hardwareInFlight || !isRunning(this.queue) || isDocumentHidden()) {
+      if (!this.active || !isRunning(this.queue) || isDocumentHidden()) {
         this.clearHardwareTimer();
       }
       return;

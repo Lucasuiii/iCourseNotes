@@ -1631,6 +1631,36 @@ class RealControllerRpcContractTests(unittest.TestCase):
                 self.assertEqual(st_after['sync_state'], 'up_to_date')
                 self.assertEqual(st_after['sync_local_sha'], 'abcdef1234567890')
                 self.assertEqual(st_after['sync_remote_sha'], 'abcdef1234567890')
+
+                # Dry-run publish must NOT invalidate cached remote SHA.
+                with patch.object(ctrl, 'publish', return_value={'status': 'published', 'message': '检查通过'}):
+                    server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 8,
+                        'method': 'sync.publish',
+                        'params': {'note_id': 'local:1', 'dry_run': True},
+                    })
+                st_dry = server.dispatch({'jsonrpc': '2.0', 'id': 9, 'method': 'status.get'})['result']
+                self.assertEqual(st_dry['sync_state'], 'up_to_date')
+                self.assertEqual(st_dry['sync_remote_sha'], 'abcdef1234567890')
+
+                # Real publish invalidates cached remote SHA so UI reports 'unknown' instead of stale 'up_to_date'.
+                with patch.object(ctrl, 'publish', return_value={'status': 'published', 'message': '已推送'}):
+                    server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 10,
+                        'method': 'sync.publish',
+                        'params': {'note_id': 'local:1', 'dry_run': False},
+                    })
+                st_pub = server.dispatch({'jsonrpc': '2.0', 'id': 11, 'method': 'status.get'})['result']
+                self.assertEqual(st_pub['sync_state'], 'unknown')
+                self.assertIsNone(st_pub['sync_remote_sha'])
+
+                # Spring/fall academic-year code mapping matches note_cache.term_label.
+                with patch('src.api.personal_courses.terms', return_value=[(2026, 'spring')]):
+                    self.assertEqual(rpc._current_term_label(), '2025–2026 春季学期')
+                with patch('src.api.personal_courses.terms', return_value=[(2026, 'fall')]):
+                    self.assertEqual(rpc._current_term_label(), '2026–2027 秋季学期')
             finally:
                 server.close()
 

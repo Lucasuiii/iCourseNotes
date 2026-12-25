@@ -203,4 +203,30 @@ describe('RecognitionMonitor', () => {
     expect(monitor.getHardwareHistory()[0].gpu_util).toBe(73);
     monitor.dispose();
   });
+
+  it('survives React StrictMode stop/start cycle with subscriptions and polling intact', async () => {
+    const fetchStatus = vi.fn(async () => runningQueue(6));
+    const queueListener = vi.fn();
+    const monitor = new RecognitionMonitor({
+      fetchStatus,
+      fetchHardware: vi.fn(async () => null),
+      activeIntervalMs: 1000,
+    });
+
+    monitor.subscribeQueue(queueListener);
+    monitor.start();
+    // Simulate StrictMode unmount cleanup followed by remount.
+    monitor.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchStatus).not.toHaveBeenCalled();
+
+    monitor.start();
+    monitor.applyQueue(runningQueue(5), { fromMutation: false });
+    expect(queueListener).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    expect(monitor.getQueue().jobs[0].done_blocks).toBe(6);
+    monitor.dispose();
+  });
 });

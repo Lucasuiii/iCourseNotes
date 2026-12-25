@@ -224,7 +224,10 @@ export default function App() {
       })
   );
 
-  useEffect(() => () => monitor.dispose(), [monitor]);
+  useEffect(() => {
+    monitor.start();
+    return () => monitor.stop();
+  }, [monitor]);
 
   const toast = useCallback((text: string, kind: ToastMessage['kind'] = 'info') => {
     const id = toastSeq.current++;

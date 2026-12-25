@@ -782,6 +782,11 @@ def _error_message(error):
     # has applied the settings snapshot, and only for an authentication failure.
     auth = sys.modules.get('src.api.webvpn')
     if auth is None or not isinstance(error, auth.AuthenticationError):
+        msg = str(error or '')
+        if 'AI output limit reached' in msg:
+            return 'AI 输出达到上限（max_tokens）。请在「AI 服务」中调大该服务的输出上限（长课或推理模型建议 16384–32768）后点击继续。'
+        if 'Incomplete AI response' in msg:
+            return 'AI 返回内容不完整，请重试或检查模型服务状态。'
         return f'任务未完成（{type(error).__name__}）。'
     reasons = {
         'second_factor_required': '复旦 UIS 要求二次验证。请在「识别设置 → 校园账号」配置已绑定验证器的 Base32 密钥。',

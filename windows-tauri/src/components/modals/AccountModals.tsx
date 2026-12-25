@@ -294,6 +294,9 @@ export function ServiceEditorModal({
               value={maxTokens}
               onChange={(e) => setMaxTokens(e.target.value)}
             />
+            <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>
+              含推理模型思考 token，长课建议 16384–32768
+            </span>
           </div>
         </div>
       )}

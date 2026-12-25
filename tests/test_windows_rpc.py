@@ -3250,6 +3250,18 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
         self.assertLess(transcribe_idx, release_idx)
         self.assertLess(release_idx, summary_idx)
 
+    def test_worker_error_message_surfaces_ai_output_limit_guidance(self):
+        from windows_app import worker
+
+        msg = worker._error_message(RuntimeError('All LLM models failed:\ndeepseek/deepseek-flash: AI output limit reached'))
+        self.assertIn('max_tokens', msg)
+        self.assertIn('16384', msg)
+        self.assertNotIn('deepseek-flash', msg)
+        self.assertEqual(
+            worker._error_message(RuntimeError('Incomplete AI response')),
+            'AI 返回内容不完整，请重试或检查模型服务状态。',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

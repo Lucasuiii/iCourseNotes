@@ -17,7 +17,7 @@ from scripts.local_history.storage import Store
 from windows_app.materials import Materials
 from windows_app.library import list_remote, read_remote, remote_summaries
 from windows_app.note_features import export_payload, write_markdown
-from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, worker_executable
+from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, resolve_workspace_mode, worker_executable
 from windows_app.telemetry import HardwareSampler
 
 from src.engine.queue import MAX_PARALLEL, can_launch
@@ -150,7 +150,7 @@ class Controller:
         from windows_app.ai_services import public_profiles
         status['ai'] = public_profiles(current.get('ai', {}))
         status['local_course_mode'] = current.get('local_course_mode', 'follow')
-        status['workspace_mode'] = current.get('workspace_mode') or ('project' if current.get('values', {}).get('DB_ENCRYPTION_KEY') else 'personal')
+        status['workspace_mode'] = resolve_workspace_mode(current)
         status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
         return status
 

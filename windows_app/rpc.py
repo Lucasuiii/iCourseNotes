@@ -30,7 +30,7 @@ import urllib.request
 from uuid import uuid4
 
 from windows_app import cuda_setup, note_features
-from windows_app.settings import ClientError, default_workspace
+from windows_app.settings import ClientError, default_workspace, resolve_workspace_mode
 
 PROTOCOL_VERSION = '1.1'
 
@@ -1449,10 +1449,7 @@ class RpcServer:
                     current = None
         if isinstance(current, dict):
             out.setdefault('local_course_mode', current.get('local_course_mode', 'follow'))
-            out.setdefault(
-                'workspace_mode',
-                current.get('workspace_mode') or ('project' if current.get('values', {}).get('DB_ENCRYPTION_KEY') else 'personal'),
-            )
+            out.setdefault('workspace_mode', resolve_workspace_mode(current))
             repo = out.get('repository')
             if 'cloud_courses' not in out:
                 out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
@@ -1525,7 +1522,7 @@ class RpcServer:
         cuda_setup.ensure_managed_paths()
         ctrl = self.controller()
         current = ctrl.work.load()
-        ws_mode = current.get('workspace_mode') or ('project' if current.get('values', {}).get('DB_ENCRYPTION_KEY') else 'personal')
+        ws_mode = resolve_workspace_mode(current)
         # Probe torch/CUDA/qwen_asr exclusively in a fresh subprocess so the
         # long-lived RPC process never loads cuda-site DLLs or caches stale modules.
         cuda_env = cuda_setup.cuda_status(check_gpu=True)

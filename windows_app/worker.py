@@ -12,12 +12,12 @@ from tempfile import TemporaryDirectory
 import time
 from zoneinfo import ZoneInfo
 
-from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, worker_executable
+from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, ROOT, resolve_workspace_mode, worker_executable
 from src.engine.manifest import CHECKPOINT_COMPAT_VERSION
 
 
 def _is_personal_workspace(settings):
-    return (settings or {}).get('workspace_mode') == 'personal'
+    return resolve_workspace_mode(settings) == 'personal'
 
 
 def _read_low_memory_asr(root):
@@ -338,6 +338,8 @@ def scan(root, settings, course_ids=None):
             # In personal mode without explicit IDs, fall back to enrolled semester courses.
             enrolled = current_courses(settings)
             course_ids = [str(c.get('id') or '') for c in enrolled if c.get('id')]
+            if not course_ids:
+                raise ClientError('本学期未查询到选课，请在「课程订阅」填写课程 ID。')
     else:
         require_remote(settings)
         actions_budget = ScanReadBudget(18)

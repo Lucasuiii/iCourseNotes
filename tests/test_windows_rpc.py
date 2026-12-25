@@ -2801,6 +2801,42 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['sub_id'], '9001')
 
+    def test_implicit_personal_workspace_mode_and_scan_fallback(self):
+        from windows_app import worker
+
+        self.assertTrue(worker._is_personal_workspace({'values': {'STUID': '2030', 'UISPSW': 'pw'}}))
+        self.assertFalse(worker._is_personal_workspace({'values': {'DB_ENCRYPTION_KEY': 'x' * 32}}))
+        self.assertTrue(worker._is_personal_workspace({'workspace_mode': 'personal', 'values': {'DB_ENCRYPTION_KEY': 'x' * 32}}))
+        self.assertFalse(worker._is_personal_workspace({'workspace_mode': 'project', 'values': {}}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            fake_client = types.SimpleNamespace(
+                get_course_detail=lambda cid: {
+                    'title': '自动课表课程',
+                    'lectures': [{'sub_id': '9002', 'sub_title': '第 2 讲', 'date': '2026-12-20', 'has_playback': True}],
+                },
+                get_video_url=lambda _cid, _sid: 'https://example.invalid/v2.m3u8',
+                close_media_session=lambda: None,
+            )
+            fake_vpn = types.SimpleNamespace(session=types.SimpleNamespace(close=lambda: None))
+            with patch('src.runtime.config.STUDENT_ID', '2030'), \
+                 patch('src.runtime.config.PASSWORD', 'pw'), \
+                 patch('src.runtime.config.COURSE_IDS', [202]), \
+                 patch('windows_app.worker.current_courses', return_value=[{'id': '202', 'title': '自动课表课程'}]) as mock_courses, \
+                 patch('src.api.auth_recovery.initial_authenticated_session', return_value=fake_vpn), \
+                 patch('src.api.media_client.create_media_client', return_value=fake_client), \
+                 patch('src.runtime.campus_access.choose_access_mode', return_value='direct'), \
+                 patch('scripts.local_history.runtime.check_actions', side_effect=AssertionError('must not call check_actions')), \
+                 patch('scripts.local_history.scan_baseline.load_scan_catalog', side_effect=AssertionError('must not call load_scan_catalog')):
+                rows = worker.scan(
+                    ws,
+                    {'local_key': '0' * 64, 'values': {'STUID': '2030', 'UISPSW': 'pw'}},
+                )
+            mock_courses.assert_called_once()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['sub_id'], '9002')
+
     def test_torch_cuda_adaptive_batch_selection_and_oom_halving(self):
         from windows_app import torch_backend
 

@@ -242,10 +242,26 @@ def _ensure_local_bin_on_path():
         os.environ['PATH'] = local_bin + os.pathsep + current
 
 
+def resolve_workspace_mode(settings_or_values=None, workspace_mode=None):
+    if workspace_mode in ('personal', 'project'):
+        return workspace_mode
+    if isinstance(settings_or_values, dict):
+        explicit = settings_or_values.get('workspace_mode')
+        if explicit in ('personal', 'project'):
+            return explicit
+        values = (
+            settings_or_values.get('values')
+            if isinstance(settings_or_values.get('values'), dict)
+            else settings_or_values
+        )
+        return 'project' if values.get(DATABASE_KEY) else 'personal'
+    return 'personal'
+
+
 def diagnostic(values, *, check_gpu=True, ai=None, workspace_mode=None):
     _ensure_local_bin_on_path()
     from windows_app.cuda import CudaUnavailable, cuda_identity, resolve_model
-    resolved_mode = workspace_mode if workspace_mode in ('personal', 'project') else ('project' if values.get(DATABASE_KEY) else 'personal')
+    resolved_mode = resolve_workspace_mode(values, workspace_mode=workspace_mode)
     is_personal = resolved_mode == 'personal'
     missing = []
     gpu = None

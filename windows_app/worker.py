@@ -497,16 +497,7 @@ def _campus(store, settings, job, model, identity, paused):
         existing_manifest = store.read('manifest.enc')
         has_asr_progress = bool(isinstance(prior, dict) and (prior.get('rows') or prior.get('final_rows')))
         has_finalized = store.exists('review.enc') or store.exists('note.enc')
-        frozen_changed = any(existing_manifest.get(k) != v for k, v in frozen.items())
-        if frozen_changed and not has_asr_progress and not has_finalized:
-            # No ASR blocks or finalized outputs exist yet: safe to rebuild after model repair or setting change.
-            for stale_name in ('manifest.enc', 'baseline.db.enc', tag + '.enc'):
-                (store.root / stale_name).unlink(missing_ok=True)
-            for db_name in ('candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
-                (store.root / tag / db_name).unlink(missing_ok=True)
-            resuming = False
-            _write_resume_state(store.root, False)
-        else:
+        try:
             manifest, migrated = reconcile_campus_manifest(
                 existing_manifest,
                 frozen=frozen,
@@ -516,6 +507,16 @@ def _campus(store, settings, job, model, identity, paused):
             )
             if migrated:
                 store.save('manifest.enc', manifest)
+        except ClientError:
+            if has_asr_progress or has_finalized:
+                raise
+            # No ASR blocks or finalized outputs exist yet: safe to rebuild after model repair or setting change.
+            for stale_name in ('manifest.enc', 'baseline.db.enc', tag + '.enc'):
+                (store.root / stale_name).unlink(missing_ok=True)
+            for db_name in ('candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
+                (store.root / tag / db_name).unlink(missing_ok=True)
+            resuming = False
+            _write_resume_state(store.root, False)
     if manifest is None:
         with TemporaryDirectory(dir=store.root) as temp:
             baseline = Path(temp) / 'baseline.db'

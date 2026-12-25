@@ -492,25 +492,31 @@ def _campus(store, settings, job, model, identity, paused):
     ))
     _write_resume_state(store.root, resuming)
     summary_provider = _summary_provider_snapshot(settings, config)
+    manifest = None
     if store.exists('manifest.enc'):
-        manifest = store.read('manifest.enc')
+        existing_manifest = store.read('manifest.enc')
+        has_asr_progress = bool(isinstance(prior, dict) and (prior.get('rows') or prior.get('final_rows')))
         has_finalized = store.exists('review.enc') or store.exists('note.enc')
-        repaired_repo = False
-        if (personal and manifest.get('baseline_revision') == 'personal'
-                and manifest.get('repository') != 'personal'
-                and not resuming and not has_finalized):
-            manifest = dict(manifest, repository='personal')
-            repaired_repo = True
-        manifest, migrated = reconcile_campus_manifest(
-            manifest,
-            frozen=frozen,
-            source_hash=source_hash,
-            has_finalized_output=has_finalized,
-            summary_provider=summary_provider,
-        )
-        if migrated or repaired_repo:
-            store.save('manifest.enc', manifest)
-    else:
+        frozen_changed = any(existing_manifest.get(k) != v for k, v in frozen.items())
+        if frozen_changed and not has_asr_progress and not has_finalized:
+            # No ASR blocks or finalized outputs exist yet: safe to rebuild after model repair or setting change.
+            for stale_name in ('manifest.enc', 'baseline.db.enc', tag + '.enc'):
+                (store.root / stale_name).unlink(missing_ok=True)
+            for db_name in ('candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
+                (store.root / tag / db_name).unlink(missing_ok=True)
+            resuming = False
+            _write_resume_state(store.root, False)
+        else:
+            manifest, migrated = reconcile_campus_manifest(
+                existing_manifest,
+                frozen=frozen,
+                source_hash=source_hash,
+                has_finalized_output=has_finalized,
+                summary_provider=summary_provider,
+            )
+            if migrated:
+                store.save('manifest.enc', manifest)
+    if manifest is None:
         with TemporaryDirectory(dir=store.root) as temp:
             baseline = Path(temp) / 'baseline.db'
             if personal:

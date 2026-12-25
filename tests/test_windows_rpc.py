@@ -2930,6 +2930,83 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
             (model_dir / 'preprocessor_config.json').write_text('{}', encoding='utf-8')
             self.assertEqual(resolve_model(str(model_dir)), model_dir.resolve())
 
+    def test_pre_asr_manifest_resets_when_frozen_weights_change_but_stays_strict_after_asr(self):
+        import os
+        from scripts.local_history.storage import Store
+        from src.engine.manifest import CHECKPOINT_COMPAT_VERSION, frozen_job
+        from windows_app import settings as win_settings, worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = '2' * 64
+            job = {'id': '2001', 'kind': 'campus', 'course_id': '38146', 'sub_id': '730144', 'date': '2026-12-15'}
+            settings = {'local_key': key, 'workspace_mode': 'personal', 'values': {}}
+            model_dir = root / 'model'
+            model_dir.mkdir()
+            old_identity = {'kind': 'torch_cuda', 'name': 'RTX 4050', 'weights_hash': 'oldhash'}
+            new_identity = {'kind': 'torch_cuda', 'name': 'RTX 4050', 'weights_hash': 'newhash'}
+            rules = {name: os.environ.get(name, '') for name in (
+                'COURSE_IDS', 'COURSE_SESSION_RULES', 'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES',
+            )}
+            tag = f"{job['course_id']}-{job['sub_id']}"
+            seen = []
+
+            def fake_process(st, manifest, target, _deadline, **_kwargs):
+                seen.append(dict(manifest))
+                cand = st.root / tag / 'candidate.db'
+                cand.parent.mkdir(parents=True, exist_ok=True)
+                cand.write_bytes(b'sqlite')
+                return 'complete'
+
+            def fake_note_payload(_cand, cid, sid):
+                return {'course_id': cid, 'sub_id': sid, 'title': '第1讲', 'summary': 'ok'}
+
+            # Case 1: 0 ASR rows -> stale manifest with old weights_hash is cleanly reset.
+            store = Store(root / 'jobs' / job['id'], key)
+            stale = dict(
+                frozen_job(
+                    run_id=job['id'], model_path=str(model_dir), backend=old_identity,
+                    targets=[worker._target(job)], repository='personal', cloud_review=False, session_rules=rules,
+                ),
+                baseline_revision='personal',
+                source_sha256='0' * 64,
+                initial_source_sha256='0' * 64,
+                checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+            )
+            store.save('manifest.enc', stale)
+            store.save(tag + '.enc', {'rows': [], 'review': {}})
+            (store.root / tag).mkdir(parents=True, exist_ok=True)
+            (store.root / tag / 'candidate.db').write_bytes(b'stale')
+
+            with patch('scripts.local_history.runtime.process', side_effect=fake_process), \
+                 patch('windows_app.library.note_payload', side_effect=fake_note_payload), \
+                 patch('windows_app.worker.configure_ai'), \
+                 patch('windows_app.worker._summary_provider_snapshot', return_value={'agy_enabled': False, 'agy_model': None, 'routes': None, 'providers': None}):
+                res = worker._campus(store, settings, job, model_dir, new_identity, lambda: False)
+            self.assertEqual(res, {'status': 'complete'})
+            self.assertEqual(seen[-1]['backend']['weights_hash'], 'newhash')
+
+            # Case 2: non-empty ASR rows -> mismatch still raises ClientError strictly.
+            store2 = Store(root / 'jobs' / '2002', key)
+            job2 = dict(job, id='2002')
+            stale2 = dict(
+                frozen_job(
+                    run_id=job2['id'], model_path=str(model_dir), backend=old_identity,
+                    targets=[worker._target(job2)], repository='personal', cloud_review=False, session_rules=rules,
+                ),
+                baseline_revision='personal',
+                source_sha256='0' * 64,
+                initial_source_sha256='0' * 64,
+                checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
+            )
+            store2.save('manifest.enc', stale2)
+            store2.save(tag + '.enc', {'rows': [{'index': 0, 'text': 'hello'}], 'review': {}})
+            with patch('windows_app.worker.configure_ai'), \
+                 patch('windows_app.worker._summary_provider_snapshot', return_value={'agy_enabled': False, 'agy_model': None, 'routes': None, 'providers': None}):
+                with self.assertRaises(win_settings.ClientError) as ctx:
+                    worker._campus(store2, settings, job2, model_dir, new_identity, lambda: False)
+            self.assertIn('模型、课程或设置与原任务不一致', str(ctx.exception))
+
     def test_windows_mcp_server_read_only_tools_and_concurrent_controller_lock(self):
         import base64
         from scripts.local_history import annotations as ann_mod, note_cache

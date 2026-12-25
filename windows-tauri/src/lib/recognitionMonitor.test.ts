@@ -229,4 +229,132 @@ describe('RecognitionMonitor', () => {
     expect(monitor.getQueue().jobs[0].done_blocks).toBe(6);
     monitor.dispose();
   });
+
+  it('does not poll infinitely when persisted queue has queued jobs with running=false and paused=false', async () => {
+    const fetchStatus = vi.fn(async () => makeQueue());
+    const fetchHardware = vi.fn(async () => makeSample(40));
+    const monitor = new RecognitionMonitor({
+      fetchStatus,
+      fetchHardware,
+      activeIntervalMs: 1000,
+      hardwareIntervalMs: 1000,
+    });
+
+    monitor.applyQueue(
+      makeQueue({
+        running: false,
+        paused: false,
+        jobs: [
+          {
+            id: 'q-1',
+            kind: 'campus',
+            title: '重启后排队课',
+            course_title: '数据结构',
+            lecture_date: '2026-12-24',
+            status: 'queued',
+            raw_status: 'queued',
+            status_label: '排队中',
+            stage: '等待识别',
+            stage_index: 0,
+            stage_total: 7,
+            done_blocks: 0,
+            total_blocks: 0,
+            elapsed_s: null,
+            eta_s: null,
+            model: 'Qwen3-ASR-1.7B · CUDA',
+          },
+        ],
+      }),
+      { fromMutation: false }
+    );
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchStatus).not.toHaveBeenCalled();
+    expect(fetchHardware).not.toHaveBeenCalled();
+    monitor.dispose();
+  });
+
+  it('protects applyQueue with expectedEpoch against stale refreshCore and invalidateReady', () => {
+    const monitor = new RecognitionMonitor({
+      fetchStatus: vi.fn(async () => makeQueue()),
+      fetchHardware: vi.fn(async () => null),
+    });
+
+    const staleEpoch = monitor.getEpoch();
+    monitor.applyQueue(
+      makeQueue({
+        ready: [
+          {
+            id: 'r-1',
+            course_id: '101',
+            course_title: '数据结构',
+            term: '2026–2027 秋季学期',
+            title: '旧扫描',
+            lecture_date: '2026-12-24',
+          },
+        ],
+      }),
+      { fromMutation: true }
+    );
+
+    // Older snapshot captured before mutation is discarded.
+    monitor.applyQueue(runningQueue(9, 'running'), { fromMutation: false, expectedEpoch: staleEpoch });
+    expect(monitor.getQueue().jobs).toHaveLength(0);
+    expect(monitor.getQueue().ready).toHaveLength(1);
+
+    // invalidateReady bumps epoch and clears ready list immediately.
+    const beforeInvalidate = monitor.getEpoch();
+    monitor.invalidateReady();
+    expect(monitor.getQueue().ready).toHaveLength(0);
+    expect(monitor.getEpoch()).toBe(beforeInvalidate + 1);
+
+    // Stale pre-invalidate snapshot cannot resurrect ready rows.
+    monitor.applyQueue(
+      makeQueue({
+        ready: [
+          {
+            id: 'r-stale',
+            course_id: '101',
+            course_title: '数据结构',
+            term: '2026–2027 秋季学期',
+            title: '已失效课次',
+            lecture_date: '2026-12-24',
+          },
+        ],
+      }),
+      { fromMutation: false, expectedEpoch: beforeInvalidate }
+    );
+    expect(monitor.getQueue().ready).toHaveLength(0);
+    monitor.dispose();
+  });
+
+  it('registers visibilitychange only between start() and stop(), avoiding StrictMode constructor leaks', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+
+    // Simulate React 19 StrictMode invoking useState initializer twice and discarding the first instance.
+    const discarded = new RecognitionMonitor({
+      fetchStatus: vi.fn(async () => makeQueue()),
+      fetchHardware: vi.fn(async () => null),
+    });
+    const active = new RecognitionMonitor({
+      fetchStatus: vi.fn(async () => makeQueue()),
+      fetchHardware: vi.fn(async () => null),
+    });
+    expect(addSpy.mock.calls.filter(([t]) => t === 'visibilitychange')).toHaveLength(0);
+
+    active.start();
+    expect(addSpy.mock.calls.filter(([t]) => t === 'visibilitychange')).toHaveLength(1);
+    active.stop();
+    expect(removeSpy.mock.calls.filter(([t]) => t === 'visibilitychange')).toHaveLength(1);
+    active.start();
+    expect(addSpy.mock.calls.filter(([t]) => t === 'visibilitychange')).toHaveLength(2);
+    active.stop();
+    expect(removeSpy.mock.calls.filter(([t]) => t === 'visibilitychange')).toHaveLength(2);
+
+    discarded.dispose();
+    active.dispose();
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+  });
 });

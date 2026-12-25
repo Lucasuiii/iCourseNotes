@@ -49,11 +49,7 @@ function isRunning(queue: QueueStatus): boolean {
 }
 
 function isQueueActive(queue: QueueStatus): boolean {
-  return Boolean(
-    isRunning(queue) ||
-      queue.pausing ||
-      (!queue.paused && queue.jobs.some((j) => j.status === 'queued'))
-  );
+  return Boolean(isRunning(queue) || queue.pausing);
 }
 
 function settledSignature(queue: QueueStatus): string {
@@ -139,7 +135,6 @@ export class RecognitionMonitor {
     this.activeIntervalMs = options.activeIntervalMs ?? 1500;
     this.hiddenIntervalMs = options.hiddenIntervalMs ?? 5000;
     this.hardwareIntervalMs = options.hardwareIntervalMs ?? 2000;
-    this.bindVisibility();
   }
 
   private bindVisibility(): void {
@@ -175,6 +170,16 @@ export class RecognitionMonitor {
 
   getHardwareHistory = (): HardwareSample[] => this.hardwareHistory;
 
+  getEpoch = (): number => this.epoch;
+
+  invalidateReady(): void {
+    if (this.disposed) return;
+    this.epoch += 1;
+    if (this.queue.ready.length === 0) return;
+    this.queue = { ...this.queue, ready: [] };
+    this.notifyQueue();
+  }
+
   subscribeQueue = (listener: () => void): (() => void) => {
     this.queueListeners.add(listener);
     return () => {
@@ -200,8 +205,12 @@ export class RecognitionMonitor {
    * or a confirmed status fetch. Bumps the epoch when `fromMutation` is true so
    * stale in-flight polls cannot overwrite newer user intent.
    */
-  applyQueue(next: QueueStatus, { fromMutation = true }: { fromMutation?: boolean } = {}): void {
+  applyQueue(
+    next: QueueStatus,
+    { fromMutation = true, expectedEpoch }: { fromMutation?: boolean; expectedEpoch?: number } = {}
+  ): void {
     if (this.disposed) return;
+    if (expectedEpoch !== undefined && expectedEpoch !== this.epoch) return;
     if (fromMutation) {
       this.epoch += 1;
     }

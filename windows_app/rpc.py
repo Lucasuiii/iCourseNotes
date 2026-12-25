@@ -1556,6 +1556,8 @@ class RpcServer:
             secret = result.get('secret')
             if secret:
                 self.controller().save_settings({'UIS_OTP_SECRET': secret})
+                with self._state_lock:
+                    self._last_ready = []
                 self._close_enrollment_locked()
                 # Never send raw OTP secret back over IPC once persisted.
                 sanitized = {k: v for k, v in result.items() if k != 'secret'}

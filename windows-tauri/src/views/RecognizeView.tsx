@@ -148,10 +148,10 @@ export function RecognizeView({
           const checkpointText = formatDuration(job.checkpoint_age_s);
           const canResume =
             !queueRunning &&
-            (job.status === 'paused' ||
+            (job.status === 'queued' ||
+              job.status === 'paused' ||
               job.status === 'blocked' ||
-              job.status === 'failed' ||
-              (job.status === 'queued' && queue.paused));
+              job.status === 'failed');
           return (
             <section key={job.id} className="card">
               <div className="row-between">

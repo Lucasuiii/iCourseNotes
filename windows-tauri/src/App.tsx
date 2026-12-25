@@ -237,6 +237,16 @@ export default function App() {
     }, kind === 'error' ? 5200 : 3200);
   }, []);
 
+  const saveSettings = useCallback(
+    async <T = unknown>(payload: Record<string, unknown>): Promise<T> => {
+      const res = await rpc.call<T>('settings.save', { payload });
+      // Controller.save_settings clears scanned _found and RPC clears _last_ready.
+      monitor.invalidateReady();
+      return res;
+    },
+    [monitor]
+  );
+
   const mutateAiProfiles = useCallback(async (updater: (current: AISettings) => AISettings): Promise<AISettings> => {
     return aiSaveQueueRef.current.enqueue(async () => {
       const current = aiStateRef.current;
@@ -244,17 +254,18 @@ export default function App() {
         throw new Error('AI 配置尚未加载。');
       }
       const nextAi = updater(current);
-      const saved = await rpc.call<{ ai?: AISettings }>('settings.save', { payload: { ai_profiles: nextAi } });
+      const saved = await saveSettings<{ ai?: AISettings }>({ ai_profiles: nextAi });
       const source = saved?.ai ?? (await rpc.call<SettingsSnapshot>('settings.get')).ai;
       const sanitized = stripTransientAiKeys(source);
       aiStateRef.current = sanitized;
       setSettings((prev) => (prev ? { ...prev, ai: sanitized } : prev));
       return sanitized;
     });
-  }, []);
+  }, [saveSettings]);
 
   const refreshCore = useCallback(async () => {
     try {
+      const queueEpoch = monitor.getEpoch();
       const [noteList, queueState, attList, anns] = await Promise.all([
         rpc.call<NoteMeta[]>('notes.list'),
         rpc.call<QueueStatus>('status.get'),
@@ -263,7 +274,7 @@ export default function App() {
       ]);
       setNotes(noteList);
       if (queueState && Array.isArray(queueState.jobs)) {
-        monitor.applyQueue(queueState, { fromMutation: false });
+        monitor.applyQueue(queueState, { fromMutation: false, expectedEpoch: queueEpoch });
       }
       setAttention(attList);
       setAnnotations(anns);
@@ -304,9 +315,9 @@ export default function App() {
   };
 
   const applyQueueResponse = useCallback(
-    async (res: unknown) => {
+    async (res: unknown, expectedEpoch?: number) => {
       if (res && typeof res === 'object' && Array.isArray((res as QueueStatus).jobs)) {
-        monitor.applyQueue(res as QueueStatus, { fromMutation: true });
+        monitor.applyQueue(res as QueueStatus, { fromMutation: true, expectedEpoch });
       } else {
         await monitor.refreshStatus();
       }
@@ -436,15 +447,16 @@ export default function App() {
     setScanning(true);
     try {
       await rpc.call('queue.scan');
+      const epochAfterScan = monitor.getEpoch();
       const nextQueue = await rpc.call<QueueStatus>('status.get');
-      await applyQueueResponse(nextQueue);
+      await applyQueueResponse(nextQueue, epochAfterScan);
       toast('已检查最新课程回放', 'success');
     } catch (err) {
       toast(String(err), 'error');
     } finally {
       setScanning(false);
     }
-  }, [applyQueueResponse, toast]);
+  }, [applyQueueResponse, monitor, toast]);
 
   // Keep course list populated from local notes when WebVPN courses aren't fetched yet.
   useEffect(() => {
@@ -928,7 +940,7 @@ export default function App() {
                   agyModel={settings.agy_model}
                   onToggleAgy={async (enabled) => {
                     try {
-                      await rpc.call('settings.save', { payload: { agy_enabled: enabled } });
+                      await saveSettings({ agy_enabled: enabled });
                       setSettings((prev) => (prev ? { ...prev, agy_enabled: enabled } : prev));
                     } catch (err) {
                       toast(String(err), 'error');
@@ -937,7 +949,7 @@ export default function App() {
                   }}
                   onChangeAgyModel={async (model) => {
                     try {
-                      await rpc.call('settings.save', { payload: { agy_model: model } });
+                      await saveSettings({ agy_model: model });
                       setSettings((prev) => (prev ? { ...prev, agy_model: model } : prev));
                     } catch (err) {
                       toast(String(err), 'error');
@@ -991,7 +1003,7 @@ export default function App() {
                 <CourseSubscriptionsView
                   settings={settings}
                   onSaveLocal={async (mode, ids) => {
-                    await rpc.call('settings.save', { payload: { local_course_mode: mode, COURSE_IDS: ids } });
+                    await saveSettings({ local_course_mode: mode, COURSE_IDS: ids });
                     setSettings({ ...settings, local_course_mode: mode, course_ids: ids });
                     toast('已保存本机课程订阅', 'success');
                   }}
@@ -1021,7 +1033,7 @@ export default function App() {
                   settings={settings}
                   accounts={accounts}
                   onSaveWorkspace={async (payload) => {
-                    await rpc.call('settings.save', { payload });
+                    await saveSettings(payload);
                     const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
                     setSettings(refreshed);
                     toast('已加密保存工作区设置', 'success');
@@ -1044,7 +1056,7 @@ export default function App() {
                 <CampusAccountView
                   settings={settings}
                   onSaveCampus={async (payload) => {
-                    await rpc.call('settings.save', { payload });
+                    await saveSettings(payload);
                     const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
                     setSettings(refreshed);
                     toast('已加密保存校园账号凭据', 'success');
@@ -1083,7 +1095,7 @@ export default function App() {
                     toast('模型权重已就绪', 'success');
                   }}
                   onSavePath={async (key, path) => {
-                    await rpc.call('settings.save', { payload: { [key]: path } });
+                    await saveSettings({ [key]: path });
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
                     setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast(path ? '已更新模型路径' : '已恢复默认缓存路径', 'success');
@@ -1410,8 +1422,9 @@ export default function App() {
             if (target === 'scan') {
               try {
                 await rpc.call('queue.scan', { course_ids: ids });
+                const epochAfterScan = monitor.getEpoch();
                 const nextQueue = await rpc.call<QueueStatus>('status.get');
-                await applyQueueResponse(nextQueue);
+                await applyQueueResponse(nextQueue, epochAfterScan);
                 toast(`已扫描 ${ids.length} 门选定课程`, 'success');
               } catch (err) {
                 toast(String(err), 'error');
@@ -1421,7 +1434,7 @@ export default function App() {
               setSettings({ ...settings, cloud_courses: joined });
               toast('已更新云端订阅课程', 'success');
             } else {
-              await rpc.call('settings.save', { payload: { local_course_mode: 'custom', COURSE_IDS: joined } });
+              await saveSettings({ local_course_mode: 'custom', COURSE_IDS: joined });
               setSettings({ ...settings, local_course_mode: 'custom', course_ids: joined });
               toast('已更新本机订阅课程', 'success');
             }
@@ -1453,6 +1466,7 @@ export default function App() {
           stuid={enrollmentStuid}
           onClose={() => setEnrollmentStuid(null)}
           onComplete={async () => {
+            monitor.invalidateReady();
             const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
             setSettings(refreshed);
             toast('动态口令已绑定并加密保存', 'success');

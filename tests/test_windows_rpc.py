@@ -1664,6 +1664,90 @@ class RealControllerRpcContractTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_real_controller_persisted_queued_restart_and_settings_save_clears_ready(self):
+        from windows_app.controller import Controller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = Controller(root)
+            try:
+                first._state = {
+                    'paused': False,
+                    'jobs': [
+                        {
+                            'id': '9001',
+                            'kind': 'campus',
+                            'course_id': '101',
+                            'sub_id': '9001',
+                            'course_title': '数据结构',
+                            'title': '异常退出前排队课',
+                            'date': '2026-12-24',
+                            'status': 'queued',
+                        }
+                    ],
+                }
+                first._save()
+            finally:
+                first.close()
+
+            # Simulate abnormal exit where paused=False stayed persisted alongside a queued job.
+            restarted = Controller(root)
+            restarted._state['paused'] = False
+            restarted._save()
+            server = rpc.RpcServer(lambda _ws: restarted, root, max_workers=2)
+            try:
+                st = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'status.get'})['result']
+                self.assertFalse(st['running'])
+                self.assertFalse(st['paused'])
+                self.assertEqual(len(st['jobs']), 1)
+                self.assertEqual(st['jobs'][0]['status'], 'queued')
+
+                # Resume restarts the persisted queued job cleanly (aligned with PySide6).
+                with patch.object(restarted, '_start') as mock_start:
+                    resumed = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'queue.resume'})['result']
+                mock_start.assert_called_once()
+                self.assertFalse(resumed['paused'])
+                self.assertEqual(resumed['jobs'][0]['status'], 'queued')
+
+                # Scan populates ready; settings.save invalidates both Controller._found and RPC _last_ready.
+                scan_rows = [
+                    {
+                        'id': '3001',
+                        'sub_id': '3001',
+                        'course_id': '101',
+                        'date': '2026-12-24',
+                        'title': '旧扫描课次',
+                        'course_title': '数据结构',
+                    }
+                ]
+                with patch.object(restarted, '_request', return_value=scan_rows):
+                    scanned = server.dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'queue.scan'})['result']
+                self.assertEqual(len(scanned['found']), 1)
+
+                fake_doctor = {'configured': [], 'missing': [], 'gpu': None, 'repository': 'Lucasuiii/iCourseNotes'}
+                with patch.object(restarted, '_request', return_value=fake_doctor):
+                    save_res = server.dispatch({
+                        'jsonrpc': '2.0',
+                        'id': 4,
+                        'method': 'settings.save',
+                        'params': {'payload': {'agy_enabled': True}},
+                    })
+                self.assertIn('result', save_res)
+
+                after = server.dispatch({'jsonrpc': '2.0', 'id': 5, 'method': 'status.get'})['result']
+                self.assertEqual(after['ready'], [])
+
+                enq_err = server.dispatch({
+                    'jsonrpc': '2.0',
+                    'id': 6,
+                    'method': 'queue.enqueue',
+                    'params': {'lecture_ids': ['3001']},
+                })
+                self.assertIn('error', enq_err)
+                self.assertIn('课次列表已变化', enq_err['error']['message'])
+            finally:
+                server.close()
+
 
 if __name__ == '__main__':
     unittest.main()

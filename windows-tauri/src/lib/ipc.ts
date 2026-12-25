@@ -419,6 +419,7 @@ function demoDispatch(method: string, params: Record<string, unknown>): unknown 
           }),
         };
       }
+      demoState.queue.ready = [];
       return { ok: true, ai: structuredClone(demoState.settings.ai) };
     }
     case 'settings.update_cloud':

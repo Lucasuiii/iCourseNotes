@@ -458,4 +458,118 @@ describe('Windows real RPC contract rendering', () => {
     expect(siblingRenders).toBe(0);
     monitor.dispose();
   });
+
+  it('shows 继续 button for persisted queued job when running=false and paused=false', () => {
+    const onResume = vi.fn();
+    const queue: QueueStatus = {
+      running: false,
+      busy: false,
+      paused: false,
+      pausing: false,
+      ready: [],
+      jobs: [
+        {
+          id: 'q-restart',
+          kind: 'campus',
+          title: '重启后排队课',
+          course_title: '数据结构',
+          lecture_date: '2026-12-24',
+          status: 'queued',
+          raw_status: 'queued',
+          status_label: '排队中',
+          stage: '等待识别',
+          stage_index: 0,
+          stage_total: 7,
+          done_blocks: 0,
+          total_blocks: 0,
+          elapsed_s: null,
+          eta_s: null,
+          model: 'Qwen3-ASR-1.7B · CUDA',
+        },
+      ],
+    };
+
+    const mounted = mount(
+      <RecognizeView
+        queue={queue}
+        primaryModelName="deepseek-reasoner"
+        scanning={false}
+        onScan={() => {}}
+        onOpenCoursePicker={() => {}}
+        onImportAudio={() => {}}
+        onEnqueue={() => {}}
+        onPause={() => {}}
+        onResume={onResume}
+        onOpenMaterials={() => {}}
+      />
+    );
+    roots.push(mounted);
+
+    const resumeBtn = Array.from(mounted.container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '继续'
+    );
+    expect(resumeBtn).toBeDefined();
+    act(() => {
+      resumeBtn!.click();
+    });
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears rendered scanned lectures immediately when monitor.invalidateReady() is called', () => {
+    const monitor = new RecognitionMonitor({
+      fetchStatus: vi.fn(async () => ({ jobs: [], paused: false, ready: [] })),
+      fetchHardware: vi.fn(async () => null),
+    });
+
+    function ConnectedRecognize() {
+      const q = useQueueSnapshot(monitor);
+      return (
+        <RecognizeView
+          queue={q}
+          primaryModelName="deepseek-reasoner"
+          scanning={false}
+          onScan={() => {}}
+          onOpenCoursePicker={() => {}}
+          onImportAudio={() => {}}
+          onEnqueue={() => {}}
+          onPause={() => {}}
+          onResume={() => {}}
+          onOpenMaterials={() => {}}
+        />
+      );
+    }
+
+    const mounted = mount(<ConnectedRecognize />);
+    roots.push(mounted);
+
+    act(() => {
+      monitor.applyQueue(
+        {
+          jobs: [],
+          running: false,
+          busy: false,
+          paused: false,
+          ready: [
+            {
+              id: 'scan-1',
+              course_id: '101',
+              course_title: '数据结构',
+              term: '2026–2027 秋季学期',
+              title: '待失效课次',
+              lecture_date: '2026-12-24',
+            },
+          ],
+        },
+        { fromMutation: true }
+      );
+    });
+    expect(mounted.container.textContent).toContain('待失效课次');
+
+    act(() => {
+      monitor.invalidateReady();
+    });
+    expect(mounted.container.textContent).not.toContain('待失效课次');
+    expect(mounted.container.textContent).toContain('暂无新发现的课程回放');
+    monitor.dispose();
+  });
 });

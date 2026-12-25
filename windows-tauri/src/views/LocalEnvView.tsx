@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Copy, Cpu, Download, FolderOpen, RefreshCw, RotateCcw, Wrench } from 'lucide-react';
+import { CheckCircle2, Copy, Cpu, Download, FolderOpen, RefreshCw, RotateCcw, Wrench, X } from 'lucide-react';
 import { errorMessage, native, rpc } from '../lib/ipc';
-import type { EnvInstallProgress, SettingsSnapshot } from '../lib/types';
+import type { EnvInstallProgress, EnvTaskKey, SettingsSnapshot } from '../lib/types';
 
 export type MirrorMode = 'cn' | 'official';
 
@@ -14,6 +14,11 @@ interface LocalEnvViewProps {
   onSavePath: (key: 'model' | 'vad_model', path: string) => Promise<void>;
   onCopyReport: () => void;
   pollProgress?: () => Promise<EnvInstallProgress>;
+  activeTasks?: Partial<Record<EnvTaskKey, boolean>>;
+  progressByTask?: Partial<Record<EnvTaskKey, EnvInstallProgress>>;
+  taskErrors?: Partial<Record<EnvTaskKey, string>>;
+  elapsedByTask?: Partial<Record<EnvTaskKey, number>>;
+  onClearTaskError?: (task: EnvTaskKey) => void;
 }
 
 const OTHER_CHECKS = [
@@ -90,6 +95,30 @@ function EnvProgressStrip({
   );
 }
 
+function TaskErrorBanner({ message, onDismiss }: { message: string; onDismiss?: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="row-between"
+      style={{
+        padding: '9px 11px',
+        borderRadius: 8,
+        background: 'var(--status-danger-soft)',
+        color: 'var(--status-danger)',
+        fontSize: 12,
+        gap: 10,
+      }}
+    >
+      <span style={{ whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{message}</span>
+      {onDismiss && (
+        <button type="button" className="icon-btn" onClick={onDismiss} aria-label="关闭错误提示">
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function LocalEnvView({
   settings,
   onRefreshDoctor,
@@ -99,55 +128,70 @@ export function LocalEnvView({
   onSavePath,
   onCopyReport,
   pollProgress,
+  activeTasks: extActiveTasks,
+  progressByTask: extProgressByTask,
+  taskErrors: extTaskErrors,
+  elapsedByTask: extElapsedByTask,
+  onClearTaskError,
 }: LocalEnvViewProps) {
+  const controlled = extActiveTasks !== undefined;
   const [mirror, setMirror] = useState<MirrorMode>('cn');
-  const [busyTask, setBusyTask] = useState<'' | 'doctor' | 'cuda' | 'ffmpeg' | 'model'>('');
+  const [doctorBusy, setDoctorBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const [progress, setProgress] = useState<EnvInstallProgress | null>(null);
-  const [localElapsed, setLocalElapsed] = useState(0);
-  const startedAtRef = useRef<number | null>(null);
+  const [localActive, setLocalActive] = useState<Partial<Record<EnvTaskKey, boolean>>>({});
+  const [localProgress, setLocalProgress] = useState<Partial<Record<EnvTaskKey, EnvInstallProgress>>>({});
+  const [localErrors, setLocalErrors] = useState<Partial<Record<EnvTaskKey, string>>>({});
+  const [localElapsed, setLocalElapsed] = useState<Partial<Record<EnvTaskKey, number>>>({});
+  const startedAtRef = useRef<Partial<Record<EnvTaskKey, number>>>({});
   const pollInFlightRef = useRef(false);
   const fetchProgressRef = useRef<() => Promise<EnvInstallProgress>>(
     pollProgress || (() => rpc.call<EnvInstallProgress>('env.progress'))
   );
   fetchProgressRef.current = pollProgress || (() => rpc.call<EnvInstallProgress>('env.progress'));
 
+  const activeMap = controlled ? extActiveTasks! : localActive;
+  const progressMap = controlled ? extProgressByTask || {} : localProgress;
+  const errorMap = controlled ? extTaskErrors || {} : localErrors;
+  const elapsedMap = controlled ? extElapsedByTask || {} : localElapsed;
+
+  const isTaskBusy = (task: EnvTaskKey) => Boolean(activeMap[task]) || Boolean(progressMap[task]?.active);
+  const cudaBusy = isTaskBusy('cuda');
+  const ffmpegBusy = isTaskBusy('ffmpeg');
+  const modelBusy = isTaskBusy('model');
+  const anyLocalActive = !controlled && (cudaBusy || ffmpegBusy || modelBusy);
+
+  const isPersonal = settings.workspace_mode === 'personal';
   const missing = new Set(settings.missing);
   const cuda = settings.cuda_env;
   const cudaReady = cuda?.state === 'ready';
   const cudaNeedsRepair = cuda?.state === 'cpu_torch_mismatch' || cuda?.state === 'incomplete';
   const ffmpegOk = Boolean(settings.ffmpeg_path) || !missing.has('ffmpeg');
   const weightsOk = !missing.has('qwen_weights');
+  const visibleOtherChecks = isPersonal
+    ? OTHER_CHECKS.filter((item) => item.key !== 'git' && item.key !== 'gh')
+    : OTHER_CHECKS;
 
-  const activeProgressTask: '' | 'cuda' | 'ffmpeg' | 'model' =
-    busyTask === 'cuda' || busyTask === 'ffmpeg' || busyTask === 'model'
-      ? busyTask
-      : progress?.active && (progress.task === 'cuda' || progress.task === 'ffmpeg' || progress.task === 'model')
-      ? progress.task
-      : '';
-
-  // One-shot check on mount to pick up an install that may already be active.
+  // Fallback polling only when used standalone (e.g. unit tests without lifted useEnvInstaller).
   useEffect(() => {
+    if (controlled) return;
     let cancelled = false;
     void fetchProgressRef
       .current()
       .then((snap) => {
-        if (!cancelled && snap && snap.active && snap.task) {
-          setProgress(snap);
-        }
+        if (cancelled || !snap) return;
+        const map = snap.tasks || (snap.task ? { [snap.task]: snap } : {});
+        setLocalProgress((prev) => ({ ...prev, ...map }));
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [controlled]);
 
-  // Controlled non-reentrant polling while CUDA/FFmpeg/Qwen3-ASR task is active.
   useEffect(() => {
-    if (!activeProgressTask) return;
+    if (controlled || !anyLocalActive) return;
     let cancelled = false;
     let timer: number | null = null;
-    if (startedAtRef.current === null) startedAtRef.current = Date.now();
 
     const tick = async () => {
       if (cancelled || pollInFlightRef.current) return;
@@ -155,7 +199,8 @@ export function LocalEnvView({
       try {
         const snap = await fetchProgressRef.current();
         if (!cancelled && snap) {
-          setProgress(snap);
+          const map = snap.tasks || (snap.task ? { [snap.task]: snap } : {});
+          setLocalProgress((prev) => ({ ...prev, ...map }));
         }
       } catch {
         // Ignore transient polling failures while main install RPC is running.
@@ -168,9 +213,15 @@ export function LocalEnvView({
     };
 
     const clock = window.setInterval(() => {
-      if (!cancelled && startedAtRef.current !== null) {
-        setLocalElapsed(Math.max(0, (Date.now() - startedAtRef.current) / 1000));
+      if (cancelled) return;
+      const now = Date.now();
+      const next: Partial<Record<EnvTaskKey, number>> = {};
+      for (const key of ['cuda', 'ffmpeg', 'model'] as EnvTaskKey[]) {
+        if (startedAtRef.current[key] != null) {
+          next[key] = Math.max(0, (now - startedAtRef.current[key]!) / 1000);
+        }
       }
+      setLocalElapsed(next);
     }, 1000);
 
     void tick();
@@ -179,45 +230,58 @@ export function LocalEnvView({
       if (timer !== null) window.clearTimeout(timer);
       window.clearInterval(clock);
     };
-  }, [activeProgressTask]);
+  }, [controlled, anyLocalActive]);
 
-  const run = async (task: 'doctor' | 'cuda' | 'ffmpeg' | 'model', fn: () => Promise<void>) => {
-    setBusyTask(task);
+  const runDoctor = async (fn: () => Promise<void>) => {
+    setDoctorBusy(true);
     setActionError('');
-    if (task === 'cuda' || task === 'ffmpeg' || task === 'model') {
-      startedAtRef.current = Date.now();
-      setLocalElapsed(0);
-      setProgress({
-        task,
-        active: true,
-        stage: 'preparing',
-        stage_label:
-          task === 'cuda'
-            ? '正在准备 CUDA 依赖安装…'
-            : task === 'ffmpeg'
-            ? '正在准备 FFmpeg 组件…'
-            : '正在连接模型仓库…',
-        percent: 0,
-        downloaded_bytes: null,
-        total_bytes: null,
-        detail: '',
-        elapsed_s: 0,
-        started_at: Date.now() / 1000,
-        updated_at: Date.now() / 1000,
-        error: null,
-      });
-    }
     try {
       await fn();
     } catch (err) {
       setActionError(errorMessage(err));
     } finally {
-      setBusyTask('');
-      if (task === 'cuda' || task === 'ffmpeg' || task === 'model') {
-        startedAtRef.current = null;
-        setProgress(null);
-        setLocalElapsed(0);
-      }
+      setDoctorBusy(false);
+    }
+  };
+
+  const runTask = (task: EnvTaskKey, fn: () => Promise<void>) => {
+    if (controlled) {
+      void fn();
+      return;
+    }
+    if (localActive[task]) return;
+    startedAtRef.current[task] = Date.now();
+    setLocalActive((prev) => ({ ...prev, [task]: true }));
+    setLocalErrors((prev) => {
+      const next = { ...prev };
+      delete next[task];
+      return next;
+    });
+    setLocalElapsed((prev) => ({ ...prev, [task]: 0 }));
+    void fn()
+      .catch((err) => {
+        setLocalErrors((prev) => ({ ...prev, [task]: errorMessage(err) }));
+      })
+      .finally(() => {
+        delete startedAtRef.current[task];
+        setLocalActive((prev) => ({ ...prev, [task]: false }));
+        setLocalProgress((prev) => {
+          const next = { ...prev };
+          delete next[task];
+          return next;
+        });
+      });
+  };
+
+  const dismissError = (task: EnvTaskKey) => {
+    if (onClearTaskError) {
+      onClearTaskError(task);
+    } else {
+      setLocalErrors((prev) => {
+        const next = { ...prev };
+        delete next[task];
+        return next;
+      });
     }
   };
 
@@ -226,7 +290,7 @@ export function LocalEnvView({
       <div className="page-header">
         <div>
           <h1 className="page-title">本地识别与环境</h1>
-          <p className="page-subtitle">在客户端内一站式检查与准备 CUDA 加速、FFmpeg 和 Qwen3-ASR 语音模型</p>
+          <p className="page-subtitle">在客户端内一站式检查与准备 CUDA 加速、FFmpeg 和 Qwen3-ASR 语音模型（支持并行下载，切换页面不中断）</p>
         </div>
         <div className="row">
           <button type="button" className="btn btn-sm" onClick={onCopyReport}>
@@ -235,10 +299,10 @@ export function LocalEnvView({
           <button
             type="button"
             className="btn btn-sm btn-primary"
-            disabled={busyTask !== ''}
-            onClick={() => void run('doctor', onRefreshDoctor)}
+            disabled={doctorBusy}
+            onClick={() => void runDoctor(onRefreshDoctor)}
           >
-            <RefreshCw size={13} /> {busyTask === 'doctor' ? '检查中…' : '重新检查'}
+            <RefreshCw size={13} /> {doctorBusy ? '检查中…' : '重新检查'}
           </button>
         </div>
       </div>
@@ -252,20 +316,7 @@ export function LocalEnvView({
         </div>
       )}
 
-      {actionError && (
-        <div
-          role="alert"
-          style={{
-            padding: '10px 12px',
-            borderRadius: 8,
-            background: 'var(--status-danger-soft)',
-            color: 'var(--status-danger)',
-            fontSize: 12.5,
-          }}
-        >
-          {actionError}
-        </div>
-      )}
+      {actionError && <TaskErrorBanner message={actionError} onDismiss={() => setActionError('')} />}
 
       <section className="card stack" style={{ gap: 12 }}>
         <div className="row-between">
@@ -279,7 +330,6 @@ export function LocalEnvView({
             <button
               type="button"
               className={`segmented-item ${mirror === 'cn' ? 'active' : ''}`}
-              disabled={busyTask !== ''}
               onClick={() => setMirror('cn')}
             >
               国内镜像
@@ -287,7 +337,6 @@ export function LocalEnvView({
             <button
               type="button"
               className={`segmented-item ${mirror === 'official' ? 'active' : ''}`}
-              disabled={busyTask !== ''}
               onClick={() => setMirror('official')}
             >
               官方源
@@ -322,12 +371,15 @@ export function LocalEnvView({
           </span>
         </div>
 
-        {activeProgressTask === 'cuda' && (
+        {cudaBusy && (
           <EnvProgressStrip
-            progress={progress?.task === 'cuda' ? progress : null}
+            progress={progressMap.cuda || null}
             fallbackLabel="正在准备 CUDA 依赖安装…"
-            localElapsed={localElapsed}
+            localElapsed={elapsedMap.cuda || 0}
           />
+        )}
+        {errorMap.cuda && !cudaBusy && (
+          <TaskErrorBanner message={errorMap.cuda} onDismiss={() => dismissError('cuda')} />
         )}
 
         <div className="row-between" style={{ gap: 10, flexWrap: 'wrap' }}>
@@ -339,19 +391,19 @@ export function LocalEnvView({
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={busyTask !== ''}
-                onClick={() => void run('cuda', () => onInstallCuda({ mirror, repair: true }))}
+                disabled={cudaBusy}
+                onClick={() => runTask('cuda', () => onInstallCuda({ mirror, repair: true }))}
               >
-                <Wrench size={13} /> {busyTask === 'cuda' ? '处理中…' : '修复重装'}
+                <Wrench size={13} /> {cudaBusy ? '处理中…' : '修复重装'}
               </button>
             )}
             <button
               type="button"
               className={`btn btn-sm ${cudaReady ? '' : 'btn-primary'}`}
-              disabled={busyTask !== ''}
-              onClick={() => void run('cuda', () => onInstallCuda({ mirror, repair: false }))}
+              disabled={cudaBusy}
+              onClick={() => runTask('cuda', () => onInstallCuda({ mirror, repair: false }))}
             >
-              <Download size={13} /> {busyTask === 'cuda' ? '安装中（可能需要数分钟）…' : cudaReady ? '检查更新' : '一键安装 CUDA 依赖'}
+              <Download size={13} /> {cudaBusy ? '安装中（可能需要数分钟）…' : cudaReady ? '检查更新' : '一键安装 CUDA 依赖'}
             </button>
           </div>
         </div>
@@ -373,20 +425,23 @@ export function LocalEnvView({
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={busyTask !== ''}
-                onClick={() => void run('ffmpeg', () => onInstallFfmpeg(mirror))}
+                disabled={ffmpegBusy}
+                onClick={() => runTask('ffmpeg', () => onInstallFfmpeg(mirror))}
               >
-                <Download size={13} /> {busyTask === 'ffmpeg' ? '准备中…' : '一键准备 FFmpeg'}
+                <Download size={13} /> {ffmpegBusy ? '准备中…' : '一键准备 FFmpeg'}
               </button>
             )}
           </div>
         </div>
-        {activeProgressTask === 'ffmpeg' && (
+        {ffmpegBusy && (
           <EnvProgressStrip
-            progress={progress?.task === 'ffmpeg' ? progress : null}
+            progress={progressMap.ffmpeg || null}
             fallbackLabel="正在准备 FFmpeg 组件…"
-            localElapsed={localElapsed}
+            localElapsed={elapsedMap.ffmpeg || 0}
           />
+        )}
+        {errorMap.ffmpeg && !ffmpegBusy && (
+          <TaskErrorBanner message={errorMap.ffmpeg} onDismiss={() => dismissError('ffmpeg')} />
         )}
       </section>
 
@@ -410,10 +465,10 @@ export function LocalEnvView({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={busyTask !== ''}
+              disabled={doctorBusy || modelBusy}
               onClick={async () => {
                 const dir = await native.pickDirectory('选择 Qwen3-ASR 权重目录');
-                if (dir) await run('doctor', () => onSavePath('model', dir));
+                if (dir) await runDoctor(() => onSavePath('model', dir));
               }}
             >
               <FolderOpen size={13} /> 浏览
@@ -423,8 +478,8 @@ export function LocalEnvView({
                 type="button"
                 className="btn btn-sm"
                 title="恢复自动缓存路径"
-                disabled={busyTask !== ''}
-                onClick={() => void run('doctor', () => onSavePath('model', ''))}
+                disabled={doctorBusy || modelBusy}
+                onClick={() => void runDoctor(() => onSavePath('model', ''))}
               >
                 <RotateCcw size={13} />
               </button>
@@ -432,20 +487,23 @@ export function LocalEnvView({
             <button
               type="button"
               className="btn btn-sm btn-primary"
-              disabled={busyTask !== ''}
-              onClick={() => void run('model', () => onPrepareModel(mirror))}
+              disabled={modelBusy}
+              onClick={() => runTask('model', () => onPrepareModel(mirror))}
             >
-              <Download size={13} /> {busyTask === 'model' ? '下载中…' : weightsOk ? '重新校验' : '一键下载'}
+              <Download size={13} /> {modelBusy ? '下载中…' : weightsOk ? '重新校验' : '一键下载'}
             </button>
           </div>
         </div>
 
-        {activeProgressTask === 'model' && (
+        {modelBusy && (
           <EnvProgressStrip
-            progress={progress?.task === 'model' ? progress : null}
+            progress={progressMap.model || null}
             fallbackLabel="正在连接模型仓库…"
-            localElapsed={localElapsed}
+            localElapsed={elapsedMap.model || 0}
           />
+        )}
+        {errorMap.model && !modelBusy && (
+          <TaskErrorBanner message={errorMap.model} onDismiss={() => dismissError('model')} />
         )}
 
         <div className="field">
@@ -455,10 +513,10 @@ export function LocalEnvView({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={busyTask !== ''}
+              disabled={doctorBusy}
               onClick={async () => {
                 const files = await native.pickFiles({ title: '选择 Silero VAD ONNX 文件', extensions: ['onnx'] });
-                if (files[0]) await run('doctor', () => onSavePath('vad_model', files[0]));
+                if (files[0]) await runDoctor(() => onSavePath('vad_model', files[0]));
               }}
             >
               <FolderOpen size={13} /> 浏览
@@ -470,7 +528,7 @@ export function LocalEnvView({
       <section className="card stack" style={{ gap: 10 }}>
         <h3 className="section-heading">其他基础工具</h3>
         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          {OTHER_CHECKS.map((item) => {
+          {visibleOtherChecks.map((item) => {
             const ok = !missing.has(item.key);
             return (
               <span key={item.key} className={`pill ${ok ? 'pill-ok' : 'pill-warn'}`}>

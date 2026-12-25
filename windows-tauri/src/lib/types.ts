@@ -279,8 +279,10 @@ export interface LocalCliAgentStatus {
   label: string;
 }
 
+export type EnvTaskKey = 'cuda' | 'ffmpeg' | 'model';
+
 export interface EnvInstallProgress {
-  task: '' | 'cuda' | 'ffmpeg' | 'model';
+  task: '' | EnvTaskKey;
   active: boolean;
   stage: string;
   stage_label: string;
@@ -292,6 +294,7 @@ export interface EnvInstallProgress {
   started_at: number | null;
   updated_at: number | null;
   error: string | null;
+  tasks?: Partial<Record<EnvTaskKey, EnvInstallProgress>>;
 }
 
 export interface SettingsSnapshot {
@@ -306,6 +309,7 @@ export interface SettingsSnapshot {
   course_ids: string;
   cloud_courses: string;
   local_course_mode: 'follow' | 'custom';
+  workspace_mode?: 'personal' | 'project';
   doubao_enabled: boolean;
   agy_enabled: boolean;
   agy_available: boolean;

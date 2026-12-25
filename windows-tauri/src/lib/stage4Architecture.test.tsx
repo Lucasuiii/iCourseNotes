@@ -3,6 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalModal, ExportModal } from '../components/Modals';
 import { useThemePreferences } from '../hooks/useThemePreferences';
+import { AboutFeaturesView } from '../views/AboutFeaturesView';
+import { AccountWorkspaceView } from '../views/AccountWorkspaceView';
 import { AIServicesView } from '../views/AIServicesView';
 import { LocalEnvView } from '../views/LocalEnvView';
 import { NotesScreen } from '../views/NotesScreen';
@@ -460,5 +462,143 @@ describe('Stage 4 architecture, modals, export actions, and theme listener', () 
       codexAddBtn.click();
     });
     expect(onQuickAddLocal).toHaveBeenCalledWith('codex', 'Codex');
+    // All 3 local CLI rows render uniform 添加服务/配置 buttons with no special Antigravity switch.
+    expect(container.querySelectorAll('input.switch').length).toBe(0);
+  });
+
+  it('AboutFeaturesView omits legacy migration notes', () => {
+    const { container } = mountNode(
+      <AboutFeaturesView
+        prefs={{
+          appearance: 'system',
+          surface: 'paper',
+          accent: 'clay',
+          scale: 1,
+          export_annotations: true,
+          material: 'mica',
+          low_memory_asr: false,
+        }}
+        repository="Lucasuiii/iCourseNotes"
+        onUpdatePrefs={vi.fn()}
+      />
+    );
+    expect(container.textContent).not.toContain('迁移说明');
+    expect(container.textContent).not.toContain('未验证项');
+  });
+
+  it('AccountWorkspaceView renders macOS-aligned personal and project workspace modes', () => {
+    const baseSettings: SettingsSnapshot = {
+      configured: [],
+      reader_missing: [],
+      campus_missing: [],
+      recognition_missing: [],
+      gpu: null,
+      missing: [],
+      model_path: '',
+      vad_path: 'silero_vad.onnx',
+      course_ids: '',
+      cloud_courses: '',
+      local_course_mode: 'custom',
+      workspace_mode: 'personal',
+      doubao_enabled: false,
+      agy_enabled: false,
+      agy_available: false,
+      agy_model: 'gemini-4-neon-medium',
+      repository: 'Lucasuiii/iCourseNotes',
+      suggested_project: null,
+      ai: { primary: '', tasks: {}, services: [] },
+    };
+    const { container } = mountNode(
+      <AccountWorkspaceView
+        settings={baseSettings}
+        accounts={[]}
+        onSaveWorkspace={vi.fn()}
+        onImportProject={vi.fn()}
+        onCreateAccount={vi.fn()}
+      />
+    );
+    expect(container.textContent).toContain('个人工作区');
+    expect(container.textContent).toContain('只在本机保存笔记，不访问 GitHub。');
+    expect(container.textContent).not.toContain('DB_ENCRYPTION_KEY');
+  });
+
+  it('LocalEnvView renders independent concurrent progress strips and preserves errors from lifted props', () => {
+    const settings: SettingsSnapshot = {
+      configured: [],
+      reader_missing: [],
+      campus_missing: [],
+      recognition_missing: ['cuda'],
+      gpu: null,
+      missing: ['cuda', 'ffmpeg', 'qwen_weights'],
+      model_path: '',
+      vad_path: 'silero_vad.onnx',
+      course_ids: '',
+      cloud_courses: '',
+      local_course_mode: 'custom',
+      workspace_mode: 'personal',
+      doubao_enabled: false,
+      agy_enabled: false,
+      agy_available: false,
+      agy_model: 'gemini-4-neon-medium',
+      repository: 'Lucasuiii/iCourseNotes',
+      suggested_project: null,
+      ai: { primary: '', tasks: {}, services: [] },
+      cuda_env: {
+        state: 'not_installed',
+        deps_installed: false,
+        cuda_build: false,
+        gpu_available: false,
+        site_dir: 'C:\\Users\\test\\AppData\\Local\\iCourseNotes\\cuda-site',
+        message: '未安装',
+      },
+      ffmpeg_path: '',
+    };
+    const { container } = mountNode(
+      <LocalEnvView
+        settings={settings}
+        activeTasks={{ cuda: true, model: true }}
+        progressByTask={{
+          cuda: {
+            task: 'cuda',
+            active: true,
+            stage: 'downloading',
+            stage_label: 'CUDA 下载中',
+            percent: 35,
+            downloaded_bytes: 512 * 1024 * 1024,
+            total_bytes: null,
+            detail: 'torch.whl',
+            elapsed_s: 12,
+            started_at: 1,
+            updated_at: 13,
+            error: null,
+          },
+          model: {
+            task: 'model',
+            active: true,
+            stage: 'downloading',
+            stage_label: '模型下载中',
+            percent: 80,
+            downloaded_bytes: 3.2 * 1024 ** 3,
+            total_bytes: 4.0 * 1024 ** 3,
+            detail: 'model.safetensors',
+            elapsed_s: 40,
+            started_at: 1,
+            updated_at: 41,
+            error: null,
+          },
+        }}
+        taskErrors={{ ffmpeg: 'FFmpeg 网络错误' }}
+        onRefreshDoctor={vi.fn().mockResolvedValue(undefined)}
+        onInstallCuda={vi.fn().mockResolvedValue(undefined)}
+        onInstallFfmpeg={vi.fn().mockResolvedValue(undefined)}
+        onPrepareModel={vi.fn().mockResolvedValue(undefined)}
+        onSavePath={vi.fn().mockResolvedValue(undefined)}
+        onCopyReport={vi.fn()}
+      />
+    );
+    expect(container.textContent).toContain('CUDA 下载中');
+    expect(container.textContent).toContain('模型下载中');
+    expect(container.textContent).toContain('FFmpeg 网络错误');
+    expect(container.textContent).not.toContain('GitHub CLI');
   });
 });

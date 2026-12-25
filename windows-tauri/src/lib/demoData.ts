@@ -398,6 +398,7 @@ export const DEMO_SETTINGS: SettingsSnapshot = {
   course_ids: '101,102,103,104,105',
   cloud_courses: '101,102,103',
   local_course_mode: 'custom',
+  workspace_mode: 'project',
   doubao_enabled: false,
   agy_enabled: true,
   agy_available: true,

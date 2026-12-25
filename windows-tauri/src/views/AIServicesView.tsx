@@ -27,7 +27,7 @@ interface AIServicesViewProps {
   onToggleAgy: (enabled: boolean) => Promise<void>;
   onChangeAgyModel: (model: string) => Promise<void>;
   onEditService: (service?: AIServiceProfile) => void;
-  onQuickAddLocal?: (kind: 'claude' | 'codex', label: string) => void;
+  onQuickAddLocal?: (kind: 'antigravity' | 'claude' | 'codex', label: string) => void;
   onDeleteService: (id: string) => Promise<void>;
   onSetPrimary: (id: string) => Promise<void>;
   onSetTaskRoute: (task: AITaskKey, patch: { service?: string; model?: string }) => Promise<void>;
@@ -115,68 +115,72 @@ export function AIServicesView({
           <span className="field-hint">自动检测本机 CLI 可执行文件</span>
         </div>
 
+        {agyEnabled && (
+          <div
+            className="card-subtle stack"
+            style={{ gap: 8, borderColor: 'var(--accent-border)' }}
+          >
+            <div className="row-between" style={{ gap: 12 }}>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                已启用旧版 Antigravity 全局开关；建议改为在下方统一添加服务并按任务分配。
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => void onToggleAgy(false)}>
+                关闭旧开关
+              </button>
+            </div>
+            <div className="row" style={{ gap: 10 }}>
+              <span className="field-label" style={{ whiteSpace: 'nowrap' }}>默认模型档位</span>
+              <input
+                className="input mono"
+                style={{ maxWidth: 320 }}
+                value={agyModelDraft}
+                onChange={(e) => setAgyModelDraft(e.target.value)}
+                onBlur={() => void commitAgyModel()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="gemini-4-neon-medium"
+              />
+            </div>
+          </div>
+        )}
+
         <div className="stack" style={{ gap: 8 }}>
           {LOCAL_CLI_ITEMS.map((item) => {
             const status = cliStatusFor(item.kind);
             const available = Boolean(status?.available);
-            const existing = item.kind === 'antigravity' ? undefined : ai.services.find((s) => s.kind === item.kind);
+            const existing = ai.services.find((s) => s.kind === item.kind);
             return (
-              <div key={item.kind} className="card-subtle stack" style={{ gap: 10 }}>
-                <div className="row-between" style={{ gap: 12 }}>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{item.desc}</div>
-                  </div>
-                  <div className="row" style={{ gap: 10, flexShrink: 0 }}>
-                    <span
-                      className={`pill ${available ? 'pill-ok' : 'pill-muted'}`}
-                      title={status?.path || (available ? '已检测到可执行文件' : '未在 PATH 或 ~/.local/bin 检测到')}
-                    >
-                      {available ? 'CLI 已就绪' : '未检测到'}
-                    </span>
-                    {item.kind === 'antigravity' ? (
-                      <input
-                        type="checkbox"
-                        className="switch"
-                        checked={agyEnabled}
-                        onChange={(e) => void onToggleAgy(e.target.checked)}
-                        aria-label="启用 Antigravity 本机成稿"
-                      />
-                    ) : existing ? (
-                      <button type="button" className="btn btn-sm" onClick={() => onEditService(existing)}>
-                        配置
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          onQuickAddLocal ? onQuickAddLocal(item.kind as 'claude' | 'codex', item.label) : onEditService()
-                        }
-                      >
-                        <Plus size={12} /> 添加服务
-                      </button>
-                    )}
-                  </div>
+              <div key={item.kind} className="card-subtle row-between" style={{ gap: 12 }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{item.label}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{item.desc}</div>
                 </div>
-                {item.kind === 'antigravity' && agyEnabled && (
-                  <div className="row" style={{ gap: 10 }}>
-                    <span className="field-label" style={{ whiteSpace: 'nowrap' }}>默认模型档位</span>
-                    <input
-                      className="input mono"
-                      style={{ maxWidth: 320 }}
-                      value={agyModelDraft}
-                      onChange={(e) => setAgyModelDraft(e.target.value)}
-                      onBlur={() => void commitAgyModel()}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.currentTarget.blur();
-                        }
-                      }}
-                      placeholder="gemini-4-neon-medium"
-                    />
-                  </div>
-                )}
+                <div className="row" style={{ gap: 10, flexShrink: 0 }}>
+                  <span
+                    className={`pill ${available ? 'pill-ok' : 'pill-muted'}`}
+                    title={status?.path || (available ? '已检测到可执行文件' : '未在 PATH 或 ~/.local/bin 检测到')}
+                  >
+                    {available ? 'CLI 已就绪' : '未检测到'}
+                  </span>
+                  {existing ? (
+                    <button type="button" className="btn btn-sm" onClick={() => onEditService(existing)}>
+                      配置
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        onQuickAddLocal ? onQuickAddLocal(item.kind, item.label) : onEditService()
+                      }
+                    >
+                      <Plus size={12} /> 添加服务
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}

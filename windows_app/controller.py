@@ -140,12 +140,17 @@ class Controller:
                 self._exclusive = None
                 self._idle.notify_all()
 
+    def has_active_jobs(self):
+        with self._lock:
+            return bool(self._thread and self._thread.is_alive())
+
     def settings(self):
         status = self._request('doctor')
         current = self.work.load()
         from windows_app.ai_services import public_profiles
         status['ai'] = public_profiles(current.get('ai', {}))
         status['local_course_mode'] = current.get('local_course_mode', 'follow')
+        status['workspace_mode'] = current.get('workspace_mode') or ('project' if current.get('values', {}).get('DB_ENCRYPTION_KEY') else 'personal')
         status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
         return status
 
@@ -175,8 +180,10 @@ class Controller:
 
     def prepare_model(self, mirror=None):
         extra = {'mirror': mirror} if mirror else None
-        with self._idle_operation('model_download'):
-            return self._request('prepare_model', extra=extra)
+        with self._lock:
+            if self._closed:
+                raise ClientError('工作区正在关闭。')
+        return self._request('prepare_model', extra=extra)
 
     def import_project(self, path):
         with self._idle_operation('settings'):

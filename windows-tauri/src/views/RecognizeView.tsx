@@ -64,6 +64,7 @@ interface RecognizeViewProps {
   hardwareHistory?: HardwareSample[];
   hardwareSlot?: ReactNode;
   primaryModelName: string;
+  workspaceMode?: 'personal' | 'project';
   scanning: boolean;
   onScan: () => void;
   onOpenCoursePicker: () => void;
@@ -80,6 +81,7 @@ export function RecognizeView({
   hardwareHistory = [],
   hardwareSlot,
   primaryModelName,
+  workspaceMode,
   scanning,
   onScan,
   onOpenCoursePicker,
@@ -392,7 +394,11 @@ export function RecognizeView({
       <div className="page-header">
         <div>
           <h1 className="page-title">识别</h1>
-          <p className="page-subtitle">复用共享 Python Core 与 CUDA 推理后端，本机完成音视频转录与结构化笔记生成</p>
+          <p className="page-subtitle">
+            {workspaceMode === 'personal'
+              ? '识别完成后可在个人笔记中阅读，课程和笔记不会同步到 GitHub。'
+              : '复用共享 Python Core 与 CUDA 推理后端，本机完成音视频转录与结构化笔记生成'}
+          </p>
         </div>
       </div>
 

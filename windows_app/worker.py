@@ -16,7 +16,24 @@ from windows_app.settings import ClientError, DEFAULT_REPOSITORY, DEFAULT_VAD, R
 from src.engine.manifest import CHECKPOINT_COMPAT_VERSION
 
 
-def configure(settings, *, model_download=False):
+def _is_personal_workspace(settings):
+    return (settings or {}).get('workspace_mode') == 'personal'
+
+
+def _read_low_memory_asr(root):
+    if not root:
+        return False
+    prefs_path = Path(root) / 'ui-preferences.json'
+    if not prefs_path.is_file():
+        return False
+    try:
+        data = json.loads(prefs_path.read_text(encoding='utf-8'))
+        return bool(isinstance(data, dict) and data.get('low_memory_asr'))
+    except (OSError, ValueError):
+        return False
+
+
+def configure(settings, *, model_download=False, root=None):
     try:
         local_bin = str(Path.home() / '.local' / 'bin')
         if Path(local_bin).is_dir() and local_bin.casefold() not in os.environ.get('PATH', '').casefold():
@@ -28,11 +45,13 @@ def configure(settings, *, model_download=False):
     for old, active in (('STUID', 'StuId'), ('UISPSW', 'UISPsw')):
         if old in values:
             os.environ[active] = values[old]
+    low_mem = '1' if _read_low_memory_asr(root) else '0'
     os.environ.update(GITHUB_REPOSITORY=values.get('GITHUB_REPOSITORY', DEFAULT_REPOSITORY),
                       DB_ENCRYPTION_KEY=values.get('DB_ENCRYPTION_KEY', ''),
                       SILERO_VAD_PATH=values.get('vad_model') or str(DEFAULT_VAD),
                       AGY_ENABLED=values.get('AGY_ENABLED', 'false'),
                       AGY_MODEL=values.get('AGY_MODEL', ''),
+                      ICOURSE_QWEN_LOW_MEMORY=low_mem,
                       SEND_EMAIL='false', PUBLISH_RESULTS='false', SUMMARY_FIGURES='true',
                       HF_HUB_OFFLINE='0' if model_download else '1',
                       HF_HUB_DISABLE_TELEMETRY='1', GIT_TERMINAL_PROMPT='0')
@@ -278,6 +297,22 @@ def scan_courses(course_ids, meta, defaults):
     return [numeric(c) for c in (parse_course_ids(raw) if raw else map(str, defaults))]
 
 
+def _build_local_scan_catalog(root, settings):
+    from scripts.local_history.storage import Store
+    from src.data.replay_catalog import ReplayCatalog, ReplayState
+
+    lectures = {}
+    q_store = Store(root / 'queue', settings['local_key'])
+    if q_store.exists('queue.enc'):
+        state = q_store.read('queue.enc')
+        for row in (state.get('jobs') or []):
+            sid = str(row.get('sub_id') or '').strip()
+            cid = str(row.get('course_id') or '').strip()
+            if sid and cid and row.get('status') in ('complete', 'published', 'awaiting_content_review', 'awaiting_publication', 'no_content'):
+                lectures[sid] = ReplayState(cid, True, False)
+    return ReplayCatalog({}, lectures)
+
+
 def scan(root, settings, course_ids=None):
     from scripts.local_history.runtime import check_actions
     from scripts.local_history.scan_baseline import ScanBaselineUnavailable, ScanReadBudget, load_scan_catalog
@@ -289,24 +324,33 @@ def scan(root, settings, course_ids=None):
     from src.runtime.campus_access import choose_access_mode
     from src.runtime.session_rules import lecture_is_selected
 
-    if course_ids is None and settings.get('local_course_mode') == 'custom':
-        course_ids = list(filter(None, settings['values'].get('COURSE_IDS', '').split(',')))
-        if not course_ids:
+    personal = _is_personal_workspace(settings)
+    if course_ids is None and (personal or settings.get('local_course_mode') == 'custom'):
+        raw_local = settings['values'].get('COURSE_IDS', '')
+        course_ids = list(filter(None, raw_local.split(','))) if raw_local else None
+        if not personal and not course_ids:
             raise ClientError('请先选择本地课程，或使用本学期选课。')
-    require_remote(settings)
     if not (config.STUDENT_ID and config.PASSWORD):
         raise ClientError('请先填写校园账号。')
-    actions_budget = ScanReadBudget(18)
-    try:
-        check_actions(os.environ['GITHUB_REPOSITORY'], read=actions_budget.read)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise ClientError('无法检查 GitHub Actions 状态，请检查网络和 GitHub 登录后重试。') from None
-    with TemporaryDirectory(dir=root) as temp:
-        baseline = Path(temp) / 'baseline.db'
+    if personal:
+        catalog = _build_local_scan_catalog(root, settings)
+        if not course_ids:
+            # In personal mode without explicit IDs, fall back to enrolled semester courses.
+            enrolled = current_courses(settings)
+            course_ids = [str(c.get('id') or '') for c in enrolled if c.get('id')]
+    else:
+        require_remote(settings)
+        actions_budget = ScanReadBudget(18)
         try:
-            _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
-        except ScanBaselineUnavailable as error:
-            raise ClientError(str(error)) from None
+            check_actions(os.environ['GITHUB_REPOSITORY'], read=actions_budget.read)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ClientError('无法检查 GitHub Actions 状态，请检查网络和 GitHub 登录后重试。') from None
+        with TemporaryDirectory(dir=root) as temp:
+            baseline = Path(temp) / 'baseline.db'
+            try:
+                _, catalog = load_scan_catalog(baseline, root / 'scan-baseline')
+            except ScanBaselineUnavailable as error:
+                raise ClientError(str(error)) from None
     courses = scan_courses(course_ids, catalog.subscriptions, config.COURSE_IDS)
     if not courses:
         raise ClientError('没有订阅课程。请在设置里填写课程 ID。')
@@ -409,7 +453,9 @@ def _campus(store, settings, job, model, identity, paused):
     from scripts.local_history.providers import create_transcriber
 
     configure_ai(settings)
-    require_remote(settings)
+    personal = _is_personal_workspace(settings)
+    if not personal:
+        require_remote(settings)
     target = _target(job)
     rules = {name: os.environ.get(name, '') for name in ('COURSE_IDS', 'COURSE_SESSION_RULES',
               'COURSE_SESSION_EXCLUSIONS', 'COURSE_SESSION_OVERRIDE_DATES')}
@@ -440,12 +486,18 @@ def _campus(store, settings, job, model, identity, paused):
     else:
         with TemporaryDirectory(dir=store.root) as temp:
             baseline = Path(temp) / 'baseline.db'
-            revision = load_remote(baseline)
-            with closing(sqlite3.connect(baseline)) as conn:
-                row = conn.execute('select course_id,summary,deleted_at from lectures where sub_id=?',
-                                   (job['sub_id'],)).fetchone()
-            if row and (str(row[0]) != job['course_id'] or row[1] or row[2]):
-                raise ClientError('云端已处理或忽略这堂课，请重新检查新回放。')
+            if personal:
+                from src.data.database import Database
+                with closing(Database(str(baseline)).conn):
+                    pass
+                revision = 'personal'
+            else:
+                revision = load_remote(baseline)
+                with closing(sqlite3.connect(baseline)) as conn:
+                    row = conn.execute('select course_id,summary,deleted_at from lectures where sub_id=?',
+                                       (job['sub_id'],)).fetchone()
+                if row and (str(row[0]) != job['course_id'] or row[1] or row[2]):
+                    raise ClientError('云端已处理或忽略这堂课，请重新检查新回放。')
             store.save_bytes('baseline.db.enc', baseline.read_bytes())
         manifest = dict(
             frozen,
@@ -457,7 +509,7 @@ def _campus(store, settings, job, model, identity, paused):
             checkpoint_compat_version=CHECKPOINT_COMPAT_VERSION,
         )
         store.save('manifest.enc', manifest)
-    if not paused():
+    if not paused() and not personal:
         _start_claim(store.root.parents[1], settings, job)
     outcome = process(store, manifest, target, time.monotonic()+36000,
                       transcriber_factory=partial(create_transcriber, 'torch_cuda', identity=identity),
@@ -469,10 +521,10 @@ def _campus(store, settings, job, model, identity, paused):
         return {'status': 'no_content'}
     note = note_payload(candidate, job['course_id'], job['sub_id'])
     store.save_bytes('candidate.db.enc', candidate.read_bytes())
-    store.save('note.enc', dict(note, id='local:'+job['id'], publishable=True))
+    store.save('note.enc', dict(note, id='local:'+job['id'], publishable=not personal))
     for name in ('audio.raw', 'candidate.db', 'candidate.db-wal', 'candidate.db-shm'):
         (candidate.parent / name).unlink(missing_ok=True)
-    return {'status': 'awaiting_content_review'}
+    return {'status': 'complete' if personal else 'awaiting_content_review'}
 
 
 def _local_file(store, settings, job, model, identity, paused):
@@ -628,10 +680,10 @@ def main():
         root = Path(data['root'])
         settings = data['settings']
         command = data['command']
-        configure(settings, model_download=command == 'prepare_model')
+        configure(settings, model_download=command == 'prepare_model', root=root)
         with open(os.devnull, 'w') as sink, redirect_stdout(sink), redirect_stderr(sink):
             if command == 'doctor':
-                result = diagnostic(settings['values'], ai=settings.get('ai'))
+                result = diagnostic(settings['values'], ai=settings.get('ai'), workspace_mode=settings.get('workspace_mode'))
             elif command == 'prepare_model':
                 mirror = data.get('mirror')
                 if mirror == 'cn':

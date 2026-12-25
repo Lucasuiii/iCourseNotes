@@ -15,6 +15,7 @@ import {
 import type { ReaderFrameHandle } from './components/ReaderFrame';
 import { TitleBar } from './components/TitleBar';
 import { ToastStack } from './components/ToastStack';
+import { useEnvInstaller } from './hooks/useEnvInstaller';
 import { useReaderWorkspace } from './hooks/useReaderWorkspace';
 import { useShortcuts } from './hooks/useShortcuts';
 import { useThemePreferences } from './hooks/useThemePreferences';
@@ -79,6 +80,7 @@ function RecognizeHardwarePanel({ monitor }: { monitor: RecognitionMonitor }) {
 function RecognizeTab({
   monitor,
   primaryModelName,
+  workspaceMode,
   scanning,
   onScan,
   onOpenCoursePicker,
@@ -91,6 +93,7 @@ function RecognizeTab({
 }: {
   monitor: RecognitionMonitor;
   primaryModelName: string;
+  workspaceMode?: 'personal' | 'project';
   scanning: boolean;
   onScan: () => void;
   onOpenCoursePicker: () => void;
@@ -107,6 +110,7 @@ function RecognizeTab({
       queue={queue}
       hardwareSlot={<RecognizeHardwarePanel monitor={monitor} />}
       primaryModelName={primaryModelName}
+      workspaceMode={workspaceMode}
       scanning={scanning}
       onScan={onScan}
       onOpenCoursePicker={onOpenCoursePicker}
@@ -241,6 +245,10 @@ export default function App() {
   }, []);
 
   const { prefs, resolvedTheme, hydratePrefs, updatePrefs } = useThemePreferences(toast);
+  const handleEnvSettingsRefresh = useCallback((refreshed: SettingsSnapshot) => {
+    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
+  }, []);
+  const envInstaller = useEnvInstaller({ onRefreshSettings: handleEnvSettingsRefresh, toast });
 
   const openMaterialsForCourse = useCallback((courseId: string) => {
     setMaterialsCourseId(courseId);
@@ -718,6 +726,7 @@ export default function App() {
                 <RecognizeTab
                   monitor={monitor}
                   primaryModelName={primaryService?.model || '未配置默认模型'}
+                  workspaceMode={settings?.workspace_mode}
                   scanning={scanning}
                   onScan={() => void handleScan()}
                   onOpenCoursePicker={() => void openCoursePicker('scan')}
@@ -1102,32 +1111,19 @@ export default function App() {
               {wbTab === 'environment' && settings && (
                 <LocalEnvView
                   settings={settings}
+                  activeTasks={envInstaller.activeTasks}
+                  progressByTask={envInstaller.progressByTask}
+                  taskErrors={envInstaller.taskErrors}
+                  elapsedByTask={envInstaller.elapsedByTask}
+                  onClearTaskError={envInstaller.clearTaskError}
                   onRefreshDoctor={async () => {
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
                     setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
                     toast('已完成本机环境检查', 'success');
                   }}
-                  onInstallCuda={async ({ mirror, repair }) => {
-                    toast(repair ? '正在修复重装 CUDA 依赖…' : '正在安装 CUDA 版 PyTorch 与 Qwen3-ASR…', 'info');
-                    await rpc.call('env.install_cuda', { mirror, repair });
-                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
-                    toast('CUDA 依赖安装与校验已完成', 'success');
-                  }}
-                  onInstallFfmpeg={async (mirror) => {
-                    toast('正在准备 FFmpeg…', 'info');
-                    await rpc.call('env.install_ffmpeg', { mirror });
-                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
-                    toast('FFmpeg 已就绪', 'success');
-                  }}
-                  onPrepareModel={async (mirror) => {
-                    toast('正在下载/校验 Qwen3-ASR-1.7B 权重…', 'info');
-                    await rpc.call('env.prepare_model', { mirror });
-                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
-                    toast('模型权重已就绪', 'success');
-                  }}
+                  onInstallCuda={envInstaller.installCuda}
+                  onInstallFfmpeg={envInstaller.installFfmpeg}
+                  onPrepareModel={envInstaller.prepareModel}
                   onSavePath={async (key, path) => {
                     await saveSettings({ [key]: path });
                     const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');

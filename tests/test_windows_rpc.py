@@ -2703,6 +2703,114 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_cuda_setuptools_and_no_build_isolation_contract(self):
+        from windows_app import cuda_setup
+
+        repo_root = Path(__file__).resolve().parents[1]
+        in_text = (repo_root / 'requirements' / 'tauri-runtime.in').read_text(encoding='utf-8')
+        self.assertIn('setuptools', in_text)
+        cmd = cuda_setup.build_cuda_pip_command(Path('/tmp/site'), Path('/tmp/cache'), Path('/tmp/c.txt'))
+        self.assertIn('--no-build-isolation', cmd)
+
+    def test_env_progress_tracks_concurrent_tasks_independently(self):
+        from windows_app import cuda_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('windows_app.cuda_setup.app_data_root', return_value=root):
+                cuda_setup.write_env_progress(
+                    'cuda', active=True, stage='downloading', stage_label='CUDA 下载中', percent=30.0
+                )
+                cuda_setup.write_env_progress(
+                    'model', active=True, stage='downloading', stage_label='模型下载中', percent=65.0
+                )
+                snap = cuda_setup.read_env_progress()
+                self.assertIn('cuda', snap['tasks'])
+                self.assertIn('model', snap['tasks'])
+                self.assertEqual(snap['tasks']['cuda']['percent'], 30.0)
+                self.assertEqual(snap['tasks']['model']['percent'], 65.0)
+
+    def test_cli_provider_finds_windows_npm_native_codex_exe(self):
+        from src.ai import cli_provider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp)
+            codex_exe = (
+                appdata
+                / 'npm'
+                / 'node_modules'
+                / '@openai'
+                / 'codex'
+                / 'node_modules'
+                / '@openai'
+                / 'codex-win32-x64'
+                / 'vendor'
+                / 'x86_64-pc-windows-msvc'
+                / 'bin'
+                / 'codex.exe'
+            )
+            codex_exe.parent.mkdir(parents=True, exist_ok=True)
+            codex_exe.write_bytes(b'MZ')
+            from pathlib import PosixPath
+            with patch('src.ai.cli_provider.os.name', 'nt'), \
+                 patch('src.ai.cli_provider.Path', PosixPath), \
+                 patch('src.ai.cli_provider.shutil.which', return_value=None), \
+                 patch.dict('os.environ', {'APPDATA': str(appdata)}):
+                found = cli_provider.executable('codex')
+            self.assertEqual(found, codex_exe)
+            self.assertTrue(str(found).endswith('.exe'))
+
+    def test_personal_workspace_skips_git_gh_and_remote_baseline(self):
+        from windows_app import settings as win_settings, worker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            with patch('windows_app.settings.shutil.which', return_value=None), \
+                 patch('windows_app.settings.importlib.util.find_spec', return_value=None):
+                diag = win_settings.diagnostic({}, check_gpu=False, workspace_mode='personal')
+            self.assertEqual(diag['workspace_mode'], 'personal')
+            self.assertEqual(diag['reader_missing'], [])
+            self.assertNotIn('git', diag['campus_missing'])
+            self.assertNotIn('gh', diag['campus_missing'])
+            self.assertNotIn('database_key', diag['campus_missing'])
+            self.assertNotIn('git', diag['recognition_missing'])
+            self.assertNotIn('gh', diag['recognition_missing'])
+
+            fake_client = types.SimpleNamespace(
+                get_course_detail=lambda cid: {
+                    'title': '测试课',
+                    'lectures': [{'sub_id': '9001', 'sub_title': '第 1 讲', 'date': '2026-12-20', 'has_playback': True}],
+                },
+                get_video_url=lambda _cid, _sid: 'https://example.invalid/v.m3u8',
+                close_media_session=lambda: None,
+            )
+            fake_vpn = types.SimpleNamespace(session=types.SimpleNamespace(close=lambda: None))
+            with patch('src.runtime.config.STUDENT_ID', '2026'), \
+                 patch('src.runtime.config.PASSWORD', 'pw'), \
+                 patch('src.runtime.config.COURSE_IDS', [101]), \
+                 patch('src.api.auth_recovery.initial_authenticated_session', return_value=fake_vpn), \
+                 patch('src.api.media_client.create_media_client', return_value=fake_client), \
+                 patch('src.runtime.campus_access.choose_access_mode', return_value='direct'), \
+                 patch('scripts.local_history.runtime.check_actions', side_effect=AssertionError('must not call check_actions')), \
+                 patch('scripts.local_history.scan_baseline.load_scan_catalog', side_effect=AssertionError('must not call load_scan_catalog')):
+                rows = worker.scan(
+                    ws,
+                    {'local_key': '0' * 64, 'workspace_mode': 'personal', 'values': {'STUID': '2026', 'UISPSW': 'pw', 'COURSE_IDS': '101'}},
+                    course_ids=['101'],
+                )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['sub_id'], '9001')
+
+    def test_torch_cuda_adaptive_batch_selection_and_oom_halving(self):
+        from windows_app import torch_backend
+
+        gib = 1024 ** 3
+        self.assertEqual(torch_backend.select_cuda_batch_size(24 * gib), 8)
+        self.assertEqual(torch_backend.select_cuda_batch_size(12 * gib), 4)
+        self.assertEqual(torch_backend.select_cuda_batch_size(6 * gib), 2)
+        self.assertEqual(torch_backend.select_cuda_batch_size(4 * gib), 1)
+        self.assertEqual(torch_backend.select_cuda_batch_size(24 * gib, low_memory=True), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

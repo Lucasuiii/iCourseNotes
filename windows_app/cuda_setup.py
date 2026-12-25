@@ -37,6 +37,10 @@ PINNED_QWEN_ASR_VERSION = '0.0.6'
 PINNED_IMAGEIO_FFMPEG = 'imageio-ffmpeg==0.6.0'
 
 _PROCESS_LOCK = threading.Lock()
+_TASK_LOCKS: dict[str, threading.Lock] = {
+    'cuda': _PROCESS_LOCK,
+    'ffmpeg': threading.Lock(),
+}
 _PROGRESS_LOCK = threading.Lock()
 
 
@@ -66,6 +70,16 @@ def _idle_env_progress() -> dict:
         'updated_at': None,
         'error': None,
     }
+
+
+def _pick_summary_task(tasks: dict[str, dict]) -> dict:
+    active_items = [v for v in tasks.values() if isinstance(v, dict) and v.get('active')]
+    if active_items:
+        return max(active_items, key=lambda v: float(v.get('updated_at') or 0))
+    all_items = [v for v in tasks.values() if isinstance(v, dict) and v.get('task')]
+    if all_items:
+        return max(all_items, key=lambda v: float(v.get('updated_at') or 0))
+    return _idle_env_progress()
 
 
 def write_env_progress(
@@ -104,8 +118,22 @@ def write_env_progress(
     with _PROGRESS_LOCK:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
+            tasks: dict[str, dict] = {}
+            if path.is_file():
+                try:
+                    existing = json.loads(path.read_text(encoding='utf-8'))
+                    if isinstance(existing, dict):
+                        if isinstance(existing.get('tasks'), dict):
+                            tasks = {str(k): v for k, v in existing['tasks'].items() if isinstance(v, dict)}
+                        elif existing.get('task'):
+                            tasks[str(existing['task'])] = {k: v for k, v in existing.items() if k != 'tasks'}
+                except (OSError, ValueError):
+                    tasks = {}
+            tasks[task] = snapshot
+            summary = dict(_pick_summary_task(tasks))
+            summary['tasks'] = tasks
             tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-            tmp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding='utf-8')
+            tmp.write_text(json.dumps(summary, ensure_ascii=False), encoding='utf-8')
             os.replace(tmp, path)
         except OSError:
             pass
@@ -115,17 +143,42 @@ def write_env_progress(
 def read_env_progress() -> dict:
     path = env_progress_path()
     if not path.is_file():
-        return _idle_env_progress()
+        out = _idle_env_progress()
+        out['tasks'] = {}
+        return out
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(raw, dict):
-            return _idle_env_progress()
+            out = _idle_env_progress()
+            out['tasks'] = {}
+            return out
     except (OSError, ValueError):
-        return _idle_env_progress()
-    out = _idle_env_progress()
-    out.update(raw)
+        out = _idle_env_progress()
+        out['tasks'] = {}
+        return out
+    now = time.time()
+    tasks: dict[str, dict] = {}
+    if isinstance(raw.get('tasks'), dict):
+        for k, v in raw['tasks'].items():
+            if not isinstance(v, dict):
+                continue
+            item = _idle_env_progress()
+            item.update(v)
+            if item.get('active') and isinstance(item.get('started_at'), (int, float)):
+                item['elapsed_s'] = round(max(0.0, now - float(item['started_at'])), 1)
+            tasks[str(k)] = item
+    elif raw.get('task'):
+        item = _idle_env_progress()
+        item.update({k: v for k, v in raw.items() if k != 'tasks'})
+        if item.get('active') and isinstance(item.get('started_at'), (int, float)):
+            item['elapsed_s'] = round(max(0.0, now - float(item['started_at'])), 1)
+        tasks[str(item['task'])] = item
+    out = dict(_pick_summary_task(tasks)) if tasks else _idle_env_progress()
+    if not tasks:
+        out.update({k: v for k, v in raw.items() if k != 'tasks'})
     if out.get('active') and isinstance(out.get('started_at'), (int, float)):
-        out['elapsed_s'] = round(max(0.0, time.time() - float(out['started_at'])), 1)
+        out['elapsed_s'] = round(max(0.0, now - float(out['started_at'])), 1)
+    out['tasks'] = tasks
     return out
 
 
@@ -174,8 +227,8 @@ def pip_cache_dir() -> Path:
     return app_data_root() / 'pip-cache'
 
 
-def _lock_file_path() -> Path:
-    return app_data_root() / 'cuda-setup.lock'
+def _lock_file_path(task: str = 'cuda') -> Path:
+    return app_data_root() / ('cuda-setup.lock' if task == 'cuda' else f'{task}-setup.lock')
 
 
 def _pid_alive(pid: int) -> bool:
@@ -212,11 +265,13 @@ def _pid_alive(pid: int) -> bool:
 
 
 @contextmanager
-def _cuda_install_lock():
-    """Prevent concurrent CUDA/FFmpeg installs across threads and separate client processes."""
-    if not _PROCESS_LOCK.acquire(blocking=False):
-        raise ClientError('CUDA 依赖正在安装中，请勿重复启动。')
-    lock_path = _lock_file_path()
+def _env_task_lock(task: str):
+    """Prevent duplicate installs of the same task while allowing CUDA & FFmpeg in parallel."""
+    proc_lock = _TASK_LOCKS.setdefault(task, threading.Lock())
+    label = 'CUDA 依赖' if task == 'cuda' else 'FFmpeg 组件'
+    if not proc_lock.acquire(blocking=False):
+        raise ClientError(f'{label}正在安装中，请勿重复启动。')
+    lock_path = _lock_file_path(task)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     acquired_fd: int | None = None
     try:
@@ -232,14 +287,14 @@ def _cuda_install_lock():
                 except OSError:
                     other_pid = 0
                 if other_pid and _pid_alive(other_pid):
-                    raise ClientError('另一个窗口正在安装 CUDA 依赖，请等待完成或暂停后重试。') from None
+                    raise ClientError(f'另一个窗口正在安装{label}，请等待完成后重试。') from None
                 # Stale lock from a crashed process — remove once and retry.
                 try:
                     lock_path.unlink(missing_ok=True)
                 except OSError:
                     raise ClientError('无法清理残留的安装锁文件，请稍后重试。') from None
         if acquired_fd is None:
-            raise ClientError('CUDA 依赖正在安装中，请勿重复启动。')
+            raise ClientError(f'{label}正在安装中，请勿重复启动。')
         yield
     finally:
         if acquired_fd is not None:
@@ -251,7 +306,13 @@ def _cuda_install_lock():
                 lock_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        _PROCESS_LOCK.release()
+        proc_lock.release()
+
+
+@contextmanager
+def _cuda_install_lock():
+    with _env_task_lock('cuda'):
+        yield
 
 
 def ensure_managed_paths() -> None:
@@ -709,6 +770,7 @@ def build_cuda_pip_command(site: Path, cache: Path, constraint_file: Path, *, mi
     return [
         sys.executable, '-m', 'pip', 'install',
         '--target', str(site),
+        '--no-build-isolation',
         '--upgrade',
         '--upgrade-strategy', 'only-if-needed',
         '--cache-dir', str(cache),
@@ -922,7 +984,7 @@ def install_ffmpeg(*, mirror: str = 'cn', runner=subprocess.run) -> dict:
     if mirror not in ('cn', 'official'):
         raise ClientError('不支持的镜像源选项。')
 
-    with _cuda_install_lock():
+    with _env_task_lock('ffmpeg'):
         started_at = time.time()
         bin_dir = managed_bin_dir()
         cache = pip_cache_dir()

@@ -1449,6 +1449,10 @@ class RpcServer:
                     current = None
         if isinstance(current, dict):
             out.setdefault('local_course_mode', current.get('local_course_mode', 'follow'))
+            out.setdefault(
+                'workspace_mode',
+                current.get('workspace_mode') or ('project' if current.get('values', {}).get('DB_ENCRYPTION_KEY') else 'personal'),
+            )
             repo = out.get('repository')
             if 'cloud_courses' not in out:
                 out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
@@ -1507,19 +1511,13 @@ class RpcServer:
         mirror = str(params.get('mirror') or 'cn')
         repair = bool(params.get('repair', False))
         ctrl = self.controller()
-        idle_op = getattr(ctrl, '_idle_operation', None)
-        if callable(idle_op):
-            with idle_op('cuda_setup'):
-                return cuda_setup.install_cuda(mirror=mirror, repair=repair)
+        has_active = getattr(ctrl, 'has_active_jobs', None)
+        if callable(has_active) and has_active():
+            raise ClientError('请等当前识别任务完成或暂停后再安装 CUDA 依赖。')
         return cuda_setup.install_cuda(mirror=mirror, repair=repair)
 
     def _handle_install_ffmpeg(self, params: dict[str, Any]) -> dict[str, Any]:
         mirror = str(params.get('mirror') or 'cn')
-        ctrl = self.controller()
-        idle_op = getattr(ctrl, '_idle_operation', None)
-        if callable(idle_op):
-            with idle_op('ffmpeg_setup'):
-                return cuda_setup.install_ffmpeg(mirror=mirror)
         return cuda_setup.install_ffmpeg(mirror=mirror)
 
     def _handle_env_doctor(self, _params: dict[str, Any]) -> dict[str, Any]:
@@ -1527,10 +1525,22 @@ class RpcServer:
         cuda_setup.ensure_managed_paths()
         ctrl = self.controller()
         current = ctrl.work.load()
+        ws_mode = current.get('workspace_mode') or ('project' if current.get('values', {}).get('DB_ENCRYPTION_KEY') else 'personal')
         # Probe torch/CUDA/qwen_asr exclusively in a fresh subprocess so the
         # long-lived RPC process never loads cuda-site DLLs or caches stale modules.
         cuda_env = cuda_setup.cuda_status(check_gpu=True)
-        status = dict(diagnostic(current.get('values', {}), check_gpu=False, ai=current.get('ai')) or {})
+        try:
+            sig = inspect.signature(diagnostic)
+            accepts_ws = 'workspace_mode' in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_ws = False
+        diag_kwargs: dict[str, Any] = {'check_gpu': False, 'ai': current.get('ai')}
+        if accepts_ws:
+            diag_kwargs['workspace_mode'] = ws_mode
+        status = dict(diagnostic(current.get('values', {}), **diag_kwargs) or {})
+        status.setdefault('workspace_mode', ws_mode)
         missing = list(status.get('missing') or [])
         rec_missing = list(status.get('recognition_missing') or [])
 

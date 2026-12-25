@@ -44,7 +44,9 @@ export function ServiceEditorModal({
       ? DEEPSEEK_BASE_URL
       : initial?.base || defaultBaseForKind(initialKind)
   );
-  const [model, setModel] = useState(initial?.model || '');
+  const [model, setModel] = useState(
+    initial?.model || (initialKind === 'antigravity' ? 'gemini-4-neon-medium' : '')
+  );
   const [effort, setEffort] = useState<string>(() => normalizeEffortForKind(initialKind, initial?.effort) || '');
   const [maxTokens, setMaxTokens] = useState(String(initial?.maxTokens ?? DEFAULT_MAX_TOKENS));
   const [key, setKey] = useState('');

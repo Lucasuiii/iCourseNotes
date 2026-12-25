@@ -154,12 +154,15 @@ pub async fn export_notes_to_pdfs(
     let win = win_guard.0.as_ref().unwrap();
 
     // Wait for reader.js to finish mounting and emit 'ready'.
-    let wait_ready = tokio::time::timeout(
-        Duration::from_secs(20),
-        title_rx.wait_for(|t| t.as_str() == "__ICS_READER_READY__"),
-    )
-    .await;
-    if !matches!(wait_ready, Ok(Ok(_))) {
+    let ready_ok = matches!(
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            title_rx.wait_for(|t| t.as_str() == "__ICS_READER_READY__"),
+        )
+        .await,
+        Ok(Ok(_))
+    );
+    if !ready_ok {
         return Err("共享阅读器初始化超时（20 秒）。".into());
     }
 
@@ -198,12 +201,15 @@ pub async fn export_notes_to_pdfs(
         win.eval(&script)
             .map_err(|e| format!("加载打印内容失败: {e}"))?;
 
-        let wait_print = tokio::time::timeout(
-            Duration::from_secs(35),
-            title_rx.wait_for(|t| t.as_str() == expected_title),
-        )
-        .await;
-        if !matches!(wait_print, Ok(Ok(_))) {
+        let print_ok = matches!(
+            tokio::time::timeout(
+                Duration::from_secs(35),
+                title_rx.wait_for(|t| t.as_str() == expected_title),
+            )
+            .await,
+            Ok(Ok(_))
+        );
+        if !print_ok {
             return Err(format!("等待打印排版完成超时（{}）。", job.output_path));
         }
 
@@ -325,11 +331,25 @@ mod tests {
     async fn watch_channel_never_loses_wakeup_sent_before_wait() {
         let (tx, mut rx) = watch::channel(String::new());
         tx.send("__ICS_READER_READY__".to_string()).unwrap();
-        let waited = tokio::time::timeout(
-            Duration::from_millis(200),
-            rx.wait_for(|t| t.as_str() == "__ICS_READER_READY__"),
-        )
-        .await;
-        assert!(matches!(waited, Ok(Ok(_))));
+        let ready_ok = matches!(
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                rx.wait_for(|t| t.as_str() == "__ICS_READER_READY__"),
+            )
+            .await,
+            Ok(Ok(_))
+        );
+        assert!(ready_ok);
+
+        tx.send("__ICS_PRINT_READY__:1".to_string()).unwrap();
+        let print_ok = matches!(
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                rx.wait_for(|t| t.as_str() == "__ICS_PRINT_READY__:1"),
+            )
+            .await,
+            Ok(Ok(_))
+        );
+        assert!(print_ok);
     }
 }

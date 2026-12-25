@@ -228,4 +228,6 @@ class TorchCudaTranscriber(QwenTranscriber):
         super().release_model()
         if had_runtime:
             self._torch.cuda.empty_cache()
+            if hasattr(self._torch.cuda, 'ipc_collect'):
+                self._torch.cuda.ipc_collect()
             self._torch = None

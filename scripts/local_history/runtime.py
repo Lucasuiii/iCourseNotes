@@ -394,11 +394,15 @@ def process(store, manifest, target, deadline, *, allow_active_actions=False,
         if 'final_rows' not in state:
             from scripts.local_history.gpu_lock import exclusive_gpu
             with exclusive_gpu(lambda: stage(stage_names.GPU_WAIT), check=remaining if pause_requested is not None else None):
-                stage(stage_names.ASR)
-                progress.begin_asr(plan, state['rows'])
-                remaining()
-                state['rows'] = transcribe_pending(transcriber, plan, audio, state['rows'], save_rows, deadline,
-                                                  allow_cloud_repair=True, timeout_remaining=remaining)
+                try:
+                    stage(stage_names.ASR)
+                    progress.begin_asr(plan, state['rows'])
+                    remaining()
+                    state['rows'] = transcribe_pending(transcriber, plan, audio, state['rows'], save_rows, deadline,
+                                                      allow_cloud_repair=True, timeout_remaining=remaining)
+                finally:
+                    # Free GPU/unified memory before releasing the exclusive lock to the next job.
+                    transcriber.release_model()
         else:
             stage(stage_names.ASR)
         if not transcript_only and 'official_support' not in spec:

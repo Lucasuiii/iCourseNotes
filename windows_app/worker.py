@@ -641,8 +641,12 @@ def _local_file(store, settings, job, model, identity, paused):
     progress.stage('gpu_wait')
     with exclusive_gpu(check=remaining):
         progress.begin_asr(plan, state['rows'])
-        recognize_pcm_blocks(create_transcriber('torch_cuda', model, identity=identity), plan, audio,
-                             state['rows'], save_rows, timeout_remaining=remaining, batch_size=1)
+        local_transcriber = create_transcriber('torch_cuda', model, identity=identity)
+        try:
+            recognize_pcm_blocks(local_transcriber, plan, audio,
+                                 state['rows'], save_rows, timeout_remaining=remaining, batch_size=1)
+        finally:
+            local_transcriber.release_model()
     remaining()
     progress.stage('asr_fallback')
     material = finalize_recognition({'plan': plan, 'media_seconds': plan['audio_seconds'], 'review_scope': 'theory'},

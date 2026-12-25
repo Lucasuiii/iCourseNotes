@@ -3213,6 +3213,43 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
                 catalog = {a['id']: a for a in mcp_config.mcp_agents_catalog()}
                 self.assertTrue(catalog['codex']['detected'])
 
+    def test_release_model_runs_gc_and_frees_gpu_before_exclusive_lock_exit(self):
+        import gc
+        import inspect
+        from windows_app.torch_backend import TorchCudaTranscriber
+        from scripts.local_history import runtime as rt
+
+        events = []
+
+        class FakeTorch:
+            class cuda:
+                @staticmethod
+                def empty_cache():
+                    events.append('empty_cache')
+
+                @staticmethod
+                def ipc_collect():
+                    events.append('ipc_collect')
+
+        backend = TorchCudaTranscriber.__new__(TorchCudaTranscriber)
+        backend._model = object()
+        backend._torch = FakeTorch
+        with patch.object(gc, 'collect', side_effect=lambda: events.append('gc')):
+            backend.release_model()
+        self.assertIsNone(backend._model)
+        self.assertIsNone(backend._torch)
+        self.assertEqual(events, ['gc', 'empty_cache', 'ipc_collect'])
+
+        # Verify runtime.process calls transcriber.release_model() inside exclusive_gpu's finally block.
+        src = inspect.getsource(rt.process)
+        lock_idx = src.index('with exclusive_gpu(')
+        transcribe_idx = src.index('transcribe_pending(', lock_idx)
+        release_idx = src.index('transcriber.release_model()', transcribe_idx)
+        summary_idx = src.index('stage(stage_names.SUMMARY)', release_idx)
+        self.assertLess(lock_idx, transcribe_idx)
+        self.assertLess(transcribe_idx, release_idx)
+        self.assertLess(release_idx, summary_idx)
+
 
 if __name__ == '__main__':
     unittest.main()

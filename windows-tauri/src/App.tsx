@@ -17,6 +17,7 @@ import { SyncTab } from './components/SyncTab';
 import { TitleBar } from './components/TitleBar';
 import { ToastStack } from './components/ToastStack';
 import { useEnvInstaller } from './hooks/useEnvInstaller';
+import { useMaterials } from './hooks/useMaterials';
 import { useNoteActions } from './hooks/useNoteActions';
 import { useNotesSidebar } from './hooks/useNotesSidebar';
 import { useReaderWorkspace } from './hooks/useReaderWorkspace';
@@ -26,7 +27,6 @@ import { useSyncWorkspace } from './hooks/useSyncWorkspace';
 import { useThemePreferences } from './hooks/useThemePreferences';
 import { useDesktopUpdates } from './hooks/useDesktopUpdates';
 import { useWorkspaceSettings } from './hooks/useWorkspaceSettings';
-import { resolveHandoutDestination } from './lib/aiContract';
 import { executeAnnotationSummaryExport, executeNoteExport } from './lib/exportActions';
 import { errorMessage, loadDemoHardwareHistory, native, rpc } from './lib/ipc';
 import {
@@ -82,7 +82,6 @@ export default function App() {
   const [showTocButton, setShowTocButton] = useState(false);
 
   const [attention, setAttention] = useState<AttentionItem[]>([]);
-  const [materials, setMaterials] = useState<Record<string, MaterialFile[]>>({});
   const [materialsCourseId, setMaterialsCourseId] = useState<string | undefined>(undefined);
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [prompts, setPrompts] = useState<SummaryPromptsSnapshot | null>(null);
@@ -161,6 +160,15 @@ export default function App() {
     setSection('workbench');
     setWbTab('materials');
   }, []);
+
+  const { materials, setMaterials, onAddPdf, onRemovePdf, onPolish } = useMaterials({
+    ai: settings?.ai,
+    toast,
+    onGenerated: async (noteIds) => {
+      await refreshCore();
+      await refreshActiveNoteIfCurrent(noteIds);
+    },
+  });
 
   const readerWorkspace = useReaderWorkspace({
     notes,
@@ -506,61 +514,9 @@ export default function App() {
                   notes={notes}
                   materials={materials}
                   initialCourseId={materialsCourseId}
-                  onAddPdf={async (cid) => {
-                    try {
-                      const files = await native.pickFiles({ title: '选择课程参考 PDF', extensions: ['pdf'] });
-                      const existing = materials[cid] || [];
-                      const filePath = files[0] || (rpc.mode === 'demo' ? `示例讲义-${existing.length + 1}.pdf` : '');
-                      if (!filePath) return;
-                      const res = await rpc.call<{ references: Record<string, MaterialFile[]>; added?: boolean }>('materials.add', {
-                        course: cid,
-                        path: filePath,
-                      });
-                      if (res.references) setMaterials(res.references);
-                      toast(res.added === false ? '该 PDF 已在课程资料列表中' : '已添加课程 PDF 引用', res.added === false ? 'info' : 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onRemovePdf={async (cid, fileId) => {
-                    try {
-                      const next = (materials[cid] || []).filter((f) => f.id !== fileId);
-                      const res = await rpc.call<{ references: Record<string, MaterialFile[]> }>('materials.save', {
-                        course: cid,
-                        files: next,
-                      });
-                      setMaterials((prev) => res.references || { ...prev, [cid]: next });
-                      toast('已移除 PDF 引用', 'info');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onPolish={async (params) => {
-                    const refFile = (materials[params.courseId] || []).find((f) => f.id === params.fileId);
-                    if (!refFile) {
-                      toast('未找到所选参考 PDF', 'error');
-                      return;
-                    }
-                    try {
-                      const handoutApi = resolveHandoutDestination(settings?.ai);
-                      const plan = {
-                        course: params.courseId,
-                        file: { id: refFile.id, path: refFile.path, digest: refFile.digest },
-                        ...(params.pageMode === 'manual' ? { page_range: params.pageRange } : { numbers: [] }),
-                        textOnly: params.textOnly,
-                        instructions: params.instructions,
-                        api: handoutApi || {},
-                      };
-                      for (const nid of params.noteIds) {
-                        await rpc.call('materials.generate', { note_id: nid, plan });
-                      }
-                      await refreshCore();
-                      await refreshActiveNoteIfCurrent(params.noteIds);
-                      toast(`已为 ${params.noteIds.length} 讲生成讲义补充版本`, 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
+                  onAddPdf={onAddPdf}
+                  onRemovePdf={onRemovePdf}
+                  onPolish={onPolish}
                   onRestoreNote={noteActions.handleRestoreOriginal}
                 />
               )}

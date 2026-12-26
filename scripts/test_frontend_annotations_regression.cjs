@@ -46,6 +46,7 @@ const DOMPurify = require('dompurify');
   evalFile('frontend/reader/vendor/katex/katex.min.js');
   evalFile('frontend/reader/vendor/katex/auto-render.min.js');
   evalFile('frontend/reader/render.js');
+  evalFile('frontend/reader/note-identity.js');
   evalFile('frontend/reader/retrieval.js');
   evalFile('frontend/reader/annotation-links.js');
   evalFile('frontend/reader/annotation-state.js');
@@ -246,6 +247,59 @@ const DOMPurify = require('dompurify');
   posted.length = 0;
   w.ICSAnnotations.loadSummaryForPrint(initialAnnotations, '数值分析');
   assert.ok(posted.some(m => m.type === 'printReady'), 'print summary notifies host printReady');
+
+  // 8. Source isolation: data:42 vs g42 / l42 / archive / legacy (both directions) & global store retention
+  // Keep anchors disjoint so highlight overlap cannot mask a source mismatch.
+  const shared = [
+    ['ann_d42', 'data:42', '一致可积鞅'],
+    ['ann_l42', 'l42', '有界停时成立'],
+    ['ann_g42', 'g42', '后续段落'],
+    ['ann_arch', 'aarchive-42', '保持'],
+    ['ann_legacy', '', '简洁清晰'],
+  ].map(([id, note_id, quote], i) => ({
+    id, note_id, quote, lecture_key: '42', course_id: 'c1', course_title: '高等概率论',
+    heading: '停时定理', tag: '', priority: 0, labels: [], note: '', updated_at: i + 1,
+  }));
+  const note42 = { ...note, id: 'data:42', sub_id: '42' };
+
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[0], note42, 'data:42'), true);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[1], note42, 'data:42'), true);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[2], note42, 'data:42'), false);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[3], note42, 'data:42'), false);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[4], note42, 'data:42'), true);
+
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[0], { id: 'g42', sub_id: '42' }, 'g42'), false);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[1], { id: 'g42', sub_id: '42' }, 'g42'), false);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[2], { id: 'g42', sub_id: '42' }, 'g42'), true);
+  assert.equal(w.ICS.noteIdentity.matchesAnnotation(shared[4], { id: 'g42', sub_id: '42' }, 'g42'), true);
+
+  // Explicit annotations option in onNoteRendered / setNoteContext filters out g42 & archive while keeping allItems
+  w.ICSApp.load(note42, { readerID: 'data:42', allAnnotations: shared, annotations: shared, relatedLookup: true });
+  assert.ok(prose.querySelector('[data-ann-id="ann_d42"]'), 'data:42 reader shows data:42 annotation');
+  assert.ok(prose.querySelector('[data-ann-id="ann_l42"]'), 'data:42 reader shows l42 annotation');
+  assert.ok(prose.querySelector('[data-ann-id="ann_legacy"]'), 'data:42 reader preserves legacy annotation without note_id');
+  assert.equal(prose.querySelector('[data-ann-id="ann_g42"]'), null, 'data:42 reader hides g42 annotation');
+  assert.equal(prose.querySelector('[data-ann-id="ann_arch"]'), null, 'data:42 reader hides archive annotation');
+  assert.ok(w.document.querySelector('.ics-meta-ann-btn').textContent.includes('3 条个人标记'));
+
+  // Clicking g42 in summary while reading data:42 posts openAnnotationTarget
+  posted.length = 0;
+  w.ICSAnnotations.openSummary(null, { course: 'ALL' });
+  assert.equal(summary.querySelectorAll('.ics-sum-card').length, 5, 'global summary retains all 5 records');
+  summary.querySelector('[data-sid="ann_g42"]').click();
+  assert.ok(posted.some(m => m.type === 'openAnnotationTarget' && m.annotationId === 'ann_g42'));
+  w.ICSAnnotations.closeSummary();
+
+  // Reverse direction: g42 reader shows only g42 + legacy, retains all 5 in global summary
+  w.ICSApp.load({ ...note42, id: 'g42' }, { readerID: 'g42', allAnnotations: shared, relatedLookup: true });
+  assert.equal(prose.querySelector('[data-ann-id="ann_d42"]'), null, 'g42 reader hides data:42 annotation');
+  assert.equal(prose.querySelector('[data-ann-id="ann_l42"]'), null, 'g42 reader hides l42 annotation');
+  assert.ok(prose.querySelector('[data-ann-id="ann_g42"]'), 'g42 reader shows g42 annotation');
+  assert.ok(prose.querySelector('[data-ann-id="ann_legacy"]'), 'g42 reader preserves legacy annotation');
+  assert.ok(w.document.querySelector('.ics-meta-ann-btn').textContent.includes('2 条个人标记'));
+  w.ICSAnnotations.openSummary(null, { course: 'ALL' });
+  assert.equal(summary.querySelectorAll('.ics-sum-card').length, 5, 'g42 reader summary still retains all 5 records');
+  w.ICSAnnotations.closeSummary();
 
   dom.window.close();
   console.log('Annotations selection, reanchor, rebind, validation, visibility and summary filters passed.');

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildServicePayload,
-  createSerialQueue,
   DEEPSEEK_BASE_URL,
   EFFORT_OPTIONS_BY_KIND,
   nextBaseForKindSwitch,
@@ -225,32 +224,5 @@ describe('aiContract backend alignment', () => {
     expect(requiresNewApiKey({ kind: 'anthropic', base: 'https://api.anthropic.com' }, savedOpenAi)).toBe(true);
     expect(requiresNewApiKey({ kind: 'openai', base: 'https://other.example.com/v1' }, savedOpenAi)).toBe(true);
     expect(requiresNewApiKey({ kind: 'claude', base: '' }, savedOpenAi)).toBe(false);
-  });
-
-  it('serializes rapid consecutive AI route mutations without clobbering or poisoning queue', async () => {
-    const queue = createSerialQueue();
-    let state: Record<string, string> = {};
-    const order: string[] = [];
-
-    const first = queue.enqueue(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-      state = { ...state, summary: 's1' };
-      order.push('first');
-    });
-    const failing = queue.enqueue(async () => {
-      order.push('failing');
-      throw new Error('simulated failure');
-    });
-    const second = queue.enqueue(async () => {
-      state = { ...state, handout: 's2' };
-      order.push('second');
-    });
-
-    await first;
-    await expect(failing).rejects.toThrow('simulated failure');
-    await second;
-
-    expect(order).toEqual(['first', 'failing', 'second']);
-    expect(state).toEqual({ summary: 's1', handout: 's2' });
   });
 });

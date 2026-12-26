@@ -26,6 +26,7 @@ import {
   getSidebarStatusBadge,
   moveCourseKey,
   reorderCourseKeys,
+  sortByCourseOrder,
 } from '../lib/notesUtils';
 import { courseTint } from '../lib/theme';
 import type {
@@ -191,14 +192,15 @@ export function NotesScreen(props: NotesScreenProps) {
     return () => window.removeEventListener('mousedown', close);
   }, [reprocessOpen]);
 
+  const isSearching = !canReorderCourses(searchQuery);
+
   const termNotes = useMemo(() => {
-    const isSearchingNotes = Boolean(searchQuery.trim());
     return notes.filter((n) => {
-      if (!isSearchingNotes && activeTerm && n.term !== activeTerm) return false;
+      if (!isSearching && activeTerm && n.term !== activeTerm) return false;
       if (searchMatchIds && !searchMatchIds.has(n.id)) return false;
       return true;
     });
-  }, [notes, activeTerm, searchMatchIds, searchQuery]);
+  }, [notes, activeTerm, searchMatchIds, isSearching]);
 
   const localPendingNotes = useMemo(
     () => termNotes.filter((n) => n.source === 'local' && n.status !== 'published'),
@@ -209,7 +211,7 @@ export function NotesScreen(props: NotesScreenProps) {
   // so no lecture ever appears twice in the sidebar.
   const groupedCourses = useMemo(() => {
     const map = new Map<string, { courseKey: string; courseId: string; title: string; items: NoteMeta[] }>();
-    const sourceList = searchQuery ? termNotes : termNotes.filter((n) => !(n.source === 'local' && n.status !== 'published'));
+    const sourceList = isSearching ? termNotes : termNotes.filter((n) => !(n.source === 'local' && n.status !== 'published'));
     for (const note of sourceList) {
       const key = String(note.course_id);
       if (!map.has(key)) {
@@ -219,23 +221,14 @@ export function NotesScreen(props: NotesScreenProps) {
     }
     const list = Array.from(map.values());
     list.forEach((g) => g.items.sort((a, b) => b.lecture_date.localeCompare(a.lecture_date)));
-    const saved = courseOrder[activeTerm] || [];
-    if (saved.length > 0) {
-      list.sort((a, b) => {
-        const ia = saved.indexOf(a.courseKey);
-        const ib = saved.indexOf(b.courseKey);
-        if (ia === -1 && ib === -1) return a.title.localeCompare(b.title);
-        if (ia === -1) return 1;
-        if (ib === -1) return -1;
-        return ia - ib;
-      });
-    }
-    return list;
-  }, [termNotes, searchQuery, courseOrder, activeTerm]);
+    return isSearching
+      ? list
+      : sortByCourseOrder(list, courseOrder[activeTerm], (g) => g.courseKey);
+  }, [termNotes, isSearching, courseOrder, activeTerm]);
 
   const flatVisibleNotes = useMemo(
-    () => (searchQuery ? groupedCourses.flatMap((g) => g.items) : [...localPendingNotes, ...groupedCourses.flatMap((g) => g.items)]),
-    [searchQuery, localPendingNotes, groupedCourses]
+    () => (isSearching ? groupedCourses.flatMap((g) => g.items) : [...localPendingNotes, ...groupedCourses.flatMap((g) => g.items)]),
+    [isSearching, localPendingNotes, groupedCourses]
   );
 
   const neighbors = useMemo(() => {
@@ -268,8 +261,6 @@ export function NotesScreen(props: NotesScreenProps) {
     window.addEventListener('mouseup', onUp);
     window.addEventListener('blur', onUp);
   };
-
-  const isSearching = !canReorderCourses(searchQuery);
 
   const reorderCourses = (source: string, target: string) => {
     const next = reorderCourseKeys(
@@ -304,7 +295,7 @@ export function NotesScreen(props: NotesScreenProps) {
         <div className="sidebar-top">
           <div className="sidebar-brand">iCourseNotes</div>
 
-          {!searchQuery && terms.length > 0 && (
+          {!isSearching && terms.length > 0 && (
             <select
               className="term-select"
               value={activeTerm}
@@ -351,7 +342,7 @@ export function NotesScreen(props: NotesScreenProps) {
         </div>
 
         <div className="sidebar-scroll">
-          {localPendingNotes.length > 0 && !searchQuery && (
+          {localPendingNotes.length > 0 && !isSearching && (
             <div style={{ marginBottom: 12 }}>
               <div className="sidebar-section-label">本机新结果</div>
               {localPendingNotes.map((note) => {

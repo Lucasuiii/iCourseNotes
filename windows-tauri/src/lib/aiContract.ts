@@ -65,18 +65,6 @@ export function requiresNewApiKey(
   return initial.kind !== draft.kind || cleanInitialBase !== cleanDraftBase;
 }
 
-/** Serialize async mutations (e.g. rapid task-route edits) in strict FIFO order without poisoning later tasks. */
-export function createSerialQueue() {
-  let tail: Promise<unknown> = Promise.resolve();
-  return {
-    enqueue<T>(task: () => Promise<T>): Promise<T> {
-      const next = tail.then(task, task);
-      tail = next.catch(() => undefined);
-      return next;
-    },
-  };
-}
-
 export function normalizeEffortForKind(kind: AIServiceKind, effort: string | null | undefined): string | null {
   const clean = typeof effort === 'string' ? effort.trim() : '';
   if (!clean) return null;

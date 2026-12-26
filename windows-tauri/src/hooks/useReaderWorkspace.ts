@@ -4,7 +4,7 @@ import type {
   ReaderFrameHandle,
   RelatedTargetPayload,
 } from '../components/ReaderFrame';
-import { createSerialQueue } from '../lib/aiContract';
+import { createSerialQueue } from '../lib/asyncControl';
 import { errorMessage, native, rpc } from '../lib/ipc';
 import {
   buildLocationRequestForAnnotation,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createSerialQueue } from '../lib/aiContract';
+import { createSerialQueue } from '../lib/asyncControl';
 import { errorMessage, isTauriRuntime, native, rpc } from '../lib/ipc';
 import { applyThemeToDocument, DEFAULT_PREFERENCES } from '../lib/theme';
 import type { ToastMessage, UiPreferences } from '../lib/types';

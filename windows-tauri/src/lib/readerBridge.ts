@@ -1,3 +1,4 @@
+import { canonical, isIsolated, lectureKeyOf, published } from './noteIdentity';
 import type { MaterialFile, NoteMeta, NotePayload, ReaderLocationRequest } from './types';
 
 export interface ReaderNotePayload extends Omit<NotePayload, 'figures'> {
@@ -16,24 +17,35 @@ export function normalizeReaderNotePayload(note: NotePayload): ReaderNotePayload
 }
 
 /**
- * Normalize reader/retrieval note identifiers to match `ICS.retrieval.canonical`.
+ * Normalize reader/retrieval note identifiers using shared `ICS.noteIdentity.canonical`.
  */
 export function canonicalNoteId(rawId: string): string {
-  const s = String(rawId || '').trim();
-  if (!s) return '';
-  if (s.startsWith('mac-local:')) return 'data:' + s.slice('mac-local:'.length);
-  if (/^d\d+$/.test(s)) return 'data:' + s.slice(1);
-  if (/^l\d+$/.test(s)) return 'data:' + s.slice(1);
-  if (/^g\d+$/.test(s)) return 'external:' + s.slice(1);
-  if (/^aarchive-/.test(s)) return 'archive:' + s.slice(1);
-  return s;
+  return canonical(rawId);
+}
+
+function findExactNote(rawId: string, notes: NoteMeta[]): NoteMeta | null {
+  const direct = notes.find((n) => n.id === rawId);
+  if (direct) return direct;
+  const canon = canonical(rawId);
+  return notes.find((n) => canonical(n.id) === canon) || null;
+}
+
+function findPublishedLectureNote(lectureId: string, notes: NoteMeta[]): NoteMeta | null {
+  if (!lectureId) return null;
+  return (
+    notes.find((n) => canonical(n.id) === `data:${lectureId}` && lectureKeyOf(n) === lectureId) ||
+    notes.find((n) => !isIsolated(n.id) && String(n.sub_id ?? '').trim() === lectureId) ||
+    null
+  );
 }
 
 export function resolveRelatedTargetNote(noteId: string, notes: NoteMeta[]): NoteMeta | null {
   const raw = String(noteId || '').trim();
   if (!raw) return null;
-  const canonical = canonicalNoteId(raw);
-  return notes.find((n) => n.id === raw) || notes.find((n) => n.id === canonical) || null;
+  const exact = findExactNote(raw, notes);
+  if (exact) return exact;
+  const pub = published(raw);
+  return pub ? findPublishedLectureNote(pub, notes) : null;
 }
 
 export function resolveAnnotationTargetNote(
@@ -44,23 +56,27 @@ export function resolveAnnotationTargetNote(
   const lkey = String(target.lectureKey || '').trim();
 
   if (nid) {
-    const direct = notes.find((n) => n.id === nid);
-    if (direct) return direct;
-    const canonical = canonicalNoteId(nid);
-    if (canonical !== nid) {
-      const normalized = notes.find((n) => n.id === canonical);
-      if (normalized) return normalized;
+    const exact = findExactNote(nid, notes);
+    if (exact) return exact;
+    const canon = canonical(nid);
+    if (isIsolated(canon)) {
+      return null;
+    }
+    const pub = published(canon);
+    if (pub) {
+      return findPublishedLectureNote(pub, notes);
     }
   }
   if (lkey) {
-    const match = notes.find(
-      (n) =>
-        n.id === `data:${lkey}` ||
-        (n.sub_id != null && String(n.sub_id) === lkey) ||
-        n.id === `local:${lkey}` ||
-        n.id === lkey
-    );
-    if (match) return match;
+    const byPublished = findPublishedLectureNote(lkey, notes);
+    if (byPublished) return byPublished;
+    const byExactId = findExactNote(lkey, notes);
+    if (byExactId) return byExactId;
+    const byCampus = notes.find((n) => !isIsolated(n.id) && lectureKeyOf(n) === lkey);
+    if (byCampus) return byCampus;
+    if (!nid) {
+      return notes.find((n) => lectureKeyOf(n) === lkey) || null;
+    }
   }
   return null;
 }

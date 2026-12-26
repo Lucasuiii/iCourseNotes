@@ -523,6 +523,36 @@ class RpcServerTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_materials_generate_page_range_and_numbers_validation(self):
+        with self.assertRaisesRegex(ClientError, '最多 24 页'):
+            materials.page_numbers('1-20, 21-25, bad')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self._make_server(tmp)
+            self.addCleanup(server.close)
+            calls = server.controller().calls
+
+            def generate(**plan):
+                return server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.generate',
+                    'params': {'note_id': 'n1', 'plan': plan},
+                })
+
+            self.assertIn('result', generate(page_range='1-3，2–4, 7'))
+            self.assertEqual(calls[-1], ('materials.generate', 'n1', {'numbers': [1, 2, 3, 4, 7]}))
+            for plan in ({'numbers': []}, {'numbers': [1, 3, 5]}, {'course': '101'}):
+                self.assertIn('result', generate(**plan))
+                self.assertEqual(calls[-1][2], plan)
+
+            calls.clear()
+            invalid = [{'page_range': v} for v in ('', '   ', None, 123, [1], 'abc', '0', '5-2', '1-20,21-25')]
+            invalid += [{'numbers': v} for v in ('1-2', None, [True], [False], [0], [-1], ['1'], [1.5], list(range(1, 26)))]
+            invalid += [{'page_range': '1-2', 'numbers': v} for v in ([], [1, 2])]
+            for plan in invalid:
+                with self.subTest(plan=plan):
+                    self.assertEqual(generate(**plan)['error']['code'], rpc.APP_ERROR)
+            self.assertEqual(calls, [])
+
     def test_materials_add_to_generate_end_to_end(self):
         """Exercise real Materials.generate reference/digest/model checks with enriched UI refs."""
         from windows_app.materials import Materials, destination
@@ -2020,6 +2050,57 @@ class RealControllerRpcContractTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_real_controller_notes_list_preserves_sub_id_and_matches_display(self):
+        from windows_app.controller import Controller
+
+        cases = [
+            ('1001', 'campus', '43', '5001', '5001'),
+            ('1002', 'campus', '43', None, '43'),
+            ('1003', 'file', '1003', None, None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            raw_notes = {}
+            for jid, kind, job_sub, note_sub, _ in cases:
+                job = {
+                    'id': jid, 'kind': kind, 'course_id': '101', 'title': f'课{jid}',
+                    'course_title': '数据结构', 'date': '2026-12-22',
+                    'status': 'awaiting_content_review' if kind == 'campus' else 'complete',
+                }
+                if job_sub is not None:
+                    job['sub_id'] = job_sub
+                ctrl._state['jobs'].append(job)
+                note = {
+                    'id': f'local:{jid}', 'course_id': '101', 'title': f'课{jid}',
+                    'course_title': '数据结构', 'term_label': '2026 秋', 'date': '2026-12-22',
+                    'source': 'local', 'publishable': kind == 'campus',
+                    'summary': f'# {jid}', 'figures': {'figures': []},
+                }
+                if note_sub is not None:
+                    note['sub_id'] = note_sub
+                raw_notes[f'local:{jid}'] = note
+                ctrl._job_store(jid).save('note.enc', note)
+            ctrl._save()
+
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=1)
+            try:
+                by_id = {row['id']: row for row in server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']}
+                for idx, (jid, _kind, _job_sub, _note_sub, expected) in enumerate(cases, start=2):
+                    nid = f'local:{jid}'
+                    row = by_id[nid]
+                    display = server.dispatch({'jsonrpc': '2.0', 'id': idx, 'method': 'notes.display', 'params': {'note_id': nid}})['result']
+                    expected_ver = Controller._review_version(raw_notes[nid])
+                    self.assertEqual(row.get('sub_id'), expected)
+                    self.assertEqual(display.get('sub_id'), expected)
+                    if expected is None:
+                        self.assertNotIn('sub_id', row)
+                        self.assertNotIn('sub_id', ctrl.read_note(nid))
+                    self.assertEqual(row['version'], expected_ver)
+                    self.assertEqual(ctrl.read_note(nid)['review_version'], expected_ver)
+            finally:
+                server.close()
+
 
 class Stage2IsolationAndLifecycleTests(unittest.TestCase):
     def test_tauri_nsis_default_install_dir_isolated_from_user_data_and_pyside6(self):
@@ -3008,7 +3089,7 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
 
     def test_windows_mcp_server_read_only_tools_and_concurrent_controller_lock(self):
         import base64
-        from scripts.local_history import annotations as ann_mod, note_cache
+        from scripts.local_history import annotations as ann_mod
         from scripts.local_history.storage import Store
         from windows_app.controller import Controller
         from windows_app.mcp_server import MCPServer, NotesRepository

@@ -1,9 +1,23 @@
 const assert = require('node:assert/strict');
 global.window = global;
 require('../frontend/reader/retrieval.js');
-const {Index, canonical, published, respond, reset} = ICS.retrieval;
+require('../frontend/reader/note-identity.js');
+const {canonical, published, lectureKeyOf} = ICS.noteIdentity;
+const {Index, respond, reset} = ICS.retrieval;
 (async () => {
-  assert.equal(canonical('d7'), 'data:7');
+  for (const [raw, ref, key] of [
+    ['d7', 'data:7', '7'], ['l7', 'mac-local:7', '7'],
+    ['g7', 'external:7', '7'], ['aarchive-7', 'archive:archive-7', 'archive-7'],
+    ['local:7', 'local:7', 'local:7'], ['unknown:7', 'unknown:7', 'unknown:7'],
+  ]) {
+    assert.equal(canonical(raw), ref);
+    assert.equal(canonical(ref), ref);
+    assert.equal(lectureKeyOf({id:raw}), key);
+    assert.equal(lectureKeyOf(null, ref), key);
+  }
+  assert.equal(lectureKeyOf({id:'local:7',sub_id:' 42 '}), '42');
+  assert.equal(published('l7'), '7');
+  assert.equal(published('g7'), '');
   assert.equal(published('d7'), '7');
   assert.equal(published('local:7'), '');
   assert.equal(published('aarchive-7'), '');

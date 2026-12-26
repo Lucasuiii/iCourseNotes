@@ -415,6 +415,10 @@ class Controller:
             self._start()
         return self.status()
 
+    @staticmethod
+    def _note_sub_id(note, job):
+        return note.get('sub_id') or (job.get('sub_id') if job.get('kind') == 'campus' else None)
+
     def list_notes(self):
         with self._cache_lock:
             rows = list(list_remote(self.workspace, self._key))
@@ -424,10 +428,14 @@ class Controller:
                 if not store.exists('note.enc'):
                     continue
                 note = store.read('note.enc')
-                rows.append({key: note[key] for key in ('id', 'title', 'course_title', 'term_label', 'date', 'source', 'publishable')} |
-                            {'status': job['status'], 'approved': bool(job.get('approval_sha256')),
-                             'course_id': note.get('course_id'),
-                             'review_version': self._review_version(note)})
+                sub_id = self._note_sub_id(note, job)
+                row = ({key: note[key] for key in ('id', 'title', 'course_title', 'term_label', 'date', 'source', 'publishable')} |
+                       {'status': job['status'], 'approved': bool(job.get('approval_sha256')),
+                        'course_id': note.get('course_id'),
+                        'review_version': self._review_version(note)})
+                if sub_id:
+                    row['sub_id'] = sub_id
+                rows.append(row)
         return sorted(rows, key=lambda row: (row.get('date') or '', row['id']), reverse=True)
 
     def _local_job(self, note_id):
@@ -463,8 +471,12 @@ class Controller:
                              and not job.get('approval_sha256') and note.get('publishable')
                              and store.exists('candidate.db.enc') and store.exists('manifest.enc')
                              and store.exists(job['course_id'] + '-' + job['sub_id'] + '.enc'))
-            return dict(note, review_version=self._review_version(note), can_reprocess=bool(can_reprocess),
-                        approved=bool(job.get('approval_sha256')), status=job['status'])
+            result = dict(note, review_version=self._review_version(note), can_reprocess=bool(can_reprocess),
+                          approved=bool(job.get('approval_sha256')), status=job['status'])
+            sub_id = self._note_sub_id(note, job)
+            if sub_id:
+                result['sub_id'] = sub_id
+            return result
 
     @staticmethod
     def _review_version(note):

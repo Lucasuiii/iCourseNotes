@@ -126,7 +126,7 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
     /// Exports many notes; `merged` produces one PDF with bookmarks, otherwise one file per lecture in `folder`.
     func exportBatch(_ items: [Item], folder: URL?, merged: URL?, transcript: Bool,
                      includeAnnotations: Bool = true,
-                     annotationsByLecture: [String: [NoteAnnotation]] = [:],
+                     annotationsByNote: [String: [NoteAnnotation]] = [:],
                      progress: (Int) -> Void) async throws -> [URL] {
         var written: [URL] = []
         let tmp = FileManager.default.temporaryDirectory.appending(path: "icoursenotes-export-\(UUID().uuidString)")
@@ -136,7 +136,7 @@ final class PDFExporter: NSObject, WKScriptMessageHandler {
             progress(i)
             let name = Self.fileName(item.row)
             let target = merged == nil ? folder!.appending(path: name) : tmp.appending(path: "\(i).pdf")
-            let anns = annotationsByLecture[item.row.subId] ?? []
+            let anns = annotationsByNote[item.row.id] ?? []
             try await export(item.payload, to: target, transcript: transcript,
                              annotations: anns, includeAnnotations: includeAnnotations)
             written.append(target)

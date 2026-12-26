@@ -63,13 +63,13 @@ extension AppModel {
         }
         exporting = (0, rows.count, "PDF")
         defer { exporting = nil }
-        let groupedAnns = Dictionary(grouping: annotations, by: \.lectureKey)
+        let groupedAnns = options.annotations ? notesStore.annotationsByNote(for: rows) : [:]
         do {
             var items: [PDFExporter.Item] = []
             for row in rows { items.append(.init(row: row, payload: try options.payload(await fetchNote(row)))) }
             let files = try await exporter.exportBatch(items, folder: folder, merged: mergedURL,
                                                        transcript: options.transcript, includeAnnotations: options.annotations,
-                                                       annotationsByLecture: groupedAnns) { done in
+                                                       annotationsByNote: groupedAnns) { done in
                 self.exporting = (done, rows.count, "PDF")
             }
             show(merged ? "已合并导出 \(rows.count) 堂" : "已导出 \(files.count) 个 PDF")
@@ -104,7 +104,7 @@ extension AppModel {
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         exporting = (0, rows.count, "Markdown")
         defer { exporting = nil }
-        let groupedAnns = Dictionary(grouping: annotations, by: \.lectureKey)
+        let groupedAnns = options.annotations ? notesStore.annotationsByNote(for: rows) : [:]
         do {
             var items: [MarkdownExporter.Item] = []
             for (i, row) in rows.enumerated() {
@@ -113,7 +113,7 @@ extension AppModel {
             }
             let result = try MarkdownExporter.exportBatch(items, title: title, scope: scope,
                                                           includeAnnotations: options.annotations,
-                                                          annotationsByLecture: groupedAnns,
+                                                          annotationsByNote: groupedAnns,
                                                           into: folder) { done in
                 self.exporting = (done, rows.count, "Markdown")
             }

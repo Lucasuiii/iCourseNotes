@@ -692,7 +692,7 @@ class Controller:
     def annotations_for_note(self, note_id, note=None):
         sub_id = (note or {}).get('sub_id')
         lkey = annotations_mod.canonical_lecture_key(sub_id=sub_id, note_id=note_id)
-        return self.list_annotations(lecture_key=lkey)
+        return annotations_mod.list_active(self._annotations_store, lecture_key=lkey, note_id=note_id)
 
     def export_markdown(self, note_id, path, *, include_annotations=True, **options):
         note = export_payload(self, note_id, **options)

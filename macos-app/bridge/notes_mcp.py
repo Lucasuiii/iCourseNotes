@@ -565,7 +565,7 @@ class NotesRepository:
                 ann_mod = self.bridge.annotations_module()
                 lkey = ann_mod.canonical_lecture_key(sub_id=result['sub_id'], note_id=canonical_id)
                 result['annotations'] = [dict(a, display_tag=ann_mod.display_tag(a))
-                                         for a in ann_mod.list_active(self.bridge.annotations_store(), lecture_key=lkey)]
+                                         for a in ann_mod.list_active(self.bridge.annotations_store(), lecture_key=lkey, note_id=canonical_id)]
             except Exception:
                 result['annotations'] = []
         return result
@@ -580,6 +580,7 @@ class NotesRepository:
     ) -> dict:
         ann_mod = self.bridge.annotations_module()
         lecture_key = None
+        canonical_id = note_id
         if note_id and str(note_id).strip():
             try:
                 canonical_id, item, _ = self._resolve_target(note_id)
@@ -590,6 +591,7 @@ class NotesRepository:
         items = ann_mod.list_active(
             self.bridge.annotations_store(),
             lecture_key=lecture_key,
+            note_id=canonical_id,
             course=course,
             tag=tag,
             unresolved_only=bool(unresolved_only),
@@ -600,7 +602,7 @@ class NotesRepository:
             catalog_items, _ = self.catalog()
             for c in catalog_items:
                 sid = str(c.get('sub_id') or '')
-                if sid and (sid not in by_sub or c.get('source') in ('data', 'local_edition', 'archive')):
+                if sid and (sid not in by_sub or c.get('source') in ('data', 'local_edition')):
                     by_sub[sid] = c['note_id']
         except Exception:
             pass
@@ -612,7 +614,7 @@ class NotesRepository:
             if t in ann_mod.UNRESOLVED_TAGS:
                 unresolved_count += 1
             lkey = rec.get('lecture_key') or ''
-            resolved_nid = by_sub.get(lkey) or rec.get('note_id') or lkey
+            resolved_nid = ann_mod.resolved_note_id(rec, by_sub.get(lkey))
             out.append({
                 'id': rec['id'],
                 'note_id': resolved_nid,

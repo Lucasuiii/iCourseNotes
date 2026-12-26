@@ -4,7 +4,7 @@
 
 > **合规与使用声明**：本工具**仅供个人学习与复习使用**，仅限用于本人有权访问的课程。**严禁下载、留存、传播课程视频或课件，严禁大规模传播**，亦不得实施任何违反 iCourse 用户协议及学校规定的行为。
 
-[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 版 (v2.2.1)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.1) · [下载 Windows 版 (v2.0.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0) · [macOS 说明](macos-app/README.md) · [Windows 说明](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
+[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 版 (v2.2.2)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.2) · [下载 Windows 版 (v2.0.1)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.1) · [macOS 说明](macos-app/README.md) · [Windows 说明](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
 ---
 
@@ -35,7 +35,7 @@
 - **三端双向同步**：数据以 `ICSGCM01` 加密存储在 `data` 分支的 `annotations/annotations.enc`（macOS 个人工作区仅保存在本机），按记录 ID 合并，时间较新优先、同时间戳删除优先。网页端在设置中填入具备 Contents 读写权限的 GitHub PAT 即可同步，关闭标签页前记得点击「加密并同步批注」。
 - **附带批注导出**：导出 Markdown、单讲 PDF 或合并打印时，可勾选将个人批注附在每讲末尾，或从「批注汇总」按课程与状态筛选导出。
 
-### 2. 新版桌面客户端（macOS v2.2.1 / Windows v2.0.0）
+### 2. 新版桌面客户端（macOS v2.2.2 / Windows v2.0.1）
 
 新版桌面端采用统一的「**笔记 | 工作台**」双视图与侧边栏导航，集成识别队列、同步、课程资料、AI 服务、课程订阅、摘要风格与设置页面：
 
@@ -68,10 +68,10 @@
 
 未关联远程仓库时，桌面端默认进入**个人工作区**（笔记加密保存在本机）。两平台对照如下：
 
-| 对比项 | macOS 客户端（v2.2.1） | Windows 客户端（v2.0.0） |
+| 对比项 | macOS 客户端（v2.2.2） | Windows 客户端（v2.0.1） |
 | --- | --- | --- |
 | **系统与架构** | Apple Silicon（macOS 14+） | Windows x64（阅读与同步无需独显；本地识别需 NVIDIA 显卡） |
-| **安装包获取** | [macOS Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.1)（`.dmg` / `.zip`） | [Windows Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0)（`-setup.exe`） |
+| **安装包获取** | [macOS Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.2)（`.dmg` / `.zip`） | [Windows Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.1)（`-setup.exe`） |
 | **运行依赖** | **开箱内置** Python、MLX (`bf16`) 与 FFmpeg | 安装包内置 Python；CUDA、FFmpeg 与模型在**工作台「本地识别与诊断」页**按需准备 |
 | **凭据加密** | macOS 钥匙串（Keychain） | Windows DPAPI（支持多本机账号独立工作区） |
 | **版本升级** | 应用内支持 Ed25519 签名验证自动更新 | 从 1.x 升级前请先退出旧版并保留 `%LOCALAPPDATA%\iCourseNotes`，新版默认装于 `%LOCALAPPDATA%\iCourseNotes Desktop` |

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-DEFAULT_RPC_TIMEOUT_SECONDS = 150.0
+DEFAULT_RPC_TIMEOUT_SECONDS = 180.0
 
 
 def run_rpc_sequence(cmd, requests, *, cwd=None, env=None, timeout=DEFAULT_RPC_TIMEOUT_SECONDS,

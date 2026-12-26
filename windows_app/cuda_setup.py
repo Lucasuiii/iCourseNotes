@@ -330,6 +330,10 @@ def ensure_managed_paths() -> None:
             os.environ['PATH'] = entry + os.pathsep + current
 
 
+# Cold imports on Windows can exceed 25 seconds. Stay below the RPC deadline (120 s).
+PROBE_TIMEOUT = 75
+
+
 def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subprocess.run) -> dict:
     """Probe torch, CUDA build, qwen-asr version/import, and GPU inside a fresh subprocess.
 
@@ -390,7 +394,7 @@ def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subproc
             text=True,
             encoding='utf-8',
             errors='replace',
-            timeout=25,
+            timeout=PROBE_TIMEOUT,
             creationflags=flags,
         )
     except subprocess.TimeoutExpired:
@@ -399,7 +403,7 @@ def _probe_environment_subprocess(site: Path, *, check_gpu: bool, runner=subproc
             'cuda_version': None,
             'qwen_asr_version': None,
             'gpu_name': None,
-            'gpu_error': '环境探测超时（25 秒）。',
+            'gpu_error': f'环境探测超时（{PROBE_TIMEOUT} 秒）。',
         }
     except OSError as err:
         return {
@@ -469,6 +473,9 @@ def _classify_probe(probe: dict) -> dict:
             parts.append('缺少 qwen-asr')
         detail = '、'.join(parts) or '依赖版本不匹配'
         message = f'CUDA / Qwen3-ASR 依赖不兼容或不完整：{detail}，建议执行「修复重装」。'
+    elif gpu_error:
+        state = 'probe_failed'
+        message = '未能完成环境检测，请点击「重新检查」。'
     else:
         state = 'not_installed'
         message = '尚未安装 CUDA 版 PyTorch 与 Qwen3-ASR；阅读、同步、批注与 PDF 导出不受影响。'

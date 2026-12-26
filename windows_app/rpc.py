@@ -258,7 +258,7 @@ def _merge_cuda_status(status: dict[str, Any], cuda_env: dict[str, Any]) -> dict
     missing = list(out.get('missing') or [])
     rec_missing = list(out.get('recognition_missing') or [])
 
-    if cuda_env.get('state') == 'pending':
+    if cuda_env.get('state') in ('pending', 'probe_failed'):
         out['gpu'] = None
         out['missing'] = [m for m in missing if m not in ('cuda', 'qwen_asr')]
         out['recognition_missing'] = [m for m in rec_missing if m not in ('cuda', 'qwen_asr')]

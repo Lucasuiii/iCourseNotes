@@ -28,6 +28,21 @@ def _fake_cuda_status(*, state='ready', gpu_available=True, deps_installed=True,
 
 
 class WindowsStartupOptimizationTests(unittest.TestCase):
+    def test_probe_timeout_does_not_report_missing_cuda(self):
+        import subprocess
+        from windows_app import cuda_setup
+
+        def timeout(cmd, **kwargs):
+            self.assertGreater(kwargs['timeout'], 25)
+            raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+
+        probe = cuda_setup.cuda_status(runner=timeout)
+        self.assertEqual(probe['state'], 'probe_failed')
+        self.assertIn('超时', probe['gpu_error'])
+        merged = rpc._merge_cuda_status({'missing': ['git']}, probe)
+        self.assertEqual(merged['missing'], ['git'])
+        self.assertEqual(merged['recognition_missing'], [])
+
     def test_controller_settings_uses_diagnostic_without_doctor_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctrl = controller_mod.Controller(Path(tmp))

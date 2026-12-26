@@ -404,8 +404,8 @@ class SettingsAndAccountsRpcTests(unittest.TestCase):
 
             server = rpc.RpcServer(FakeController, root, max_workers=1)
             try:
-                with patch('windows_app.rpc.default_workspace', return_value=root), \
-                     patch('windows_app.rpc._discover_legacy_accounts', return_value={uid_reg: '旧名称', uid_disk: f'账号 · {uid_disk[:6]}'}):
+                with patch('windows_app.rpc_state.default_workspace', return_value=root), \
+                     patch('windows_app.rpc_state._discover_legacy_accounts', return_value={uid_reg: '旧名称', uid_disk: f'账号 · {uid_disk[:6]}'}):
                     res = server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'accounts.list'})['result']
                 by_id = {a['id']: a for a in res['accounts']}
                 self.assertTrue(res['legacy_migrated'])

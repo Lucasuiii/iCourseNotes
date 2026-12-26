@@ -71,6 +71,10 @@ class PackagingAndBoundaryTests(unittest.TestCase):
             # Required runtime files stay intact.
             for rel in (
                 'windows_app/rpc.py',
+                'windows_app/rpc_errors.py',
+                'windows_app/rpc_materials.py',
+                'windows_app/rpc_notes.py',
+                'windows_app/rpc_state.py',
                 'windows_app/controller.py',
                 'windows_app/materials.py',
                 'src/ai/handouts.py',

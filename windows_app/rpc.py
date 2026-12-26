@@ -16,7 +16,6 @@ import inspect
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import subprocess
@@ -25,53 +24,17 @@ import threading
 import time
 from typing import Any, Callable, TextIO
 import urllib.request
-from uuid import uuid4
 
-from windows_app import cuda_setup, mcp_config, note_features, rpc_contracts as contracts
+from windows_app import cuda_setup, mcp_config, rpc_contracts as contracts
+from windows_app.rpc_errors import (
+    APP_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR, REVIEW_BLOCKED, RpcError,
+)
+from windows_app.rpc_materials import MaterialHandlers
+from windows_app.rpc_notes import NoteHandlers
+from windows_app.rpc_state import WorkspaceState
 from windows_app.settings import ClientError, default_workspace, resolve_workspace_mode
 
 PROTOCOL_VERSION = '1.1'
-
-PARSE_ERROR = -32700
-INVALID_REQUEST = -32600
-METHOD_NOT_FOUND = -32601
-INVALID_PARAMS = -32602
-APP_ERROR = -32000
-REVIEW_BLOCKED = -32010
-
-MAX_STATE_ENTRIES = 2000
-
-DEFAULT_UI_PREFERENCES: dict[str, Any] = {
-    'appearance': 'system',
-    'surface': 'paper',
-    'accent': 'clay',
-    'scale': 1.0,
-    'export_annotations': True,
-    'material': 'mica',
-    'low_memory_asr': False,
-}
-
-DEFAULT_READER_STATE: dict[str, Any] = {
-    'last_note': '',
-    'positions': {},
-    'course_order': {},
-    'setup_seen': False,
-}
-
-
-def _atomic_write_json(path: Path, data: Any) -> None:
-    from src.runtime.files import atomic
-    raw = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
-    atomic(path, raw)
-
-
-def _read_json(path: Path, fallback: Any) -> Any:
-    if not path.is_file():
-        return fallback
-    try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return fallback
 
 
 def _github_profile() -> dict[str, Any] | None:
@@ -114,15 +77,7 @@ def _params_dict(params: Any) -> dict[str, Any]:
         return {}
     if isinstance(params, dict):
         return params
-    raise _RpcError(INVALID_PARAMS, '请求参数必须为 JSON 对象。')
-
-
-class _RpcError(Exception):
-    def __init__(self, code: int, message: str, data: dict[str, Any] | None = None):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.data = data
+    raise RpcError(INVALID_PARAMS, '请求参数必须为 JSON 对象。')
 
 
 def _read_local_sync_meta(ctrl: Any) -> tuple[str | None, float | None]:
@@ -146,39 +101,6 @@ def _read_local_sync_meta(ctrl: Any) -> tuple[str | None, float | None]:
         return None, None
 
 
-def _enrich_material_references(refs: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
-    """Decorate stored PDF references with basename, page count, and SHA-256 status."""
-    from windows_app.materials import digest as file_digest
-    enriched: dict[str, list[dict[str, Any]]] = {}
-    for course, items in (refs or {}).items():
-        out_items: list[dict[str, Any]] = []
-        for item in (items or []):
-            if not isinstance(item, dict):
-                continue
-            row = dict(item)
-            raw_path = str(row.get('path') or '')
-            p = Path(raw_path) if raw_path else None
-            row['name'] = row.get('name') or (p.name if p else raw_path)
-            if p is None or not p.is_file():
-                row['status'] = 'missing'
-            else:
-                try:
-                    actual = file_digest(p)
-                    row['status'] = 'ok' if (not row.get('digest') or actual == row['digest']) else 'changed'
-                except OSError:
-                    row['status'] = 'missing'
-                if 'pages' not in row:
-                    try:
-                        from pypdf import PdfReader
-                        with open(p, 'rb') as stream:
-                            row['pages'] = len(PdfReader(stream).pages)
-                    except Exception:
-                        row['pages'] = None
-            out_items.append(row)
-        enriched[str(course)] = out_items
-    return enriched
-
-
 def _load_raw_ai(ctrl: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read raw AI config (including stored keys) from the authoritative workspace store when available."""
     work = getattr(ctrl, 'work', None)
@@ -191,48 +113,6 @@ def _load_raw_ai(ctrl: Any, fallback: dict[str, Any] | None = None) -> dict[str,
         except Exception:
             pass
     return fallback if isinstance(fallback, dict) else {}
-
-
-def _discover_legacy_accounts(root: Path) -> dict[str, str]:
-    """Read legacy QSettings('iCourseNotes', 'LocalAccounts') and Accounts/ dirs without Qt."""
-    found: dict[str, str] = {}
-
-    if sys.platform == 'win32':
-        try:
-            import winreg  # type: ignore
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\iCourseNotes\LocalAccounts') as key:
-                idx = 0
-                while True:
-                    try:
-                        name, value, _ = winreg.EnumValue(key, idx)
-                        idx += 1
-                    except OSError:
-                        break
-                    if isinstance(name, str) and re.fullmatch(r'[0-9a-f]{32}', name):
-                        found[name] = str(value or f'账号 · {name[:6]}')[:60]
-        except OSError:
-            pass
-    elif sys.platform == 'darwin':
-        plist = Path.home() / 'Library/Preferences/com.icoursenotes.LocalAccounts.plist'
-        if plist.is_file():
-            try:
-                data = plistlib.loads(plist.read_bytes())
-                if isinstance(data, dict):
-                    for uid, val in data.items():
-                        if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
-                            found[uid] = str(val or f'账号 · {uid[:6]}')[:60]
-            except (OSError, ValueError, plistlib.InvalidFileException):
-                pass
-
-    accounts_dir = root / 'Accounts'
-    if accounts_dir.is_dir():
-        try:
-            for entry in accounts_dir.iterdir():
-                if entry.is_dir() and re.fullmatch(r'[0-9a-f]{32}', entry.name):
-                    found.setdefault(entry.name, f'账号 · {entry.name[:6]}')
-        except OSError:
-            pass
-    return found
 
 
 def _pending_cuda_env() -> dict[str, Any]:
@@ -298,7 +178,6 @@ class RpcServer:
         self.workspace = Path(workspace)
         self._controller: Any | None = None
         self._controller_lock = threading.Lock()
-        self._materials_lock = threading.Lock()
         self._shutdown_event = threading.Event()
         self._closed = False
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='icn-rpc')
@@ -347,6 +226,9 @@ class RpcServer:
             self._enrollment = None
 
     def _build_handlers(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
+        state = WorkspaceState(self.workspace)
+        notes = NoteHandlers(self.controller)
+        materials = MaterialHandlers(self.controller)
         return {
             # Lifecycle
             'rpc.ping': lambda _p: {'pong': True, 'ts': time.time()},
@@ -369,27 +251,27 @@ class RpcServer:
             'notes.list': lambda _p: [contracts.normalize_note(n) for n in (self.controller().list_notes() or [])],
             'notes.read': lambda p: contracts.normalize_note(self.controller().read_note(str(p['note_id']))),
             'notes.display': lambda p: contracts.normalize_note(self.controller().display_note(str(p['note_id']))),
-            'notes.related_corpus': self._handle_notes_related_corpus,
-            'notes.search': self._handle_notes_search,
+            'notes.related_corpus': notes.related_corpus,
+            'notes.search': notes.search,
             'notes.approve': lambda p: self.controller().approve(str(p['note_id']), p.get('version')),
             'notes.approve_many': lambda p: self.controller().approve_many(dict(p.get('versions') or {})),
             'notes.reprocess': lambda p: self.controller().reprocess(
                 str(p['note_id']), str(p['stage']), p.get('version')
             ),
-            'notes.export_payload': self._handle_export_payload,
-            'notes.plan_export_paths': self._handle_plan_export_paths,
-            'notes.export_markdown': self._handle_export_markdown,
-            'notes.export_markdown_batch': self._handle_export_markdown_batch,
-            'notes.merge_pdf': self._handle_merge_pdf,
+            'notes.export_payload': notes.export_payload,
+            'notes.plan_export_paths': notes.plan_export_paths,
+            'notes.export_markdown': notes.export_markdown,
+            'notes.export_markdown_batch': notes.export_markdown_batch,
+            'notes.merge_pdf': notes.merge_pdf,
 
             # Annotations
             'annotations.list': lambda _p: self.controller().list_annotations(),
             'annotations.for_note': lambda p: self.controller().annotations_for_note(
                 str(p['note_id']), p.get('note')
             ),
-            'annotations.upsert': self._handle_annotation_upsert,
-            'annotations.delete': self._handle_annotation_delete,
-            'annotations.export_markdown': self._handle_export_annotations_markdown,
+            'annotations.upsert': notes.annotation_upsert,
+            'annotations.delete': notes.annotation_delete,
+            'annotations.export_markdown': notes.export_annotations_markdown,
 
             # Recognition & Queue
             'courses.list': self._handle_courses_list,
@@ -413,11 +295,11 @@ class RpcServer:
             ),
 
             # Course Materials
-            'materials.references': self._handle_materials_references,
-            'materials.add': self._handle_materials_add,
-            'materials.save': self._handle_materials_save,
-            'materials.generate': self._handle_materials_generate,
-            'materials.restore': self._handle_materials_restore,
+            'materials.references': materials.references,
+            'materials.add': materials.add,
+            'materials.save': materials.save,
+            'materials.generate': materials.generate,
+            'materials.restore': materials.restore,
 
             # Settings, AI & Prompts
             'settings.get': self._handle_settings_get,
@@ -440,12 +322,12 @@ class RpcServer:
 
             # Profile, UI preferences, Reader state, Accounts
             'profile.github': lambda _p: _github_profile(),
-            'ui.get_preferences': self._handle_get_preferences,
-            'ui.save_preferences': self._handle_save_preferences,
-            'ui.get_reader_state': self._handle_get_reader_state,
-            'ui.save_reader_state': self._handle_save_reader_state,
-            'accounts.list': self._handle_accounts_list,
-            'accounts.create': self._handle_accounts_create,
+            'ui.get_preferences': state.get_preferences,
+            'ui.save_preferences': state.save_preferences,
+            'ui.get_reader_state': state.get_reader_state,
+            'ui.save_reader_state': state.save_reader_state,
+            'accounts.list': state.accounts_list,
+            'accounts.create': state.accounts_create,
 
             # Campus TOTP Enrollment (maps to scripts.mac_otp_enrollment.Enrollment.step)
             'enrollment.start': self._handle_enrollment_start,
@@ -621,194 +503,6 @@ class RpcServer:
             return self._normalize_queue_status(result)
         return result
 
-    def _handle_notes_search(self, params: dict[str, Any]) -> dict[str, Any]:
-        query = str(params.get('query') or '')
-        items = params.get('items')
-        ctrl = self.controller()
-        if items is None:
-            items = ctrl.list_notes()
-        raw = note_features.search_notes(ctrl, items, query)
-        if isinstance(raw, tuple) and len(raw) == 2:
-            found, omitted = raw
-            return {'ids': [row[0] for row in found], 'matches': found, 'unreadable': omitted}
-        if isinstance(raw, dict):
-            return raw
-        return {'ids': [], 'matches': [], 'unreadable': 0}
-
-    def _handle_plan_export_paths(self, params: dict[str, Any]) -> dict[str, Any]:
-        directory = Path(str(params['directory']))
-        notes = list(params.get('notes') or [])
-        suffix = str(params.get('suffix') or '.pdf')
-        if not suffix.startswith('.'):
-            suffix = '.' + suffix
-        used: set[str] = set()
-        paths = [
-            str(note_features.unique_path(directory, dict(note or {}), suffix, used))
-            for note in notes
-        ]
-        return {'paths': paths}
-
-    def _handle_export_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
-        self.controller().export_markdown(
-            str(params['note_id']),
-            str(params['path']),
-            include_annotations=bool(params.get('include_annotations', True)),
-            handouts=bool(params.get('handouts', True)),
-            images=bool(params.get('images', True)),
-            transcript=bool(params.get('transcript', False)),
-        )
-        return {'ok': True, 'path': str(params['path'])}
-
-    def _handle_export_markdown_batch(self, params: dict[str, Any]) -> dict[str, Any]:
-        note_ids = list(params.get('note_ids') or [])
-        out_dir = Path(str(params['directory']))
-        exported = note_features.export_markdown_batch(
-            self.controller(),
-            note_ids,
-            out_dir,
-            include_annotations=bool(params.get('include_annotations', True)),
-            handouts=bool(params.get('handouts', True)),
-            images=bool(params.get('images', True)),
-            transcript=bool(params.get('transcript', False)),
-        )
-        return {'ok': True, 'count': len(exported), 'paths': exported}
-
-    def _handle_export_payload(self, params: dict[str, Any]) -> dict[str, Any]:
-        note_id = str(params['note_id'])
-        handouts = bool(params.get('handouts', True))
-        images = bool(params.get('images', True))
-        transcript = bool(params.get('transcript', False))
-        include_annotations = bool(params.get('include_annotations', True))
-        ctrl = self.controller()
-        note = dict(note_features.export_payload(ctrl, note_id, handouts=handouts, images=images, transcript=transcript))
-        if isinstance(note.get('figures'), list):
-            note['figures'] = {'figures': note['figures']}
-        elif 'figures' not in note and not images:
-            note['figures'] = {'figures': []}
-        anns = ctrl.annotations_for_note(note_id, note) if include_annotations else []
-        stem = f"{note.get('course_title', 'note')}-{note.get('lecture_date') or note.get('date') or ''}-{note.get('title', note_id)}"
-        safe_stem = re.sub(r'[\\/:*?"<>|]+', '_', stem).strip(' _') or note_id
-        return {
-            'note': note,
-            'annotations': anns if isinstance(anns, list) else [],
-            'stem': safe_stem,
-        }
-
-    def _handle_merge_pdf(self, params: dict[str, Any]) -> dict[str, Any]:
-        raw_items = list(params.get('items') or [])
-        entries: list[tuple[dict[str, Any], str]] = []
-        for item in raw_items:
-            if isinstance(item, dict) and 'path' in item:
-                entries.append((dict(item.get('note') or {}), str(item['path'])))
-            elif isinstance(item, (list, tuple)) and len(item) == 2:
-                entries.append((dict(item[0] or {}), str(item[1])))
-            else:
-                raise _RpcError(INVALID_PARAMS, 'merge_pdf items 格式无效。')
-        output = str(params['output_path'])
-        Path(output).parent.mkdir(parents=True, exist_ok=True)
-        note_features.merge_pdf(entries, output)
-        return {'ok': True, 'path': output}
-
-    def _handle_notes_related_corpus(self, params: dict[str, Any]) -> Any:
-        ctrl = self.controller()
-        raw_catalog = params.get('catalog')
-        if raw_catalog is None:
-            raw_catalog = ctrl.list_notes() or []
-        elif not isinstance(raw_catalog, list):
-            raise _RpcError(INVALID_PARAMS, 'catalog 必须为列表。')
-        catalog: list[dict[str, Any]] = []
-        for entry in raw_catalog:
-            if not isinstance(entry, dict):
-                continue
-            row = dict(entry)
-            if not row.get('date') and row.get('lecture_date'):
-                row['date'] = row['lecture_date']
-            if not row.get('term_label') and row.get('term'):
-                row['term_label'] = row['term']
-            catalog.append(row)
-        return ctrl.related_corpus(catalog)
-
-    def _handle_annotation_upsert(self, params: dict[str, Any]) -> Any:
-        payload = params['payload'] if 'payload' in params else params
-        if not isinstance(payload, dict):
-            raise _RpcError(INVALID_PARAMS, 'annotation payload 必须为对象。')
-        try:
-            return self.controller().upsert_annotation(dict(payload))
-        except ValueError as err:
-            raise _RpcError(INVALID_PARAMS, str(err)) from None
-
-    def _handle_annotation_delete(self, params: dict[str, Any]) -> Any:
-        try:
-            return self.controller().delete_annotation(str(params['id']))
-        except ValueError as err:
-            raise _RpcError(INVALID_PARAMS, str(err)) from None
-
-    def _handle_export_annotations_markdown(self, params: dict[str, Any]) -> dict[str, Any]:
-        path = str(params['path'])
-        items = params.get('items')
-        if items is not None and not isinstance(items, list):
-            raise _RpcError(INVALID_PARAMS, 'items 必须为列表。')
-        title = str(params.get('title') or '课程标记与疑点汇总')
-        self.controller().export_annotations_markdown(path, items=items, title=title)
-        return {'ok': True, 'path': path}
-
-    def _handle_materials_references(self, _params: dict[str, Any]) -> Any:
-        with self._materials_lock:
-            return _enrich_material_references(self.controller().materials.references())
-
-    def _handle_materials_add(self, params: dict[str, Any]) -> dict[str, Any]:
-        from windows_app.materials import reference as build_reference
-        course = str(params['course'])
-        path = str(params['path'])
-        ref = build_reference(path)
-        with self._materials_lock:
-            ctrl = self.controller()
-            refs = ctrl.materials.references()
-            existing = list(refs.get(course) or [])
-            if any(item.get('digest') == ref['digest'] for item in existing if isinstance(item, dict)):
-                return {'ok': True, 'references': _enrich_material_references(refs), 'added': False}
-            existing.append(ref)
-            ctrl.materials.save(course, existing)
-            return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references()), 'added': True}
-
-    def _handle_materials_save(self, params: dict[str, Any]) -> dict[str, Any]:
-        course = str(params['course'])
-        files = [
-            contracts.canonical_material_ref(item)
-            for item in (params.get('files') or [])
-            if isinstance(item, dict)
-        ]
-        with self._materials_lock:
-            ctrl = self.controller()
-            ctrl.materials.save(course, files)
-            return {'ok': True, 'references': _enrich_material_references(ctrl.materials.references())}
-
-    def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
-        from src.ai.handouts import InvalidHandout
-        from windows_app.materials import page_numbers
-        note_id = str(params['note_id'])
-        plan = dict(params['plan'])
-        if 'page_range' in plan:
-            if 'numbers' in plan:
-                raise ClientError('请只选择一种选页方式。')
-            plan['numbers'] = page_numbers(plan.pop('page_range'))
-        elif 'numbers' in plan:
-            numbers = plan['numbers']
-            if not isinstance(numbers, list) or any(type(n) is not int or n < 1 for n in numbers):
-                raise ClientError('页码必须为正整数。')
-            if len(numbers) > 24:
-                raise ClientError('每讲最多 24 页。')
-        if isinstance(plan.get('file'), dict):
-            plan['file'] = contracts.canonical_material_ref(plan['file'])
-        ctrl = self.controller()
-        # Do not hold `_materials_lock` across multi-minute PDF rendering and LLM calls;
-        # `Materials.generate` verifies base note identity before saving atomically.
-        try:
-            ctrl.materials.generate(ctrl, note_id, plan)
-        except InvalidHandout as err:
-            raise _RpcError(APP_ERROR, str(err), {'error_type': 'InvalidHandout'}) from None
-        return {'ok': True, 'note': contracts.normalize_note(ctrl.display_note(note_id))}
-
     def _handle_prompts_save(self, params: dict[str, Any]) -> dict[str, Any]:
         payload = dict(params.get('payload') or {})
         ctrl = self.controller()
@@ -823,15 +517,8 @@ class RpcServer:
         try:
             saved = ctrl.save_summary_prompts(backend_payload)
         except ValueError as err:
-            raise _RpcError(INVALID_PARAMS, str(err), {'error_type': 'ValueError'}) from None
+            raise RpcError(INVALID_PARAMS, str(err), {'error_type': 'ValueError'}) from None
         return contracts.normalize_prompts(saved)
-
-    def _handle_materials_restore(self, params: dict[str, Any]) -> dict[str, Any]:
-        note_id = str(params['note_id'])
-        with self._materials_lock:
-            ctrl = self.controller()
-            ctrl.materials.restore(note_id)
-            return {'ok': True, 'note': contracts.normalize_note(ctrl.display_note(note_id))}
 
     def _handle_ai_list_models(self, params: dict[str, Any]) -> list[dict[str, str]]:
         raw_service = dict(params.get('service') or {})
@@ -907,7 +594,7 @@ class RpcServer:
     def _handle_prepare_model(self, params: dict[str, Any]) -> Any:
         mirror = str(params.get('mirror') or 'official')
         if mirror not in ('cn', 'official'):
-            raise _RpcError(INVALID_PARAMS, '不支持的镜像源选项。')
+            raise RpcError(INVALID_PARAMS, '不支持的镜像源选项。')
         fn = self.controller().prepare_model
         try:
             sig = inspect.signature(fn)
@@ -957,123 +644,19 @@ class RpcServer:
         status.setdefault('workspace_mode', ws_mode)
         return self._enrich_settings_snapshot(ctrl, status, current=current, cuda_env=cuda_env)
 
-    def _prefs_path(self) -> Path:
-        return self.workspace / 'ui-preferences.json'
-
-    def _reader_state_path(self) -> Path:
-        return self.workspace / 'reader-state.json'
-
-    def _accounts_path(self) -> Path:
-        return default_workspace() / 'accounts.json'
-
-    def _handle_get_preferences(self, _params: dict[str, Any]) -> dict[str, Any]:
-        with self._state_lock:
-            saved = _read_json(self._prefs_path(), {})
-            merged = dict(DEFAULT_UI_PREFERENCES)
-            if isinstance(saved, dict):
-                merged.update(saved)
-            return merged
-
-    def _handle_save_preferences(self, params: dict[str, Any]) -> dict[str, Any]:
-        updates = params['preferences'] if 'preferences' in params else params
-        if not isinstance(updates, dict):
-            raise _RpcError(INVALID_PARAMS, 'preferences 必须为对象。')
-        with self._state_lock:
-            current = dict(DEFAULT_UI_PREFERENCES)
-            saved = _read_json(self._prefs_path(), {})
-            if isinstance(saved, dict):
-                current.update(saved)
-            allowed = set(DEFAULT_UI_PREFERENCES.keys())
-            for key, value in updates.items():
-                if key in allowed:
-                    current[key] = value
-            _atomic_write_json(self._prefs_path(), current)
-            return current
-
-    def _handle_get_reader_state(self, _params: dict[str, Any]) -> dict[str, Any]:
-        with self._state_lock:
-            saved = _read_json(self._reader_state_path(), {})
-            state = dict(DEFAULT_READER_STATE)
-            if isinstance(saved, dict):
-                state.update(saved)
-            return state
-
-    def _handle_save_reader_state(self, params: dict[str, Any]) -> dict[str, Any]:
-        updates = params['state'] if 'state' in params else params
-        if not isinstance(updates, dict):
-            raise _RpcError(INVALID_PARAMS, 'state 必须为对象。')
-        with self._state_lock:
-            current = dict(DEFAULT_READER_STATE)
-            saved = _read_json(self._reader_state_path(), {})
-            if isinstance(saved, dict):
-                current.update(saved)
-            if 'last_note' in updates and isinstance(updates['last_note'], str):
-                current['last_note'] = updates['last_note'][:256]
-            if 'setup_seen' in updates:
-                current['setup_seen'] = bool(updates['setup_seen'])
-            if isinstance(updates.get('positions'), dict):
-                positions = dict(current.get('positions') or {})
-                for k, v in updates['positions'].items():
-                    if isinstance(k, str) and len(positions) < MAX_STATE_ENTRIES:
-                        positions[k[:256]] = v
-                current['positions'] = positions
-            if isinstance(updates.get('course_order'), dict):
-                order = dict(current.get('course_order') or {})
-                for k, v in updates['course_order'].items():
-                    if isinstance(k, str) and isinstance(v, list) and len(order) < MAX_STATE_ENTRIES:
-                        order[k[:128]] = [str(x)[:128] for x in v[:200]]
-                current['course_order'] = order
-            _atomic_write_json(self._reader_state_path(), current)
-            return current
-
-    def _handle_accounts_list(self, _params: dict[str, Any]) -> dict[str, Any]:
-        root = default_workspace()
-        with self._state_lock:
-            raw = _read_json(self._accounts_path(), {})
-            if not isinstance(raw, dict):
-                raw = {}
-            legacy = _discover_legacy_accounts(root)
-            migrated = False
-            for uid, name in legacy.items():
-                if uid not in raw:
-                    raw[uid] = name
-                    migrated = True
-            if migrated:
-                _atomic_write_json(self._accounts_path(), raw)
-        items = [{'id': 'default', 'name': '默认账号', 'path': str(root)}]
-        for uid, name in raw.items():
-            if isinstance(uid, str) and re.fullmatch(r'[0-9a-f]{32}', uid):
-                items.append({'id': uid, 'name': str(name)[:60], 'path': str(root / 'Accounts' / uid)})
-        return {'accounts': items, 'current': str(self.workspace), 'legacy_migrated': migrated}
-
-    def _handle_accounts_create(self, params: dict[str, Any]) -> dict[str, Any]:
-        name = str(params.get('name') or '').strip()[:60]
-        if not name:
-            raise _RpcError(INVALID_PARAMS, '请输入账号显示名称。')
-        uid = uuid4().hex
-        root = default_workspace()
-        path = root / 'Accounts' / uid
-        with self._state_lock:
-            raw = _read_json(self._accounts_path(), {})
-            if not isinstance(raw, dict):
-                raw = {}
-            raw[uid] = name
-            _atomic_write_json(self._accounts_path(), raw)
-        return {'id': uid, 'name': name, 'path': str(path)}
-
     def _handle_enrollment_start(self, params: dict[str, Any]) -> dict[str, Any]:
         from scripts.mac_otp_enrollment import Enrollment, EnrollmentError
         stuid = str(params.get('stuid') or '').strip()
         password = str(params.get('password') or '')
         if not stuid or not password:
-            raise _RpcError(INVALID_PARAMS, '请填写学号和密码。')
+            raise RpcError(INVALID_PARAMS, '请填写学号和密码。')
         with self._enrollment_lock:
             self._close_enrollment_locked()
             self._enrollment = Enrollment()
             try:
                 result = self._enrollment.step('login', {'student': stuid, 'password': password})
             except EnrollmentError as err:
-                raise _RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
+                raise RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
             return dict(result) if isinstance(result, dict) else {'stage': 'unknown'}
 
     def _handle_enrollment_step(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1088,12 +671,12 @@ class RpcServer:
                 self._close_enrollment_locked(clear_secret=True)
                 return {'stage': 'done', 'bound': True}
             if self._enrollment is None:
-                raise _RpcError(APP_ERROR, '绑定流程尚未开始。')
+                raise RpcError(APP_ERROR, '绑定流程尚未开始。')
             try:
                 result = self._enrollment.step(action, value)
             except Exception as err:
                 if type(err).__name__ == 'EnrollmentError' and type(err).__module__ == 'scripts.mac_otp_enrollment':
-                    raise _RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
+                    raise RpcError(APP_ERROR, str(err), {'error_type': 'EnrollmentError'}) from None
                 raise
             if not isinstance(result, dict):
                 return {'stage': 'unknown'}
@@ -1135,7 +718,7 @@ class RpcServer:
             if is_notification:
                 return None
             return {'jsonrpc': '2.0', 'id': req_id, 'result': result}
-        except _RpcError as err:
+        except RpcError as err:
             if is_notification:
                 return None
             return _error_response(req_id, err.code, err.message, err.data)

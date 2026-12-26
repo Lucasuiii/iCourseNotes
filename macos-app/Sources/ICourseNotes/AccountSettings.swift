@@ -10,37 +10,7 @@ struct AccountSettings: View {
     @Binding var retainDraft: Bool
     let switchWorkspace: (Bool) -> Void
     var readerSession: ReaderScrollSession? = nil
-    private enum Page: String, CaseIterable {
-        case welcome = "欢迎", ready = "就绪检查", workspace = "账号", campus = "校园账号", courses = "课程订阅", api = "AI 服务", prompts = "摘要风格", resources = "本地识别", health = "存储与诊断", updates = "版本与功能"
-        var icon: String {
-            switch self {
-            case .welcome: "sun.horizon"
-            case .ready: "checkmark.seal"
-            case .workspace: "folder"
-            case .campus: "graduationcap"
-            case .courses: "books.vertical"
-            case .resources: "waveform"
-            case .updates: "arrow.triangle.2.circlepath"
-            case .health: "internaldrive"
-            case .api: "sparkles"
-            case .prompts: "text.alignleft"
-            }
-        }
-        var hint: String {
-            switch self {
-            case .welcome: ""
-            case .ready: "查看各项准备情况，点击任意一项返回调整。"
-            case .health: "只检查本机文件和运行环境，不登录校园或调用 AI。"
-            case .workspace: "管理本机账号、个人资料和工作区。头像与用户名更改自动保存。"
-            case .campus: "个人与项目工作区共用校园账号。修改后点击「保存」在两个工作区生效。"
-            case .courses: "勾选需要生成笔记的课程，本地勾选自动保存；云端订阅需点击「保存并同步」。"
-            case .resources: "首次使用需准备语音模型，已有模型可直接校验。"
-            case .api: "添加并命名模型，选择默认模型，再为需要的任务单独指定。"
-            case .prompts: "在保留事实核对与输出规范的前提下，调整笔记风格与单门课程要求。"
-            case .updates: "查看当前版本、检查软件更新，或调整阅读与识别功能。"
-            }
-        }
-    }
+    private typealias Page = AccountSettingsPage
 
     @State private var page = Page.workspace
     @State private var term = 0
@@ -60,11 +30,6 @@ struct AccountSettings: View {
     }
     @State private var provider: SummaryProvider = .deepSeek
     @State private var savedProvider: SummaryProvider = .deepSeek
-    private var pages: [Page] {
-        if onboarding { return [.welcome, .campus, .courses, .api, .resources, .ready] }
-        return personal ? [.workspace, .campus, .resources, .ready, .health, .updates] : [.workspace, .campus, .health, .updates]
-    }
-    private var step: Int { pages.firstIndex(of: page) ?? 0 }
     private var loginFilled: Bool { draft["STUID"] != nil && draft["UISPSW"] != nil }
     @State private var draft: DesktopCredentials.Values = [:]
     @State private var saved: DesktopCredentials.Values = [:]
@@ -135,7 +100,6 @@ struct AccountSettings: View {
         busy || savingAI || savingAPIKey || savingCampus || savingCourses ||
         savingCloud || savingPrompts || savingProfile
     }
-    private var changed: Bool { onboarding ? (anyUnsaved) : anyUnsaved }
     @Environment(\.colorScheme) private var scheme
     private var accent: Color {
         guard model.accent == .clay else { return AppTheme.accent(for: model.accent) }
@@ -161,72 +125,27 @@ struct AccountSettings: View {
     }
 
     private func selectConfiguration(_ tab: WorkbenchTab) {
-        guard !onboarding else { return }
-        switch tab {
-        case .api: page = .api
-        case .courses: page = .courses
-        case .prompts: page = .prompts
-        case .settings: page = .workspace
-        case .campus: page = .campus
-        case .health: page = .health
-        case .updates: page = .updates
-        case .resources: page = .resources
-        case .ready: page = .ready
-        default: return
-        }
-        message = ""
+        guard !onboarding, let destination = tab.settingsPage else { return }
+        selectPage(destination)
     }
 
-    private var setupSidebar: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 9) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 37, height: 37)
-                Text("iCourseNotes").font(.system(size: 15, weight: .semibold, design: .serif))
-            }.padding(.leading, 8).padding(.bottom, 22)
-            if onboarding {
-                HStack { Text("首次设置"); Spacer(); Text("\(step + 1) / \(pages.count)").monospacedDigit() }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                HStack(spacing: 4) {
-                    ForEach(pages.indices, id: \.self) { index in
-                        Capsule().fill(index <= step ? accent.opacity(0.82) : AppTheme.guideLine).frame(height: 3)
-                    }
-                }.padding(.top, 4).padding(.bottom, 15)
-            }
-            ForEach(pages, id: \.self) { item in
-                Button { page = item; message = "" } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: item.icon).font(.system(size: 15, weight: .regular))
-                            .frame(width: 24, height: 26)
-                            .foregroundStyle(page == item ? accent : Color.secondary.opacity(0.95))
-                        Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
-                        Spacer()
-                        if isVerified(item) { Image(systemName: "checkmark").font(.caption).foregroundStyle(.secondary) }
-                    }
-                    .padding(.horizontal, 10).frame(height: 44)
-                    .background(page == item ? accent.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                    .foregroundStyle(page == item ? accent : Color.primary.opacity(0.78))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-            Spacer()
-            if model.installer.running, page != .resources {
-                Button { page = .resources } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if model.installer.downloading {
-                            ProgressView(value: model.installer.progress)
-                            Text(model.installer.status).monospacedDigit()
-                        } else { Text(model.installer.status) }
-                    }.font(.caption).padding(.bottom, 10)
-                }.buttonStyle(.plain)
-            }
-            Label(personal ? "个人工作区" : "项目工作区", systemImage: personal ? "internaldrive" : "arrow.triangle.2.circlepath")
-                .font(.callout).foregroundStyle(.secondary).padding(.leading, 10)
-        }.padding(.horizontal, 14).padding(.vertical, 24).frame(width: 204).background(AppTheme.sidebarBackground)
+    private func selectPage(_ destination: Page) {
+        page = destination
+        message = ""
     }
 
     var body: some View {
         HStack(spacing: 0) {
             if onboarding {
-                setupSidebar
+                AccountSetupSidebar(
+                    page: page,
+                    accent: accent,
+                    personal: personal,
+                    installer: model.installer,
+                    isVerified: isVerified,
+                    selectPage: selectPage,
+                    openResources: { page = .resources }
+                )
                 Divider()
             }
             VStack(spacing: 0) {
@@ -239,7 +158,7 @@ struct AccountSettings: View {
                             }
                         }
                         if !onboarding, !loaded, model.bridge != nil, page != .health, page != .updates {
-                            card {
+                            AccountSettingsCard {
                                 HStack {
                                     Text(message.isEmpty ? "未能读取当前设置。" : message)
                                         .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
@@ -249,18 +168,34 @@ struct AccountSettings: View {
                             }
                         }
                         if page == .updates {
-                            card {
+                            AccountSettingsCard {
                                 Label("软件更新", systemImage: "arrow.triangle.2.circlepath").font(.headline)
                                 UpdatePanel(updates: updates, model: model, hasChanges: anyUnsaved)
                             }
                             if readerSession != nil || model.bridge != nil {
-                                card { FeaturesCard(session: readerSession, bridge: model.bridge) }
+                                AccountSettingsCard { AccountFeaturesCard(session: readerSession, bridge: model.bridge) }
                             }
                         } else if let bridge = model.bridge {
                             switch page {
-                            case .welcome: welcome
+                            case .welcome: AccountSetupWelcome(accent: accent)
                             case .ready: readiness
-                            case .workspace: workspace(bridge)
+                            case .workspace:
+                                AccountWorkspaceSettings(
+                                    model: model,
+                                    bridge: bridge,
+                                    onboarding: onboarding,
+                                    accent: accent,
+                                    hasChanges: anyUnsaved,
+                                    canResetCredentials: !(saved.isEmpty && savedAI == AISettings()),
+                                    profile: $profile,
+                                    savingProfile: savingProfile,
+                                    profileMessage: profileMessage,
+                                    switchWorkspace: switchWorkspace,
+                                    requestSwitch: { confirmSwitch = true },
+                                    importLegacy: { perform(.importLegacy) },
+                                    requestReset: { confirmReset = true },
+                                    setMessage: { message = $0 }
+                                )
                             case .updates: EmptyView()
                             case .health: WorkspaceHealth(model: model, bridge: bridge)
                             case .campus: campus
@@ -275,7 +210,7 @@ struct AccountSettings: View {
                                     retryLoad: { perform(.loadPrompts) }
                                 )
                                 if !onboarding, promptSnapshot != nil {
-                                    scopedActionBar(
+                                    SettingsActionBar(
                                         busy: savingPrompts,
                                         status: promptsMessage,
                                         failed: promptsFailed,
@@ -291,7 +226,7 @@ struct AccountSettings: View {
                                     )
                                 }
                             case .courses:
-                                card {
+                                AccountSettingsCard {
                                     if !personal {
                                         Toggle("本地沿用云端笔记库订阅", isOn: $followCloud)
                                         Text("勾选课程后自动改用独立清单。关闭沿用并清空本地勾选，可暂停本地默认检查。")
@@ -330,7 +265,7 @@ struct AccountSettings: View {
                                         Text("确认保存云端订阅后暂停所有学期的自动识别，保留已有笔记。仍可临时选课。")
                                             .font(.callout).foregroundStyle(.secondary)
                                         if !onboarding {
-                                            scopedActionBar(
+                                            SettingsActionBar(
                                                 busy: savingCloud,
                                                 status: cloudMessage,
                                                 failed: cloudFailed,
@@ -348,7 +283,7 @@ struct AccountSettings: View {
                                     }
                                 }
                             case .resources:
-                                card { ModelSetup(installer: model.installer, bridge: bridge) }
+                                AccountSettingsCard { ModelSetup(installer: model.installer, bridge: bridge) }
                                 Label("已包含 Python、FFmpeg、OCR 和语音活动检测组件", systemImage: "shippingbox")
                                     .font(.callout).foregroundStyle(.secondary)
                             }
@@ -361,13 +296,13 @@ struct AccountSettings: View {
                     Divider()
                     HStack {
                         if busy { ProgressView().controlSize(.small) }
-                        Text(message.isEmpty && changed ? "有未保存的更改" : message)
+                        Text(message.isEmpty && anyUnsaved ? "有未保存的更改" : message)
                             .font(.callout).foregroundStyle(failed ? Color.red : Color.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("稍后设置") { finishSetup(openRecognition: false) }
                             .help("关闭引导，未保存的输入将被清除")
-                        if step > 0 { Button("上一步") { page = pages[step-1]; message = "" } }
+                        if let previous = page.previousSetupPage { Button("上一步") { selectPage(previous) } }
                         Button(nextTitle) { advance() }.buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction).disabled(!loaded)
                     }.disabled(busy).padding(.horizontal, 22).frame(minHeight: 62)
@@ -379,18 +314,7 @@ struct AccountSettings: View {
         .onChange(of: model.workbenchTab, initial: true) { _, tab in selectConfiguration(tab) }
         .onChange(of: page) { _, page in
             guard !onboarding, model.section == .workbench, model.workbenchTab.isConfiguration else { return }
-            let target: WorkbenchTab
-            switch page {
-            case .api: target = .api
-            case .courses: target = .courses
-            case .prompts: target = .prompts
-            case .campus: target = .campus
-            case .health: target = .health
-            case .updates: target = .updates
-            case .resources: target = .resources
-            case .ready: target = .ready
-            default: target = .settings
-            }
+            guard let target = page.workbenchTab else { return }
             if target != model.workbenchTab { model.showWorkbench(target) }
         }
         .onChange(of: aiUnsaved) { _, pending in
@@ -461,180 +385,35 @@ struct AccountSettings: View {
         } message: { Text("两个工作区共用校园账号，API 密钥、模型配置和笔记各自保存。") }
     }
 
-    private func scopedActionBar(
-        busy: Bool,
-        status: String,
-        failed: Bool,
-        dirty: Bool,
-        revertTitle: String,
-        saveTitle: String,
-        revert: @escaping () -> Void,
-        save: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 10) {
-            if busy { ProgressView().controlSize(.small) }
-            if !status.isEmpty {
-                Text(status)
-                    .font(.callout)
-                    .foregroundStyle(failed ? Color.red : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if dirty {
-                Text("有未保存的更改")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if dirty || !status.isEmpty {
-                Button(revertTitle, action: revert).disabled(busy || !dirty)
-                Button(saveTitle, action: save).buttonStyle(.borderedProminent).disabled(busy || !dirty)
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 14, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.82), in: RoundedRectangle(cornerRadius: 15))
-            .overlay(RoundedRectangle(cornerRadius: 13).stroke(.primary.opacity(0.08)))
-    }
-
-    private func workspace(_ bridge: Bridge) -> some View {
-        Group {
-            card {
-                AccountChooser(model: model, switchWorkspace: switchWorkspace).disabled(anyUnsaved)
-                ProfileEditor(profile: $profile)
-                if !onboarding, savingProfile || !profileMessage.isEmpty {
-                    HStack(spacing: 8) {
-                        if savingProfile { ProgressView().controlSize(.small) }
-                        Text(savingProfile ? "正在保存…" : profileMessage)
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            card {
-                Label("工作区", systemImage: "folder").font(.headline)
-                ForEach([true, false], id: \.self) { local in
-                    if !local { Divider() }
-                    Button { if local != personal { confirmSwitch = true } } label: {
-                        HStack(spacing: 13) {
-                            Image(systemName: local ? "internaldrive" : "arrow.triangle.2.circlepath")
-                                .font(.title2).foregroundStyle(accent).frame(width: 35, height: 35)
-                                .background(accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(local ? "个人工作区" : "项目工作区").font(.headline)
-                                Text(local ? "只在本机保存笔记，不访问 GitHub。" : bridge.hasProjectSettings ? "使用已有项目的订阅与 GitHub 同步。" : "当前运行环境未关联同步项目。")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: local == personal ? "checkmark.circle.fill" : "circle")
-                                .font(.title3).foregroundStyle(local == personal ? accent : Color.secondary)
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(changed || (!local && !bridge.hasProjectSettings))
-                }
-                if bridge.account != .original && !bridge.hasProjectSettings {
-                    Button("关联独立项目…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = false
-                        panel.canChooseDirectories = true
-                        guard panel.runModal() == .OK, let url = panel.url else { return }
-                        guard model.canSwitchWorkspace else { message = "请等当前任务完成。"; return }
-                        guard Bridge(projectRoot: url).hasProjectSettings else { message = "请选择已配置的项目目录。"; return }
-                        guard Bridge.availableProject(url, for: bridge.account) else {
-                            message = "此项目已关联其他本机账号，请选择独立的项目目录。"; return
-                        }
-                        bridge.account.defaults.set(url.path, forKey: "projectRoot")
-                        switchWorkspace(false)
-                    }.disabled(changed)
-                }
-            }
-            if !personal {
-                card {
-                    RepositoryPicker(model: model, bridge: bridge, hasChanges: changed) {
-                        switchWorkspace(false)
-                    }
-                }
-            }
-            card {
-                Label("本机数据", systemImage: "lock.shield").font(.headline)
-                Text(personal ? "个人笔记库自动加密。清除登录凭据不会删除笔记或笔记库密钥。" :
-                        "导入只补全空缺的账号和 API Key。清除钥匙串凭据后，将继续使用项目文件。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Image(systemName: "folder").foregroundStyle(accent)
-                    Text(bridge.projectRoot.path).lineLimit(1).truncationMode(.middle).help(bridge.projectRoot.path)
-                    Spacer()
-                    Button("在访达中显示") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: bridge.projectRoot.path) }
-                }.font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    if !personal { Button("导入项目凭据") { perform(.importLegacy) } }
-                    Spacer()
-                    Button("清除凭据…", role: .destructive) { confirmReset = true }.disabled((saved.isEmpty && savedAI == AISettings()) || changed)
-                }
-            }
-        }
-    }
-
-    private var welcome: some View {
-        VStack(alignment: .leading, spacing: 19) {
-            CampusBanner()
-            Text("欢迎使用 iCourseNotes").font(.system(size: 27, weight: .semibold, design: .serif))
-            Text("从个人课表选择课程，把课堂回放整理成可搜索的笔记。")
-                .font(.title3).foregroundStyle(.secondary)
-            Divider()
-            ForEach([Page.campus, .courses, .api, .resources], id: \.self) { item in
-                HStack(spacing: 12) {
-                    Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent.opacity(0.8))
-                    Text(item.rawValue).fontWeight(.medium).frame(width: 70, alignment: .leading)
-                    Text(item == .campus ? "使用复旦统一身份认证" : item == .courses ? "按学期勾选，随时调整" :
-                         item == .api ? "选择本机模型或 API 服务" : "下载 4.08 GB 模型，或复用已有文件")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private func readinessRow(_ item: Page, _ detail: String, ok: Bool) -> some View {
-        Button {
-            page = item
-            message = ""
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: item.icon).frame(width: 24).foregroundStyle(accent.opacity(0.8))
-                Text(item.rawValue).fontWeight(page == item ? .semibold : .regular)
-                Spacer()
-                Text(detail).font(.callout).foregroundStyle(.secondary)
-                Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
-                    .foregroundStyle(ok ? Color(red: 0.38, green: 0.53, blue: 0.45) : .secondary)
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }.padding(.vertical, 6).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
-
     private var readiness: some View {
         let count = (try? PersonalWorkspace.normalize(courses).split(separator: ",").count) ?? 0
-        let agy = ai.library?.choice(.summary)?.isAgy ?? (provider == .gemini)
-        return VStack(alignment: .leading, spacing: 16) {
-            card {
-                readinessRow(.campus, checks[.campus].map { feedback($0, .campus) } ?? (loginFilled ? "已填写 · 未验证" : "待填写"), ok: isVerified(.campus))
-                Divider()
-                readinessRow(.courses, count == 0 ? "未订阅 · 可稍后选课" : "已选 " + String(count) + " 门", ok: count > 0)
-                Divider()
-                readinessRow(.api, agy ? "Antigravity · 需本机登录" :
-                    (ai.library?.choice(.summary)?.service ?? ai.primary) != AISettings.official ? (ai.library?.choice(.summary)?.name ?? ai.title(ai.primary)) + " · 已配置" : checks[.api].map { feedback($0, .api) } ?? (!hasAPI ? "待填写" : "已填写 · 未验证"),
-                    ok: !agy && ai.primary == AISettings.official && isVerified(.api))
-                Divider()
-                readinessRow(.resources, model.installer.status, ok: model.installer.ready)
-            }
-            Label(model.installer.ready ? "本地模型已就绪。识别前请先检查新回放。" : "可以先保存设置。模型校验通过后即可开始识别。",
-                  systemImage: "info.circle").foregroundStyle(.secondary)
-            privacy
+        let summary = ai.library?.choice(.summary)
+        let agy = summary?.isAgy ?? (provider == .gemini)
+        let apiDetail: String
+        if agy {
+            apiDetail = "Antigravity · 需本机登录"
+        } else if (summary?.service ?? ai.primary) != AISettings.official {
+            apiDetail = (summary?.name ?? ai.title(ai.primary)) + " · 已配置"
+        } else {
+            apiDetail = checks[.api].map(Page.api.feedback) ?? (hasAPI ? "已填写 · 未验证" : "待填写")
         }
+        return AccountSetupReadiness(
+            page: page,
+            accent: accent,
+            campusDetail: checks[.campus].map(Page.campus.feedback) ?? (loginFilled ? "已填写 · 未验证" : "待填写"),
+            campusVerified: isVerified(.campus),
+            courseCount: count,
+            apiDetail: apiDetail,
+            apiVerified: !agy && ai.primary == AISettings.official && isVerified(.api),
+            installer: model.installer,
+            selectPage: selectPage,
+            personal: personal
+        )
     }
 
     private var campus: some View {
         VStack(alignment: .leading, spacing: 18) {
-            card {
+            AccountSettingsCard {
                 LabeledContent("复旦学号") { TextField("输入学号", text: field("STUID")).textFieldStyle(.roundedBorder).controlSize(.large).frame(width: 315) }
                 Divider()
                 LabeledContent("UIS 密码") { PrivateEntry(title: "统一身份认证密码", text: field("UISPSW")).frame(width: 315) }
@@ -669,7 +448,7 @@ struct AccountSettings: View {
                         Button("从项目重新填入校园账号…") { confirmCampusReload = true }
                     }
                     Divider()
-                    scopedActionBar(
+                    SettingsActionBar(
                         busy: savingCampus,
                         status: campusMessage,
                         failed: campusFailed,
@@ -687,7 +466,7 @@ struct AccountSettings: View {
                     )
                 }
             }
-            privacy
+            AccountPrivacyNotice(personal: personal)
         }
         .sheet(isPresented: $enrolling) {
             if let bridge = model.bridge, let student = draft["STUID"], let password = draft["UISPSW"] {
@@ -719,7 +498,7 @@ struct AccountSettings: View {
     private var api: some View {
         Group {
             if let bridge = model.bridge {
-                card {
+                AccountSettingsCard {
                     ModelLibraryEditor(bridge: bridge, catalog: model.agy,
                                        officialKey: draft[DesktopCredentials.api], settings: $ai, accent: accent, editing: $editingModel)
                     if !onboarding, savingAI || aiSaveError != nil {
@@ -737,7 +516,7 @@ struct AccountSettings: View {
                         }
                     }
                 }
-                card {
+                AccountSettingsCard {
                     ServiceList(bridge: bridge, catalog: model.agy,
                                 officialKey: draft[DesktopCredentials.api], settings: $ai)
                     Divider()
@@ -751,7 +530,7 @@ struct AccountSettings: View {
                         probe(.api, "测试连接")
                         Text("使用官方接口读取模型列表，不生成内容，也不检查余额。").font(.callout).foregroundStyle(.secondary)
                         if !onboarding {
-                            scopedActionBar(
+                            SettingsActionBar(
                                 busy: savingAPIKey,
                                 status: apiKeyMessage,
                                 failed: apiKeyFailed,
@@ -775,16 +554,10 @@ struct AccountSettings: View {
         }
     }
 
-    private var privacy: some View {
-        Label(personal ? "校园账号共用，API 密钥按工作区保存在本机钥匙串。验证使用当前输入，保存后生效。" :
-                "留空的账号组或密钥沿用项目文件。可先在工作区导入，再验证当前输入。", systemImage: "lock.shield")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-
     private func isVerified(_ item: Page) -> Bool {
         if item == .resources { return model.installer.ready }
         if item == .courses { return !courses.isEmpty }
-        return ["direct", "webvpn", "connected"].contains(checks[item] ?? "")
+        return Page.isVerifiedStatus(checks[item])
     }
 
     private func probe(_ item: Page, _ title: String) -> some View {
@@ -792,32 +565,12 @@ struct AccountSettings: View {
             let status = checks[item]
             let keys = item == .api ? [DesktopCredentials.api] : DesktopCredentials.campus
             let ready = saved[keys[0]] != nil && keys.allSatisfy { saved[$0] == draft[$0] }
-            Text(status.map { feedback($0, item) } ?? (ready ? "已保存 · 未验证" : "尚未验证"))
+            Text(status.map(item.feedback) ?? (ready ? "已保存 · 未验证" : "尚未验证"))
                 .foregroundStyle(status == nil ? Color.secondary : isVerified(item) ? .green : .orange)
                 .font(.callout)
             Spacer()
             Button(title) { perform(.check(item)) }
                 .disabled(item == .api ? draft[DesktopCredentials.api] == nil : draft["STUID"] == nil || draft["UISPSW"] == nil)
-        }
-    }
-
-    private func feedback(_ code: String, _ item: Page) -> String {
-        switch code {
-        case "direct": "已登录 · 校园直连"
-        case "webvpn": "已登录 · WebVPN"
-        case "connected": "已连接 · 可读取模型列表"
-        case "otp_required": "当前环境无法弹出动态码窗口，请更新应用或配置自动验证。"
-        case "otp_unavailable": "学校未提供验证器选项，请先在 UIS 检查验证方式。"
-        case "otp_invalid": "密钥格式有误，请填写 Base32 绑定密钥。"
-        case "otp_cancelled": "已取消或超时，请重新登录。"
-        case "otp_rejected": "动态码未通过，请检查系统时间并使用最新动态码。"
-        case "captcha_required": "学校要求图形验证码，请先在浏览器完成一次 UIS 登录。"
-        case "rejected": item == .campus ? "认证失败，请检查学号和密码" : "密钥无效，请检查 API Key"
-        case "denied": "当前密钥无访问权限"
-        case "limited": "请求过于频繁，请稍后重试"
-        case "balance": "余额不足"
-        case "missing": "请补全输入"
-        default: "无法连接，请检查网络或稍后重试"
         }
     }
 
@@ -1279,7 +1032,7 @@ struct AccountSettings: View {
                     let code = result["status"] ?? "unavailable"
                     checks[.campus] = code
                     guard isVerified(.campus), let data = result["courses"] else {
-                        failed = true; message = feedback(code, .campus); return
+                        failed = true; message = Page.campus.feedback(code); return
                     }
                     let rows = try JSONDecoder().decode([CampusCourse].self, from: Data(data.utf8))
                     catalog[requestedTerm] = rows
@@ -1360,95 +1113,6 @@ struct AccountSettings: View {
                 default: message = "操作失败，请检查运行环境或网络。"
                 }
                 if cloudUpdated { message = "云端订阅已更新。本地设置未全部保存。" + message }
-            }
-        }
-    }
-}
-
-private struct FeaturesCard: View {
-    let session: ReaderScrollSession?
-    let bridge: Bridge?
-    @AppStorage(NativeReaderScroll.preferenceKey) private var nativeScroll = NativeReaderScroll.defaultEnabled
-    @State private var lowMemory = LocalAccount.current.defaults.bool(forKey: "qwenLowMemory")
-    @State private var switching = false
-    @State private var message: String?
-
-    private var supportsEightLanes: Bool {
-        guard let bridge, let helper = try? bridge.helper("local_history/providers.py") else { return false }
-        return FileManager.default.fileExists(atPath: helper.path)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("功能", systemImage: "switch.2").font(.headline)
-                Spacer()
-                if switching { ProgressView().controlSize(.small) }
-            }
-            if session != nil {
-                Divider()
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("原生滚动")
-                            .fontWeight(.medium)
-                        Text("默认开启，由 macOS 负责滚动。阅读长文时可能占用更多内存，关闭后使用 WebKit。切换时会重新加载笔记并恢复阅读位置。")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 12)
-                    Toggle("原生滚动", isOn: Binding(get: { nativeScroll }, set: changeMode))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .accessibilityLabel("原生滚动")
-                        .disabled(switching)
-                }
-            }
-            if bridge != nil {
-                Divider()
-                if supportsEightLanes {
-                    HStack(alignment: .center, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("本机语音识别 · 双路省内存")
-                                .fontWeight(.medium)
-                            Text("开启后 Qwen BF16 最多并行解码两个片段以节省内存；关闭时默认最多并行八个片段。暂停的任务继续沿用原模式。")
-                                .font(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 12)
-                        Toggle("本机语音识别 · 双路省内存", isOn: Binding(get: { lowMemory }, set: { value in
-                            lowMemory = value
-                            LocalAccount.current.defaults.set(value, forKey: "qwenLowMemory")
-                        }))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .accessibilityLabel("本机语音识别 · 双路省内存")
-                    }
-                } else {
-                    Text("当前项目使用 Qwen 双路。更新项目后端后可选择八路。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            if let message {
-                Text(message)
-                    .font(.callout).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .onAppear {
-            lowMemory = LocalAccount.current.defaults.bool(forKey: "qwenLowMemory")
-        }
-    }
-
-    private func changeMode(_ native: Bool) {
-        guard let session, !switching, native != nativeScroll else { return }
-        switching = true
-        message = nil
-        Task { @MainActor in
-            defer { switching = false }
-            if await session.prepareSwitch() {
-                nativeScroll = native
-            } else {
-                message = "请等笔记加载完成，保存批注并关闭弹窗或批注汇总后再切换。"
             }
         }
     }

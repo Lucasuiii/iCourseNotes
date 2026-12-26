@@ -15,6 +15,7 @@ name: Windows Tauri client
       - 'requirements/constraints.txt'
       - 'requirements-windows.txt'
       - 'tests/test_windows*.py'
+      - 'tests/windows_rpc_support.py'
       - '.github/workflows/windows-tauri.yml'
   push:
     branches: [main]
@@ -67,7 +68,7 @@ jobs:
           "$env:RUNNER_TEMP" >> $env:GITHUB_PATH
       - name: Compile and test JSON-RPC bridge
         run: |
-          python -m py_compile windows_app/rpc.py windows_app/controller.py windows_app/note_features.py windows_app/cuda_setup.py windows_app/materials.py windows-tauri/packaging/stage_tauri.py windows-tauri/packaging/smoke_verify.py tests/test_windows_rpc.py
+          python -m py_compile windows_app/rpc.py windows_app/controller.py windows_app/note_features.py windows_app/cuda_setup.py windows_app/materials.py windows-tauri/packaging/stage_tauri.py windows-tauri/packaging/smoke_verify.py tests/test_windows_rpc.py tests/windows_rpc_support.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_windows*.py" -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -25,6 +25,11 @@ final class SQSessionTests: XCTestCase {
         XCTAssertEqual(chat.current.sources.count, 1)
         chat.receive(message, row: row, copy: true)
         XCTAssertEqual(chat.current.sources.count, 2)
+        message["quote"] = "$x^2$"
+        message["anchor"] = #"{"blockIndex":2}"#
+        chat.receive(message, row: row, copy: true)
+        chat.receive(message, row: row, copy: true)
+        XCTAssertEqual(chat.current.sources.count, 3)
         XCTAssertTrue(chat.current.turns.isEmpty)
         chat.current.draft = "unsent"
         let first = chat.current.id

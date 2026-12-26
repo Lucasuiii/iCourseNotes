@@ -58,6 +58,31 @@ class Context:
         return self.repo.read_note(note_id=self.notes[rid]['note_id'], include_annotations=kind == 'annotations',
                                    include_transcript=kind == 'transcript', include_asr=kind == 'transcript')
 
+    def explicit_notes(self, ids, budget):
+        # Short notes keep their full text. Share what remains between longer
+        # notes, then restore the reader's order (current note first).
+        blocks = {}
+        for rid in ids:
+            if rid not in self.notes:
+                continue
+            header = f"\n笔记 [出处](note:{rid}) {self.notes[rid]['title']}\n"
+            budget -= len(header)
+            if budget < 0:
+                raise ValueError('too many note titles')
+            blocks[rid] = (header, material(self.fetch(rid), 'summary'))
+        for count, rid in enumerate(sorted(blocks, key=lambda k: len(blocks[k][1]))):
+            header, body = blocks[rid]
+            share = budget // (len(blocks) - count)
+            if len(body) > share:
+                # Cursor counts Python code points, exactly as read() slices.
+                end = max(0, share - 32)
+                body = body[:end] + f'\n[正文未完，可从 offset={end} 续读]'
+                if len(body) > share:
+                    raise ValueError('too many notes')
+            blocks[rid] = (header, body)
+            budget -= len(body)
+        return ''.join(header + body for header, body in blocks.values())
+
     def prompt(self):
         *history, turn = self.request['turns']
         head = ('你是随读助教。以用户问题和选区为重点，用 Markdown 和 LaTeX 回答。'
@@ -83,12 +108,10 @@ class Context:
         if self.notes:
             course = self.notes[self.current]['course_id']
             full = list(dict.fromkeys([self.current, *self.request.get('extras', [])]))
-            for rid in full:
-                if rid in self.notes and remaining:
-                    add(f"\n笔记 [出处](note:{rid}) {self.notes[rid]['title']}\n{material(self.fetch(rid), 'summary')}")
+            add(self.explicit_notes(full, remaining))
             same = [rid for rid, row in self.notes.items() if course and row['course_id'] == course and rid not in full]
             for rid in same[:20]:
-                if not remaining:
+                if remaining < 32:
                     break
                 try:
                     headings = outline(material(self.fetch(rid), 'summary'))
@@ -97,7 +120,7 @@ class Context:
                 add(f"\n目录 [{rid}] {self.notes[rid]['title']}\n{headings}")
             excluded = set(full + same[:20])
             for rid, row in self.notes.items():
-                if not remaining:
+                if remaining < 32:
                     break
                 if rid not in excluded:
                     add(f"\n[{rid}] {row['course_title']} · {row['title']}")

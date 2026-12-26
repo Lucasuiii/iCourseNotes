@@ -99,6 +99,44 @@ class TestSideContext(unittest.TestCase):
         self.assertTrue(0 < len(chunk) <= 10000)
 
 
+class LongContextTests(unittest.TestCase):
+    def test_long_note_keeps_selected_extras_and_continuation_offsets(self):
+        import re
+        body = "正文😀" * 20000
+        repo = FakeRepo(body)
+        ctx = Context(repo, _req('note', extras=['a4', 'l2', 'a4'], question='LAST_QUESTION'))
+        prompt = ctx.prompt()
+        self.assertLessEqual(len(prompt), 48000)
+        self.assertIn('EXTRA_BODY', prompt)
+        self.assertIn('PeerBody', prompt)
+        self.assertEqual(prompt.count('EXTRA_BODY'), 1)
+        self.assertTrue(prompt.endswith('LAST_QUESTION'))
+        self.assertNotIn('OTHER_BODY_SECRET', prompt)
+        cursor = int(re.search(r'offset=(\d+)', prompt)[1])
+        self.assertEqual(prompt.count('😀'), body[:cursor].count('😀'))
+        self.assertEqual(ctx.read({'read': 'd1', 'kind': 'summary', 'offset': cursor})[1],
+                         body[cursor:cursor+10000])
+
+    def test_large_primary_does_not_truncate_short_related_notes(self):
+        repo = FakeRepo('x' * 45000)
+        prompt = Context(repo, _req('note', extras=['l2'])).prompt()
+        self.assertIn('x' * 45000, prompt)
+        self.assertIn('PeerBody', prompt)
+        self.assertNotIn('offset=', prompt)
+
+    def test_explicit_long_notes_share_space_in_reader_order(self):
+        repo = FakeRepo('X' * 60000)
+        row = list(repo.data['archive:4'])
+        row[4] = 'Z' * 60000
+        repo.data['archive:4'] = tuple(row)
+        prompt = Context(repo, _req('note', extras=['a4', 'l2'])).prompt()
+        self.assertLessEqual(len(prompt), 48000)
+        self.assertIn('X' * 20000, prompt)
+        self.assertIn('Z' * 20000, prompt)
+        self.assertIn('PeerBody', prompt)
+        self.assertLess(prompt.index('note:d1'), prompt.index('note:a4'))
+        self.assertLess(prompt.index('note:a4'), prompt.index('note:l2'))
+
 
 class SideTurnTests(unittest.TestCase):
     def test_provider_events_exclude_thinking_and_terminal_errors(self):

@@ -187,7 +187,7 @@ struct SQPanel: View {
                 Text("全库索引").tag("library")
             }
             if session.current.scope != "selection" {
-                Text("默认发送本篇正文。按范围加入同课目录、其他课程标题，模型每轮最多再查阅三次。")
+                Text("每次提问的初始上下文上限为 4.8 万字，含问题、引用和历史。优先放入本篇和附加笔记，长文节选。剩余空间按范围加入同课目录和其他课程标题。每次提问最多再查阅三次。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Toggle("允许查阅转写", isOn: $session.current.transcript)
                 Toggle("允许查阅板书图片", isOn: $session.current.figures)

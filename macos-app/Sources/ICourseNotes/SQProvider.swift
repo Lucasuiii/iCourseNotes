@@ -17,6 +17,12 @@ struct SQProvider: Sendable {
         let config: AIService
     }
 
+    static func noteAccess(scope: String, readKey: () throws -> String?) throws -> [String: String] {
+        guard ["note", "course", "library"].contains(scope) else { return [:] }
+        guard let key = try readKey() else { throw BridgeError(message: "无法读取笔记密钥。") }
+        return ["DB_ENCRYPTION_KEY": key]
+    }
+
     func stream(_ thread: SQThread) -> AsyncThrowingStream<SQEvent, Error> {
         AsyncThrowingStream { events in
             let process = Process()
@@ -36,11 +42,13 @@ struct SQProvider: Sendable {
                     if bridge.personal {
                         env["ICOURSE_ENGINE_ROOT"] = bridge.runtimeRoot.path
                         env["ICOURSE_PERSONAL"] = "1"
-                        env["COURSE_IDS"] = bridge.account.defaults.string(forKey: bridge.courseKey)
-                        guard let key = try DesktopCredentials(root: bridge.projectRoot, database: true).read()["key"] else {
-                            throw BridgeError(message: "无法读取笔记密钥。")
+                        let access = try Self.noteAccess(scope: thread.scope) {
+                            try DesktopCredentials(root: bridge.projectRoot, database: true).read()["key"]
                         }
-                        env["DB_ENCRYPTION_KEY"] = key
+                        if !access.isEmpty {
+                            env["COURSE_IDS"] = bridge.account.defaults.string(forKey: bridge.courseKey)
+                            env.merge(access) { _, new in new }
+                        }
                     } else {
                         env["DYLD_FALLBACK_LIBRARY_PATH"] = "/opt/homebrew/lib"
                     }

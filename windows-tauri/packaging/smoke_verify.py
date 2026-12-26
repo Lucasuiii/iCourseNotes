@@ -9,8 +9,70 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
+import threading
+import time
+
+DEFAULT_RPC_TIMEOUT_SECONDS = 150.0
+
+
+def run_rpc_sequence(cmd, requests, *, cwd=None, env=None, timeout=DEFAULT_RPC_TIMEOUT_SECONDS,
+                     shutdown_request=None):
+    """Wait for each reply before the next dependent call, including shutdown."""
+    import tempfile
+
+    replies = {}
+    lines = queue.Queue()
+    deadline = time.monotonic() + timeout
+    # A file avoids blocking the child on a full stderr pipe.
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+        text=True, encoding='utf-8',
+    ) as proc:
+        def read_lines():
+            try:
+                for line in proc.stdout:
+                    if line.strip():
+                        lines.put(line)
+            finally:
+                lines.put(None)
+
+        reader = threading.Thread(target=read_lines, daemon=True)
+        reader.start()
+        try:
+            for req in [*requests, *([shutdown_request] if shutdown_request else [])]:
+                rid = req['id']
+                print(json.dumps(req, ensure_ascii=True), file=proc.stdin, flush=True)
+                while True:
+                    try:
+                        line = lines.get(timeout=max(0, deadline - time.monotonic()))
+                    except queue.Empty:
+                        raise TimeoutError(f'RPC timed out waiting for response id={rid}') from None
+                    if line is None:
+                        raise RuntimeError(f'RPC closed stdout before responding to id={rid}')
+                    obj = json.loads(line)
+                    if obj.get('id') is None and 'method' in obj:
+                        continue
+                    if obj.get('id') != rid:
+                        raise RuntimeError(f"Unexpected RPC response id={obj.get('id')}, expected {rid}")
+                    if 'result' not in obj:
+                        raise RuntimeError(f"RPC req {rid} failed: {obj.get('error')}")
+                    replies[rid] = obj
+                    break
+            proc.stdin.close()
+            rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            errors.seek(0)
+            stderr = errors.read().decode('utf-8', errors='replace')
+            if rc:
+                raise RuntimeError(f'RPC failed: rc={rc} stderr={stderr}')
+            return replies, stderr
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            reader.join(timeout=1)
 
 
 def verify_pdfs(pdf_dir: Path) -> int:
@@ -164,6 +226,7 @@ def main() -> int:
             }],
             'tasks': {'handout': {'service': 's-ds', 'model': 'deepseek-chat'}},
         }}}},
+        {'jsonrpc': '2.0', 'id': 10, 'method': 'settings.get', 'params': {'fast': True}},
         {'jsonrpc': '2.0', 'id': 4, 'method': 'settings.get'},
         {'jsonrpc': '2.0', 'id': 5, 'method': 'env.doctor'},
         {'jsonrpc': '2.0', 'id': 6, 'method': 'notes.list'},
@@ -181,34 +244,28 @@ def main() -> int:
             'note': 'ANNOTATION-ONLY-TOKEN-9912',
             'heading': '最大流最小割定理',
         }}},
-        {'jsonrpc': '2.0', 'id': 9, 'method': 'rpc.shutdown'},
     ]
+    shutdown_req = {'jsonrpc': '2.0', 'id': 9, 'method': 'rpc.shutdown'}
     rpc_env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
-    proc = subprocess.run(
-        [py, '-m', 'windows_app.rpc', '--workspace', str(ws)],
-        cwd=str(bundle),
-        env=rpc_env,
-        input='\n'.join(json.dumps(r, ensure_ascii=True) for r in reqs) + '\n',
-        text=True,
-        encoding='utf-8',
-        capture_output=True,
-        timeout=90,
-    )
-    if proc.returncode != 0:
-        raise SystemExit(f'RPC failed: rc={proc.returncode} stderr={proc.stderr}')
-
-    res: dict[int, dict] = {}
-    for line in proc.stdout.splitlines():
-        if line.strip():
-            obj = json.loads(line)
-            if isinstance(obj.get('id'), int):
-                res[obj['id']] = obj
+    try:
+        res, stderr_text = run_rpc_sequence(
+            [py, '-m', 'windows_app.rpc', '--workspace', str(ws)],
+            reqs,
+            cwd=bundle,
+            env=rpc_env,
+            timeout=DEFAULT_RPC_TIMEOUT_SECONDS,
+            shutdown_request=shutdown_req,
+        )
+    except (TimeoutError, RuntimeError) as exc:
+        raise SystemExit(str(exc)) from exc
 
     for i in range(1, 10):
         if i not in res or 'result' not in res[i]:
-            raise SystemExit(f'RPC req {i} failed: {res.get(i)} stderr={proc.stderr}')
+            raise SystemExit(f'RPC req {i} failed: {res.get(i)} stderr={stderr_text}')
 
-    for label, rid in (('save', 3), ('get', 4), ('doctor', 5)):
+    if res[10]['result']['cuda_env']['state'] != 'pending':
+        raise SystemExit('Fast settings did not defer CUDA diagnostics')
+    for label, rid in (('fast', 10), ('save', 3), ('get', 4), ('doctor', 5)):
         svc = res[rid]['result']['ai']['services'][0]
         if svc.get('has_key') is not True:
             raise SystemExit(f'{label} has_key mismatch: {svc}')

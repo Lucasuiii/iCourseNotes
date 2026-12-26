@@ -81,7 +81,7 @@ class WindowsClientTests(unittest.TestCase):
         for code in (0xC0000005, -1073741819):
             with patch('windows_app.controller.subprocess.run', return_value=subprocess.CompletedProcess(
                     [], code, stdout=b'')), self.assertRaisesRegex(ClientError, '0xC0000005'):
-                controller.settings()
+                controller._request('doctor')
 
     def test_windows_weight_reader_restores_transformers_on_failure(self):
         def original(path, **options):

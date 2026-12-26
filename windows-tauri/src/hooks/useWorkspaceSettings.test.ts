@@ -226,4 +226,274 @@ describe('useWorkspaceSettings', () => {
 
     hook.unmount();
   });
+
+  it('auto-runs env.doctor once for pending cuda_env and merges only diagnostic fields', async () => {
+    const props = makeProps();
+    const doctor = deferred<SettingsSnapshot>();
+    const pendingCuda = {
+      state: 'pending' as const,
+      deps_installed: false,
+      cuda_build: false,
+      gpu_available: false,
+      site_dir: 'C:\\cuda-site',
+      message: '检测中',
+    };
+    const readyCuda = {
+      state: 'ready' as const,
+      deps_installed: true,
+      cuda_build: true,
+      gpu_available: true,
+      gpu_name: 'RTX 4090',
+      site_dir: 'C:\\cuda-site',
+      message: '已就绪',
+    };
+
+    const callSpy = vi.spyOn(rpc, 'call').mockImplementation(((method: string, params?: Record<string, unknown>) => {
+      if (method === 'env.doctor') return doctor.promise;
+      if (method === 'settings.save') {
+        const ai = (params?.payload as { ai_profiles?: AISettings }).ai_profiles;
+        return Promise.resolve(ai ? { ai } : {});
+      }
+      return Promise.resolve({});
+    }) as typeof rpc.call);
+
+    const hook = mountHook(useWorkspaceSettings, props);
+    act(() => {
+      hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda, gpu: null, repository: 'owner/initial' }));
+      hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda, gpu: null, repository: 'owner/initial' }));
+    });
+    expect(callSpy).toHaveBeenCalledTimes(1);
+    expect(callSpy).toHaveBeenCalledWith('env.doctor');
+
+    // Newer AI and subscription edits made while background doctor is in flight.
+    await act(async () => {
+      await hook.current.setTaskRoute('summary', { service: 's1', model: 'gpt-4.1' });
+      await hook.current.saveLocalSubscriptions('follow', '999');
+    });
+
+    await act(async () => {
+      doctor.resolve(
+        makeSettings({
+          cuda_env: readyCuda,
+          gpu: 'RTX 4090',
+          missing: ['ffmpeg'],
+          ffmpeg_path: '',
+          repository: 'owner/stale-repo',
+          course_ids: '101',
+          local_course_mode: 'custom',
+          model_path: '/stale/model',
+          vad_path: '/stale/vad',
+          ai: { primary: 'stale', tasks: {}, services: [] },
+        })
+      );
+      await doctor.promise;
+    });
+
+    expect(hook.current.settings?.cuda_env).toEqual(readyCuda);
+    expect(hook.current.settings?.gpu).toBe('RTX 4090');
+    expect(hook.current.settings?.missing).toEqual(['ffmpeg']);
+    // Non-diagnostic fields must NOT be overwritten by background env.doctor.
+    expect(hook.current.settings?.repository).toBe('owner/initial');
+    expect(hook.current.settings?.course_ids).toBe('999');
+    expect(hook.current.settings?.local_course_mode).toBe('follow');
+    expect(hook.current.settings?.model_path).toBe('');
+    expect(hook.current.settings?.vad_path).toBe('');
+    expect(hook.current.settings?.ai.primary).toBe('s1');
+    expect(hook.current.settings?.ai.tasks.summary).toEqual({ service: 's1', model: 'gpt-4.1' });
+
+    hook.unmount();
+  });
+
+  it('ignores late pending env.doctor responses after workspace save, manual refresh, install merge, path save, or non-pending hydrate', async () => {
+    const pendingCuda = {
+      state: 'pending' as const,
+      deps_installed: false,
+      cuda_build: false,
+      gpu_available: false,
+      site_dir: 'C:\\cuda-site',
+      message: '检测中',
+    };
+    const staleDoctor = deferred<SettingsSnapshot>();
+    const manualDoctor = deferred<SettingsSnapshot>();
+
+    // Case 1: manual refresh supersedes pending background doctor.
+    {
+      const props = makeProps();
+      let doctorCalls = 0;
+      vi.spyOn(rpc, 'call').mockImplementation(((method: string) => {
+        if (method === 'env.doctor') {
+          doctorCalls += 1;
+          return doctorCalls === 1 ? staleDoctor.promise : manualDoctor.promise;
+        }
+        return Promise.resolve({});
+      }) as typeof rpc.call);
+
+      const hook = mountHook(useWorkspaceSettings, props);
+      act(() => {
+        hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda, gpu: null }));
+      });
+      const refreshPromise = hook.current.refreshDoctor();
+      await act(async () => {
+        manualDoctor.resolve(makeSettings({ gpu: 'RTX 5090', cuda_env: { ...pendingCuda, state: 'ready', gpu_available: true } }));
+        await refreshPromise;
+        staleDoctor.resolve(makeSettings({ gpu: 'STALE GPU', cuda_env: { ...pendingCuda, state: 'not_installed' } }));
+        await staleDoctor.promise;
+      });
+      expect(hook.current.settings?.gpu).toBe('RTX 5090');
+      expect(hook.current.settings?.cuda_env?.state).toBe('ready');
+      hook.unmount();
+    }
+
+    // Case 2: install completion (mergeEnvSettings) supersedes pending background doctor.
+    {
+      const late = deferred<SettingsSnapshot>();
+      const props = makeProps();
+      vi.spyOn(rpc, 'call').mockImplementation(((method: string) => {
+        if (method === 'env.doctor') return late.promise;
+        return Promise.resolve({});
+      }) as typeof rpc.call);
+
+      const hook = mountHook(useWorkspaceSettings, props);
+      act(() => {
+        hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda, gpu: null }));
+        hook.current.mergeEnvSettings(makeSettings({ gpu: 'RTX 4080', cuda_env: { ...pendingCuda, state: 'ready', deps_installed: true, cuda_build: true, gpu_available: true } }));
+      });
+      await act(async () => {
+        late.resolve(makeSettings({ gpu: 'OLD GPU', cuda_env: { ...pendingCuda, state: 'not_installed' } }));
+        await late.promise;
+      });
+      expect(hook.current.settings?.gpu).toBe('RTX 4080');
+      expect(hook.current.settings?.cuda_env?.state).toBe('ready');
+      hook.unmount();
+    }
+
+    // Case 3: saveWorkspace supersedes pending background doctor.
+    {
+      const late = deferred<SettingsSnapshot>();
+      const props = makeProps();
+      vi.spyOn(rpc, 'call').mockImplementation(((method: string) => {
+        if (method === 'env.doctor') return late.promise;
+        if (method === 'settings.get') return Promise.resolve(makeSettings({ repository: 'owner/new-account', gpu: 'RTX 4070' }));
+        return Promise.resolve({});
+      }) as typeof rpc.call);
+
+      const hook = mountHook(useWorkspaceSettings, props);
+      act(() => {
+        hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda, repository: 'owner/old' }));
+      });
+      await act(async () => {
+        await hook.current.saveWorkspace({ repository: 'owner/new-account' });
+        late.resolve(makeSettings({ repository: 'owner/stale', gpu: 'STALE' }));
+        await late.promise;
+      });
+      expect(hook.current.settings?.repository).toBe('owner/new-account');
+      expect(hook.current.settings?.gpu).toBe('RTX 4070');
+      hook.unmount();
+    }
+
+    // Case 4: saveEnvPath supersedes pending background doctor.
+    {
+      const late = deferred<SettingsSnapshot>();
+      const props = makeProps();
+      let doctorCalls = 0;
+      vi.spyOn(rpc, 'call').mockImplementation(((method: string) => {
+        if (method === 'env.doctor') {
+          doctorCalls += 1;
+          return doctorCalls === 1 ? late.promise : Promise.resolve(makeSettings({ model_path: '/new/model', gpu: 'NEW PATH GPU' }));
+        }
+        return Promise.resolve({});
+      }) as typeof rpc.call);
+
+      const hook = mountHook(useWorkspaceSettings, props);
+      act(() => {
+        hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda }));
+      });
+      await act(async () => {
+        await hook.current.saveEnvPath('model_path', '/new/model');
+        late.resolve(makeSettings({ model_path: '/old/model', gpu: 'STALE' }));
+        await late.promise;
+      });
+      expect(hook.current.settings?.model_path).toBe('/new/model');
+      expect(hook.current.settings?.gpu).toBe('NEW PATH GPU');
+      hook.unmount();
+    }
+
+    // Case 5: non-pending hydrateSettings does not invoke env.doctor and cancels prior pending call.
+    {
+      const late = deferred<SettingsSnapshot>();
+      const props = makeProps();
+      const callSpy = vi.spyOn(rpc, 'call').mockImplementation(((method: string) => {
+        if (method === 'env.doctor') return late.promise;
+        return Promise.resolve({});
+      }) as typeof rpc.call);
+
+      const hook = mountHook(useWorkspaceSettings, props);
+      act(() => {
+        hook.current.hydrateSettings(makeSettings({ cuda_env: pendingCuda }));
+        hook.current.hydrateSettings(makeSettings({ cuda_env: { ...pendingCuda, state: 'ready', gpu_available: true }, gpu: 'HYDRATED' }));
+      });
+      expect(callSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        late.resolve(makeSettings({ gpu: 'STALE', cuda_env: { ...pendingCuda, state: 'not_installed' } }));
+        await late.promise;
+      });
+      expect(hook.current.settings?.gpu).toBe('HYDRATED');
+      expect(hook.current.settings?.cuda_env?.state).toBe('ready');
+      hook.unmount();
+    }
+  });
+
+  it('toasts error on failed pending env.doctor and allows manual retry', async () => {
+    const props = makeProps();
+    let attempt = 0;
+    const readyCuda = {
+      state: 'ready' as const,
+      deps_installed: true,
+      cuda_build: true,
+      gpu_available: true,
+      gpu_name: 'RTX 4090',
+      site_dir: 'C:\\cuda-site',
+      message: '已就绪',
+    };
+    const callSpy = vi.spyOn(rpc, 'call').mockImplementation(((method: string) => {
+      if (method === 'env.doctor') {
+        attempt += 1;
+        if (attempt === 1) return Promise.reject(new Error('环境检查超时'));
+        return Promise.resolve(makeSettings({ gpu: 'RTX 4090', cuda_env: readyCuda }));
+      }
+      return Promise.resolve({});
+    }) as typeof rpc.call);
+
+    const hook = mountHook(useWorkspaceSettings, props);
+    await act(async () => {
+      hook.current.hydrateSettings(
+        makeSettings({
+          cuda_env: {
+            state: 'pending',
+            deps_installed: false,
+            cuda_build: false,
+            gpu_available: false,
+            site_dir: 'C:\\cuda-site',
+            message: '检测中',
+          },
+        })
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(props.toast).toHaveBeenCalledWith('环境检查超时', 'error');
+    expect(hook.current.settings?.cuda_env?.state).toBe('probe_failed');
+
+    await act(async () => {
+      await hook.current.refreshDoctor();
+    });
+
+    expect(callSpy).toHaveBeenCalledTimes(2);
+    expect(hook.current.settings?.cuda_env?.state).toBe('ready');
+    expect(hook.current.settings?.gpu).toBe('RTX 4090');
+    expect(props.toast).toHaveBeenCalledWith('已完成本机环境检查', 'success');
+
+    hook.unmount();
+  });
 });

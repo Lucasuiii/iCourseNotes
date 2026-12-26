@@ -17,7 +17,7 @@ from scripts.local_history.storage import Store
 from windows_app.materials import Materials
 from windows_app.library import list_remote, read_remote, remote_summaries
 from windows_app.note_features import export_payload, write_markdown
-from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, resolve_workspace_mode, worker_executable
+from windows_app.settings import ClientError, DEFAULT_VAD, ROOT, Settings, diagnostic, resolve_workspace_mode, worker_executable
 from windows_app.telemetry import HardwareSampler
 
 from src.engine.queue import MAX_PARALLEL, can_launch
@@ -145,12 +145,13 @@ class Controller:
             return bool(self._thread and self._thread.is_alive())
 
     def settings(self):
-        status = self._request('doctor')
         current = self.work.load()
+        workspace_mode = resolve_workspace_mode(current)
+        status = dict(diagnostic(current.get('values', {}), check_gpu=False, ai=current.get('ai'), workspace_mode=workspace_mode))
         from windows_app.ai_services import public_profiles
         status['ai'] = public_profiles(current.get('ai', {}))
         status['local_course_mode'] = current.get('local_course_mode', 'follow')
-        status['workspace_mode'] = resolve_workspace_mode(current)
+        status['workspace_mode'] = workspace_mode
         status['cloud_courses'] = current.get('cloud_courses', {}).get(status.get('repository'), '')
         return status
 

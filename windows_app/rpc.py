@@ -235,6 +235,60 @@ def _discover_legacy_accounts(root: Path) -> dict[str, str]:
     return found
 
 
+def _pending_cuda_env() -> dict[str, Any]:
+    return {
+        'state': 'pending',
+        'deps_installed': False,
+        'cuda_build': False,
+        'gpu_available': False,
+        'torch_version': None,
+        'cuda_version': None,
+        'qwen_asr_version': None,
+        'gpu_name': None,
+        'gpu_error': None,
+        'site_dir': str(cuda_setup.cuda_site_dir()),
+        'pinned_torch': f'{cuda_setup.PINNED_TORCH_VERSION}+{cuda_setup.PINNED_CUDA_TAG}',
+        'pinned_qwen_asr': cuda_setup.PINNED_QWEN_ASR_VERSION,
+        'message': '环境状态尚未探测，请稍后刷新环境诊断。',
+    }
+
+
+def _merge_cuda_status(status: dict[str, Any], cuda_env: dict[str, Any]) -> dict[str, Any]:
+    out = dict(status or {})
+    missing = list(out.get('missing') or [])
+    rec_missing = list(out.get('recognition_missing') or [])
+
+    if cuda_env.get('state') == 'pending':
+        out['gpu'] = None
+        out['missing'] = [m for m in missing if m not in ('cuda', 'qwen_asr')]
+        out['recognition_missing'] = [m for m in rec_missing if m not in ('cuda', 'qwen_asr')]
+        return out
+
+    if cuda_env.get('gpu_available'):
+        out['gpu'] = cuda_env.get('gpu_name')
+        missing = [m for m in missing if m != 'cuda']
+        rec_missing = [m for m in rec_missing if m != 'cuda']
+    else:
+        out['gpu'] = None
+        if 'cuda' not in missing:
+            missing.append('cuda')
+        if 'cuda' not in rec_missing:
+            rec_missing.append('cuda')
+
+    if cuda_env.get('deps_installed'):
+        missing = [m for m in missing if m != 'qwen_asr']
+        rec_missing = [m for m in rec_missing if m != 'qwen_asr']
+    else:
+        if 'qwen_asr' not in missing:
+            missing.append('qwen_asr')
+        if 'qwen_asr' not in rec_missing:
+            rec_missing.append('qwen_asr')
+
+    out['missing'] = missing
+    out['recognition_missing'] = rec_missing
+    return out
+
+
 class RpcServer:
     """Thread-safe JSON-RPC 2.0 dispatcher wrapping Controller and workspace helpers."""
 
@@ -793,7 +847,7 @@ class RpcServer:
         status: dict[str, Any],
         current: dict[str, Any] | None = None,
         *,
-        cuda_env: dict[str, Any] | None = None,
+        cuda_env: dict[str, Any],
     ) -> dict[str, Any]:
         out = dict(status or {})
         if current is None:
@@ -812,15 +866,19 @@ class RpcServer:
             repo = out.get('repository')
             if 'cloud_courses' not in out:
                 out['cloud_courses'] = (current.get('cloud_courses') or {}).get(repo, '')
-        out['ai'] = contracts.sanitize_ai_public(_load_raw_ai(ctrl, out.get('ai')))
-        out['cuda_env'] = cuda_env if cuda_env is not None else cuda_setup.cuda_status(check_gpu=True)
+        raw_ai = current.get('ai') if isinstance(current, dict) else None
+        out['ai'] = contracts.sanitize_ai_public(raw_ai if isinstance(raw_ai, dict) else out.get('ai') or {})
+        out = _merge_cuda_status(out, cuda_env)
+        out['cuda_env'] = cuda_env
         out['ffmpeg_path'] = shutil.which('ffmpeg') or ''
         out['local_cli_agents'] = _detect_local_cli_agents()
         return out
 
-    def _handle_settings_get(self, _params: dict[str, Any]) -> dict[str, Any]:
+    def _handle_settings_get(self, params: dict[str, Any]) -> dict[str, Any]:
         ctrl = self.controller()
-        return self._enrich_settings_snapshot(ctrl, dict(ctrl.settings() or {}))
+        fast = bool((params or {}).get('fast', False))
+        cuda_env = _pending_cuda_env() if fast else cuda_setup.cuda_status(check_gpu=True)
+        return self._enrich_settings_snapshot(ctrl, dict(ctrl.settings() or {}), cuda_env=cuda_env)
 
     def _handle_settings_import_project(self, params: dict[str, Any]) -> dict[str, Any]:
         ctrl = self.controller()
@@ -828,7 +886,7 @@ class RpcServer:
         with self._state_lock:
             self._last_ready = []
         if isinstance(result, dict):
-            return self._enrich_settings_snapshot(ctrl, result)
+            return self._enrich_settings_snapshot(ctrl, result, cuda_env=_pending_cuda_env())
         return {'ok': True}
 
     def _handle_settings_save(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -897,31 +955,6 @@ class RpcServer:
             diag_kwargs['workspace_mode'] = ws_mode
         status = dict(diagnostic(current.get('values', {}), **diag_kwargs) or {})
         status.setdefault('workspace_mode', ws_mode)
-        missing = list(status.get('missing') or [])
-        rec_missing = list(status.get('recognition_missing') or [])
-
-        if cuda_env.get('gpu_available'):
-            status['gpu'] = cuda_env.get('gpu_name')
-            missing = [m for m in missing if m != 'cuda']
-            rec_missing = [m for m in rec_missing if m != 'cuda']
-        else:
-            status['gpu'] = None
-            if 'cuda' not in missing:
-                missing.append('cuda')
-            if 'cuda' not in rec_missing:
-                rec_missing.append('cuda')
-
-        if cuda_env.get('deps_installed'):
-            missing = [m for m in missing if m != 'qwen_asr']
-            rec_missing = [m for m in rec_missing if m != 'qwen_asr']
-        else:
-            if 'qwen_asr' not in missing:
-                missing.append('qwen_asr')
-            if 'qwen_asr' not in rec_missing:
-                rec_missing.append('qwen_asr')
-
-        status['missing'] = missing
-        status['recognition_missing'] = rec_missing
         return self._enrich_settings_snapshot(ctrl, status, current=current, cuda_env=cuda_env)
 
     def _prefs_path(self) -> Path:

@@ -5,15 +5,25 @@ import SwiftUI
 
 enum AppSection { case notes, workbench }
 
-enum WorkbenchTab: String {
+enum WorkbenchTab: String, CaseIterable {
     case recognize, sync, materials, api, courses, prompts, settings, campus, resources, ready, health, updates
 
-    var isConfiguration: Bool {
+    var settingsPage: AccountSettingsPage? {
         switch self {
-        case .recognize, .sync, .materials: false
-        default: true
+        case .recognize, .sync, .materials: nil
+        case .settings: .workspace
+        case .campus: .campus
+        case .courses: .courses
+        case .api: .api
+        case .prompts: .prompts
+        case .resources: .resources
+        case .ready: .ready
+        case .health: .health
+        case .updates: .updates
         }
     }
+
+    var isConfiguration: Bool { settingsPage != nil }
 }
 
 struct Toast: Identifiable, Equatable {

@@ -36,6 +36,49 @@ export function moveCourseKey(
   return next;
 }
 
+export function sortByCourseOrder<T>(
+  items: readonly T[],
+  savedOrder: readonly (string | number)[] | undefined,
+  getId: (item: T) => string | number
+): T[] {
+  if (!savedOrder || savedOrder.length === 0) return [...items];
+  const ranks = new Map<string, number>();
+  for (const id of savedOrder) {
+    const key = String(id);
+    if (!ranks.has(key)) ranks.set(key, ranks.size);
+  }
+  // Stable sort keeps newly discovered courses in their original order.
+  const rank = (item: T) => ranks.get(String(getId(item))) ?? ranks.size;
+  return [...items].sort((a, b) => rank(a) - rank(b));
+}
+
+export function sortCoursesByOrder<T extends { id: string | number; term?: string }>(
+  courses: readonly T[],
+  courseOrder: Record<string, readonly (string | number)[] | undefined>
+): T[] {
+  const result = [...courses];
+  const slotsByTerm = new Map<string, number[]>();
+  for (let i = 0; i < courses.length; i++) {
+    const term = courses[i].term;
+    if (!term || !courseOrder[term]?.length) continue;
+    const slots = slotsByTerm.get(term);
+    if (slots) slots.push(i);
+    else slotsByTerm.set(term, [i]);
+  }
+  for (const [term, slots] of slotsByTerm) {
+    if (slots.length < 2) continue;
+    const ordered = sortByCourseOrder(
+      slots.map((slot) => courses[slot]),
+      courseOrder[term],
+      (item) => item.id
+    );
+    for (let i = 0; i < slots.length; i++) {
+      result[slots[i]] = ordered[i];
+    }
+  }
+  return result;
+}
+
 export function isReviewableNote(note: Pick<NoteMeta, 'source' | 'status' | 'publishable' | 'version' | 'approved'>): boolean {
   return (
     note.source === 'local' &&
@@ -170,22 +213,5 @@ export function summarizePublishMany(results: PublishManyItemResult[] | undefine
     message: `已推送 ${succeededIds.length} 讲，${failedIds.length} 讲未完成：${failedParts.join('；')}`,
     succeededIds,
     failedIds,
-  };
-}
-
-/** Monotonic token guard so stale async search/load responses cannot overwrite newer state. */
-export function createLatestRequestGuard() {
-  let seq = 0;
-  return {
-    next(): number {
-      seq += 1;
-      return seq;
-    },
-    invalidate(): void {
-      seq += 1;
-    },
-    isCurrent(token: number): boolean {
-      return token === seq;
-    },
   };
 }

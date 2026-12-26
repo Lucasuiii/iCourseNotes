@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { HardwarePanel } from './components/HardwarePanel';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApprovalModal,
   BatchReviewModal,
@@ -13,47 +12,43 @@ import {
   ServiceEditorModal,
 } from './components/Modals';
 import type { ReaderFrameHandle } from './components/ReaderFrame';
+import { RecognizeTab } from './components/RecognizeTab';
+import { SyncTab } from './components/SyncTab';
 import { TitleBar } from './components/TitleBar';
 import { ToastStack } from './components/ToastStack';
 import { useEnvInstaller } from './hooks/useEnvInstaller';
+import { useNoteActions } from './hooks/useNoteActions';
+import { useNotesSidebar } from './hooks/useNotesSidebar';
 import { useReaderWorkspace } from './hooks/useReaderWorkspace';
+import { useRecognitionActions } from './hooks/useRecognitionActions';
 import { useShortcuts } from './hooks/useShortcuts';
+import { useSyncWorkspace } from './hooks/useSyncWorkspace';
 import { useThemePreferences } from './hooks/useThemePreferences';
-import { createSerialQueue, removeServiceFromAi, resolveHandoutDestination, stripTransientAiKeys } from './lib/aiContract';
+import { useWorkspaceSettings } from './hooks/useWorkspaceSettings';
+import { resolveHandoutDestination } from './lib/aiContract';
 import { executeAnnotationSummaryExport, executeNoteExport } from './lib/exportActions';
-import { errorMessage, isReviewBlockedError, loadDemoHardwareHistory, native, rpc } from './lib/ipc';
+import { errorMessage, loadDemoHardwareHistory, native, rpc } from './lib/ipc';
 import {
-  createLatestRequestGuard,
   isReviewableNote,
-  summarizeApproveMany,
-  summarizePublishMany,
-  type PublishManyItemResult,
+  sortCoursesByOrder,
 } from './lib/notesUtils';
 import {
   type QueueSettledEvent,
   RecognitionMonitor,
-  useHardwareHistory,
-  useQueueSnapshot,
-  useSyncStatus,
 } from './lib/recognitionMonitor';
 import type {
   AccountInfo,
   AIServiceProfile,
-  AISettings,
-  AITaskKey,
   AnnotationItem,
   AppSection,
   AttentionItem,
   CourseItem,
   GithubProfile,
-  LocalTitleItem,
   MaterialFile,
-  McpStatusInfo,
   NoteMeta,
   NotePayload,
   QueueStatus,
   ReaderState,
-  RemoteComparison,
   SettingsSnapshot,
   SummaryPromptsSnapshot,
   ToastMessage,
@@ -68,120 +63,8 @@ import { CourseSubscriptionsView } from './views/CourseSubscriptionsView';
 import { LocalEnvView } from './views/LocalEnvView';
 import { MaterialsView } from './views/MaterialsView';
 import { NotesScreen } from './views/NotesScreen';
-import { RecognizeView } from './views/RecognizeView';
 import { SummaryStylesView } from './views/SummaryStylesView';
-import { SyncView } from './views/SyncView';
 import { WorkbenchScreen } from './views/WorkbenchScreen';
-
-function RecognizeHardwarePanel({ monitor }: { monitor: RecognitionMonitor }) {
-  const history = useHardwareHistory(monitor);
-  return <HardwarePanel history={history} />;
-}
-
-function RecognizeTab({
-  monitor,
-  primaryModelName,
-  workspaceMode,
-  scanning,
-  onScan,
-  onOpenCoursePicker,
-  onImportAudio,
-  onEnqueue,
-  onPause,
-  onResume,
-  onOpenMaterials,
-  onGoToNote,
-}: {
-  monitor: RecognitionMonitor;
-  primaryModelName: string;
-  workspaceMode?: 'personal' | 'project';
-  scanning: boolean;
-  onScan: () => void;
-  onOpenCoursePicker: () => void;
-  onImportAudio: () => void;
-  onEnqueue: (lectureIds: string[]) => void;
-  onPause: () => void;
-  onResume: () => void;
-  onOpenMaterials: (courseId: string) => void;
-  onGoToNote: (noteId: string) => void;
-}) {
-  const queue = useQueueSnapshot(monitor);
-  return (
-    <RecognizeView
-      queue={queue}
-      hardwareSlot={<RecognizeHardwarePanel monitor={monitor} />}
-      primaryModelName={primaryModelName}
-      workspaceMode={workspaceMode}
-      scanning={scanning}
-      onScan={onScan}
-      onOpenCoursePicker={onOpenCoursePicker}
-      onImportAudio={onImportAudio}
-      onEnqueue={onEnqueue}
-      onPause={onPause}
-      onResume={onResume}
-      onOpenMaterials={onOpenMaterials}
-      onGoToNote={onGoToNote}
-    />
-  );
-}
-
-function SyncTab({
-  monitor,
-  workspaceMode,
-  repository,
-  notes,
-  syncing,
-  mcpStatus,
-  mcpBusy,
-  onRefreshMcp,
-  onInstallMcp,
-  onUninstallMcp,
-  onSyncNotes,
-  onOpenBatchReview,
-  onOpenCompare,
-  onBatchPublish,
-  onOpenLocalTitles,
-  onGoToNote,
-}: {
-  monitor: RecognitionMonitor;
-  workspaceMode?: 'personal' | 'project';
-  repository: string;
-  notes: NoteMeta[];
-  syncing: boolean;
-  mcpStatus: McpStatusInfo | null;
-  mcpBusy: boolean;
-  onRefreshMcp: () => void;
-  onInstallMcp: (agentId?: string, label?: string) => void;
-  onUninstallMcp: (agentId?: string, label?: string) => void;
-  onSyncNotes: (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => void;
-  onOpenBatchReview: () => void;
-  onOpenCompare: (noteId: string) => void;
-  onBatchPublish: (noteIds: string[]) => void;
-  onOpenLocalTitles: () => void;
-  onGoToNote: (noteId: string) => void;
-}) {
-  const syncStatus = useSyncStatus(monitor);
-  return (
-    <SyncView
-      workspaceMode={workspaceMode}
-      repository={repository}
-      queue={syncStatus}
-      notes={notes}
-      syncing={syncing}
-      mcpStatus={mcpStatus}
-      mcpBusy={mcpBusy}
-      onRefreshMcp={onRefreshMcp}
-      onInstallMcp={onInstallMcp}
-      onUninstallMcp={onUninstallMcp}
-      onSyncNotes={onSyncNotes}
-      onOpenBatchReview={onOpenBatchReview}
-      onOpenCompare={onOpenCompare}
-      onBatchPublish={onBatchPublish}
-      onOpenLocalTitles={onOpenLocalTitles}
-      onGoToNote={onGoToNote}
-    />
-  );
-}
 
 export default function App() {
   const [section, setSection] = useState<AppSection>('notes');
@@ -193,9 +76,6 @@ export default function App() {
   const [selectedNoteId, setSelectedNoteId] = useState('');
   const [activeNote, setActiveNote] = useState<NotePayload | null>(null);
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchMatchIds, setSearchMatchIds] = useState<Set<string> | null>(null);
-  const [courseOrder, setCourseOrder] = useState<Record<string, string[]>>({});
   const [annotationSummaryOpen, setAnnotationSummaryOpen] = useState(false);
   const [annotationsHidden, setAnnotationsHidden] = useState(false);
   const [showTocButton, setShowTocButton] = useState(false);
@@ -204,22 +84,12 @@ export default function App() {
   const [materials, setMaterials] = useState<Record<string, MaterialFile[]>>({});
   const [materialsCourseId, setMaterialsCourseId] = useState<string | undefined>(undefined);
   const [courses, setCourses] = useState<CourseItem[]>([]);
-  const [settings, setSettings] = useState<SettingsSnapshot | null>(null);
   const [prompts, setPrompts] = useState<SummaryPromptsSnapshot | null>(null);
   const [profile, setProfile] = useState<GithubProfile | null>(null);
-  const [accounts, setAccounts] = useState<AccountInfo[]>([]);
 
-  const [scanning, setScanning] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [mcpStatus, setMcpStatus] = useState<McpStatusInfo | null>(null);
-  const [mcpBusy, setMcpBusy] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const [approvalTarget, setApprovalTarget] = useState<NoteMeta | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
-  const [publishCompare, setPublishCompare] = useState<RemoteComparison | null>(null);
-  const [batchReviewOpen, setBatchReviewOpen] = useState(false);
-  const [localTitles, setLocalTitles] = useState<LocalTitleItem[] | null>(null);
   const [coursePickerTarget, setCoursePickerTarget] = useState<'scan' | 'local' | 'cloud' | null>(null);
   const [serviceEditor, setServiceEditor] = useState<{
     open: boolean;
@@ -229,17 +99,11 @@ export default function App() {
   }>({ open: false });
   const [enrollmentStuid, setEnrollmentStuid] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [blockedReviewIds, setBlockedReviewIds] = useState<string[] | null>(null);
 
   const readerRef = useRef<ReaderFrameHandle | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const searchGuardRef = useRef(createLatestRequestGuard());
-  const noteLoadGuardRef = useRef(createLatestRequestGuard());
   const selectedNoteIdRef = useRef(selectedNoteId);
   selectedNoteIdRef.current = selectedNoteId;
-  const aiStateRef = useRef<AISettings | null>(settings?.ai || null);
-  aiStateRef.current = settings?.ai || null;
-  const aiSaveQueueRef = useRef(createSerialQueue());
   const toastSeq = useRef(1);
   const queueSettledRef = useRef<(event: QueueSettledEvent) => void>(() => {});
 
@@ -266,10 +130,29 @@ export default function App() {
   }, []);
 
   const { prefs, resolvedTheme, hydratePrefs, updatePrefs } = useThemePreferences(toast);
-  const handleEnvSettingsRefresh = useCallback((refreshed: SettingsSnapshot) => {
-    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
-  }, []);
-  const envInstaller = useEnvInstaller({ onRefreshSettings: handleEnvSettingsRefresh, toast });
+  const {
+    searchQuery,
+    setSearchQuery,
+    searchMatchIds,
+    courseOrder,
+    hydrateCourseOrder,
+    handleTermChange,
+    handleUpdateCourseOrder,
+  } = useNotesSidebar({ toast });
+  const invalidateReady = useCallback(() => {
+    monitor.invalidateReady();
+  }, [monitor]);
+
+  const workspaceSettings = useWorkspaceSettings({ invalidateReady, toast });
+  const {
+    settings,
+    accounts,
+    hydrateSettings,
+    hydrateAccounts,
+    mergeEnvSettings,
+  } = workspaceSettings;
+
+  const envInstaller = useEnvInstaller({ onRefreshSettings: mergeEnvSettings, toast });
 
   const openMaterialsForCourse = useCallback((courseId: string) => {
     setMaterialsCourseId(courseId);
@@ -289,33 +172,7 @@ export default function App() {
     toast,
     onOpenMaterials: openMaterialsForCourse,
   });
-  const { clearPendingLocation, hydratePositions } = readerWorkspace;
-
-  const saveSettings = useCallback(
-    async <T = unknown>(payload: Record<string, unknown>): Promise<T> => {
-      const res = await rpc.call<T>('settings.save', { payload });
-      // Controller.save_settings clears scanned _found and RPC clears _last_ready.
-      monitor.invalidateReady();
-      return res;
-    },
-    [monitor]
-  );
-
-  const mutateAiProfiles = useCallback(async (updater: (current: AISettings) => AISettings): Promise<AISettings> => {
-    return aiSaveQueueRef.current.enqueue(async () => {
-      const current = aiStateRef.current;
-      if (!current) {
-        throw new Error('AI 配置尚未加载。');
-      }
-      const nextAi = updater(current);
-      const saved = await saveSettings<{ ai?: AISettings }>({ ai_profiles: nextAi });
-      const source = saved?.ai ?? (await rpc.call<SettingsSnapshot>('settings.get')).ai;
-      const sanitized = stripTransientAiKeys(source);
-      aiStateRef.current = sanitized;
-      setSettings((prev) => (prev ? { ...prev, ai: sanitized } : prev));
-      return sanitized;
-    });
-  }, [saveSettings]);
+  const { clearPendingLocation, handleSelectNote, hydratePositions } = readerWorkspace;
 
   const refreshCore = useCallback(async () => {
     try {
@@ -343,57 +200,25 @@ export default function App() {
     }
   }, [monitor, toast]);
 
-  const refreshMcp = useCallback(async () => {
-    try {
-      const info = await rpc.call<McpStatusInfo>('mcp.status');
-      setMcpStatus(info);
-    } catch {
-      // Keep previous status if probe fails transiently.
-    }
-  }, []);
+  const noteActions = useNoteActions({
+    notes,
+    selectedNoteId,
+    activeNote,
+    setActiveNote,
+    clearPendingLocation,
+    refreshCore,
+    toast,
+  });
+  const { refreshActiveNoteIfCurrent } = noteActions;
 
-  const installMcp = useCallback(
-    async (agentId?: string, label?: string) => {
-      if (mcpBusy) return;
-      setMcpBusy(true);
-      try {
-        const info = await rpc.call<McpStatusInfo>('mcp.install', agentId ? { agent: agentId } : {});
-        setMcpStatus(info);
-        toast(
-          label ? `已为 ${label} 接入只读笔记 MCP` : `已接入 ${info.connected_count} 个本机 Agent（只读笔记 MCP）`,
-          'success'
-        );
-      } catch (err) {
-        toast(errorMessage(err), 'error');
-      } finally {
-        setMcpBusy(false);
-      }
-    },
-    [mcpBusy, toast]
-  );
-
-  const uninstallMcp = useCallback(
-    async (agentId?: string, label?: string) => {
-      if (mcpBusy) return;
-      setMcpBusy(true);
-      try {
-        const info = await rpc.call<McpStatusInfo>('mcp.uninstall', agentId ? { agent: agentId } : {});
-        setMcpStatus(info);
-        toast(label ? `已从 ${label} 移除 iCourseNotes MCP` : '已从本机 Agent 移除 iCourseNotes MCP', 'info');
-      } catch (err) {
-        toast(errorMessage(err), 'error');
-      } finally {
-        setMcpBusy(false);
-      }
-    },
-    [mcpBusy, toast]
-  );
-
-  useEffect(() => {
-    if (section === 'workbench' && wbTab === 'sync') {
-      void refreshMcp();
-    }
-  }, [section, wbTab, refreshMcp]);
+  const recognition = useRecognitionActions({ monitor, toast });
+  const syncWorkspace = useSyncWorkspace({
+    active: section === 'workbench' && wbTab === 'sync',
+    notes,
+    refreshCore,
+    refreshActiveNoteIfCurrent,
+    toast,
+  });
 
   queueSettledRef.current = (event: QueueSettledEvent) => {
     if (event.pausedNow) {
@@ -410,28 +235,13 @@ export default function App() {
         setSelectedNoteId((curr) => curr || noteList[0]?.id || '');
         const currentId = selectedNoteIdRef.current;
         if (currentId && event.notesChanged && currentId.startsWith('local:')) {
-          const token = noteLoadGuardRef.current.next();
-          const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: currentId });
-          if (selectedNoteIdRef.current === currentId && noteLoadGuardRef.current.isCurrent(token)) {
-            setActiveNote(refreshed);
-          }
+          await refreshActiveNoteIfCurrent([currentId]);
         }
       } catch {
         // Ignore transient background refresh errors.
       }
     })();
   };
-
-  const applyQueueResponse = useCallback(
-    async (res: unknown, expectedEpoch?: number) => {
-      if (res && typeof res === 'object' && Array.isArray((res as QueueStatus).jobs)) {
-        monitor.applyQueue(res as QueueStatus, { fromMutation: true, expectedEpoch });
-      } else {
-        await monitor.refreshStatus();
-      }
-    },
-    [monitor]
-  );
 
   useEffect(() => {
     let active = true;
@@ -442,7 +252,7 @@ export default function App() {
         const readerState = await rpc.call<ReaderState>('ui.get_reader_state');
         if (active && readerState) {
           hydratePositions(readerState.positions);
-          setCourseOrder(readerState.course_order || {});
+          hydrateCourseOrder(readerState.course_order);
           if (readerState.last_note) setSelectedNoteId(readerState.last_note);
           if (!readerState.setup_seen) setShowOnboarding(true);
         }
@@ -458,10 +268,10 @@ export default function App() {
         ]);
         if (!active) return;
         setMaterials(mats || {});
-        setSettings(cfg);
+        hydrateSettings(cfg);
         setPrompts(prm);
         setProfile(prof);
-        setAccounts(accs?.accounts || []);
+        hydrateAccounts(accs?.accounts || []);
         if (rpc.mode === 'demo') {
           const crs = await rpc.call<CourseItem[]>('courses.list');
           if (active) setCourses(crs || []);
@@ -473,85 +283,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [hydratePositions, hydratePrefs, refreshCore, toast]);
-
-  useEffect(() => {
-    if (!selectedNoteId) {
-      noteLoadGuardRef.current.invalidate();
-      setActiveNote(null);
-      return;
-    }
-    const token = noteLoadGuardRef.current.next();
-    let cancelled = false;
-    (async () => {
-      try {
-        const payload = await rpc.call<NotePayload>('notes.display', { note_id: selectedNoteId });
-        if (!cancelled && noteLoadGuardRef.current.isCurrent(token)) {
-          setActiveNote(payload);
-          void rpc.call('ui.save_reader_state', { last_note: selectedNoteId });
-        }
-      } catch (err) {
-        if (!cancelled && noteLoadGuardRef.current.isCurrent(token)) {
-          clearPendingLocation(selectedNoteId);
-          toast(errorMessage(err), 'error');
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [clearPendingLocation, selectedNoteId, toast]);
-
-  useEffect(() => {
-    const trimmed = searchQuery.trim();
-    const token = searchGuardRef.current.next();
-    if (!trimmed) {
-      setSearchMatchIds(null);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await rpc.call<{ ids: string[] }>('notes.search', { query: trimmed });
-        if (!cancelled && searchGuardRef.current.isCurrent(token)) {
-          setSearchMatchIds(new Set(res.ids || []));
-        }
-      } catch {
-        if (!cancelled && searchGuardRef.current.isCurrent(token)) {
-          setSearchMatchIds(new Set());
-        }
-      }
-    }, 180);
-    return () => {
-      cancelled = true;
-      searchGuardRef.current.invalidate();
-      window.clearTimeout(timer);
-    };
-  }, [searchQuery]);
-
-  const handleUpdateCourseOrder = useCallback(async (term: string, order: string[]) => {
-    setCourseOrder((prev) => ({ ...prev, [term]: order }));
-    try {
-      await rpc.call('ui.save_reader_state', { course_order: { [term]: order } });
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-    }
-  }, [toast]);
-
-  const handleScan = useCallback(async () => {
-    setScanning(true);
-    try {
-      await rpc.call('queue.scan');
-      const epochAfterScan = monitor.getEpoch();
-      const nextQueue = await rpc.call<QueueStatus>('status.get');
-      await applyQueueResponse(nextQueue, epochAfterScan);
-      toast('已检查最新课程回放', 'success');
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-    } finally {
-      setScanning(false);
-    }
-  }, [applyQueueResponse, monitor, toast]);
+  }, [hydrateAccounts, hydrateCourseOrder, hydratePositions, hydratePrefs, hydrateSettings, refreshCore, toast]);
 
   // Keep course list populated from local notes when WebVPN courses aren't fetched yet.
   useEffect(() => {
@@ -579,25 +311,13 @@ export default function App() {
     }
   }, [toast]);
 
-  const handleSync = useCallback(async (opts?: { shareTitles?: boolean; updateSharedTitles?: boolean }) => {
-    setSyncing(true);
-    try {
-      const res = await rpc.call<{ message?: string; partial_failure?: boolean } | null>('sync.notes', {
-        share_titles: Boolean(opts?.shareTitles),
-        update_shared_titles: Boolean(opts?.updateSharedTitles),
-      });
-      await refreshCore();
-      if (res?.message) {
-        toast(res.message, res.partial_failure ? 'error' : 'success');
-      } else {
-        toast('已同步最新笔记与批注', 'success');
-      }
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-    } finally {
-      setSyncing(false);
-    }
-  }, [refreshCore, toast]);
+  const openNoteFromWorkbench = useCallback(
+    (noteId: string) => {
+      handleSelectNote(noteId);
+      setSection('notes');
+    },
+    [handleSelectNote]
+  );
 
   useShortcuts({
     onSectionNotes: () => setSection('notes'),
@@ -615,15 +335,20 @@ export default function App() {
     onScan: () => {
       setSection('workbench');
       setWbTab('recognize');
-      void handleScan();
+      void recognition.scanQueue();
     },
     onSync: () => {
       setSection('workbench');
       setWbTab('sync');
-      void handleSync();
+      void syncWorkspace.syncNotes();
     },
     onBatchExport: () => setExportOpen(true),
   });
+
+  const orderedCourses = useMemo(
+    () => sortCoursesByOrder(courses, courseOrder),
+    [courses, courseOrder]
+  );
 
   const reviewCount = notes.filter((n) => isReviewableNote(n)).length;
   const unpushedCount = notes.filter((n) => n.source === 'local' && n.status === 'approved').length;
@@ -697,56 +422,10 @@ export default function App() {
             pendingRequest={readerWorkspace.pendingRequest}
             onConsumePendingRequest={readerWorkspace.consumePendingRequest}
             onReaderReady={readerWorkspace.handleReaderReady}
-            onApproveNote={async (note) => {
-              // Approving while viewing a handout edition first switches back to the original note.
-              if (note.handout_edition) {
-                const targetId = note.id;
-                const token = noteLoadGuardRef.current.next();
-                try {
-                  const original = await rpc.call<NotePayload>('notes.read', { note_id: targetId });
-                  if (selectedNoteIdRef.current === targetId && noteLoadGuardRef.current.isCurrent(token)) {
-                    setActiveNote(original);
-                    toast('已切换回原始笔记，请核对后再审核通过', 'info');
-                  }
-                } catch (err) {
-                  if (selectedNoteIdRef.current === targetId && noteLoadGuardRef.current.isCurrent(token)) {
-                    toast(errorMessage(err), 'error');
-                  }
-                }
-                return;
-              }
-              setApprovalTarget(note);
-            }}
-            onTermChange={() => {
-              searchGuardRef.current.invalidate();
-            }}
-            onReprocess={async (noteId, stage) => {
-              const target = notes.find((n) => n.id === noteId);
-              try {
-                await rpc.call('notes.reprocess', {
-                  note_id: noteId,
-                  stage,
-                  version: activeNote?.id === noteId ? activeNote.version : target?.version,
-                });
-                toast(`已提交「${stage === 'summary' ? '重新生成摘要' : stage === 'figures' ? '重新配图' : '重新理论核验'}」`, 'success');
-              } catch (err) {
-                toast(errorMessage(err), 'error');
-              }
-            }}
-            onRestoreOriginal={async (noteId) => {
-              const token = noteLoadGuardRef.current.next();
-              try {
-                await rpc.call('materials.restore', { note_id: noteId });
-                const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: noteId });
-                if (selectedNoteIdRef.current === noteId && noteLoadGuardRef.current.isCurrent(token)) {
-                  setActiveNote(refreshed);
-                }
-                await refreshCore();
-                toast('已恢复原始笔记版本', 'success');
-              } catch (err) {
-                toast(errorMessage(err), 'error');
-              }
-            }}
+            onApproveNote={noteActions.handleApproveNote}
+            onTermChange={handleTermChange}
+            onReprocess={noteActions.handleReprocess}
+            onRestoreOriginal={noteActions.handleRestoreOriginal}
             onGoToSync={() => {
               setSection('workbench');
               setWbTab('sync');
@@ -799,146 +478,29 @@ export default function App() {
               {wbTab === 'recognize' && (
                 <RecognizeTab
                   monitor={monitor}
+                  recognition={recognition}
                   primaryModelName={primaryService?.model || '未配置默认模型'}
                   workspaceMode={settings?.workspace_mode}
-                  scanning={scanning}
-                  onScan={() => void handleScan()}
                   onOpenCoursePicker={() => void openCoursePicker('scan')}
-                  onImportAudio={async () => {
-                    try {
-                      const files = await native.pickFiles({
-                        title: '选择本地音视频文件',
-                        extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'mp4', 'mkv'],
-                      });
-                      const path = files[0] || (rpc.mode === 'demo' ? 'demo-lecture.mp3' : '');
-                      if (!path) return;
-                      const res = await rpc.call('queue.enqueue_file', {
-                        path,
-                        title: path.split(/[\\/]/).pop() || '本地音频',
-                      });
-                      await applyQueueResponse(res);
-                      toast('已加入本地识别队列', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onEnqueue={async (lectureIds) => {
-                    try {
-                      const res = await rpc.call('queue.enqueue', { lecture_ids: lectureIds });
-                      await applyQueueResponse(res);
-                      toast(`已将 ${lectureIds.length} 讲加入识别队列`, 'success');
-                    } catch (err) {
-                      toast(String(err), 'error');
-                    }
-                  }}
-                  onPause={async () => {
-                    try {
-                      const res = await rpc.call('queue.pause');
-                      await applyQueueResponse(res);
-                      toast('已请求在当前分块完成后暂停', 'info');
-                    } catch (err) {
-                      toast(String(err), 'error');
-                    }
-                  }}
-                  onResume={async () => {
-                    try {
-                      const res = await rpc.call('queue.resume');
-                      await applyQueueResponse(res);
-                      toast('识别队列已继续', 'success');
-                    } catch (err) {
-                      if (isReviewBlockedError(err)) {
-                        const jobs = monitor.getQueue().jobs;
-                        const blocked = jobs.filter((j) => j.review_blocked).map((j) => j.id);
-                        setBlockedReviewIds(
-                          blocked.length > 0 ? blocked : jobs.filter((j) => j.status === 'failed').map((j) => j.id)
-                        );
-                      } else {
-                        toast(errorMessage(err), 'error');
-                      }
-                    }
-                  }}
-                  onOpenMaterials={(cid) => {
-                    setMaterialsCourseId(cid);
-                    setWbTab('materials');
-                  }}
-                  onGoToNote={(noteId) => {
-                    readerWorkspace.handleSelectNote(noteId);
-                    setSection('notes');
-                  }}
+                  onOpenMaterials={openMaterialsForCourse}
+                  onGoToNote={openNoteFromWorkbench}
                 />
               )}
 
               {wbTab === 'sync' && (
                 <SyncTab
                   monitor={monitor}
+                  sync={syncWorkspace}
                   workspaceMode={settings?.workspace_mode}
                   repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
                   notes={notes}
-                  syncing={syncing}
-                  mcpStatus={mcpStatus}
-                  mcpBusy={mcpBusy}
-                  onRefreshMcp={() => void refreshMcp()}
-                  onInstallMcp={(agentId, label) => void installMcp(agentId, label)}
-                  onUninstallMcp={(agentId, label) => void uninstallMcp(agentId, label)}
-                  onSyncNotes={(opts) => void handleSync(opts)}
-                  onOpenBatchReview={() => setBatchReviewOpen(true)}
-                  onOpenCompare={async (noteId) => {
-                    try {
-                      const cmp = await rpc.call<RemoteComparison>('sync.compare_remote', { note_id: noteId });
-                      setPublishCompare(cmp);
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onBatchPublish={async (noteIds) => {
-                    try {
-                      const comparisons = await Promise.all(
-                        noteIds.map((nid) => rpc.call<RemoteComparison>('sync.compare_remote', { note_id: nid }))
-                      );
-                      const conflicted = comparisons.find((c) => c.conflict || c.remote_deleted);
-                      if (conflicted) {
-                        toast(`「${conflicted.title}」存在远端冲突，请先逐条检查对比`, 'error');
-                        setPublishCompare(conflicted);
-                        return;
-                      }
-                      const requests = comparisons.map((c) => ({
-                        note_id: c.note_id,
-                        expected_sha256: c.local_sha,
-                      }));
-                      const res = await rpc.call<{ results?: PublishManyItemResult[] }>('sync.publish_many', { requests });
-                      const summary = summarizePublishMany(res?.results, notes);
-                      await refreshCore();
-                      const currentId = selectedNoteIdRef.current;
-                      if (currentId && summary.succeededIds.includes(currentId)) {
-                        const token = noteLoadGuardRef.current.next();
-                        const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: currentId });
-                        if (selectedNoteIdRef.current === currentId && noteLoadGuardRef.current.isCurrent(token)) {
-                          setActiveNote(refreshed);
-                        }
-                      }
-                      toast(summary.message, summary.kind);
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onOpenLocalTitles={async () => {
-                    try {
-                      const rows = await rpc.call<LocalTitleItem[]>('sync.local_titles');
-                      setLocalTitles(rows || []);
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onGoToNote={(noteId) => {
-                    readerWorkspace.handleSelectNote(noteId);
-                    setSection('notes');
-                  }}
+                  onGoToNote={openNoteFromWorkbench}
                 />
               )}
 
               {wbTab === 'materials' && (
                 <MaterialsView
-                  courses={courses}
+                  courses={orderedCourses}
                   notes={notes}
                   materials={materials}
                   initialCourseId={materialsCourseId}
@@ -978,23 +540,11 @@ export default function App() {
                       return;
                     }
                     try {
-                      const numbers =
-                        params.pageMode === 'manual'
-                          ? params.pageRange
-                              .split(/[,，]/)
-                              .flatMap((part) => {
-                                const m = part.trim().match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
-                                if (!m) return [];
-                                const start = Number(m[1]);
-                                const end = Number(m[2] || m[1]);
-                                return Array.from({ length: Math.max(0, end - start + 1) }, (_, i) => start + i);
-                              })
-                          : [];
                       const handoutApi = resolveHandoutDestination(settings?.ai);
                       const plan = {
                         course: params.courseId,
                         file: { id: refFile.id, path: refFile.path, digest: refFile.digest },
-                        numbers,
+                        ...(params.pageMode === 'manual' ? { page_range: params.pageRange } : { numbers: [] }),
                         textOnly: params.textOnly,
                         instructions: params.instructions,
                         api: handoutApi || {},
@@ -1003,20 +553,13 @@ export default function App() {
                         await rpc.call('materials.generate', { note_id: nid, plan });
                       }
                       await refreshCore();
+                      await refreshActiveNoteIfCurrent(params.noteIds);
                       toast(`已为 ${params.noteIds.length} 讲生成讲义补充版本`, 'success');
                     } catch (err) {
                       toast(errorMessage(err), 'error');
                     }
                   }}
-                  onRestoreNote={async (nid) => {
-                    try {
-                      await rpc.call('materials.restore', { note_id: nid });
-                      await refreshCore();
-                      toast('已恢复原文版本', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
+                  onRestoreNote={noteActions.handleRestoreOriginal}
                 />
               )}
 
@@ -1027,91 +570,23 @@ export default function App() {
                   agyEnabled={settings.agy_enabled}
                   agyModel={settings.agy_model}
                   localCliAgents={settings.local_cli_agents}
-                  onToggleAgy={async (enabled) => {
-                    try {
-                      await saveSettings({ agy_enabled: enabled });
-                      setSettings((prev) => (prev ? { ...prev, agy_enabled: enabled } : prev));
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
-                  onChangeAgyModel={async (model) => {
-                    try {
-                      await saveSettings({ agy_model: model });
-                      setSettings((prev) => (prev ? { ...prev, agy_model: model } : prev));
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
+                  onToggleAgy={workspaceSettings.toggleAgy}
+                  onChangeAgyModel={workspaceSettings.changeAgyModel}
                   onEditService={(srv) => setServiceEditor({ open: true, initial: srv })}
                   onQuickAddLocal={(kind, label) =>
                     setServiceEditor({ open: true, presetKind: kind, presetName: `${label}（本机 CLI）` })
                   }
-                  onDeleteService={async (id) => {
-                    try {
-                      await mutateAiProfiles((current) => removeServiceFromAi(current, id));
-                      toast('已删除服务配置', 'info');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
-                  onSetPrimary={async (id) => {
-                    try {
-                      await mutateAiProfiles((current) => ({ ...current, primary: id }));
-                      toast('已切换默认 AI 服务', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
-                  onSetTaskRoute={async (task: AITaskKey, patch: { service?: string; model?: string }) => {
-                    try {
-                      await mutateAiProfiles((current) => {
-                        const nextTasks = { ...(current.tasks || {}) };
-                        const cleanService = patch.service?.trim() || '';
-                        const cleanModel = patch.model?.trim() || '';
-                        if (!cleanService && !cleanModel) {
-                          delete nextTasks[task];
-                        } else {
-                          nextTasks[task] = {
-                            ...(cleanService ? { service: cleanService } : {}),
-                            ...(cleanModel ? { model: cleanModel } : {}),
-                          };
-                        }
-                        return { ...current, tasks: nextTasks };
-                      });
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
+                  onDeleteService={workspaceSettings.deleteService}
+                  onSetPrimary={workspaceSettings.setPrimaryService}
+                  onSetTaskRoute={workspaceSettings.setTaskRoute}
                 />
               )}
 
               {wbTab === 'courses' && settings && (
                 <CourseSubscriptionsView
                   settings={settings}
-                  onSaveLocal={async (mode, ids) => {
-                    try {
-                      await saveSettings({ local_course_mode: mode, COURSE_IDS: ids });
-                      setSettings((prev) => (prev ? { ...prev, local_course_mode: mode, course_ids: ids } : prev));
-                      toast('已保存本机课程订阅', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onSaveCloud={async (ids) => {
-                    try {
-                      await rpc.call('settings.update_cloud', { repo: settings.repository, ids });
-                      setSettings((prev) => (prev ? { ...prev, cloud_courses: ids } : prev));
-                      toast('已同步云端 COURSE_IDS', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
+                  onSaveLocal={(mode, ids) => workspaceSettings.saveLocalSubscriptions(mode, ids)}
+                  onSaveCloud={(ids) => workspaceSettings.saveCloudSubscriptions(ids)}
                   onOpenCoursePicker={(target) => void openCoursePicker(target)}
                 />
               )}
@@ -1119,7 +594,7 @@ export default function App() {
               {wbTab === 'prompts' && prompts && (
                 <SummaryStylesView
                   prompts={prompts}
-                  courses={courses}
+                  courses={orderedCourses}
                   onSave={async (next) => {
                     try {
                       const saved = await rpc.call<SummaryPromptsSnapshot>('prompts.save', { payload: next });
@@ -1136,54 +611,16 @@ export default function App() {
                 <AccountWorkspaceView
                   settings={settings}
                   accounts={accounts}
-                  onSaveWorkspace={async (payload) => {
-                    try {
-                      await saveSettings(payload);
-                      const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-                      setSettings(refreshed);
-                      toast('已加密保存工作区设置', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
-                  onImportProject={async (dir) => {
-                    try {
-                      await rpc.call('settings.import_project', { path: dir });
-                      monitor.invalidateReady();
-                      const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-                      setSettings(refreshed);
-                      toast('已导入项目配置', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
-                  onCreateAccount={async (name) => {
-                    try {
-                      const acc = await rpc.call<AccountInfo>('accounts.create', { name });
-                      setAccounts((prev) => [...prev, acc]);
-                      toast(`已创建本机账号「${acc.name}」`, 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                    }
-                  }}
+                  onSaveWorkspace={workspaceSettings.saveWorkspace}
+                  onImportProject={workspaceSettings.importProject}
+                  onCreateAccount={workspaceSettings.createAccount}
                 />
               )}
 
               {wbTab === 'campus' && settings && (
                 <CampusAccountView
                   settings={settings}
-                  onSaveCampus={async (payload) => {
-                    try {
-                      await saveSettings(payload);
-                      const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-                      setSettings(refreshed);
-                      toast('已加密保存校园账号凭据', 'success');
-                    } catch (err) {
-                      toast(errorMessage(err), 'error');
-                      throw err;
-                    }
-                  }}
+                  onSaveCampus={workspaceSettings.saveCampus}
                   onOpenEnrollment={(stuid) => setEnrollmentStuid(stuid)}
                 />
               )}
@@ -1196,20 +633,11 @@ export default function App() {
                   taskErrors={envInstaller.taskErrors}
                   elapsedByTask={envInstaller.elapsedByTask}
                   onClearTaskError={envInstaller.clearTaskError}
-                  onRefreshDoctor={async () => {
-                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
-                    toast('已完成本机环境检查', 'success');
-                  }}
+                  onRefreshDoctor={workspaceSettings.refreshDoctor}
                   onInstallCuda={envInstaller.installCuda}
                   onInstallFfmpeg={envInstaller.installFfmpeg}
                   onPrepareModel={envInstaller.prepareModel}
-                  onSavePath={async (key, path) => {
-                    await saveSettings({ [key]: path });
-                    const refreshed = await rpc.call<SettingsSnapshot>('env.doctor');
-                    setSettings((prev) => (prev ? { ...prev, ...refreshed } : refreshed));
-                    toast(path ? '已更新模型路径' : '已恢复默认缓存路径', 'success');
-                  }}
+                  onSavePath={workspaceSettings.saveEnvPath}
                   onCopyReport={async () => {
                     try {
                       const report = JSON.stringify(
@@ -1245,29 +673,11 @@ export default function App() {
         )}
       </main>
 
-      {approvalTarget && (
+      {noteActions.approvalTarget && (
         <ApprovalModal
-          note={approvalTarget}
-          onClose={() => setApprovalTarget(null)}
-          onConfirm={async () => {
-            const approvedId = approvalTarget.id;
-            const approvedVersion = approvalTarget.version;
-            try {
-              await rpc.call('notes.approve', { note_id: approvedId, version: approvedVersion });
-              setApprovalTarget(null);
-              await refreshCore();
-              if (selectedNoteIdRef.current === approvedId) {
-                const token = noteLoadGuardRef.current.next();
-                const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: approvedId });
-                if (selectedNoteIdRef.current === approvedId && noteLoadGuardRef.current.isCurrent(token)) {
-                  setActiveNote(refreshed);
-                }
-              }
-              toast('已审核通过，可前往工作台推送', 'success');
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
+          note={noteActions.approvalTarget}
+          onClose={noteActions.closeApproval}
+          onConfirm={noteActions.confirmApproval}
         />
       )}
 
@@ -1302,93 +712,29 @@ export default function App() {
         );
       })()}
 
-      {publishCompare && (
+      {syncWorkspace.publishCompare && (
         <PublishModal
-          comparison={publishCompare}
-          onClose={() => setPublishCompare(null)}
-          onKeepRemote={async () => {
-            try {
-              await rpc.call('sync.keep_remote', {
-                note_id: publishCompare.note_id,
-                remote_sha256: publishCompare.remote_sha,
-              });
-              setPublishCompare(null);
-              await refreshCore();
-              toast('已保留云端版本', 'info');
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
-          onDryRun={async ({ overwrite }) => {
-            try {
-              const res = await rpc.call<{ message?: string }>('sync.publish', {
-                note_id: publishCompare.note_id,
-                overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
-                expected_sha256: publishCompare.local_sha,
-                dry_run: true,
-              });
-              toast(res?.message || '推送前检查通过', 'success');
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
-          onPublish={async ({ overwrite }) => {
-            try {
-              await rpc.call('sync.publish', {
-                note_id: publishCompare.note_id,
-                overwrite_sha256: overwrite ? publishCompare.remote_sha : undefined,
-                expected_sha256: publishCompare.local_sha,
-              });
-              setPublishCompare(null);
-              await refreshCore();
-              toast('已推送到 GitHub data 分支', 'success');
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
+          comparison={syncWorkspace.publishCompare}
+          onClose={syncWorkspace.closeCompare}
+          onKeepRemote={syncWorkspace.keepRemote}
+          onDryRun={syncWorkspace.dryRunPublish}
+          onPublish={syncWorkspace.confirmPublish}
         />
       )}
 
-      {batchReviewOpen && (
+      {syncWorkspace.batchReviewOpen && (
         <BatchReviewModal
           notes={notes.filter((n) => isReviewableNote(n))}
-          onClose={() => setBatchReviewOpen(false)}
-          onApprove={async (ids) => {
-            const versions = Object.fromEntries(ids.map((id) => [id, notes.find((n) => n.id === id)?.version || '']));
-            try {
-              const skipped = await rpc.call<string[]>('notes.approve_many', { versions });
-              const summary = summarizeApproveMany(ids, skipped, notes);
-              setBatchReviewOpen(false);
-              await refreshCore();
-              const currentId = selectedNoteIdRef.current;
-              if (currentId && summary.succeededIds.includes(currentId)) {
-                const token = noteLoadGuardRef.current.next();
-                const refreshed = await rpc.call<NotePayload>('notes.display', { note_id: currentId });
-                if (selectedNoteIdRef.current === currentId && noteLoadGuardRef.current.isCurrent(token)) {
-                  setActiveNote(refreshed);
-                }
-              }
-              toast(summary.message, summary.kind);
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
+          onClose={syncWorkspace.closeBatchReview}
+          onApprove={syncWorkspace.approveMany}
         />
       )}
 
-      {localTitles && (
+      {syncWorkspace.localTitles && (
         <LocalTitlesModal
-          items={localTitles}
-          onClose={() => setLocalTitles(null)}
-          onSave={async (subId, topic) => {
-            await rpc.call('sync.save_local_title', { sub_id: subId, topic });
-            const [rows] = await Promise.all([
-              rpc.call<LocalTitleItem[]>('sync.local_titles'),
-              refreshCore(),
-            ]);
-            setLocalTitles(rows || []);
-            toast('已更新本机课次标题', 'success');
-          }}
+          items={syncWorkspace.localTitles}
+          onClose={syncWorkspace.closeLocalTitles}
+          onSave={syncWorkspace.saveLocalTitle}
         />
       )}
 
@@ -1401,7 +747,7 @@ export default function App() {
               ? '选择云端订阅课程'
               : '选择本机订阅课程'
           }
-          courses={courses}
+          courses={orderedCourses}
           selectedIds={
             (coursePickerTarget === 'cloud' ? settings.cloud_courses : settings.course_ids)
               .split(',')
@@ -1412,27 +758,19 @@ export default function App() {
           onConfirm={async (ids) => {
             const joined = ids.join(',');
             const target = coursePickerTarget;
-            try {
-              if (target === 'scan') {
-                await rpc.call('queue.scan', { course_ids: ids });
-                const epochAfterScan = monitor.getEpoch();
-                const nextQueue = await rpc.call<QueueStatus>('status.get');
-                await applyQueueResponse(nextQueue, epochAfterScan);
-                setCoursePickerTarget(null);
-                toast(`已扫描 ${ids.length} 门选定课程`, 'success');
-              } else if (target === 'cloud') {
-                await rpc.call('settings.update_cloud', { repo: settings.repository, ids: joined });
-                setSettings((prev) => (prev ? { ...prev, cloud_courses: joined } : prev));
-                setCoursePickerTarget(null);
-                toast('已更新云端订阅课程', 'success');
-              } else {
-                await saveSettings({ local_course_mode: 'custom', COURSE_IDS: joined });
-                setSettings((prev) => (prev ? { ...prev, local_course_mode: 'custom', course_ids: joined } : prev));
-                setCoursePickerTarget(null);
-                toast('已更新本机订阅课程', 'success');
+            if (target === 'scan') {
+              try {
+                const ok = await recognition.scanQueue(ids);
+                if (ok) setCoursePickerTarget(null);
+              } catch (err) {
+                toast(errorMessage(err), 'error');
               }
-            } catch (err) {
-              toast(errorMessage(err), 'error');
+            } else if (target === 'cloud') {
+              const ok = await workspaceSettings.saveCloudSubscriptions(joined, '已更新云端订阅课程');
+              if (ok) setCoursePickerTarget(null);
+            } else {
+              const ok = await workspaceSettings.saveLocalSubscriptions('custom', joined, '已更新本机订阅课程');
+              if (ok) setCoursePickerTarget(null);
             }
           }}
         />
@@ -1446,16 +784,8 @@ export default function App() {
           localCliAgents={settings.local_cli_agents}
           onClose={() => setServiceEditor({ open: false })}
           onSave={async (srv) => {
-            await mutateAiProfiles((current) => {
-              const exists = current.services.some((s) => s.id === srv.id);
-              const nextServices = exists
-                ? current.services.map((s) => (s.id === srv.id ? srv : s))
-                : [...current.services, srv];
-              const nextPrimary = current.primary || srv.id;
-              return { ...current, primary: nextPrimary, services: nextServices };
-            });
+            await workspaceSettings.saveService(srv);
             setServiceEditor({ open: false });
-            toast('已保存 AI 服务配置', 'success');
           }}
         />
       )}
@@ -1464,34 +794,15 @@ export default function App() {
         <EnrollmentModal
           stuid={enrollmentStuid}
           onClose={() => setEnrollmentStuid(null)}
-          onComplete={async () => {
-            try {
-              monitor.invalidateReady();
-              const refreshed = await rpc.call<SettingsSnapshot>('settings.get');
-              setSettings(refreshed);
-              toast('动态口令已绑定并加密保存', 'success');
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
+          onComplete={workspaceSettings.completeEnrollment}
         />
       )}
 
-      {blockedReviewIds && (
+      {recognition.blockedReviewIds && (
         <ReviewBlockedModal
-          jobIds={blockedReviewIds}
-          onClose={() => setBlockedReviewIds(null)}
-          onConfirm={async () => {
-            const ids = blockedReviewIds;
-            setBlockedReviewIds(null);
-            try {
-              const res = await rpc.call('queue.resume', { confirmed_review_ids: ids });
-              await applyQueueResponse(res);
-              toast('已确认并继续队列', 'success');
-            } catch (err) {
-              toast(errorMessage(err), 'error');
-            }
-          }}
+          jobIds={recognition.blockedReviewIds}
+          onClose={recognition.dismissBlockedReview}
+          onConfirm={recognition.confirmBlockedReview}
         />
       )}
 

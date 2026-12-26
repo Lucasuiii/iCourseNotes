@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   canReorderCourses,
-  createLatestRequestGuard,
   getReviewBannerState,
   getSidebarStatusBadge,
   isReviewableNote,
   moveCourseKey,
   reorderCourseKeys,
+  sortByCourseOrder,
+  sortCoursesByOrder,
   summarizeApproveMany,
   summarizePublishMany,
 } from './notesUtils';
@@ -44,6 +45,41 @@ describe('course reorder search guard', () => {
     expect(canReorderCourses('   ')).toBe(true);
     expect(reorderCourseKeys(keys, '103', '101', '')).toEqual(['103', '101', '102']);
     expect(moveCourseKey(keys, '102', -1, '')).toEqual(['102', '101', '103']);
+  });
+});
+
+describe('shared course order sorting', () => {
+  it('reorders interleaved terms within their original term slots without mutating input', () => {
+    const courses = [
+      { id: 101, term: 'T1', title: '乙' },
+      { id: 201, term: 'T2', title: 'A' },
+      { id: 102, term: 'T1', title: '甲' },
+      { id: 202, term: 'T2', title: 'B' },
+      { id: 103, term: 'T1', title: '丙' },
+      { id: 104, term: 'T1', title: '丁' },
+    ];
+    const snapshot = courses.map((c) => c.id);
+    const ordered = sortCoursesByOrder(courses, {
+      T1: ['103', '101'],
+      T2: ['202', '201'],
+    });
+    expect(ordered.map((c) => c.id)).toEqual([103, 202, 101, 201, 102, 104]);
+    expect(courses.map((c) => c.id)).toEqual(snapshot);
+  });
+
+  it('keeps unranked new courses in original relative order and restores default when cleared', () => {
+    const items = [
+      { id: '1', title: 'Z' },
+      { id: '2', title: 'M' },
+      { id: '3', title: 'A' },
+      { id: '4', title: 'B' },
+    ];
+    expect(sortByCourseOrder(items, ['3', '1'], (c) => c.id).map((c) => c.id)).toEqual(['3', '1', '2', '4']);
+    expect(sortByCourseOrder(items, [], (c) => c.id).map((c) => c.id)).toEqual(['1', '2', '3', '4']);
+    expect(sortCoursesByOrder(
+      [{ id: '1', term: 'T1', title: 'Z' }, { id: '2', term: 'T1', title: 'A' }],
+      { T1: [] }
+    ).map((c) => c.id)).toEqual(['1', '2']);
   });
 });
 
@@ -99,24 +135,6 @@ describe('review banner strict capability mapping', () => {
     const approved = makeNote({ status: 'approved', approved: true, can_reprocess: false });
     expect(getReviewBannerState(approved)).toMatchObject({ kind: 'approved', canApprove: false, canReprocess: false });
     expect(isReviewableNote(approved)).toBe(false);
-  });
-});
-
-describe('async search latest-request guard', () => {
-  it('invalidates stale responses after rapid input, clear, or term switch', () => {
-    const guard = createLatestRequestGuard();
-    const t1 = guard.next();
-    const t2 = guard.next();
-    expect(guard.isCurrent(t1)).toBe(false);
-    expect(guard.isCurrent(t2)).toBe(true);
-
-    // Clearing search or switching term invalidates in-flight t2.
-    guard.invalidate();
-    expect(guard.isCurrent(t2)).toBe(false);
-
-    const t3 = guard.next();
-    expect(guard.isCurrent(t3)).toBe(true);
-    expect(guard.isCurrent(t2)).toBe(false);
   });
 });
 

@@ -5,6 +5,8 @@ import math
 import time
 from typing import Any
 
+from src.engine.stages import TERMINAL_STATUSES, normalize_stage
+
 
 def _normalize_note_status(raw_status: Any, approved: bool, source: Any, publishable: bool) -> str:
     s = str(raw_status or '')
@@ -37,11 +39,7 @@ _STEP_ALIASES = {
     'awaiting_content_review': 'review',
     'awaiting_review': 'review',
     'awaiting_publication': 'review',
-    'complete': 'review',
-    'completed': 'review',
-    'published': 'review',
-    'superseded': 'review',
-    'no_content': 'review',
+    **dict.fromkeys(TERMINAL_STATUSES, 'review'),
 }
 _STAGE_LABELS = {
     'queued': '等待识别',
@@ -62,6 +60,11 @@ _STAGE_LABELS = {
     'awaiting_publication': '待推送',
     'complete': '已完成',
     'completed': '已完成',
+    'completed_editorial': '已完成',
+    'delivered': '已交付',
+    'not_needed': '无需处理',
+    'cancelled': '已取消',
+    'superseded_by_remote': '已保留云端',
     'published': '已推送',
     'superseded': '已保留云端',
     'no_content': '无有效内容',
@@ -166,7 +169,7 @@ def _normalize_job_status(raw_status: str) -> str:
         return 'awaiting_review'
     if raw_status == 'awaiting_publication':
         return 'awaiting_publication'
-    if raw_status in ('complete', 'completed', 'published', 'superseded', 'no_content'):
+    if raw_status in TERMINAL_STATUSES:
         return 'completed'
     return 'queued'
 
@@ -179,7 +182,6 @@ def normalize_job(
 ) -> dict[str, Any]:
     if not isinstance(row, dict):
         return {}
-    from src.engine.stages import normalize_stage
 
     job_id = str(row.get('id') or '')
     kind = 'file' if row.get('kind') == 'file' else 'campus'
@@ -239,14 +241,8 @@ def normalize_job(
     elif status == 'awaiting_publication':
         status_label = '待推送'
     else:
-        if raw_status == 'published':
-            status_label = '已推送'
-        elif raw_status == 'superseded':
-            status_label = '已保留云端'
-        elif raw_status == 'no_content':
-            status_label = '无有效内容'
-        else:
-            status_label = '已完成'
+        # The Tauri completed group includes all settled jobs, not just successful ones.
+        status_label = _STAGE_LABELS[raw_status]
 
     done_blocks = _nonneg_int(row.get('saved_blocks') if 'saved_blocks' in row else row.get('done_blocks'))
     total_blocks = _nonneg_int(row.get('planned_blocks') if 'planned_blocks' in row else row.get('total_blocks'))
@@ -256,6 +252,8 @@ def normalize_job(
         raw_prog = finite_nonneg(row.get('progress'))
         if raw_prog is not None:
             progress = min(1.0, raw_prog)
+        elif raw_status in ('cancelled', 'not_needed'):
+            progress = None
         elif status in ('awaiting_review', 'awaiting_publication', 'completed'):
             progress = 1.0
         else:
@@ -281,7 +279,8 @@ def normalize_job(
     raw_note_id = row.get('note_id')
     if raw_note_id:
         note_id: str | None = str(raw_note_id)
-    elif status in ('awaiting_review', 'awaiting_publication', 'completed') and raw_status != 'no_content' and job_id:
+    elif job_id and (status in ('awaiting_review', 'awaiting_publication')
+                     or raw_status in ('complete', 'completed', 'published', 'superseded')):
         note_id = f'local:{job_id}'
     else:
         note_id = None

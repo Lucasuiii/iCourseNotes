@@ -313,6 +313,13 @@ class QueueStatusTests(unittest.TestCase):
             (root/'targets.json').write_text(json.dumps([{'sub_id': s, 'control': tmp} for s in lectures]))
             return bridge_queue.queue_snapshot(bridge, root, None)['status']
 
+    def test_all_engine_terminal_statuses_settle_a_review_queue(self):
+        from src.engine.stages import TERMINAL_STATUSES
+
+        for status in sorted(TERMINAL_STATUSES):
+            with self.subTest(status=status):
+                self.assertEqual(self.snapshot('awaiting_review', {'1': {'status': status}}), 'completed')
+
     def test_finished_queue_follows_lecture_review_and_publication(self):
         done = {'status': 'completed', 'publication': {'status': 'completed'}}
         review = {'status': 'awaiting_content_review'}

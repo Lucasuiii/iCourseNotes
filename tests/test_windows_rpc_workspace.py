@@ -10,6 +10,38 @@ from windows_app import rpc
 
 
 class QueueRpcTests(unittest.TestCase):
+    def test_normalize_job_terminal_paused_and_unknown_statuses(self) -> None:
+        from src.engine.stages import TERMINAL_STATUSES
+        from windows_app.rpc_contracts import normalize_job
+
+        no_note_statuses = {'cancelled', 'not_needed', 'no_content', 'superseded_by_remote'}
+        expected_labels = {
+            'cancelled': '已取消', 'not_needed': '无需处理', 'delivered': '已交付',
+            'superseded_by_remote': '已保留云端', 'completed_editorial': '已完成',
+        }
+
+        for raw_status in sorted(TERMINAL_STATUSES):
+            with self.subTest(raw_status=raw_status):
+                job = normalize_job({'id': f'job-{raw_status}', 'status': raw_status})
+                self.assertEqual(job['status'], 'completed')
+                self.assertEqual(job['raw_status'], raw_status)
+                if raw_status in expected_labels:
+                    self.assertEqual(job['status_label'], expected_labels[raw_status])
+                if raw_status in ('cancelled', 'not_needed'):
+                    self.assertIsNone(job['progress'])
+                if raw_status in no_note_statuses:
+                    self.assertIsNone(job['note_id'])
+
+        paused = normalize_job({'id': 'job-paused', 'status': 'paused'})
+        self.assertEqual(paused['status'], 'paused')
+        self.assertEqual(paused['status_label'], '已暂停')
+        self.assertIsNone(paused['note_id'])
+
+        unknown = normalize_job({'id': 'job-unknown', 'status': 'mystery_status'})
+        self.assertEqual(unknown['status'], 'queued')
+        self.assertEqual(unknown['status_label'], '排队中')
+        self.assertIsNone(unknown['note_id'])
+
     def test_real_controller_scan_enqueue_and_all_job_statuses_contract(self):
         from scripts.local_history.storage import Store
         from windows_app.controller import Controller

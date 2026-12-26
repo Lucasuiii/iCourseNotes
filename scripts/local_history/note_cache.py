@@ -450,17 +450,18 @@ def sync_notes_status(store, *, sync_fn=None):
 
 def summarize_sync(notes_status, annotations_status=None, titles_status=None):
     """Aggregate structured sync outcomes for notes, annotations, and shared titles."""
-    requested = [('notes', '笔记', notes_status)]
-    if annotations_status is not None and annotations_status.get('status') != 'skipped':
-        requested.append(('annotations', '批注', annotations_status))
-    if titles_status is not None and titles_status.get('status') != 'skipped':
-        requested.append(('titles', '共享标题', titles_status))
-
-    failed_items = [key for key, _, st in requested if not st.get('ok')]
-    failed_labels = [label for _, label, st in requested if not st.get('ok')]
-    succeeded_count = sum(1 for _, _, st in requested if st.get('ok'))
-    all_failed = len(failed_items) == len(requested)
-    partial_failure = bool(failed_items) and succeeded_count > 0
+    outcomes = [
+        ('notes', '笔记', notes_status),
+        ('annotations', '批注', annotations_status),
+        ('titles', '共享标题', titles_status),
+    ]
+    requested = [(key, label, status) for key, label, status in outcomes
+                 if status is not None and status.get('status') != 'skipped']
+    failed = [(key, label) for key, label, status in requested if not status.get('ok')]
+    failed_items = [key for key, _ in failed]
+    failed_labels = [label for _, label in failed]
+    all_failed = bool(requested) and len(failed_items) == len(requested)
+    partial_failure = bool(failed_items) and not all_failed
 
     messages = [st.get('message') for _, _, st in requested if st.get('message')]
     if not failed_items:

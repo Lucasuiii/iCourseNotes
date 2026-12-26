@@ -218,33 +218,66 @@ const DOMPurify = require('dompurify');
   marks.receive({type:'annotationUpsert',item:{...record,note:overText}});
   assert.equal(app.marksDirty, false);
 
-  // Structured partial-failure sync status on Web (titles fail while annotations succeed, and vice versa).
+  // Structured sync status matrix on Web vs Python (no real network).
   const origFetch = w.fetch;
-  w.fetch = async (url, options) => {
-    if (url.endsWith('/contents/metadata/titles.enc?ref=data')) return {ok:false,status:500};
-    return origFetch(url, options);
-  };
-  const titleFailStatus = await marks.sync();
-  assert.equal(titleFailStatus.ok, true);
-  assert.equal(titleFailStatus.partial_failure, true);
-  assert.deepEqual(Array.from(titleFailStatus.failed_items), ['titles']);
-  assert.equal(titleFailStatus.annotations.ok, true);
-  assert.equal(titleFailStatus.titles.ok, false);
-  assert.equal(app.marksError, true);
-  assert(app.marksMessage.includes('共享标题'));
-
-  w.fetch = async (url, options) => {
-    if (url.includes('/contents/annotations/annotations.enc')) return {ok:false,status:500};
-    return origFetch(url, options);
-  };
-  const annFailStatus = await marks.sync();
-  assert.equal(annFailStatus.ok, true);
-  assert.equal(annFailStatus.partial_failure, true);
-  assert.deepEqual(Array.from(annFailStatus.failed_items), ['annotations']);
-  assert.equal(annFailStatus.annotations.ok, false);
-  assert.equal(annFailStatus.titles.ok, true);
-  assert.equal(app.marksError, true);
-  assert(app.marksMessage.includes('批注'));
+  const syncCases = [];
+  for (const notes of [
+    {ok:true, status:'skipped', message:'笔记已跳过'},
+    {ok:true, status:'synced', message:'笔记已同步'},
+    {ok:false, status:'failed', message:'笔记同步失败'},
+  ]) {
+    for (const [failAnn, failTitles] of [[true,false],[false,true],[true,true],[false,false]]) {
+      app.syncStatus = { ...app.syncStatus, notes };
+      w.fetch = async (url, options) => {
+        if (failAnn && url.includes('/contents/annotations/annotations.enc')) return {ok:false,status:500};
+        if (failTitles && url.endsWith('/contents/metadata/titles.enc?ref=data')) return {ok:false,status:500};
+        return origFetch(url, options);
+      };
+      const status = await marks.sync();
+      const expectedFailed = [...(!notes.ok ? ['notes'] : []), ...(failAnn ? ['annotations'] : []), ...(failTitles ? ['titles'] : [])];
+      const expectedOk = notes.status === 'synced' || !failAnn || !failTitles;
+      const expectedPartial = expectedFailed.length > 0 && expectedOk;
+      assert.equal(status.ok, expectedOk);
+      assert.equal(status.partial_failure, expectedPartial);
+      assert.deepEqual(Array.from(status.failed_items), expectedFailed);
+      assert.equal(status.annotations.ok, !failAnn);
+      assert.equal(status.titles.ok, !failTitles);
+      assert.equal(app.marksError, expectedFailed.length > 0);
+      if (failAnn) assert(app.marksMessage.includes('批注'));
+      if (failTitles) assert(app.marksMessage.includes('共享标题'));
+      if (notes.status === 'skipped') assert(!status.message.includes(notes.message));
+      syncCases.push({notes, status});
+    }
+  }
+  w.fetch = origFetch;
+  const skippedNotes = syncCases[0].notes;
+  const pyStatuses = JSON.parse(py(
+    'from scripts.local_history.note_cache import summarize_sync\n'
+    + 'cases = json.load(sys.stdin)\n'
+    + 'print(json.dumps([summarize_sync(c["notes"], c.get("annotations"), c.get("titles")) for c in cases], ensure_ascii=False))',
+    JSON.stringify([
+      ...syncCases.map(({notes, status}) => ({notes, annotations: status.annotations, titles: status.titles})),
+      {notes: skippedNotes},
+    ]),
+  ));
+  syncCases.forEach(({notes, status}, i) => {
+    const pyStatus = pyStatuses[i];
+    assert.equal(pyStatus.ok, status.ok);
+    assert.equal(pyStatus.partial_failure, status.partial_failure);
+    assert.deepEqual(pyStatus.failed_items, Array.from(status.failed_items));
+    assert.deepEqual(pyStatus.notes, notes);
+    assert.equal(pyStatus.annotations.ok, status.annotations.ok);
+    assert.equal(pyStatus.titles.ok, status.titles.ok);
+    if (notes.status === 'skipped') assert(!pyStatus.message.includes(notes.message));
+  });
+  const allSkipped = pyStatuses[syncCases.length];
+  assert.equal(allSkipped.ok, true);
+  assert.equal(allSkipped.partial_failure, false);
+  assert.deepEqual(allSkipped.failed_items, []);
+  assert.equal(allSkipped.message, '');
+  assert.deepEqual(allSkipped.notes, skippedNotes);
+  assert.equal(allSkipped.annotations.status, 'skipped');
+  assert.equal(allSkipped.titles.status, 'skipped');
 
   marks.reset();
   assert.equal(marks.withNotes(row),row);

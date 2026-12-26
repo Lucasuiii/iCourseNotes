@@ -22,7 +22,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             return lambda _site, **_kw: values
 
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+             patch('windows_app.cuda_probe.probe_environment', side_effect=fake_probe({
                  'torch_version': None, 'cuda_version': None, 'qwen_asr_version': None, 'gpu_name': None, 'gpu_error': None,
              })):
             st = cuda_setup.cuda_status(check_gpu=False)
@@ -32,7 +32,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             self.assertFalse(st['gpu_available'])
 
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+             patch('windows_app.cuda_probe.probe_environment', side_effect=fake_probe({
                  'torch_version': '2.11.0', 'cuda_version': None, 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': None,
              })):
             st = cuda_setup.cuda_status(check_gpu=False)
@@ -41,7 +41,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
 
         # Strict version check: cu126 or qwen-asr 0.0.1 MUST NOT be treated as ready even if GPU is present.
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+             patch('windows_app.cuda_probe.probe_environment', side_effect=fake_probe({
                  'torch_version': '2.11.0+cu126', 'cuda_version': '12.6', 'qwen_asr_version': '0.0.1', 'gpu_name': 'RTX 4090', 'gpu_error': None,
              })):
             st = cuda_setup.cuda_status(check_gpu=True)
@@ -53,7 +53,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             self.assertIn('0.0.1', st['message'])
 
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+             patch('windows_app.cuda_probe.probe_environment', side_effect=fake_probe({
                  'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': None, 'gpu_error': 'no gpu',
              })):
             st = cuda_setup.cuda_status(check_gpu=True)
@@ -63,7 +63,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             self.assertFalse(st['gpu_available'])
 
         with patch('windows_app.cuda_setup.ensure_managed_paths'), \
-             patch('windows_app.cuda_setup._probe_environment_subprocess', side_effect=fake_probe({
+             patch('windows_app.cuda_probe.probe_environment', side_effect=fake_probe({
                  'torch_version': '2.11.0+cu128', 'cuda_version': '12.8', 'qwen_asr_version': '0.0.6', 'gpu_name': 'RTX 4090', 'gpu_error': None,
              })):
             st = cuda_setup.cuda_status(check_gpu=True)
@@ -88,10 +88,10 @@ class CudaSetupAndModelTests(unittest.TestCase):
                 calls.append(cmd)
                 return types.SimpleNamespace(returncode=1, stdout='', stderr='network down')
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
-                 patch('windows_app.cuda_setup.time.sleep'):
+                 patch('windows_app.pip_runner.time.sleep'):
                 with self.assertRaises(ClientError) as ctx:
                     cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_fail)
             self.assertIn('原有环境已保留', str(ctx.exception))
@@ -122,7 +122,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
                     stderr='',
                 )
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
                 with self.assertRaises(ClientError) as ctx:
@@ -150,7 +150,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
                     stderr='',
                 )
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
                  patch('windows_app.cuda_setup.os.replace', side_effect=PermissionError('file locked')):
@@ -165,7 +165,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             import os
             lock_path.write_text(str(os.getpid()), encoding='ascii')
             try:
-                with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+                with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                      patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                      patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
                     with self.assertRaises(ClientError) as ctx:
@@ -175,7 +175,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
                 lock_path.unlink(missing_ok=True)
 
             # 5. Successful swap replaces old env cleanly.
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
                 res = cuda_setup.install_cuda(mirror='cn', repair=True, runner=fake_ok)
@@ -241,7 +241,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
                 return runner
 
             # 1. Empty staging MUST fail even though sitecustomize.py auto-mounts valid old cuda-site.
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
                 with self.assertRaises(ClientError):
@@ -251,7 +251,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             self.assertEqual(list(root.glob('cuda-site.backup-*')), [])
 
             # 2. Valid metadata + broken qwen_asr module MUST fail and preserve old cuda-site.
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
                 with self.assertRaises(ClientError) as ctx:
@@ -276,7 +276,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
                     raise OSError('disk busy on second move')
                 return real_replace(src, dst)
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
                  patch('windows_app.cuda_setup.os.replace', side_effect=fail_second_replace):
@@ -301,7 +301,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
                     raise OSError('simulated rollback error')
                 return real_replace(src, dst)
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
                  patch('windows_app.cuda_setup.os.replace', side_effect=fail_swap_and_rollback):
@@ -319,7 +319,7 @@ class CudaSetupAndModelTests(unittest.TestCase):
             real_replace(backups[0], site)
 
             # 5. Valid staging install succeeds cleanly without requiring a GPU.
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache):
                 res = cuda_setup.install_cuda(
@@ -336,28 +336,28 @@ class CudaSetupAndModelTests(unittest.TestCase):
             self.assertEqual(res['state'], 'cuda_build_no_gpu')
 
     def test_cuda_setup_pid_alive_exact_csv_match(self):
-        from windows_app import cuda_setup
+        from windows_app import env_tasks
 
         csv_out = '"python.exe","1234","Console","1","12,340 K"\n'
-        with patch.object(cuda_setup.os, 'name', 'nt'), \
-             patch('windows_app.cuda_setup.subprocess.run', return_value=types.SimpleNamespace(returncode=0, stdout=csv_out)):
-            self.assertFalse(cuda_setup._pid_alive(12))
-            self.assertFalse(cuda_setup._pid_alive(340))
-            self.assertTrue(cuda_setup._pid_alive(1234))
+        with patch.object(env_tasks.os, 'name', 'nt'), \
+             patch('windows_app.env_tasks.subprocess.run', return_value=types.SimpleNamespace(returncode=0, stdout=csv_out)):
+            self.assertFalse(env_tasks._pid_alive(12))
+            self.assertFalse(env_tasks._pid_alive(340))
+            self.assertTrue(env_tasks._pid_alive(1234))
 
     def test_cuda_pid_alive_uses_utf8_replace_and_catches_unicode_error(self):
-        from windows_app import cuda_setup
+        from windows_app import env_tasks
 
-        with patch('windows_app.cuda_setup.os.name', 'nt'), \
-             patch('windows_app.cuda_setup.subprocess.run') as mock_run:
+        with patch('windows_app.env_tasks.os.name', 'nt'), \
+             patch('windows_app.env_tasks.subprocess.run') as mock_run:
             mock_run.return_value = types.SimpleNamespace(stdout='"python.exe","12345","Console","1","100 K"\n')
-            self.assertTrue(cuda_setup._pid_alive(12345))
+            self.assertTrue(env_tasks._pid_alive(12345))
             _, kwargs = mock_run.call_args
             self.assertEqual(kwargs.get('encoding'), 'utf-8')
             self.assertEqual(kwargs.get('errors'), 'replace')
 
             mock_run.side_effect = UnicodeDecodeError('gbk', b'\xff', 0, 1, 'illegal multibyte')
-            self.assertFalse(cuda_setup._pid_alive(12345))
+            self.assertFalse(env_tasks._pid_alive(12345))
 
     def test_cuda_setuptools_and_no_build_isolation_contract(self):
         from windows_app import cuda_setup
@@ -518,7 +518,7 @@ class EnvProgressTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root):
+            with patch('windows_app.env_tasks.app_data_root', return_value=root):
                 idle = cuda_setup.read_env_progress()
                 self.assertFalse(idle['active'])
                 self.assertEqual(idle['stage'], 'idle')
@@ -579,7 +579,7 @@ class EnvProgressTests(unittest.TestCase):
                     stderr='',
                 )
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.cuda_site_dir', return_value=site), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
                  patch('windows_app.cuda_setup.managed_bin_dir', return_value=bin_dir), \
@@ -600,11 +600,11 @@ class EnvProgressTests(unittest.TestCase):
             def fake_fail(cmd, **_kwargs):
                 return types.SimpleNamespace(returncode=1, stdout='', stderr='boom')
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.managed_bin_dir', return_value=bin_dir), \
                  patch('windows_app.cuda_setup.pip_cache_dir', return_value=cache), \
                  patch('windows_app.cuda_setup.shutil.which', return_value=None), \
-                 patch('windows_app.cuda_setup.time.sleep'), \
+                 patch('windows_app.pip_runner.time.sleep'), \
                  patch('windows_app.cuda_setup.write_env_progress', side_effect=capture):
                 with self.assertRaises(ClientError):
                     cuda_setup.install_ffmpeg(mirror='cn', runner=fake_fail)
@@ -646,7 +646,7 @@ class EnvProgressTests(unittest.TestCase):
                 snapshots.append(snap)
                 return snap
 
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root), \
+            with patch('windows_app.env_tasks.app_data_root', return_value=root), \
                  patch('windows_app.cuda_setup.write_env_progress', side_effect=capture), \
                  patch.dict('sys.modules', {'huggingface_hub': fake_hf}), \
                  patch('windows_app.cuda.resolve_model', return_value=model_dir):
@@ -666,7 +666,7 @@ class EnvProgressTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch('windows_app.cuda_setup.app_data_root', return_value=root):
+            with patch('windows_app.env_tasks.app_data_root', return_value=root):
                 cuda_setup.write_env_progress(
                     'cuda', active=True, stage='downloading', stage_label='CUDA 下载中', percent=30.0
                 )

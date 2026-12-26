@@ -118,10 +118,58 @@
     const link = e.target.closest('[data-link]');
     if (link) { e.preventDefault(); const t = link.closest('.turn'); if (t) post('link', t.dataset.turnId, link.dataset.link); }
   });
+  const renderTurn = (rec, t, isLast, isBusy) => {
+    const { parts: p, keys: k } = rec;
+    const q = String(t.question ?? '');
+    if (k.q !== q) { p.bubble.textContent = q; k.q = q; }
+    const srcs = Array.isArray(t.sources) ? t.sources : [];
+    const sKey = JSON.stringify(srcs);
+    if (k.s !== sKey) { p.uChips.replaceChildren(...srcs.map(mkChip)); p.uChips.hidden = srcs.length === 0; k.s = sKey; }
+    const tools = Array.isArray(t.tools) ? t.tools : [];
+    const tKey = JSON.stringify(tools);
+    if (k.t !== tKey) {
+      p.tools.hidden = tools.length === 0;
+      p.tSum.textContent = `步骤记录 (${tools.length})`;
+      p.tList.replaceChildren(...tools.map(x => { const li = document.createElement('li'); li.textContent = String(x); return li; }));
+      k.t = tKey;
+    }
+    const ans = String(t.answer ?? '');
+    const wait = isLast && isBusy && !ans;
+    const aKey = wait ? '\u0000WAIT' : ans;
+    if (k.a !== aKey) {
+      if (wait) { const s = document.createElement('span'); s.className = 'thinking'; s.textContent = '正在思考'; p.ans.replaceChildren(s); }
+      else renderSafeMD(p.ans, ans);
+      p.ans.hidden = !wait && !ans;
+      k.a = aKey;
+    }
+    const err = t.error ? String(t.error) : '';
+    if (k.e !== err) { p.err.textContent = err; p.err.hidden = !err; k.e = err; }
+    const refs = Array.isArray(t.references) ? t.references : [];
+    const rKey = JSON.stringify(refs);
+    if (k.r !== rKey) {
+      p.refs.hidden = refs.length === 0;
+      if (refs.length) { const l = document.createElement('span'); l.className = 'refs-l'; l.textContent = '参考'; p.refs.replaceChildren(l, ...refs.map(mkChip)); }
+      else p.refs.replaceChildren();
+      k.r = rKey;
+    }
+    const fav = Boolean(t.favorite);
+    if (k.f !== fav) { p.bFav.classList.toggle('fav-on', fav); const tip = fav ? '取消收藏' : '收藏'; p.bFav.title = tip; p.bFav.setAttribute('aria-label', tip); k.f = fav; }
+    const rState = `${isLast}|${isLast && isBusy}`;
+    if (k.rs !== rState) { p.bRetry.hidden = !isLast; p.bRetry.disabled = isLast && isBusy; k.rs = rState; }
+    const m = String(t.model ?? '');
+    if (k.m !== m) { p.model.textContent = m; p.model.hidden = !m; k.m = m; }
+  };
   window.update = (turns, busy) => {
-    let list;
-    try { list = typeof turns === 'string' ? JSON.parse(turns) : Array.isArray(turns) ? turns : []; } catch { list = []; }
-    if (!Array.isArray(list) || list.length === 0) {
+    const list = typeof turns === 'string' ? JSON.parse(turns) : turns;
+    // Arrays replace the transcript. A single turn only updates the active tail.
+    if (!Array.isArray(list)) {
+      const rec = state.get(lastTailId);
+      if (!rec || list.id !== lastTailId) return;
+      renderTurn(rec, list, true, busy);
+      if (stickBottom) requestAnimationFrame(scrollToEnd);
+      return;
+    }
+    if (!list.length) {
       listEl.replaceChildren(); state.clear(); emptyEl.hidden = false; lastFirstId = ''; lastTailId = ''; stickBottom = true; return;
     }
     emptyEl.hidden = true;
@@ -138,45 +186,7 @@
       const isLast = idx === list.length - 1;
       let rec = state.get(id);
       if (!rec) { rec = createTurn(id); state.set(id, rec); }
-      const { parts: p, keys: k } = rec;
-      const q = String(t.question ?? '');
-      if (k.q !== q) { p.bubble.textContent = q; k.q = q; }
-      const srcs = Array.isArray(t.sources) ? t.sources : [];
-      const sKey = JSON.stringify(srcs);
-      if (k.s !== sKey) { p.uChips.replaceChildren(...srcs.map(mkChip)); p.uChips.hidden = srcs.length === 0; k.s = sKey; }
-      const tools = Array.isArray(t.tools) ? t.tools : [];
-      const tKey = JSON.stringify(tools);
-      if (k.t !== tKey) {
-        p.tools.hidden = tools.length === 0;
-        p.tSum.textContent = `步骤记录 (${tools.length})`;
-        p.tList.replaceChildren(...tools.map(x => { const li = document.createElement('li'); li.textContent = String(x); return li; }));
-        k.t = tKey;
-      }
-      const ans = String(t.answer ?? '');
-      const wait = isLast && isBusy && !ans;
-      const aKey = wait ? '\u0000WAIT' : ans;
-      if (k.a !== aKey) {
-        if (wait) { const s = document.createElement('span'); s.className = 'thinking'; s.textContent = '正在思考'; p.ans.replaceChildren(s); }
-        else renderSafeMD(p.ans, ans);
-        p.ans.hidden = !wait && !ans;
-        k.a = aKey;
-      }
-      const err = t.error ? String(t.error) : '';
-      if (k.e !== err) { p.err.textContent = err; p.err.hidden = !err; k.e = err; }
-      const refs = Array.isArray(t.references) ? t.references : [];
-      const rKey = JSON.stringify(refs);
-      if (k.r !== rKey) {
-        p.refs.hidden = refs.length === 0;
-        if (refs.length) { const l = document.createElement('span'); l.className = 'refs-l'; l.textContent = '参考'; p.refs.replaceChildren(l, ...refs.map(mkChip)); }
-        else p.refs.replaceChildren();
-        k.r = rKey;
-      }
-      const fav = Boolean(t.favorite);
-      if (k.f !== fav) { p.bFav.classList.toggle('fav-on', fav); const tip = fav ? '取消收藏' : '收藏'; p.bFav.title = tip; p.bFav.setAttribute('aria-label', tip); k.f = fav; }
-      const rState = `${isLast}|${isLast && isBusy}`;
-      if (k.rs !== rState) { p.bRetry.hidden = !isLast; p.bRetry.disabled = isLast && isBusy; k.rs = rState; }
-      const m = String(t.model ?? '');
-      if (k.m !== m) { p.model.textContent = m; p.model.hidden = !m; k.m = m; }
+      renderTurn(rec, t, isLast, isBusy);
       const cur = listEl.children[idx];
       if (cur !== rec.el) listEl.insertBefore(rec.el, cur || null);
     });

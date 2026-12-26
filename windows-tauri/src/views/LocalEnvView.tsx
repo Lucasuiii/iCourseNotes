@@ -163,6 +163,8 @@ export function LocalEnvView({
   const isPersonal = settings.workspace_mode === 'personal';
   const missing = new Set(settings.missing);
   const cuda = settings.cuda_env;
+  const probeFailed = cuda?.state === 'probe_failed';
+  const cudaPending = cuda?.state === 'pending' || probeFailed;
   const cudaReady = cuda?.state === 'ready';
   const cudaNeedsRepair = cuda?.state === 'cpu_torch_mismatch' || cuda?.state === 'incomplete';
   const ffmpegOk = Boolean(settings.ffmpeg_path) || !missing.has('ffmpeg');
@@ -307,13 +309,21 @@ export function LocalEnvView({
         </div>
       </div>
 
-      {!cuda?.gpu_available && (
-        <div className="card-subtle row-between" style={{ gap: 12 }}>
+      {cudaPending ? (
+        <div className="card-subtle row-between" role="status" aria-live="polite" style={{ gap: 12 }}>
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-            当前未检测到可用 NVIDIA GPU。<strong>无需安装 CUDA 也可完整使用笔记阅读、云端同步、批注、PDF 导出与 AI 润色。</strong>
-            若本机配备 NVIDIA 显卡，可在下方一键准备加速依赖。
+            {probeFailed ? cuda?.message : '正在检测本机 CUDA 与 NVIDIA GPU 环境，检测完成后将自动更新状态…'}
           </div>
         </div>
+      ) : (
+        !cuda?.gpu_available && (
+          <div className="card-subtle row-between" style={{ gap: 12 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              当前未检测到可用 NVIDIA GPU。<strong>无需安装 CUDA 也可完整使用笔记阅读、云端同步、批注、PDF 导出与 AI 润色。</strong>
+              若本机配备 NVIDIA 显卡，可在下方一键准备加速依赖。
+            </div>
+          </div>
+        )
       )}
 
       {actionError && <TaskErrorBanner message={actionError} onDismiss={() => setActionError('')} />}
@@ -352,7 +362,9 @@ export function LocalEnvView({
             <div>
               <h3 className="section-heading">CUDA 推理引擎（PyTorch + Qwen3-ASR）</h3>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                {cuda?.message || '独立安装于用户目录，升级客户端不会丢失'}
+                {cudaPending
+                  ? cuda?.message || '正在检测 CUDA 推理引擎与 GPU 状态…'
+                  : cuda?.message || '独立安装于用户目录，升级客户端不会丢失'}
               </div>
             </div>
           </div>
@@ -360,14 +372,21 @@ export function LocalEnvView({
         </div>
 
         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <span className={`pill ${cuda?.deps_installed ? 'pill-ok' : 'pill-muted'}`}>
-            {cuda?.deps_installed ? '✓' : '○'} 依赖已安装{cuda?.torch_version ? `（torch ${cuda.torch_version}）` : ''}
+          <span className={`pill ${cudaPending ? 'pill-muted' : cuda?.deps_installed ? 'pill-ok' : 'pill-muted'}`}>
+            {cudaPending ? '…' : cuda?.deps_installed ? '✓' : '○'} {cudaPending ? (probeFailed ? '依赖未知' : '依赖检测中') : '依赖已安装'}
+            {!cudaPending && cuda?.torch_version ? `（torch ${cuda.torch_version}）` : ''}
           </span>
-          <span className={`pill ${cuda?.cuda_build ? 'pill-ok' : cudaNeedsRepair ? 'pill-warn' : 'pill-muted'}`}>
-            {cuda?.cuda_build ? '✓' : '!'} CUDA 构建{cuda?.cuda_version ? `（${cuda.cuda_version}）` : ''}
+          <span
+            className={`pill ${
+              cudaPending ? 'pill-muted' : cuda?.cuda_build ? 'pill-ok' : cudaNeedsRepair ? 'pill-warn' : 'pill-muted'
+            }`}
+          >
+            {cudaPending ? '…' : cuda?.cuda_build ? '✓' : '!'} {cudaPending ? (probeFailed ? 'CUDA 未知' : 'CUDA 检测中') : 'CUDA 构建'}
+            {!cudaPending && cuda?.cuda_version ? `（${cuda.cuda_version}）` : ''}
           </span>
-          <span className={`pill ${cuda?.gpu_available ? 'pill-ok' : 'pill-muted'}`}>
-            {cuda?.gpu_available ? '✓' : '○'} GPU 可用{cuda?.gpu_name ? `（${cuda.gpu_name}）` : ''}
+          <span className={`pill ${cudaPending ? 'pill-muted' : cuda?.gpu_available ? 'pill-ok' : 'pill-muted'}`}>
+            {cudaPending ? '…' : cuda?.gpu_available ? '✓' : '○'} {cudaPending ? (probeFailed ? 'GPU 未知' : 'GPU 检测中') : 'GPU 可用'}
+            {!cudaPending && cuda?.gpu_name ? `（${cuda.gpu_name}）` : ''}
           </span>
         </div>
 
@@ -387,11 +406,11 @@ export function LocalEnvView({
             安装目录：{cuda?.site_dir || '%LOCALAPPDATA%\\iCourseNotes\\cuda-site'}
           </span>
           <div className="row" style={{ gap: 8 }}>
-            {(cuda?.deps_installed || cudaNeedsRepair) && (
+            {!cudaPending && (cuda?.deps_installed || cudaNeedsRepair) && (
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={cudaBusy}
+                disabled={cudaBusy || cudaPending}
                 onClick={() => runTask('cuda', () => onInstallCuda({ mirror, repair: true }))}
               >
                 <Wrench size={13} /> {cudaBusy ? '处理中…' : '修复重装'}
@@ -399,11 +418,18 @@ export function LocalEnvView({
             )}
             <button
               type="button"
-              className={`btn btn-sm ${cudaReady ? '' : 'btn-primary'}`}
-              disabled={cudaBusy}
+              className={`btn btn-sm ${cudaReady || cudaPending ? '' : 'btn-primary'}`}
+              disabled={cudaBusy || cudaPending}
               onClick={() => runTask('cuda', () => onInstallCuda({ mirror, repair: false }))}
             >
-              <Download size={13} /> {cudaBusy ? '安装中（可能需要数分钟）…' : cudaReady ? '检查更新' : '一键安装 CUDA 依赖'}
+              <Download size={13} />{' '}
+              {cudaPending
+                ? (probeFailed ? '等待重新检查' : '检测中…')
+                : cudaBusy
+                  ? '安装中（可能需要数分钟）…'
+                  : cudaReady
+                    ? '检查更新'
+                    : '一键安装 CUDA 依赖'}
             </button>
           </div>
         </div>

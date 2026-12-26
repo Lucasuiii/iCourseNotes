@@ -258,7 +258,7 @@ export interface AISettings {
 }
 
 export interface CudaEnvStatus {
-  state: 'ready' | 'cuda_build_no_gpu' | 'cpu_torch_mismatch' | 'incomplete' | 'not_installed';
+  state: 'pending' | 'probe_failed' | 'ready' | 'cuda_build_no_gpu' | 'cpu_torch_mismatch' | 'incomplete' | 'not_installed';
   deps_installed: boolean;
   cuda_build: boolean;
   gpu_available: boolean;

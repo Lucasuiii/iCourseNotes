@@ -24,6 +24,7 @@ import { useRecognitionActions } from './hooks/useRecognitionActions';
 import { useShortcuts } from './hooks/useShortcuts';
 import { useSyncWorkspace } from './hooks/useSyncWorkspace';
 import { useThemePreferences } from './hooks/useThemePreferences';
+import { useDesktopUpdates } from './hooks/useDesktopUpdates';
 import { useWorkspaceSettings } from './hooks/useWorkspaceSettings';
 import { resolveHandoutDestination } from './lib/aiContract';
 import { executeAnnotationSummaryExport, executeNoteExport } from './lib/exportActions';
@@ -143,6 +144,7 @@ export default function App() {
     monitor.invalidateReady();
   }, [monitor]);
 
+  const updates = useDesktopUpdates(toast);
   const workspaceSettings = useWorkspaceSettings({ invalidateReady, toast });
   const {
     settings,
@@ -261,7 +263,7 @@ export default function App() {
         // worker contacts Fudan WebVPN. Derive initial courses from local data.
         const [mats, cfg, prm, prof, accs] = await Promise.all([
           rpc.call<Record<string, MaterialFile[]>>('materials.references'),
-          rpc.call<SettingsSnapshot>('settings.get'),
+          rpc.call<SettingsSnapshot>('settings.get', { fast: true }),
           rpc.call<SummaryPromptsSnapshot>('prompts.get'),
           rpc.call<GithubProfile | null>('profile.github'),
           rpc.call<{ accounts: AccountInfo[] }>('accounts.list'),
@@ -663,6 +665,7 @@ export default function App() {
 
               {wbTab === 'about' && (
                 <AboutFeaturesView
+                  updates={updates}
                   prefs={prefs}
                   repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
                   onUpdatePrefs={(p) => void updatePrefs(p)}

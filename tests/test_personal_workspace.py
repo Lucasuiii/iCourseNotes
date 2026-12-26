@@ -84,6 +84,7 @@ class PersonalTests(unittest.TestCase):
             control.mkdir()
             (control/'repo').symlink_to(repo)
             (control/'source.json').write_text('{"sha":"test"}')
+            (control/'local-pending.json').write_text('[]')
             shutil.copy(repo/'macos-app/bridge/templates/inventory.py', control)
             library = Store(Path(tmp)/'local-app/personal-notes', 'k'*48)
             library.save('index.enc', {'lectures':[{'course_id':'10','sub_id':'1'}]})

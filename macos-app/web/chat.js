@@ -18,17 +18,24 @@
     const h = window.webkit?.messageHandlers?.chat;
     if (h) h.postMessage({ action, id: String(id), value: String(value) });
   };
+  // DOMPurify accepts local fragments. Only adapt actual Markdown link
+  // destinations in this chat page, never code samples or visible prose.
+  window.marked?.use({
+    walkTokens(token) {
+      if (token.type === 'link' && /^note:[\w.-]+$/.test(token.href)) token.href = '#' + token.href;
+    }
+  });
   const safeLink = (raw) => {
     if (typeof raw !== 'string') return '';
     const s = raw.trim();
     if (!s || s.length > 2048 || /[\u0000-\u001f\u007f]/.test(s)) return '';
-    if (/^note:/i.test(s)) return s.length > 5 && /^note:[^\s<>"'\\`]+$/i.test(s) ? s : '';
+    if (/^#note:[\w.-]+$/.test(s)) return s.slice(1);
     try { const u = new URL(s); return u.protocol === 'https:' && u.hostname && !u.username && !u.password ? u.href : ''; } catch { return ''; }
   };
   const renderSafeMD = (el, text) => {
     const api = window.ICS?.render;
-    let html = api?.renderMarkdown ? String(api.renderMarkdown((text || '').replace(/\]\(note:([\w.-]+)\)/g, '](https://note.invalid/$1)'))) : '';
     if (!api?.renderMarkdown) { el.textContent = text || ''; return; }
+    let html = String(api.renderMarkdown(text || ''));
     if (window.DOMPurify?.sanitize) {
       html = window.DOMPurify.sanitize(html, { ALLOWED_TAGS: [...ALLOWED_TAGS], ALLOWED_ATTR: [...ALLOWED_ATTR], FORBID_TAGS: [...DROP_TAGS], FORBID_ATTR, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false });
     }
@@ -39,7 +46,7 @@
       const url = safeLink(a.getAttribute('href'));
       a.removeAttribute('href');
       if (!url) continue;
-      a.dataset.link = url.replace(/^https:\/\/note\.invalid\//, 'note:');
+      a.dataset.link = url;
       a.className = 'md-link';
       a.title = a.dataset.link;
       a.tabIndex = 0;

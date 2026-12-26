@@ -92,7 +92,7 @@ name: Qwen Production Pipeline Validation
     - 'tests/test_automatic_glossary.py'
     - 'tests/test_homework_vision.py'
     - 'tests/test_doubao_asr.py'
-    - 'tests/test_qwen_production_pipeline.py'
+    - 'tests/test_qwen_production_*.py'
     - 'tests/test_qwen_prepared_bundle.py'
   pull_request:
     paths:
@@ -146,7 +146,7 @@ name: Qwen Production Pipeline Validation
     - 'tests/test_automatic_glossary.py'
     - 'tests/test_homework_vision.py'
     - 'tests/test_doubao_asr.py'
-    - 'tests/test_qwen_production_pipeline.py'
+    - 'tests/test_qwen_production_*.py'
     - 'tests/test_qwen_prepared_bundle.py'
 permissions:
   contents: read
@@ -337,7 +337,7 @@ jobs:
     - name: Historical preview, encrypted approval, backup and atomic replacement
       run: PYTHONPATH=tests python -m unittest test_history_refresh
     - name: Isolated SQLite, encrypted artifacts and local Git conflict tests
-      run: python -m unittest discover -s tests -p test_qwen_production_pipeline.py
+      run: python -m unittest discover -s tests -p 'test_qwen_production_*.py'
     - name: Prepared audio volumes, artifact transfer and failure retention
       run: python -m unittest discover -s tests -p test_qwen_prepared_bundle.py
     - name: Original shard invariants and independent course scheduling

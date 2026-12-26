@@ -2,7 +2,7 @@
 
 将复旦 iCourse 课堂录播整理为结构化中文复习笔记：自动生成带 **LaTeX 公式**、**课堂板书/课件原图**与**作业提醒**的课程讲义，支持 **Apple Silicon Mac / NVIDIA Windows 本地加速识别**、**GitHub Actions 云端自动巡检**与**网页端本地解密阅读**，亦可直接调用本机 **Antigravity (`agy`) / Claude Code / Codex** 免 LLM API 密钥成稿。
 
-> **合规与使用声明**：本工具**仅供个人学习与复习使用**，仅限用于本人有权访问的课程。**严禁下载、留存、传播课程视频或课件，严禁在树洞、班级群、大群或社交媒体等渠道发布或传播**，亦不得实施任何违反 iCourse 用户协议及学校规定的行为。
+> **合规与使用声明**：本工具**仅供个人学习与复习使用**，仅限用于本人有权访问的课程。**严禁下载、留存、传播课程视频或课件，严禁大规模传播**，亦不得实施任何违反 iCourse 用户协议及学校规定的行为。
 
 [打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 版 (v2.2.1)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.1) · [下载 Windows 版 (v2.0.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0) · [macOS 说明](macos-app/README.md) · [Windows 说明](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
@@ -15,7 +15,7 @@
 - **三端无缝阅读与批注**：网页端（含 PWA 离线模式）、macOS、Windows 共用同一套阅读器排版，支持全文与概念关联检索、段内批注高亮、三端加密同步，以及一键导出 Markdown（含图包）和带章节书签的合并 PDF。
 - **课程资料与讲义润色**：支持导入或引用课程 PDF / Markdown / TXT 资料，结合 AI 自动匹配或手动指定讲义页码，对已有摘要进行原页级补充润色。
 - **本地高速识别 & 多路线成稿**：Apple Silicon 使用 MLX (`bf16`)、Windows 使用 PyTorch CUDA 加速转写；支持本机 `agy` / `claude` / `codex` 免 API 密钥成稿，也支持 DeepSeek / OpenAI 兼容 / Anthropic 兼容接口按任务分配模型。
-- **云端无人值守与云地协同**：支持 GitHub Actions 每日 `18:00 (UTC+8)` 自动巡检与邮件 PDF 投递；本机工作区与云端共享加密 `data` 分支，自带占位防重与并排冲突比对。
+- **云端协同**：支持 GitHub Actions 每日 `18:00 (UTC+8)` 自动巡检与邮件 PDF 投递；本机工作区与云端共享加密 `data` 分支，自带占位防重与并排冲突比对。
 
 ---
 

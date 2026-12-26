@@ -74,6 +74,20 @@ for (const name of ['github.js','app-state.js','app-loader.js','app-navigation.j
   app.resetCourseOrder();
   assert.equal(app.hasManualOrder,false);
   assert.deepEqual(ids(app.courses),[2,1,3,4]);
+  const orderKey = app._courseOrderKey();
+  const invalidOnly = '[null,true,false,{},[],1e309]';
+  w.localStorage.setItem(orderKey, invalidOnly);
+  const invalidIds = ['null','true','false','[object Object]','','Infinity'];
+  app._sortCoursesByStar(invalidIds.map(course_id => ({course_id})));
+  assert.equal(app.hasManualOrder,false);
+  const mixedSaved = '[null,true,false,{},[],1e309,4,"1","4"]';
+  w.localStorage.setItem(orderKey, mixedSaved);
+  assert.deepEqual(ids(app._sortCoursesByStar([...list,{course_id:5}])),[2,4,1,3,5]);
+  assert.equal(app.hasManualOrder,true);
+  assert.equal(w.localStorage.getItem(orderKey),mixedSaved);
+  w.localStorage.setItem(orderKey, '["1",4,1]');
+  assert.deepEqual(ids(app._sortCoursesByStar([...list,{course_id:5}])),[2,1,4,3,5]);
+  app.resetCourseOrder();
   const searches=[];
   w.ICS.db={searchSummaries:(...args)=>{
     searches.push(args);

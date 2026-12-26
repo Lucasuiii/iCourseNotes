@@ -1,0 +1,89 @@
+import XCTest
+import WebKit
+@testable import ICourseNotes
+
+final class SQWebTests: XCTestCase {
+    @MainActor
+    func testReaderAndTranscript() async throws {
+        guard ProcessInfo.processInfo.environment["ICOURSE_TEST_WEBKIT"] == "1" else {
+            throw XCTSkip("Requires a macOS window session")
+        }
+        final class Sink: NSObject, WKScriptMessageHandler {
+            var events = [[String: Any]]()
+            func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+                if let data = m.body as? [String: Any] { events.append(data) }
+            }
+        }
+        _ = NSApplication.shared
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let fm = FileManager.default
+        let web = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        try fm.copyItem(at: root.deletingLastPathComponent().appending(path: "frontend/reader"), to: web)
+        defer { try? fm.removeItem(at: web) }
+        for name in ["chat.js", "chat.html"] {
+            try fm.copyItem(at: root.appending(path: "web/" + name), to: web.appending(path: name))
+        }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let sink = Sink()
+        for name in ["ics", "chat"] { config.userContentController.add(sink, name: name) }
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: config)
+        func load(_ name: String, _ ready: String) async throws {
+            view.loadFileURL(web.appending(path: name), allowingReadAccessTo: web)
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(60))
+                if try await view.evaluateJavaScript(ready) as? Bool == true { return }
+            }
+            XCTFail("Not ready: " + name)
+        }
+        try await load("reader.html", "!!window.ICSApp")
+        _ = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## First\n\nExample $x^2$ here\n\n### Next\n\nLast paragraph',title:'Fixture'},
+          {readerID:'d1',allAnnotations:[],sideQuestion:true,relatedLookup:true});
+        window.copyFixture = () => {
+          const sel = window.getSelection(), range = document.createRange();
+          range.selectNodeContents(document.querySelector('#prose p'));
+          sel.removeAllRanges(); sel.addRange(range);
+          const event = new Event('copy',{bubbles:true,cancelable:true});
+          let copied = '';
+          Object.defineProperty(event,'clipboardData',{value:{setData:(_,s)=>{copied=s}}});
+          document.dispatchEvent(event);
+          return copied;
+        };
+        true
+        """#)
+        let closed = try await view.evaluateJavaScript("copyFixture()") as? String
+        XCTAssertTrue(closed?.contains("$x^2$") == true)
+        let opened = try await view.evaluateJavaScript("ICSApp.setQuestions(true,true); copyFixture()") as? String
+        XCTAssertEqual(closed, opened)
+        _ = try await view.evaluateJavaScript("ICSApp.setQuestions(true,false); copyFixture(); ICSApp.setQuestions(false,true); copyFixture()")
+        let quotes = sink.events.filter { $0["type"] as? String == "questionQuote" }
+        XCTAssertEqual(quotes.count, 1)
+        XCTAssertEqual(quotes.first?["quote"] as? String, closed)
+        let outline = sink.events.first { $0["type"] as? String == "questionOutline" }
+        XCTAssertEqual((outline?["items"] as? [[String: Any]])?.count, 2)
+        _ = try await view.evaluateJavaScript("document.querySelector('#prose p').dispatchEvent(new MouseEvent('mouseup',{bubbles:true})); true")
+        for _ in 0..<25 {
+            try await Task.sleep(for: .milliseconds(30))
+            if try await view.evaluateJavaScript("!!document.querySelector('[data-act=ask]:not([hidden])')") as? Bool == true { break }
+        }
+        _ = try await view.evaluateJavaScript("document.querySelector('[data-act=ask]').click(); true")
+        let asked = sink.events.last { $0["type"] as? String == "questionQuote" }
+        XCTAssertEqual(asked?["copied"] as? Bool, false)
+        XCTAssertTrue((asked?["quote"] as? String)?.contains("$x^2$") == true)
+        let draft = try await view.evaluateJavaScript("ICSApp.draftAnswer('d1','Synthetic answer',null); document.querySelector('#ics-modal-input').value")
+        XCTAssertEqual(draft as? String, "Synthetic answer")
+        try await load("chat.html", "!!window.update")
+        let counts = try await view.evaluateJavaScript(#"""
+        window.turn={id:'1',question:'Example',answer:'$x^2$\n\n|A|B|\n|-|-|\n|1|2|\n\n```js\nlet n=1\n```\n\n[来源](note:d1) [站点](https://example.org) <img src="https://invalid.invalid" onerror="window.BAD=1"><style>body{display:none}</style>',tools:['读取目录']};
+        window.update([turn],true);
+        document.querySelector('details').open=true;
+        turn.answer+='\n\n更新';
+        window.update([turn],false);
+        document.querySelector('[data-action=copy]').click();
+        ['.katex','table','pre code','[data-link="note:d1"]','[data-link^="https"]','details[open]','.answer img,.answer style,.answer [onclick]'].map(x=>document.querySelectorAll(x).length)
+        """#) as? [Int]
+        XCTAssertEqual(counts, [1,1,1,1,1,1,0])
+        XCTAssertEqual(sink.events.last?["action"] as? String, "copy")
+    }
+}

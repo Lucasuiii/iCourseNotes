@@ -1,0 +1,151 @@
+import unittest
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from side_context import Context
+
+def _notes():
+    return {
+        "data:1": ("c1", "CS1", "AlphaNote", "2026-01-01", "# AlphaHead\nAlphaBody", "TX_SECRET", "ASR_SECRET", "AN_SECRET", "FIG_SECRET"),
+        "local:2": ("c1", "CS1", "PeerNote", "2026-01-02", "# PeerHead\nPeerBody", "", "", "", ""),
+        "external:3": ("c2", "CS2", "OtherNote", "2026-01-03", "# OtherHead\nOTHER_BODY_SECRET", "", "", "", ""),
+        "archive:4": ("c2", "CS2", "ArchiveNote", "2026-01-04", "# ExtraHead\nEXTRA_BODY", "", "", "", ""),
+    }
+
+class FakeRepo:
+    def __init__(self, summary=None):
+        self.data, self.lists, self.calls = _notes(), 0, []
+        if summary is not None:
+            row = list(self.data["data:1"])
+            row[4] = summary
+            self.data["data:1"] = tuple(row)
+
+    def list_notes(self):
+        self.lists += 1
+        return {"notes": [{"note_id": k, "course_id": v[0], "course_title": v[1], "title": v[2], "date": v[3]} for k, v in self.data.items()]}
+
+    def read_note(self, note_id, include_annotations=False, include_transcript=False, include_asr=False):
+        self.calls.append((note_id, include_annotations, include_transcript, include_asr))
+        v = self.data[note_id]
+        return {"summary": v[4], "annotations": [{"quote": "AQ1", "note": v[7]}] if include_annotations and v[7] else [], "transcript": v[5] if include_transcript else "", "asr_transcript": v[6] if include_asr else "", "figures": [{"index": 1, "caption": v[8]}] if v[8] else []}
+
+def _req(scope="library", extras=(), sources=(), question="Q1", transcript=False, annotations=False, figures=False):
+    turn = {"question": question, "sources": list(sources), "model": "m", "answer": ""}
+    return {"noteID": "d1", "scope": scope, "extras": list(extras), "sources": list(sources), "turns": [turn], "transcript": transcript, "annotations": annotations, "figures": figures, "web": False}
+
+class TestSideContext(unittest.TestCase):
+    def test_library_scope_bounds_and_ids(self):
+        repo = FakeRepo()
+        prompt = Context(repo, _req("library")).prompt()
+        self.assertLessEqual(len(prompt), 48000)
+        for need in ("AlphaBody", "PeerHead", "OtherNote", "note:d1"):
+            self.assertIn(need, prompt)
+        for bad in ("PeerBody", "OTHER_BODY_SECRET", "TX_SECRET", "ASR_SECRET", "AN_SECRET", "FIG_SECRET", "data:1", "local:2", "external:3", "archive:4"):
+            self.assertNotIn(bad, prompt)
+        self.assertFalse({"external:3", "archive:4"} & {c[0] for c in repo.calls})
+        self.assertTrue(all(not any(c[1:]) for c in repo.calls))
+
+    def test_course_scope_excludes_other_course(self):
+        repo = FakeRepo()
+        ctx = Context(repo, _req("course"))
+        prompt = ctx.prompt()
+        self.assertIn("PeerHead", prompt)
+        for bad in ("OtherNote", "OTHER_BODY_SECRET", "ArchiveNote", "EXTRA_BODY"):
+            self.assertNotIn(bad, prompt)
+        self.assertNotIn("external:3", [c[0] for c in repo.calls])
+        with self.assertRaises(ValueError):
+            ctx.read({"read": "g3", "kind": "summary", "offset": 0})
+        self.assertEqual(ctx.read({"read": "l2", "kind": "summary", "offset": 0})[2], "l2")
+
+    def test_note_scope_only_current_and_extras(self):
+        repo = FakeRepo()
+        ctx = Context(repo, _req("note", extras=["a4"]))
+        prompt = ctx.prompt()
+        for need in ("AlphaBody", "EXTRA_BODY"):
+            self.assertIn(need, prompt)
+        for bad in ("PeerNote", "PeerBody", "OtherNote", "OTHER_BODY_SECRET"):
+            self.assertNotIn(bad, prompt)
+        self.assertEqual({c[0] for c in repo.calls}, {"data:1", "archive:4"})
+        for denied in ("l2", "g3"):
+            with self.assertRaises(ValueError):
+                ctx.read({"read": denied, "kind": "summary", "offset": 0})
+        summary, text, rid = ctx.read({"read": "a4", "kind": "summary", "offset": 0})
+        self.assertTrue(summary and "EXTRA_BODY" in text and rid == "a4")
+
+    def test_selection_scope_no_repo_or_anchor_leak(self):
+        repo = FakeRepo()
+        src = {"noteID": "d1", "title": "AlphaNote", "quote": "SEL_QUOTE", "heading": "H1", "anchor": '{"sec":"ANCHOR_SECRET"}'}
+        ctx = Context(repo, _req("selection", extras=["a4"], sources=[src], question="SEL_Q", transcript=True, annotations=True, figures=True))
+        prompt = ctx.prompt()
+        self.assertTrue("SEL_QUOTE" in prompt and "SEL_Q" in prompt)
+        for bad in ("ANCHOR_SECRET", "anchor", "AlphaBody", "EXTRA_BODY", "PeerNote", "OtherNote", "TX_SECRET", "AN_SECRET", "FIG_SECRET"):
+            self.assertNotIn(bad, prompt)
+        self.assertEqual((repo.lists, repo.calls), (0, []))
+        with self.assertRaises(ValueError):
+            ctx.read({"read": "d1", "kind": "summary", "offset": 0})
+
+    def test_read_opt_in_flags_and_slice(self):
+        denied = Context(FakeRepo(), _req("note"))
+        for kind in ("transcript", "annotations", "figures", "unknown"):
+            with self.assertRaises(ValueError):
+                denied.read({"read": "d1", "kind": kind, "offset": 0})
+        allowed = Context(FakeRepo(), _req("note", transcript=True, annotations=True, figures=True))
+        for kind, token in (("transcript", "TX_SECRET"), ("annotations", "AN_SECRET"), ("figures", "FIG_SECRET")):
+            self.assertIn(token, allowed.read({"read": "d1", "kind": kind, "offset": 0})[1])
+        long_ctx = Context(FakeRepo("# H\n" + "X" * 60000), _req("note"))
+        self.assertLessEqual(len(long_ctx.prompt()), 48000)
+        chunk = long_ctx.read({"read": "d1", "kind": "summary", "offset": 100})[1]
+        self.assertTrue(0 < len(chunk) <= 10000)
+
+
+
+class SideTurnTests(unittest.TestCase):
+    def test_provider_events_exclude_thinking_and_terminal_errors(self):
+        from side_question import event, LoginRequired
+        self.assertEqual(event('agy', {'step_update': {'step_type': 'thinking', 'text_delta': 'secret'}}), ('', ''))
+        self.assertEqual(event('codex', {'type': 'item.completed', 'item': {
+            'type': 'agent_message', 'phase': 'final_answer', 'text': 'ok'}}), ('final', 'ok'))
+        self.assertEqual(event('claude', {'type': 'system', 'event': 'init'}), ('', ''))
+        with self.assertRaises(LoginRequired):
+            event('claude', {'type': 'result', 'is_error': True, 'result': 'Please run /login'})
+
+    def test_tool_scope_checked_before_any_read_and_not_forwarded(self):
+        from unittest.mock import patch
+        import side_question
+        repo = FakeRepo()
+        repo.bridge = type('Fixture', (), {'Refused': LookupError})
+        calls = ['{"read":"g3","kind":"summary"}', '{"read":"d1","kind":"transcript"}',
+                 '{"read":"l2","kind":"summary"}', 'Answer [出处](note:l2)']
+        with patch.object(side_question, 'generate', side_effect=calls) as model, patch.object(side_question, 'emit') as emit:
+            side_question.answer(repo, _req('course'), {'kind': 'agy'})
+        last_prompt = model.call_args.args[1]
+        self.assertIn('PeerBody', last_prompt)
+        self.assertNotIn('OTHER_BODY_SECRET', last_prompt)
+        self.assertNotIn('TX_SECRET', last_prompt)
+        emit.assert_any_call('reference', 'l2')
+        emit.assert_called_with('answer', calls[-1])
+
+    def test_no_background_tool_loop(self):
+        from unittest.mock import patch
+        import side_question
+        repo = FakeRepo()
+        with patch.object(side_question, 'generate', return_value='{"read":"d1","kind":"summary"}') as model, \
+                patch.object(side_question, 'emit'), self.assertRaises(ValueError):
+            side_question.answer(repo, _req(), {'kind': 'agy'})
+        self.assertEqual(model.call_count, 4)
+
+    def test_local_control_id_is_not_a_reader_id(self):
+        repo = FakeRepo()
+        repo.data['local:control-name'] = repo.data.pop('local:2')
+        original = repo.list_notes
+        def catalog():
+            data = original()
+            for item in data['notes']:
+                if item['note_id'] == 'local:control-name':
+                    item['sub_id'] = '2'
+            return data
+        repo.list_notes = catalog
+        ctx = Context(repo, _req())
+        self.assertIn('PeerBody', ctx.read({'read': 'l2', 'kind': 'summary'})[1])
+        self.assertNotIn('control-name', ctx.prompt())

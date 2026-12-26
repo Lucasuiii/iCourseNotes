@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor @Observable
 final class NotesToolbarBridge {
     let readerSession = ReaderScrollSession()
+    let questions = SQSession()
     var undoSignal = 0
     var canUndoHandout = false
     var canExportCurrent = false
@@ -224,7 +225,14 @@ struct RootView: View {
                         }
                         .help("返回搜索前读到的位置")
                     }
-                    if notesToolbar.showTocButton && !notesToolbar.summaryOpen {
+                    Button {
+                        notesToolbar.questions.open.toggle()
+                    } label: {
+                        Label("随读提问", systemImage: notesToolbar.questions.open ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
+                    }
+                    .disabled(model.selectedNote == nil || notesToolbar.summaryOpen)
+                    .help("随读提问")
+                    if notesToolbar.showTocButton && !notesToolbar.summaryOpen && !notesToolbar.questions.open {
                         Button { notesToolbar.onToggleToc?() } label: {
                             Label("目录", systemImage: "list.bullet.indent")
                         }

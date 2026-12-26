@@ -28,6 +28,7 @@ window.ICS.annotationEditor = (() => {
         '<button type="button" data-act="tag" data-tag="待复习" class="ics-pill-warn">待复习</button>' +
         '<button type="button" data-act="note" class="ics-pill-primary">+ 批注</button>' +
         '<span class="ics-pill-sep ics-related-sep" hidden>|</span>' +
+        '<button type="button" data-act="ask" hidden>提问</button>' +
         '<button type="button" data-act="related" class="ics-pill-related" hidden>查找相关内容</button>';
       document.body.appendChild(dom.selectionBar);
 
@@ -120,6 +121,7 @@ window.ICS.annotationEditor = (() => {
 
     function configureSelectionBarForAnchor(anchor) {
       const opts = store.currentOpts;
+      dom.selectionBar.querySelector('[data-act="ask"]').hidden = !opts.sideQuestion;
       const showRelated = opts.relatedLookup === true;
       const formulaOnly = opts.readOnly || !!(anchor && anchor.formulaOnly);
       dom.selectionBar.querySelectorAll('[data-act="hl"], [data-act="tag"], [data-act="note"], .ics-ann-sep').forEach(el => {
@@ -259,7 +261,7 @@ window.ICS.annotationEditor = (() => {
       previewNote();
     }
 
-    function openCreateDialog(anchor, initialTag) {
+    function openCreateDialog(anchor, initialTag, initialNote = '') {
       if (store.currentOpts.readOnly) return;
       ensureChrome();
       hideSelectionBar();
@@ -273,7 +275,7 @@ window.ICS.annotationEditor = (() => {
         suffix: anchor.suffix || '',
         formula_tex: anchor.formula_tex || '',
         tag: initialTag || '',
-        note: ''
+        note: initialNote
       };
       presentDialog();
     }
@@ -358,6 +360,11 @@ window.ICS.annotationEditor = (() => {
         const btn = e.target.closest('button');
         if (!btn || !pendingAnchor) return;
         const act = btn.dataset.act;
+        if (act === 'ask' && store.currentOpts.sideQuestion) {
+          window.ICSApp.askSelection(pendingAnchor);
+          hideSelectionBar();
+          return;
+        }
         if (act === 'hl' || act === 'tag') {
           const item = store.makePayload({
             kind: 'highlight',

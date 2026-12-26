@@ -38,6 +38,7 @@ struct NoteReaderPane: View {
     let onOpenRelatedTarget: (String, String?, String?, ReaderPosition?) -> Void
     let onReloadNote: (NoteRow) -> Void
 
+    @AppStorage("questionCopy") private var questionCopy = true
     @State private var undo = false
     @AppStorage("hideHandouts") private var hidden = false
     @AppStorage(NativeReaderScroll.preferenceKey) private var nativeReaderScroll = NativeReaderScroll.defaultEnabled
@@ -76,6 +77,13 @@ struct NoteReaderPane: View {
                             positionKey: positionKey, request: readerRequest, scale: scale,
                             accent: model.accent.rawValue,
                             isActive: isActive && visible,
+                            questionOpen: toolbarBridge.questions.open,
+                            questionCopy: questionCopy,
+                            onQuestion: { body in
+                                if let row = model.selectedNote {
+                                    toolbarBridge.questions.receive(body, row: row, copy: questionCopy)
+                                }
+                            },
                             tocToggleSignal: tocToggleSignal,
                             summaryToggleSignal: summaryToggleSignal,
                             visibilityToggleSignal: visibilityToggleSignal,

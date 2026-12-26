@@ -258,6 +258,41 @@
     var restoration = null;
     var searchVisit = false;
     var outlineOverride = true;
+    var questionsOpen = false, attachCopies = false, lastSection = null;
+    function reportSection() {
+      if (!questionsOpen || !opts.readerID || !note) return;
+      var line = getScrollY() + readerTopOffset() + 62;
+      var lo = 0, hi = readerHeads.length;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (docTopOf(readerHeads[mid].node) <= line) lo = mid + 1;
+        else hi = mid;
+      }
+      var id = 'sec-' + Math.max(0, lo - 1);
+      if (id !== lastSection) {
+        lastSection = id;
+        post({ type: 'questionSection', readerID: opts.readerID, id: id });
+      }
+    }
+    function reportOutline() {
+      if (!questionsOpen || !opts.readerID) return;
+      var items = readerHeads.map(function (h) {
+        var next = h.node.nextElementSibling;
+        return { id: h.node.id, title: h.heading.slice(0, 500), level: h.level,
+          preview: next ? blockText(next).slice(0, 140) : '' };
+      });
+      post({ type: 'questionOutline', readerID: opts.readerID, items: items });
+      lastSection = null;
+      reportSection();
+    }
+    function attachSelection(anchor, copied, text) {
+      if (!opts.sideQuestion || !opts.readerID || (copied && !attachCopies)) return;
+      var quote = text || (anchor && (anchor.formula_tex ? '$$' + anchor.formula_tex + '$$' : anchor.quote));
+      if (!quote || !quote.trim()) return;
+      post({ type: 'questionQuote', readerID: opts.readerID, copied: copied, quote: quote,
+        heading: anchor ? anchor.heading : currentPosition().heading,
+        anchor: anchor ? JSON.stringify(window.ICSAnnotations.questionAnchor(anchor)) : '' });
+    }
     var nativeScroll = false;
     var nativeViewport = { width: window.innerWidth || 800, height: window.innerHeight || 600, top: 0 };
     var nativeLayoutInfo = { showOutline: false, drawer: false, tocFrame: null };
@@ -396,6 +431,7 @@
       var nextH = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : nativeViewport.height;
       var nextTop = Number.isFinite(vp.top) && vp.top >= 0 ? vp.top : nativeViewport.top;
       nativeViewport = { width: nextW, height: nextH, top: nextTop };
+      reportSection();
       var root = document.documentElement;
       root.style.setProperty('--native-viewport-top', Math.round(nextTop) + 'px');
       root.style.setProperty('--native-viewport-height', Math.round(nextH) + 'px');
@@ -690,6 +726,7 @@
         node.id = 'sec-' + index;
         return { node: node, heading: blockText(node), label: tocHeadingText(node), level: Number(node.tagName[1]) };
       });
+      reportOutline();
       if (opts.print || !readerHeads.length) {
         if (toc) toc.hidden = true;
         layout();
@@ -744,6 +781,7 @@
     }
 
     function onScroll(fromUserScroll) {
+      reportSection();
       if (nativeScroll || !isActive() || !note) return;
       var max = document.documentElement.scrollHeight - innerHeight;
       var y = scrollY;
@@ -1296,7 +1334,11 @@
       var original = readerSelection();
       if (!original || !e.clipboardData) return;
       var range = original;
-      if (!selectionHasKatex(range)) return;
+      var anchor = attachCopies && opts.sideQuestion && window.ICS.annotationAnchors.extractSelectionAnchor(opts);
+      if (!selectionHasKatex(range)) {
+        if (attachCopies) attachSelection(anchor, true, range.toString());
+        return;
+      }
       var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
       var a = edge(range.startContainer), b = edge(range.endContainer);
       if (a) range.setStartBefore(a);
@@ -1313,6 +1355,7 @@
       document.body.appendChild(box);
       var text = (box.innerText || box.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
       document.body.removeChild(box);
+      if (attachCopies) attachSelection(anchor, true, text);
       e.clipboardData.setData('text/plain', text);
       e.preventDefault();
     });
@@ -1333,6 +1376,20 @@
       setNeighbors: function (value) { neighbors = value || {}; updateNeighbors(); },
       handleArrow: handleArrow,
       layout: layout,
+      draftAnswer: function (readerID, text, anchor) {
+        var top = (nativeScroll ? getScrollY() : 0) + readerTopOffset() + 62;
+        return window.ICSAnnotations.draftAnswer(readerID, text, anchor, top);
+      },
+      askSelection: function (anchor) { attachSelection(anchor, false); },
+      setQuestions: function (open, copy) {
+        attachCopies = open && copy;
+        if (questionsOpen === open) return;
+        questionsOpen = open;
+        var position = note && currentPosition();
+        api.setOutlineEnabled(!open);
+        reportOutline();
+        if (position) openLocation({ position: position });
+      },
       setOutlineEnabled: function (enabled) {
         if (!enabled) interruptRestoration();
         outlineOverride = !!enabled;

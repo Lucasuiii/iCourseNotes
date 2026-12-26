@@ -2020,6 +2020,57 @@ class RealControllerRpcContractTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_real_controller_notes_list_preserves_sub_id_and_matches_display(self):
+        from windows_app.controller import Controller
+
+        cases = [
+            ('1001', 'campus', '43', '5001', '5001'),
+            ('1002', 'campus', '43', None, '43'),
+            ('1003', 'file', '1003', None, None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            ctrl = Controller(ws)
+            raw_notes = {}
+            for jid, kind, job_sub, note_sub, _ in cases:
+                job = {
+                    'id': jid, 'kind': kind, 'course_id': '101', 'title': f'课{jid}',
+                    'course_title': '数据结构', 'date': '2026-12-22',
+                    'status': 'awaiting_content_review' if kind == 'campus' else 'complete',
+                }
+                if job_sub is not None:
+                    job['sub_id'] = job_sub
+                ctrl._state['jobs'].append(job)
+                note = {
+                    'id': f'local:{jid}', 'course_id': '101', 'title': f'课{jid}',
+                    'course_title': '数据结构', 'term_label': '2026 秋', 'date': '2026-12-22',
+                    'source': 'local', 'publishable': kind == 'campus',
+                    'summary': f'# {jid}', 'figures': {'figures': []},
+                }
+                if note_sub is not None:
+                    note['sub_id'] = note_sub
+                raw_notes[f'local:{jid}'] = note
+                ctrl._job_store(jid).save('note.enc', note)
+            ctrl._save()
+
+            server = rpc.RpcServer(lambda _ws: ctrl, ws, max_workers=1)
+            try:
+                by_id = {row['id']: row for row in server.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'notes.list'})['result']}
+                for idx, (jid, _kind, _job_sub, _note_sub, expected) in enumerate(cases, start=2):
+                    nid = f'local:{jid}'
+                    row = by_id[nid]
+                    display = server.dispatch({'jsonrpc': '2.0', 'id': idx, 'method': 'notes.display', 'params': {'note_id': nid}})['result']
+                    expected_ver = Controller._review_version(raw_notes[nid])
+                    self.assertEqual(row.get('sub_id'), expected)
+                    self.assertEqual(display.get('sub_id'), expected)
+                    if expected is None:
+                        self.assertNotIn('sub_id', row)
+                        self.assertNotIn('sub_id', ctrl.read_note(nid))
+                    self.assertEqual(row['version'], expected_ver)
+                    self.assertEqual(ctrl.read_note(nid)['review_version'], expected_ver)
+            finally:
+                server.close()
+
 
 class Stage2IsolationAndLifecycleTests(unittest.TestCase):
     def test_tauri_nsis_default_install_dir_isolated_from_user_data_and_pyside6(self):

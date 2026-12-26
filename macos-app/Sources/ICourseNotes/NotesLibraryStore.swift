@@ -178,11 +178,14 @@ final class NotesLibraryStore {
         if let res = try? await bridge.run(["annotations-list"], as: AnnotationsListResponse.self, timeout: 25),
            res.ok, let list = res.annotations,
            isCurrentProject(bridge.projectRoot) {
-            if annotations != list {
-                annotations = list
-                annotationsVersion &+= 1
-            }
+            replaceAnnotations(list)
         }
+    }
+
+    func replaceAnnotations(_ list: [NoteAnnotation]) {
+        guard annotations != list else { return }
+        annotations = list
+        annotationsVersion &+= 1
     }
 
     func upsertAnnotation(
@@ -228,16 +231,25 @@ final class NotesLibraryStore {
         }
     }
 
+    // A lecture key alone cannot distinguish external and archived notes.
+    private static func matches(_ row: NoteRow, lectureKey: String, target: String) -> Bool {
+        if target.isEmpty { return row.subId == lectureKey }
+        if row.id == target { return true }
+        if row.isExternal || row.isArchive || target.hasPrefix("g") || target.hasPrefix("a") { return false }
+        return row.subId == lectureKey
+    }
+
     func annotations(for row: NoteRow) -> [NoteAnnotation] {
-        annotations.filter { $0.lectureKey == row.subId }
+        annotations.filter {
+            Self.matches(row, lectureKey: $0.lectureKey, target: NoteRow.readerID($0.noteId ?? ""))
+        }
     }
 
     func findRowForAnnotation(lectureKey: String, noteId: String) -> NoteRow? {
-        if !noteId.isEmpty, let exact = noteRows.first(where: { $0.id == noteId }) {
-            return exact
-        }
-        return noteRows.first(where: { !$0.isLocal && $0.subId == lectureKey })
-            ?? noteRows.first(where: { $0.subId == lectureKey })
+        let target = NoteRow.readerID(noteId)
+        if let exact = noteRows.first(where: { $0.id == target }) { return exact }
+        let candidates = noteRows.filter { Self.matches($0, lectureKey: lectureKey, target: target) }
+        return candidates.first { $0.source == .data } ?? candidates.first { $0.isLocal } ?? candidates.first
     }
 
     func syncNotes(

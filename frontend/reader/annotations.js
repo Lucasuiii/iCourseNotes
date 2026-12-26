@@ -50,7 +50,7 @@
   }
 
   function navigateToMark(ann) {
-    if (store.currentNote && ann.lecture_key === store.currentLectureKey()) {
+    if (store.matchesCurrentNote(ann)) {
       if (store.summaryOpen) summary.close();
       if (!A.focusAnnotationInCurrentNote({ annotationId: ann.id })) {
         S.showToast('原文位置已变化，请重新挂接批注');
@@ -72,7 +72,7 @@
     if (store.summaryOpen) summary.close();
     S.post({
       type: 'openRelatedTarget',
-      noteId: ICS.retrieval.canonical(ref.note_id),
+      noteId: ICS.noteIdentity.canonical(ref.note_id),
       heading: ref.heading,
       anchor: ref.anchor,
       returnPosition: window.ICSApp?.currentPosition?.()

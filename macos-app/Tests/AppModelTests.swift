@@ -96,6 +96,66 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.findRowForAnnotation(lectureKey: "102", noteId: "unknown")?.id, "l102")
     }
 
+    func testAnnotationMatchingAndSourceIsolation() throws {
+        let store = NotesLibraryStore()
+        store.notes = try decodeJSON(NotesList.self, #"""
+        {
+          "ok": true,
+          "lectures": [
+            {"sub_id": "42", "course_id": "10", "course_title": "外部", "date": "2026-12-03", "title": "外部42", "source": "external"},
+            {"sub_id": "42", "course_id": "10", "course_title": "归档", "date": "2026-12-02", "title": "归档42", "source": "archive"},
+            {"sub_id": "42", "course_id": "10", "course_title": "正式", "date": "2026-12-01", "title": "正式42", "source": "data"},
+            {"sub_id": "77", "course_id": "10", "course_title": "外部", "date": "2026-12-04", "title": "外部77", "source": "external"},
+            {"sub_id": "99", "course_id": "10", "course_title": "正式", "date": "2026-12-05", "title": "正式99", "source": "data"}
+          ],
+          "local": [
+            {"sub_id": "42", "course_id": "10", "course_title": "本机", "date": "2026-12-01", "title": "本机42", "control": "/tmp/l42"},
+            {"sub_id": "local:job", "course_id": "10", "course_title": "本机", "date": "2026-12-06", "title": "Win任务", "control": "/tmp/win"}
+          ]
+        }
+        """#)
+        let annotations = try decodeJSON([NoteAnnotation].self, #"""
+        [
+          {"id": "ext-long", "lecture_key": "42", "note_id": "external:42", "kind": "highlight", "quote": "q"},
+          {"id": "ext-short", "lecture_key": "42", "note_id": "g42", "kind": "highlight", "quote": "q"},
+          {"id": "arc-long", "lecture_key": "42", "note_id": "archive:42", "kind": "highlight", "quote": "q"},
+          {"id": "data-long", "lecture_key": "42", "note_id": "data:42", "kind": "highlight", "quote": "q"},
+          {"id": "local-long", "lecture_key": "42", "note_id": "mac-local:42", "kind": "highlight", "quote": "q"},
+          {"id": "legacy-42", "lecture_key": "42", "kind": "highlight", "quote": "q"},
+          {"id": "legacy-77", "lecture_key": "77", "note_id": "", "kind": "highlight", "quote": "q"},
+          {"id": "ext-missing-99", "lecture_key": "99", "note_id": "external:99", "kind": "highlight", "quote": "q"},
+          {"id": "win-local", "lecture_key": "local:job", "note_id": "local:job", "kind": "highlight", "quote": "q"}
+        ]
+        """#)
+
+        store.replaceAnnotations(annotations)
+        let ext42 = try XCTUnwrap(store.noteRows.first { $0.id == "g42" })
+        let arc42 = try XCTUnwrap(store.noteRows.first { $0.id == "a42" })
+        let data42 = try XCTUnwrap(store.noteRows.first { $0.id == "d42" })
+        let local42 = try XCTUnwrap(store.noteRows.first { $0.id == "l42" })
+        let ext77 = try XCTUnwrap(store.noteRows.first { $0.id == "g77" })
+        let data99 = try XCTUnwrap(store.noteRows.first { $0.id == "d99" })
+        let winJob = try XCTUnwrap(store.noteRows.first { $0.subId == "local:job" })
+
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "42", noteId: "external:42")?.id, "g42")
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "42", noteId: "g42")?.id, "g42")
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "42", noteId: "archive:42")?.id, "a42")
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "42", noteId: "data:42")?.id, "d42")
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "42", noteId: "mac-local:42")?.id, "l42")
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "42", noteId: "")?.id, "d42")
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "77", noteId: "")?.id, "g77")
+        XCTAssertNil(store.findRowForAnnotation(lectureKey: "99", noteId: "external:99"))
+        XCTAssertEqual(store.findRowForAnnotation(lectureKey: "local:job", noteId: "local:job")?.id, winJob.id)
+
+        XCTAssertEqual(Set(store.annotations(for: ext42).map(\.id)), ["ext-long", "ext-short", "legacy-42"])
+        XCTAssertEqual(Set(store.annotations(for: arc42).map(\.id)), ["arc-long", "legacy-42"])
+        XCTAssertEqual(Set(store.annotations(for: data42).map(\.id)), ["data-long", "local-long", "legacy-42"])
+        XCTAssertEqual(Set(store.annotations(for: local42).map(\.id)), ["data-long", "local-long", "legacy-42"])
+        XCTAssertEqual(Set(store.annotations(for: ext77).map(\.id)), ["legacy-77"])
+        XCTAssertTrue(store.annotations(for: data99).isEmpty)
+        XCTAssertEqual(Set(store.annotations(for: winJob).map(\.id)), ["win-local"])
+    }
+
     func testWorkbenchRoutesPreserveReadingAndRespectPersonalMode() throws {
         let model = AppModel()
         let root = FileManager.default.temporaryDirectory

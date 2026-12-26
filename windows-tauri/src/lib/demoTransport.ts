@@ -13,6 +13,7 @@ import {
   DEMO_REMOTE_COMPARE,
   DEMO_SETTINGS,
 } from './demoData';
+import { canonical, lectureKeyOf, noteIdentity } from './noteIdentity';
 import { DEFAULT_PREFERENCES } from './theme';
 import type { AnnotationItem, HardwareSample, NoteMeta, ReaderState, UiPreferences } from './types';
 
@@ -47,6 +48,20 @@ function writeLocalJson(key: string, value: unknown): void {
   } catch {
     // Ignore storage quota issues in demo mode.
   }
+}
+
+function annotationMatchesNote(
+  ann: AnnotationItem,
+  targetNote: Partial<NoteMeta> | undefined,
+  rawNoteId: string
+): boolean {
+  if (ann.deleted_at) return false;
+  if (noteIdentity.matchesAnnotation(ann, targetNote, rawNoteId)) return true;
+  if (String(ann.lecture_key ?? '').trim()) return false;
+  const canonTarget = canonical(rawNoteId || targetNote?.id);
+  const canonAnn = canonical(ann.note_id);
+  if (rawNoteId && ann.note_id === rawNoteId) return true;
+  return Boolean(canonTarget && canonAnn && canonAnn === canonTarget);
 }
 
 export function getDemoHardwareHistory(): HardwareSample[] {
@@ -133,21 +148,26 @@ export function demoDispatch(method: string, params: Record<string, unknown>): u
     case 'annotations.list':
       return [...demoState.annotations];
     case 'annotations.for_note': {
-      const targetNote = (params.note as Partial<NoteMeta> | undefined) || demoState.notes.find((n) => n.id === params.note_id);
-      const lkey = String(targetNote?.sub_id || params.note_id || '');
-      return demoState.annotations.filter(
-        (a) => a.note_id === params.note_id || (Boolean(lkey) && a.lecture_key === lkey)
-      );
+      const noteId = String(params.note_id || '');
+      const targetNote =
+        (params.note as Partial<NoteMeta> | undefined) ||
+        demoState.notes.find((n) => n.id === noteId || (Boolean(noteId) && canonical(n.id) === canonical(noteId)));
+      return demoState.annotations.filter((a) => annotationMatchesNote(a, targetNote, noteId));
     }
     case 'annotations.upsert': {
       const payload = (params.payload || params) as Partial<AnnotationItem>;
       const now = Date.now() / 1000;
       const id = payload.id || `ann_${Date.now().toString(36)}`;
       const existing = demoState.annotations.find((a) => a.id === id);
+      const targetNoteId = payload.note_id || existing?.note_id || '';
+      const targetNote = demoState.notes.find(
+        (n) => n.id === targetNoteId || (Boolean(targetNoteId) && canonical(n.id) === canonical(targetNoteId))
+      );
+      const derivedLectureKey = lectureKeyOf(targetNote, targetNoteId);
       const item: AnnotationItem = {
         id,
-        lecture_key: payload.lecture_key || existing?.lecture_key || payload.note_id || '',
-        note_id: payload.note_id || existing?.note_id || '',
+        lecture_key: payload.lecture_key || existing?.lecture_key || derivedLectureKey,
+        note_id: targetNoteId,
         course_id: payload.course_id || existing?.course_id || '',
         course_title: payload.course_title || existing?.course_title || '',
         lecture_title: payload.lecture_title || existing?.lecture_title || '',
@@ -292,7 +312,7 @@ export function demoDispatch(method: string, params: Record<string, unknown>): u
       }
       if (!params.transcript) delete note.transcript;
       const anns = params.include_annotations
-        ? demoState.annotations.filter((a) => a.note_id === target.id)
+        ? demoState.annotations.filter((a) => annotationMatchesNote(a, target, target.id))
         : [];
       return {
         note,

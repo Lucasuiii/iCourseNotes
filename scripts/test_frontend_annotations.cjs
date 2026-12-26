@@ -14,7 +14,7 @@ const DOMPurify = require('dompurify');
   Object.assign(w,{TextDecoder,TextEncoder,marked,DOMPurify:DOMPurify(w),scrollTo(){}});
   const js = file => w.eval(fs.readFileSync(file,'utf8'));
   for (const file of ['katex.min','auto-render.min']) js('frontend/reader/vendor/katex/'+file+'.js');
-  for (const file of ['retrieval','render','annotation-links','annotation-state','annotation-anchors','annotation-related','annotation-summary','annotation-editor','annotations']) js('frontend/reader/'+file+'.js');
+  for (const file of ['note-identity','retrieval','render','annotation-links','annotation-state','annotation-anchors','annotation-related','annotation-summary','annotation-editor','annotations']) js('frontend/reader/'+file+'.js');
   for (const file of ['crypto','github','db','export','annotation-sync','web-marks']) js('frontend/js/'+file+'.js');
   const {annotationSync:api,webMarks:marks} = w.ICS;
   const key = 'annotation-interop-only-fake-key-0123456789';
@@ -85,6 +85,13 @@ const DOMPurify = require('dompurify');
   w.ICS.db.getLecture = id => ({sub_id:id,summary:'独立随机变量'});
   let target;
   app.navigate = (view, params) => { target = params.subId; };
+  for (const noteId of ['g78', 'archive:archive-78']) {
+    marks.receive({type:'openAnnotationTarget',noteId,lectureKey:'78',annotationId:'other'});
+    assert.equal(target,undefined,'isolated notes cannot open a same-numbered published lecture');
+  }
+  marks.receive({type:'openAnnotationTarget',lectureKey:'78',annotationId:'legacy'});
+  assert.equal(target,'78');
+  target = undefined;
   marks.receive({type:'openRelatedTarget',noteId:'d78',anchor:'独立随机变量'});
   assert.equal(target,'78');
   app.currentLecture = null;

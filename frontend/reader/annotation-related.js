@@ -70,7 +70,7 @@ window.ICS.annotationRelated = (() => {
         if (!a || a.deleted_at || !a.id || seenIds.has(a.id)) continue;
         if (!links.sameCourse(source, a)) continue;
         if (beforeOnly && curDate && (!a.date || a.date >= curDate)) continue;
-        if (a.lecture_key === lkey) {
+        if (store.matchesCurrentNote(a)) {
           const aNorm = S.normFormula(a.formula_tex || a.quote || '');
           const aHead = S.normSpace(a.heading || '');
           if (normSelf && aNorm && (aNorm === normSelf || aNorm.indexOf(normSelf) >= 0 || normSelf.indexOf(aNorm) >= 0) &&
@@ -84,7 +84,7 @@ window.ICS.annotationRelated = (() => {
       const ranked = links.rank(candidates, { course_id: curCourseId, labels: [] }, query);
       return ranked.filter(r => r.score > 0).slice(0, 6).map(r => ({
         item: r.a,
-        sameLecture: r.a.lecture_key === lkey,
+        sameLecture: store.matchesCurrentNote(r.a),
       }));
     }
 

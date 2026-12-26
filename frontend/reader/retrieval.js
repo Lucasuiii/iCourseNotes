@@ -1,17 +1,6 @@
-/* Offline summary retrieval for the browser and Qt reader. Never index transcripts here. */
+/* Offline summary retrieval for the web and desktop readers. Never index transcripts here. */
 window.ICS = window.ICS || {};
 ICS.retrieval = (() => {
-  function canonical(id) {
-    const s = String(id || '');
-    if (/^d\d+$/.test(s)) return 'data:' + s.slice(1);
-    if (/^g\d+$/.test(s)) return 'external:' + s.slice(1);
-    if (/^aarchive-/.test(s)) return 'archive:' + s.slice(1);
-    if (/^l\d+$/.test(s)) return 'mac-local:' + s.slice(1);
-    return s;
-  }
-  function published(id) {
-    return /^(?:data|mac-local):(\d+)$/.exec(canonical(id))?.[1] || '';
-  }
   const normalize = text => String(text || '').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
   const display = text => text.replace(/!\[[^\]]*\]\([^)]*\)/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1')
     .replace(/^(?:>\s*|[-+*]\s+|\d+\.\s+)/,'').replace(/\*\*|\x60/g,'').trim();
@@ -338,5 +327,5 @@ ICS.retrieval = (() => {
     }
     if (current === session) window.ICSAnnotations.receiveRelatedResults(reply);
   }
-  return {canonical,published,Index,locate,reset,respond,resolve,variants,blend,conceptMatches,mayExpand,vocabulary};
+  return {Index,locate,reset,respond,resolve,variants,blend,conceptMatches,mayExpand,vocabulary};
 })();

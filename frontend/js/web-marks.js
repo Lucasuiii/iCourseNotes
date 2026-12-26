@@ -20,7 +20,8 @@
     }).join('\n\n');
   }
   function withNotes(row) {
-    const items = active().filter(a => a.lecture_key === String(row.sub_id));
+    const readerID = row && row.sub_id != null && row.sub_id !== '' ? 'data:' + row.sub_id : '';
+    const items = active().filter(a => ICS.noteIdentity.matchesAnnotation(a, row, readerID));
     return items.length ? {...row, summary:row.summary+'\n\n### 个人批注\n\n'+appendix(items,false)} : row;
   }
   function reset() {
@@ -215,7 +216,10 @@
     }
     if (msg.type === 'openRelatedTarget' || msg.type === 'openAnnotationTarget') {
       const passage = msg.type === 'openRelatedTarget';
-      const id = passage ? ICS.retrieval.published(msg.noteId) : msg.lectureKey;
+      if (!passage && ICS.noteIdentity.isIsolated(msg.noteId)) {
+        return app._toast('请在原笔记所在的客户端打开这条批注','error');
+      }
+      const id = passage ? ICS.noteIdentity.published(msg.noteId) : msg.lectureKey;
       const target = id && ICS.db.getLecture(id);
       if (!target || (passage && !target.summary)) return app._toast('该课次尚未发布到当前仓库','error');
       const req = passage ? { query:msg.anchor, heading:msg.heading } : { annotationId:msg.annotationId };

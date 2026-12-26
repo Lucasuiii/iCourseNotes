@@ -65,9 +65,9 @@ function makeAnnotation(overrides: Partial<AnnotationItem> = {}): AnnotationItem
 
 describe('readerBridge pure helpers', () => {
   it('normalizes canonical note IDs and reader payloads', () => {
-    expect(canonicalNoteId('mac-local:556677')).toBe('data:556677');
+    expect(canonicalNoteId('mac-local:556677')).toBe('mac-local:556677');
     expect(canonicalNoteId('d1234')).toBe('data:1234');
-    expect(canonicalNoteId('l1234')).toBe('data:1234');
+    expect(canonicalNoteId('l1234')).toBe('mac-local:1234');
     expect(canonicalNoteId('g99')).toBe('external:99');
     expect(canonicalNoteId('aarchive-42')).toBe('archive:archive-42');
     expect(canonicalNoteId('local:2026122401')).toBe('local:2026122401');
@@ -85,8 +85,15 @@ describe('readerBridge pure helpers', () => {
     ];
 
     expect(resolveRelatedTargetNote('mac-local:889900', notes)?.id).toBe('data:889900');
+    expect(resolveRelatedTargetNote('l889900', notes)?.id).toBe('data:889900');
     expect(resolveRelatedTargetNote('d889900', notes)?.id).toBe('data:889900');
     expect(resolveRelatedTargetNote('missing:1', notes)).toBeNull();
+
+    const withMacLocal: NoteMeta[] = [
+      ...notes,
+      makeNote({ id: 'mac-local:889900', sub_id: '889900' }),
+    ];
+    expect(resolveRelatedTargetNote('mac-local:889900', withMacLocal)?.id).toBe('mac-local:889900');
 
     // Annotation originally created on data:556677 resolves to local:2026122401 via lecture_key === sub_id.
     expect(resolveAnnotationTargetNote({ noteId: 'data:556677', lectureKey: '556677' }, notes)?.id).toBe('local:2026122401');
@@ -99,6 +106,31 @@ describe('readerBridge pure helpers', () => {
       heading: 'H',
       query: 'Q',
     });
+  });
+
+  it('isolates external and archive IDs from same-number data/local notes in both directions', () => {
+    const isolatedNotes: NoteMeta[] = [
+      makeNote({ id: 'external:42', sub_id: '42' }),
+      makeNote({ id: 'archive:archive-42', sub_id: '42' }),
+    ];
+    expect(resolveRelatedTargetNote('data:42', isolatedNotes)).toBeNull();
+    expect(resolveAnnotationTargetNote({ noteId: 'data:42', lectureKey: '42' }, isolatedNotes)).toBeNull();
+    expect(resolveAnnotationTargetNote({ noteId: '', lectureKey: '42' }, isolatedNotes)?.id).toBe('external:42');
+    expect(
+      resolveAnnotationTargetNote(
+        { noteId: '', lectureKey: '42' },
+        [...isolatedNotes, makeNote({ id: 'data:42', sub_id: '42' })]
+      )?.id
+    ).toBe('data:42');
+
+    const publishedNotes: NoteMeta[] = [
+      makeNote({ id: 'data:42', sub_id: '42' }),
+      makeNote({ id: 'local:job-42', sub_id: '42' }),
+    ];
+    expect(resolveRelatedTargetNote('external:42', publishedNotes)).toBeNull();
+    expect(resolveRelatedTargetNote('archive:archive-42', publishedNotes)).toBeNull();
+    expect(resolveAnnotationTargetNote({ noteId: 'external:42', lectureKey: '42' }, publishedNotes)).toBeNull();
+    expect(resolveAnnotationTargetNote({ noteId: 'archive:archive-42', lectureKey: '42' }, publishedNotes)).toBeNull();
   });
 
   it('resolves handout clicks strictly by citation digest and handles missing references', () => {

@@ -143,11 +143,11 @@ ICS.annotationLinks = (() => {
         if (!hit.noteId || !hit.anchor?.trim() || !source.course_title ||
             hit.courseTitle !== source.course_title) continue;
         const ref = {
-          note_id:ICS.retrieval.canonical(hit.noteId), heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
+          note_id:ICS.noteIdentity.canonical(hit.noteId), heading:clip(hit.heading,300), anchor:clip(hit.anchor,128),
           caption:clip([hit.courseTitle,hit.date,hit.heading || hit.lectureTitle].filter(Boolean).join(' · '),300),
           excerpt:Array.from(hit.excerpt || '').length <= 200 ? hit.excerpt || '' : clip(hit.anchor,128)
         };
-        if (passages.some(p => ICS.retrieval.canonical(p.note_id) === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
+        if (passages.some(p => ICS.noteIdentity.canonical(p.note_id) === ref.note_id && p.heading === ref.heading && p.anchor === ref.anchor)) continue;
         const row = button(ref.caption, () => { passages.push(ref); show(false); draw(); note.focus(); });
         const excerpt = document.createElement('span');
         ICS.render.mathPreview(excerpt, hit.excerpt, search.value);

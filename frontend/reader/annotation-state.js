@@ -41,18 +41,7 @@ window.ICS.annotationState = (() => {
     return String(s || '').normalize('NFKC').replace(/\s+/g, '');
   }
 
-  function lectureKeyOf(noteObj, readerID) {
-    if (noteObj && noteObj.sub_id) return String(noteObj.sub_id).trim();
-    const nid = String((noteObj && noteObj.id) || readerID || '').trim();
-    if (!nid) return '';
-    const prefixes = ['data:', 'archive:', 'external:'];
-    for (let i = 0; i < prefixes.length; i++) {
-      if (nid.indexOf(prefixes[i]) === 0) return nid.slice(prefixes[i].length);
-    }
-    if (nid.length > 1 && 'dgl'.indexOf(nid[0]) >= 0 && /^\d+$/.test(nid.slice(1))) return nid.slice(1);
-    if (nid.indexOf('aarchive-') === 0) return nid.slice(1);
-    return nid;
-  }
+  const {lectureKeyOf, matchesAnnotation} = window.ICS.noteIdentity;
 
   function post(msg) {
     if (window.ICS.webMarks) return window.ICS.webMarks.receive(msg);
@@ -144,6 +133,10 @@ window.ICS.annotationState = (() => {
         return lectureKeyOf(store.currentNote, store.currentOpts.readerID);
       },
 
+      matchesCurrentNote(item) {
+        return Boolean(store.currentNote) && matchesAnnotation(item, store.currentNote, store.currentOpts.readerID);
+      },
+
       rebuildGraph() {
         store.graph = links.graph(store.allItems);
         return store.graph;
@@ -176,14 +169,13 @@ window.ICS.annotationState = (() => {
       setNoteContext(noteObj, opts) {
         store.currentNote = noteObj;
         store.currentOpts = opts || {};
-        const lkey = store.currentLectureKey();
         if (Array.isArray(store.currentOpts.allAnnotations)) {
           store.allItems = store.currentOpts.allAnnotations.filter(x => x && !x.deleted_at);
         }
         if (Array.isArray(store.currentOpts.annotations)) {
-          store.lectureItems = store.currentOpts.annotations.filter(x => x && !x.deleted_at);
+          store.lectureItems = store.currentOpts.annotations.filter(x => x && !x.deleted_at && store.matchesCurrentNote(x));
         } else {
-          store.lectureItems = store.allItems.filter(x => x.lecture_key === lkey);
+          store.lectureItems = store.allItems.filter(x => store.matchesCurrentNote(x));
         }
         store.rebuildGraph();
       },
@@ -191,18 +183,18 @@ window.ICS.annotationState = (() => {
       setAllItems(items) {
         store.allItems = Array.isArray(items) ? items.filter(x => x && !x.deleted_at) : [];
         if (store.currentNote) {
-          const lkey = store.currentLectureKey();
-          store.lectureItems = store.allItems.filter(x => x.lecture_key === lkey);
+          store.lectureItems = store.allItems.filter(x => store.matchesCurrentNote(x));
         }
         store.rebuildGraph();
       },
 
       upsertItem(item) {
-        const lkey = store.currentLectureKey();
         const idx = store.lectureItems.findIndex(x => x.id === item.id);
-        if (item.lecture_key === lkey) {
+        if (store.matchesCurrentNote(item)) {
           if (idx >= 0) store.lectureItems[idx] = item;
           else store.lectureItems.push(item);
+        } else if (idx >= 0) {
+          store.lectureItems.splice(idx, 1);
         }
         const gIdx = store.allItems.findIndex(x => x.id === item.id);
         if (gIdx >= 0) store.allItems[gIdx] = item;

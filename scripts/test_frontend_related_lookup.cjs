@@ -43,6 +43,7 @@ const DOMPurify = require('dompurify');
   evalFile('frontend/reader/vendor/katex/katex.min.js');
   evalFile('frontend/reader/vendor/katex/auto-render.min.js');
   evalFile('frontend/reader/render.js');
+  evalFile('frontend/reader/note-identity.js');
   evalFile('frontend/reader/retrieval.js');
   evalFile('frontend/reader/annotation-links.js');
   evalFile('frontend/reader/annotation-state.js');

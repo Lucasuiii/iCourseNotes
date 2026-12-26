@@ -1,2 +1,3 @@
 PyYAML
 pypdf>=6,<8
+pypdfium2>=4,<6

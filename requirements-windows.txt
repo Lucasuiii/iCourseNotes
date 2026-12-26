@@ -1,2 +1,2 @@
 -c requirements/constraints.txt
--r requirements/windows.in
+-r requirements/tauri-runtime.in

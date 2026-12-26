@@ -1,11 +1,6 @@
 """Stage a relocatable Windows Python runtime and iCourseNotes core for Tauri 2.
 
-Reuses the isolated ``python312._pth`` runtime layout from ``windows_app/packaging/stage.py``
-while omitting PySide6 and CUDA PyTorch (installed on demand into
-``%LOCALAPPDATA%\\iCourseNotes\\cuda-site`` via ``install_cuda.ps1``).
-
-Usage:
-  python windows-tauri/packaging/stage_tauri.py --output windows-tauri/src-tauri/runtime-bundle --embed-runtime
+CUDA PyTorch is installed on demand into %LOCALAPPDATA%\\iCourseNotes.
 """
 from __future__ import annotations
 
@@ -22,31 +17,6 @@ IGNORE_PATTERNS = (
     '__pycache__', '*.pyc', '*.pyo', 'packaging', '.env*', '*.enc', '*.db', '*.log',
     'test_*', '*.cjs', '*.swift', '*.sh',
 )
-# Legacy PySide6 UI modules & scripts are excluded from the lean Tauri runtime bundle.
-WINDOWS_APP_EXCLUDED_FILES = frozenset({
-    '__main__.py',
-    'accounts.py',
-    'ai_ui.py',
-    'course_picker.py',
-    'enrollment.py',
-    'hardware_ui.py',
-    'install.ps1',
-    'launch.ps1',
-    'materials_ui.py',
-    'notes_sidebar.py',
-    'progress_ui.py',
-    'prompts_ui.py',
-    'reader_view.py',
-    'recognize_view.py',
-    'README.md',
-    'setup_ui.py',
-    'sidebar.py',
-    'sync_ui.py',
-    'theme.py',
-    'ui.py',
-    'ui_widgets.py',
-})
-
 SITECUSTOMIZE_CODE = '''"""Load optional user-installed CUDA/PyTorch/Qwen packages and managed FFmpeg from %LOCALAPPDATA%."""
 import os
 from pathlib import Path
@@ -141,16 +111,7 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
 
     for rel in INCLUDED_DIRS:
-        if rel == 'windows_app':
-            def _ignore_windows_app(directory: str, names: list[str]) -> set[str]:
-                ignored = set(shutil.ignore_patterns(*IGNORE_PATTERNS)(directory, names))
-                if Path(directory).resolve() == (ROOT / 'windows_app').resolve():
-                    ignored.update(name for name in names if name in WINDOWS_APP_EXCLUDED_FILES)
-                return ignored
-
-            shutil.copytree(ROOT / rel, out / rel, dirs_exist_ok=True, ignore=_ignore_windows_app)
-        else:
-            copy_tree(ROOT / rel, out / rel)
+        copy_tree(ROOT / rel, out / rel)
 
     glossary = ROOT / 'prompts' / 'course_glossary.enc'
     if glossary.is_file():

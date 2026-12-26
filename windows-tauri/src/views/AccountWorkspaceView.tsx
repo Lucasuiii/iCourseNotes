@@ -174,7 +174,7 @@ export function AccountWorkspaceView({
       <section className="card stack" style={{ gap: 12 }}>
         <div className="row-between">
           <h3 className="section-heading">本机多账号工作区</h3>
-          <span className="field-hint">自动发现旧版 PySide6 LocalAccounts</span>
+          <span className="field-hint">自动查找旧版客户端的本机账号</span>
         </div>
         <div className="stack" style={{ gap: 6 }}>
           {accounts.map((acc) => (

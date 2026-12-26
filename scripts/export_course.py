@@ -43,18 +43,9 @@ from src.api.emailer import (  # noqa: E402
     _EMAIL_CSS, _PYGMENTS_CSS, _md_to_html, render_html_pdf,
 )
 
-# Override hardcoded pixel dimensions for PDF rendering.
-# WeasyPrint maps CSS px to physical size at 96 DPI, which makes the
-# pre-scaled latex images appear too small. This CSS lets the renderer
-# size them naturally based on the image's intrinsic dimensions instead.
-_PDF_LATEX_CSS = (
-    "img { max-width: 100% !important; height: auto !important; }\n"
-    'body { font-family: "Microsoft YaHei", sans-serif; }\n'
-)
-
 
 def _build_html(course_title: str, teacher: str, lectures: list[dict],
-                pdf: bool = False, cid_images: dict | None = None) -> str:
+                *, cid_images: dict | None = None) -> str:
     """Build a complete styled HTML document from course summaries.
 
     Args:
@@ -76,11 +67,10 @@ def _build_html(course_title: str, teacher: str, lectures: list[dict],
         body_parts.append(_md_to_html(lec["summary"], cid_images=cid_images, assets=lecture_assets(lec)))
         body_parts.append("<hr>")
 
-    extra_css = f"\n{_PDF_LATEX_CSS}" if pdf else ""
     return (
         "<!DOCTYPE html>"
         "<html><head><meta charset='utf-8'>"
-        f"<style>{_EMAIL_CSS}\n{_PYGMENTS_CSS}{extra_css}</style>"
+        f"<style>{_EMAIL_CSS}\n{_PYGMENTS_CSS}</style>"
         "</head><body>"
         + "\n".join(body_parts)
         + "</body></html>"
@@ -313,7 +303,7 @@ def main():
             course_title, teacher, lectures = result
             titles.append(course_title)
 
-            html = _build_html(course_title, teacher, lectures, pdf=True)
+            html = _build_html(course_title, teacher, lectures)
             print("Generating PDF for requested course...")
             pdf_bytes = render_html_pdf(html, {})
             filename = f"{_safe_filename(course_title)}_summaries.pdf"

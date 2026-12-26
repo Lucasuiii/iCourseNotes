@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,7 +15,7 @@ import zipfile
 
 from PIL import Image
 from scripts.export_course import _query_course, _build_html, _send_html_email, _send_md_email
-from src.api.emailer import _prepare_pdf_html
+from src.api.emailer import _prepare_pdf_html, render_html_pdf
 from src.api.summary_assets import lecture_assets, portable_attachment
 from src.data.database import Database
 import test_email_delivery as delivery
@@ -44,6 +46,20 @@ class SummaryExportTests(unittest.TestCase):
             with self.assertRaises(ValueError): _query_course(db, '10')
             db.conn.close()
 
+    @unittest.skipUnless(shutil.which('fc-list'), 'requires fontconfig')
+    def test_course_pdf_preserves_chinese_with_noto_cjk(self):
+        if not subprocess.check_output(['fc-list', 'Noto Sans CJK SC'], text=True).strip():
+            self.skipTest('requires fonts-noto-cjk')
+        from pypdf import PdfReader
+
+        lecture = dict(sub_title='信号分析', date='2026-01-01', summary='中文测试，**重点内容**，龘、麤、曦。')
+        html = _build_html('课程导出', '教师', [lecture])
+        pdf = PdfReader(io.BytesIO(render_html_pdf(html, {})))
+        self.assertEqual(len(pdf.pages), 1)
+        text = ''.join(pdf.pages[0].extract_text().split())
+        self.assertIn('课程导出', text)
+        self.assertIn('中文测试，重点内容，龘、麤、曦。', text)
+
     def test_cid_and_inline_pdf_html_contain_original_jpeg_but_no_external_image(self):
         images = {}
         html = _build_html('Course', 'Teacher', [self.lecture], cid_images=images)
@@ -52,7 +68,7 @@ class SummaryExportTests(unittest.TestCase):
         pdf_html = _prepare_pdf_html(html, images)
         self.assertIn('data:image/jpeg;base64,'+base64.b64encode(self.raw).decode(), pdf_html)
         self.assertNotIn('cid:', pdf_html)
-        self.assertIn('data:image/jpeg;base64,', _build_html('Course','Teacher',[self.lecture],pdf=True))
+        self.assertIn('data:image/jpeg;base64,', _build_html('Course','Teacher',[self.lecture]))
         _FakeSMTP.calls.clear()
         with patch('scripts.export_course._smtp_connect', return_value=_FakeSMTP('host',465,timeout=30)):
             _send_html_email('Subject', html, 'Plain', images)

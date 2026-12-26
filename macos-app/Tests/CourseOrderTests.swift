@@ -35,6 +35,8 @@ final class CourseOrderTests: XCTestCase {
         var restored = CourseOrder(raw)
         XCTAssertEqual(restored.sorted(["e","a","c","d"], scope: "fall", id: \.self), ["c","a","e","d"])
         XCTAssertEqual(restored.sorted(ids, scope: "spring", id: \.self), ids)
+        _ = restored.save(["c", "a", "c"], scope: "fall")
+        XCTAssertEqual(restored.sorted(["e", "a", "c", "d"], scope: "fall", id: \.self), ["c", "a", "e", "d"])
         _ = restored.save([], scope: "fall")
         XCTAssertEqual(restored.sorted(ids, scope: "fall", id: \.self), ids)
     }

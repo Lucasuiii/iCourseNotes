@@ -75,6 +75,8 @@ describe('shared course order sorting', () => {
       { id: '4', title: 'B' },
     ];
     expect(sortByCourseOrder(items, ['3', '1'], (c) => c.id).map((c) => c.id)).toEqual(['3', '1', '2', '4']);
+    expect(sortByCourseOrder(items, [3, '1', '3'], (c) => c.id).map((c) => c.id)).toEqual(['3', '1', '2', '4']);
+    expect(sortByCourseOrder(items, ['1', 3, 1], (c) => c.id).map((c) => c.id)).toEqual(['1', '3', '2', '4']);
     expect(sortByCourseOrder(items, [], (c) => c.id).map((c) => c.id)).toEqual(['1', '2', '3', '4']);
     expect(sortCoursesByOrder(
       [{ id: '1', term: 'T1', title: 'Z' }, { id: '2', term: 'T1', title: 'A' }],

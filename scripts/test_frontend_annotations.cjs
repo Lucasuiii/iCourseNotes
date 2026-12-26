@@ -20,6 +20,67 @@ const DOMPurify = require('dompurify');
   const key = 'annotation-interop-only-fake-key-0123456789';
   const py = (source,input='') => execFileSync(process.env.PYTHON || 'python3',['-c',
     'import base64,sys,json\nfrom scripts.local_history.annotation_sync import encode,decode\nkey='+JSON.stringify(key)+'\n'+source],{input,encoding:'utf8'}).trim();
+  {
+    const id = w.ICS.noteIdentity;
+    const legacy = 'local:local-latest-101-202-20261226';
+    assert.equal(id.matchesAnnotation({lecture_key:legacy},{id:legacy}),true);
+    assert.equal(id.matchesAnnotation({lecture_key:legacy},{id:'local:202'}),false);
+    const cases = [
+      {note:{id:'d42'},expected:'42'},
+      {note:{id:'l42'},expected:'42'},
+      {note:{id:'g42'},expected:'42'},
+      {note:{id:'aarchive-7'},expected:'archive-7'},
+      {note:{id:'data:42'},expected:'42'},
+      {note:{id:'external:42'},expected:'42'},
+      {note:{id:'archive:archive-7'},expected:'archive-7'},
+      {note:{id:'mac-local:42'},expected:'42'},
+      {note:{id:'mac-local:draft'},expected:'mac-local:draft'},
+      {note:{id:'mac-local: 42'},expected:'mac-local: 42'},
+      {note:{id:'mac-local:٢'},expected:'mac-local:٢'},
+      {note:{id:'local:7'},expected:'local:7'},
+      {note:{id:'local:local-latest-101-202-20261226'},expected:'202'},
+      {note:{id:'local: local-latest-101-202-20261226'},expected:'202'},
+      {note:{id:'local:local-latest-101-202-'},expected:'202'},
+      {note:{id:'local:local-latest-101-202'},expected:'local:local-latest-101-202'},
+      {note:{id:'local:local-latest-abc-202-123'},expected:'local:local-latest-abc-202-123'},
+      {note:{id:'local:local-latest-101-٢-20261226'},expected:'local:local-latest-101-٢-20261226'},
+      {note:{id:'mac-local:42',sub_id:'99'},expected:'99'},
+      {note:{id:'local:local-latest-101-202-20261226',sub_id:'88'},expected:'88'},
+      {note:{id:'g42',sub_id:'77'},expected:'77'},
+      {note:{id:'aarchive-7',sub_id:'66'},expected:'66'},
+      {note:{id:'local:7',sub_id:'55'},expected:'55'},
+    ];
+    const pyKeys = JSON.parse(py(
+      'from scripts.local_history.annotations import canonical_lecture_key\n' +
+      'cases=json.loads(sys.stdin.read())\n' +
+      'print(json.dumps([canonical_lecture_key(sub_id=c.get("sub_id"),note_id=c.get("id")) for c in cases]))',
+      JSON.stringify(cases.map(c => c.note))));
+    assert.deepEqual(cases.map(c => id.lectureKeyOf(c.note)), cases.map(c => c.expected));
+    assert.deepEqual(pyKeys, cases.map(c => c.expected));
+    assert.equal(id.lectureKeyOf({},'local:local-latest-101-202-20261226'),'202');
+    assert.equal(id.canonical('l42'),'mac-local:42');
+    assert.equal(id.published('l42'),'42');
+    assert.equal(id.published('mac-local:42'),'42');
+    assert.equal(id.canonical('local:7'),'local:7');
+    assert.equal(id.published('local:7'),'');
+    assert.equal(id.canonical('local:local-latest-101-202-20261226'),'local:local-latest-101-202-20261226');
+    assert.equal(id.published('local:local-latest-101-202-20261226'),'');
+    assert.equal(id.isIsolated('external:42'),true);
+    assert.equal(id.isIsolated('g42'),true);
+    assert.equal(id.isIsolated('archive:archive-7'),true);
+    assert.equal(id.isIsolated('aarchive-7'),true);
+    assert.equal(id.isIsolated('mac-local:42'),false);
+    assert.equal(id.isIsolated('local:7'),false);
+    assert.equal(id.isIsolated('local:local-latest-101-202-20261226'),false);
+    assert.equal(id.matchesAnnotation({note_id:'g42',lecture_key:'42'},{id:'d42'}),false);
+    assert.equal(id.matchesAnnotation({note_id:'g42',lecture_key:'42'},{id:'g42'}),true);
+    assert.equal(id.matchesAnnotation({note_id:'aarchive-7',lecture_key:'archive-7'},{id:'archive:archive-7'}),true);
+    assert.equal(id.matchesAnnotation({note_id:'aarchive-7',lecture_key:'archive-7'},{id:'d7'}),false);
+    assert.equal(id.matchesAnnotation({note_id:'l42',lecture_key:'42'},{id:'d42'}),true);
+    assert.equal(id.matchesAnnotation({note_id:'local:7',lecture_key:'local:7'},{id:'d7'}),false);
+    assert.equal(id.matchesAnnotation({note_id:'local:local-latest-101-202-20261226',lecture_key:'202'},{id:'d202'}),true);
+    assert.equal(id.matchesAnnotation({note_id:'d202',lecture_key:'202'},{id:'local:local-latest-101-202-20261226'}),true);
+  }
   const record = {id:'ann_a',kind:'highlight',quote:'概率论',lecture_key:'77',course_title:'课程',note:'要复习',tag:'没看懂',created_at:1,updated_at:1};
   record.passages = [{note_id:'d22',heading:'定理',anchor:'证明',caption:'课程 · 第2讲',excerpt:'证明概要'}];
   const mathNote = '公式理解 ' + '较长的批注'.repeat(35) + String.raw` $a_n$ 和 \(b^2\) \[\frac{1}{n}\] $$\sum_{i=1}^n i$$ <img src=x>`;

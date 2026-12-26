@@ -52,6 +52,9 @@ def canonical_lecture_key(*, sub_id: object = None, note_id: object = None) -> s
             rest = nid[len(prefix):].strip()
             if rest:
                 return rest
+    m = re.fullmatch(r'mac-local:([0-9]+)', nid)
+    if m:
+        return m.group(1)
     if nid.startswith('local:'):
         rest = nid[len('local:'):].strip()
         # macOS MCP local control dir: local-latest-<course>-<sub_id>-<stamp>

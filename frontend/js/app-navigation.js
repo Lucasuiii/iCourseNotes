@@ -251,7 +251,12 @@ window.ICS.appNavigation = (() => {
           const saved = JSON.parse(localStorage.getItem(this._courseOrderKey()));
           if (Array.isArray(saved)) order = saved;
         } catch {}
-        const ranks = new Map(order.map((id, i) => [id, i]));
+        const ranks = new Map();
+        for (const id of order) {
+          if (typeof id !== "string" && (typeof id !== "number" || !Number.isFinite(id))) continue;
+          const key = String(id);
+          if (!ranks.has(key)) ranks.set(key, ranks.size);
+        }
         this.hasManualOrder = list.some(c => ranks.has(String(c.course_id)));
         return list.slice().sort((a, b) => {
           const first = String(a.course_id), second = String(b.course_id);

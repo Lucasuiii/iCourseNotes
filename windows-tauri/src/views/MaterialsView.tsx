@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { FilePlus2, FileText, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import type { PolishParams } from '../hooks/useMaterials';
 import type { CourseItem, MaterialFile, NoteMeta } from '../lib/types';
 
 interface MaterialsViewProps {
@@ -9,15 +10,7 @@ interface MaterialsViewProps {
   initialCourseId?: string;
   onAddPdf: (courseId: string) => void;
   onRemovePdf: (courseId: string, fileId: string) => void;
-  onPolish: (params: {
-    courseId: string;
-    fileId: string;
-    noteIds: string[];
-    pageMode: 'auto' | 'manual';
-    pageRange: string;
-    textOnly: boolean;
-    instructions: string;
-  }) => Promise<void> | void;
+  onPolish: (params: PolishParams) => Promise<void> | void;
   onRestoreNote: (noteId: string) => void;
 }
 

@@ -2,17 +2,18 @@
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
-import base64
 import re
 
 from scripts.local_history.storage import Store
 from src.ai.desktop_api import Client
-from src.ai.handouts import identity, select_pages, supplement
+from src.ai.handouts import InvalidHandout, identity, message_content, select_pages, supplement
 from windows_app.ai_services import task_service
 from windows_app.settings import ClientError
 
 
 def page_numbers(value):
+    if not isinstance(value, str):
+        raise ClientError('请填写页码，例如 1-3, 7。')
     numbers = {}
     for part in value.replace('，', ',').split(','):
         match = re.fullmatch(r'\s*(\d{1,6})(?:\s*[-–]\s*(\d{1,6}))?\s*', part)
@@ -22,8 +23,8 @@ def page_numbers(value):
         if first < 1 or last < first or last-first >= 24:
             raise ClientError('每讲请选择 1–24 页。')
         numbers.update(dict.fromkeys(range(first, last+1)))
-    if len(numbers) > 24:
-        raise ClientError('每讲最多 24 页。')
+        if len(numbers) > 24:
+            raise ClientError('每讲最多 24 页。')
     return list(numbers)
 
 
@@ -171,15 +172,10 @@ class Materials:
             raise ClientError('润色模型或地址已变化，请重新确认。')
 
         def turn(prompt, files, timeout):
-            content = [dict(type='text', text=prompt)]
-            for name, data in (files or {}).items():
-                if name.endswith('.txt'):
-                    content.append(dict(type='text', text=name+'\n'+data.decode()))
-                else:
-                    url = 'data:image/jpeg;base64,' + base64.b64encode(data).decode()
-                    content.extend([dict(type='text', text=name), dict(type='image_url', image_url=dict(url=url))])
-            if all(item['type'] == 'text' for item in content):
-                content = '\n\n'.join(item['text'] for item in content)
+            try:
+                content = message_content(prompt, files, text_only=bool(plan.get('textOnly')))
+            except InvalidHandout as exc:
+                raise ClientError(str(exc)) from None
             try:
                 result = Client(service).create(model=service['model'], messages=[dict(role='user', content=content)],
                                                 timeout=timeout, max_tokens=8192 if files else 2048)

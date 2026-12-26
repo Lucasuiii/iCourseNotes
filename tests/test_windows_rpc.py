@@ -523,6 +523,36 @@ class RpcServerTests(unittest.TestCase):
             finally:
                 server.close()
 
+    def test_materials_generate_page_range_and_numbers_validation(self):
+        with self.assertRaisesRegex(ClientError, '最多 24 页'):
+            materials.page_numbers('1-20, 21-25, bad')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self._make_server(tmp)
+            self.addCleanup(server.close)
+            calls = server.controller().calls
+
+            def generate(**plan):
+                return server.dispatch({
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'materials.generate',
+                    'params': {'note_id': 'n1', 'plan': plan},
+                })
+
+            self.assertIn('result', generate(page_range='1-3，2–4, 7'))
+            self.assertEqual(calls[-1], ('materials.generate', 'n1', {'numbers': [1, 2, 3, 4, 7]}))
+            for plan in ({'numbers': []}, {'numbers': [1, 3, 5]}, {'course': '101'}):
+                self.assertIn('result', generate(**plan))
+                self.assertEqual(calls[-1][2], plan)
+
+            calls.clear()
+            invalid = [{'page_range': v} for v in ('', '   ', None, 123, [1], 'abc', '0', '5-2', '1-20,21-25')]
+            invalid += [{'numbers': v} for v in ('1-2', None, [True], [False], [0], [-1], ['1'], [1.5], list(range(1, 26)))]
+            invalid += [{'page_range': '1-2', 'numbers': v} for v in ([], [1, 2])]
+            for plan in invalid:
+                with self.subTest(plan=plan):
+                    self.assertEqual(generate(**plan)['error']['code'], rpc.APP_ERROR)
+            self.assertEqual(calls, [])
+
     def test_materials_add_to_generate_end_to_end(self):
         """Exercise real Materials.generate reference/digest/model checks with enriched UI refs."""
         from windows_app.materials import Materials, destination
@@ -3059,7 +3089,7 @@ class EnvProgressAndLocalCliTests(unittest.TestCase):
 
     def test_windows_mcp_server_read_only_tools_and_concurrent_controller_lock(self):
         import base64
-        from scripts.local_history import annotations as ann_mod, note_cache
+        from scripts.local_history import annotations as ann_mod
         from scripts.local_history.storage import Store
         from windows_app.controller import Controller
         from windows_app.mcp_server import MCPServer, NotesRepository

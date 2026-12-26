@@ -731,8 +731,19 @@ class RpcServer:
 
     def _handle_materials_generate(self, params: dict[str, Any]) -> dict[str, Any]:
         from src.ai.handouts import InvalidHandout
+        from windows_app.materials import page_numbers
         note_id = str(params['note_id'])
         plan = dict(params['plan'])
+        if 'page_range' in plan:
+            if 'numbers' in plan:
+                raise ClientError('请只选择一种选页方式。')
+            plan['numbers'] = page_numbers(plan.pop('page_range'))
+        elif 'numbers' in plan:
+            numbers = plan['numbers']
+            if not isinstance(numbers, list) or any(type(n) is not int or n < 1 for n in numbers):
+                raise ClientError('页码必须为正整数。')
+            if len(numbers) > 24:
+                raise ClientError('每讲最多 24 页。')
         if isinstance(plan.get('file'), dict):
             plan['file'] = contracts.canonical_material_ref(plan['file'])
         ctrl = self.controller()

@@ -1,5 +1,6 @@
 """Shared desktop handout prompts, citation validation and append-only editions."""
 from collections import Counter
+import base64
 import math
 import unicodedata
 import hashlib
@@ -9,6 +10,23 @@ import json
 
 class InvalidHandout(ValueError):
     pass
+
+
+def message_content(prompt, files=None, *, text_only=False):
+    """Build chat message content for text-only or multimodal handout turns."""
+    content = [{'type': 'text', 'text': prompt}]
+    for name, data in (files or {}).items():
+        if name.endswith('.txt'):
+            content.append({'type': 'text', 'text': name + '\n' + data.decode('utf-8')})
+        else:
+            if text_only:
+                raise InvalidHandout('所选模式只允许发送文字。')
+            content.append({'type': 'text', 'text': name})
+            url = 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')
+            content.append({'type': 'image_url', 'image_url': {'url': url}})
+    if all(item['type'] == 'text' for item in content):
+        return '\n\n'.join(item['text'] for item in content)
+    return content
 
 
 def identity(note):

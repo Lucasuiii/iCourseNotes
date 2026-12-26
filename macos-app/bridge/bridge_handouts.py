@@ -10,9 +10,9 @@ import sys
 import subprocess
 
 if (Path(__file__).parent / 'handouts.py').is_file():
-    from handouts import InvalidHandout, identity, select_pages, supplement
+    from handouts import InvalidHandout, identity, message_content, select_pages, supplement
 else:
-    from src.ai.handouts import InvalidHandout, identity, select_pages, supplement
+    from src.ai.handouts import InvalidHandout, identity, message_content, select_pages, supplement
 
 import bridge_external
 import bridge_notes
@@ -101,18 +101,10 @@ def _api_turn(b, plan, prompt, files, timeout):
     if needs_adapter(service) or bundled.is_file():
         prepare_routes()
     from src.ai.desktop_api import Client
-    content = [{'type': 'text', 'text': prompt}]
-    for name, data in (files or {}).items():
-        if name.endswith('.txt'):
-            content.append({'type': 'text', 'text': name + '\n' + data.decode('utf-8')})
-        else:
-            if plan.get('textOnly'):
-                raise Refused('所选模式只允许发送文字。')
-            content.append({'type': 'text', 'text': name})
-            url = 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')
-            content.append({'type': 'image_url', 'image_url': {'url': url}})
-    if all(x['type'] == 'text' for x in content):
-        content = '\n\n'.join(x['text'] for x in content)
+    try:
+        content = message_content(prompt, files, text_only=bool(plan.get('textOnly')))
+    except InvalidHandout as exc:
+        raise Refused(str(exc)) from None
     # Page selection needs only an array of indices. Avoid spending its output
     # budget on reasoning unless the user explicitly enabled it for this profile.
     thinking = service['kind'] == 'deepseek' and service.get('effort') not in (None, 'off')

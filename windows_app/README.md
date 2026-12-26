@@ -2,7 +2,7 @@
 
 ## 安装与升级
 
-从 [Windows 2.0.0](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0) 下载 x64 的 `-setup.exe`，双击安装。安装程序内含 Python，未做 Windows 代码签名。请从官方发布页下载并核对 SHA-256。
+从 [Windows 2.0.2](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.2) 下载 x64 的 `-setup.exe`，双击安装。安装程序内含 Python，未做 Windows 代码签名。请从官方发布页下载并核对 SHA-256。
 
 从 2.0.0 升级到带更新功能的版本需手动安装一次。之后可在「版本与功能」中开启启动检查和后台下载，默认均关闭。客户端只自动下载官方稳定版中通过 Ed25519 签名和 SHA-256 校验的安装包。确认安装时需联网复核，完成当前任务并关闭其他窗口后再继续。安装程序仍会显示安装向导。
 

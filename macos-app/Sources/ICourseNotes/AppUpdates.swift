@@ -387,7 +387,7 @@ private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unc
                 _ = try await NSWorkspace.shared.openApplication(at: currentApp, configuration: config)
             }
             downloadedTag = nil
-            try? fm.removeItem(at: cacheRoot)
+            Self.cleanCache(in: cacheRoot, current: release.version)
             try? fm.removeItem(at: stage)
             NSApp.terminate(nil)
         } catch UpdateError.busy {

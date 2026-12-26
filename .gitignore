@@ -8,6 +8,7 @@ data/*
 *.wav
 tests/*
 !tests/test_*.py
+!tests/local_history_fixtures.py
 !tests/recognition_fixtures.py
 !tests/windows_rpc_support.py
 temp/

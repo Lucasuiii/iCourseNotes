@@ -19,7 +19,6 @@ import uuid
 SCHEMA_VERSION = 1
 STORE_FILENAME = 'annotations.enc'
 LOCK_FILENAME = 'annotations.lock'
-TOMBSTONE_TTL_SECONDS = 90 * 86400
 MAX_NOTE_LENGTH = 8000
 
 VALID_KINDS = frozenset({'highlight', 'formula'})
@@ -80,22 +79,8 @@ def load_document(store) -> dict:
     return raw
 
 
-def _prune_tombstones(items: dict, now: float) -> dict:
-    cutoff = now - TOMBSTONE_TTL_SECONDS
-    cleaned = {}
-    for ann_id, rec in items.items():
-        if not isinstance(rec, dict):
-            continue
-        deleted_at = rec.get('deleted_at')
-        if isinstance(deleted_at, (int, float)) and deleted_at > 0 and deleted_at < cutoff:
-            continue
-        cleaned[ann_id] = rec
-    return cleaned
-
-
 def save_document(store, doc: dict, *, now: float | None = None) -> dict:
     ts = float(time.time() if now is None else now)
-    # An offline replica can return after the local retention window. Keep deletion markers.
     out = {
         'schema': SCHEMA_VERSION,
         'updated_at': max(ts, float(doc.get('updated_at') or 0.0)),
@@ -105,9 +90,8 @@ def save_document(store, doc: dict, *, now: float | None = None) -> dict:
     return out
 
 
-def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: float | None = None) -> dict:
-    """Deterministic LWW + tombstone merge for `annotations.enc` cloud sync."""
-    ts = float(time.time() if now is None else now)
+def merge_documents(local_doc: dict | None, remote_doc: dict | None) -> dict:
+    """Merge by ID without expiring deletions: an offline replica may return at any time."""
     a_items = (local_doc or {}).get('items') or {}
     b_items = (remote_doc or {}).get('items') or {}
     merged: dict[str, dict] = {}
@@ -130,7 +114,7 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
             merged[ann_id] = dict(max((ra, rb), key=lambda r: (
                 json.dumps([r.get(k, '') for k in fields] + [r.get('priority', ''), r.get('labels', ''), r.get('links', ''),
                     [[p[k] for k in PASSAGE_FIELDS] for p in r.get('passages', [])]], ensure_ascii=False, separators=(',', ':')),
-                r.get('created_at', 0), r.get('deleted_at') or 0)))
+                r.get('created_at') or 0, r.get('deleted_at') or 0)))
         else:
             merged[ann_id] = dict(rb if key_b > key_a else ra)
     latest = max(
@@ -141,7 +125,7 @@ def merge_documents(local_doc: dict | None, remote_doc: dict | None, *, now: flo
     return {
         'schema': SCHEMA_VERSION,
         'updated_at': latest,
-        'items': _prune_tombstones(merged, ts),
+        'items': merged,
     }
 
 

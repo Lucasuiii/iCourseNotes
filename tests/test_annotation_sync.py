@@ -1,4 +1,5 @@
 """Local-only replicas, a competing GitHub writer and web-compatible encrypted envelopes."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,7 +36,6 @@ class AnnotationSyncTests(unittest.TestCase):
         self.payload = dict(lecture_key='702', quote='独立同分布', course_title='概率论', tag='没看懂')
 
     def test_share_only_published_titles_on_demand(self):
-        import json
         from scripts.local_history import title_sync as titles
         row = dict(course_id='1', date='2026-12-11', title='第2节', sub_id='702')
         item = dict(row, topic='中心极限定理', private='excluded')
@@ -68,6 +68,39 @@ class AnnotationSyncTests(unittest.TestCase):
         cloud.sync(self.mac, self.key, self.remote)
         self.assertEqual(marks.list_active(self.mac), [])
         self.assertEqual(self.remote.writes, 2)
+
+    def test_offline_replica_cannot_restore_an_old_deletion(self):
+        with patch.object(marks.time, 'time', return_value=100):
+            item = marks.upsert_item(self.mac, self.payload)
+            cloud.sync(self.mac, self.key, self.remote)
+            cloud.sync(self.win, self.key, self.remote)
+        with patch.object(marks.time, 'time', return_value=200):
+            marks.delete_item(self.mac, item['id'])
+            cloud.sync(self.mac, self.key, self.remote)
+
+        # An unrelated edit must not expire the deletion before the offline peer returns.
+        marks.upsert_item(self.mac, dict(self.payload, quote='另一条'))
+        cloud.sync(self.mac, self.key, self.remote)
+        writes = self.remote.writes
+        cloud.sync(self.win, self.key, self.remote)
+        self.assertEqual(self.remote.writes, writes)
+        self.assertEqual(marks.load_document(self.win)['items'][item['id']]['deleted_at'], 200)
+        self.assertEqual([r['quote'] for r in marks.list_active(self.win)], ['另一条'])
+
+    def test_invalid_times_cannot_overwrite_either_replica(self):
+        item = marks.upsert_item(self.mac, self.payload)
+        local = marks.load_document(self.mac)
+        bad = dict(local, items={item['id']: dict(item, updated_at=True)})
+        self.remote.blob = cloud.encrypt(json.dumps(bad).encode(), self.key, aad=cloud.PATH.encode())
+        with self.assertRaises(ValueError):
+            cloud.sync(self.mac, self.key, self.remote)
+        self.assertEqual(marks.load_document(self.mac), local)
+        self.remote.blob = cloud.encode(local, self.key)
+        self.win.save(marks.STORE_FILENAME, bad)
+        with self.assertRaises(ValueError):
+            cloud.sync(self.win, self.key, self.remote)
+        self.assertIs(marks.load_document(self.win)['items'][item['id']]['updated_at'], True)
+        self.assertEqual(self.remote.writes, 0)
 
     def test_retry_race_and_late_local_edit(self):
         marks.upsert_item(self.mac, self.payload)
@@ -211,7 +244,9 @@ class AnnotationSyncTests(unittest.TestCase):
                 }
             },
         }
-        blob = cloud.encode(oversized_doc, self.key)
+        with self.assertRaises(ValueError):
+            cloud.encode(oversized_doc, self.key)
+        blob = cloud.encrypt(json.dumps(oversized_doc).encode(), self.key, aad=cloud.PATH.encode())
         with self.assertRaises(ValueError):
             cloud.decode(blob, self.key)
 

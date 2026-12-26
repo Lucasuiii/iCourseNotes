@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
+from src.engine.progress import StageProgress
 from windows_app.controller import Controller
 from windows_app.cuda import CudaUnavailable, cuda_identity
 from windows_app.settings import ClientError, Settings
@@ -241,7 +242,6 @@ class WindowsClientTests(unittest.TestCase):
             device.approve(note['id'])
 
     def test_second_job_starts_after_acquisition_and_pause_covers_both(self):
-        from scripts.local_history.progress import StageProgress
 
         device = Controller(self.root)
         self.addCleanup(device.close)
@@ -386,7 +386,6 @@ class WindowsClientTests(unittest.TestCase):
         self.assertFalse((store.root/'audio.raw').exists())
 
     def test_estimate_uses_new_checkpoints_and_is_cleared_by_stage_change(self):
-        from scripts.local_history.progress import StageProgress
 
         reporter = StageProgress(self.root)
         plan = {'blocks': [{'samples': 16000} for _ in range(8)]}
@@ -395,7 +394,7 @@ class WindowsClientTests(unittest.TestCase):
         read = lambda: json.loads((self.root/'stage.json').read_text(encoding='utf-8'))
         self.assertEqual(read()['progress'], .25)
         self.assertNotIn('eta_seconds', read())
-        with patch('scripts.local_history.progress.time.monotonic', side_effect=[100, 103, 110]):
+        with patch('src.engine.progress.time.monotonic', side_effect=[100, 103, 110]):
             for saved in (3, 4, 5):
                 reporter.blocks(plan, rows[:saved])
         self.assertEqual(read()['eta_seconds'], 15)
@@ -421,7 +420,6 @@ class WindowsClientTests(unittest.TestCase):
             controller.close()
 
     def test_estimate_blends_historical_checkpoint_baseline_after_resume(self):
-        from scripts.local_history.progress import StageProgress
 
         reporter = StageProgress(self.root)
         plan = {'blocks': [{'samples': 160000} for _ in range(10)]}
@@ -429,7 +427,7 @@ class WindowsClientTests(unittest.TestCase):
         reporter.begin_asr(plan, prior_rows)
         # Simulate 3 fast silent/break blocks (1s each) right after resume.
         resumed_rows = prior_rows + [{'chunk_id': j, 'decode_seconds': 1.0} for j in range(4, 7)]
-        with patch('scripts.local_history.progress.time.monotonic', side_effect=[100.0, 101.0, 102.0]):
+        with patch('src.engine.progress.time.monotonic', side_effect=[100.0, 101.0, 102.0]):
             for saved in (5, 6, 7):
                 reporter.blocks(plan, resumed_rows[:saved])
         eta = json.loads((self.root / 'stage.json').read_text(encoding='utf-8'))['eta_seconds']

@@ -1457,7 +1457,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
- "url",
  "webview2-com",
  "window-vibrancy 0.6.0",
  "windows",

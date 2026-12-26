@@ -698,7 +698,7 @@ export default function App() {
             onConsumePendingRequest={readerWorkspace.consumePendingRequest}
             onReaderReady={readerWorkspace.handleReaderReady}
             onApproveNote={async (note) => {
-              // Match reader_view.py: approving while viewing a handout edition first switches back to the original note.
+              // Approving while viewing a handout edition first switches back to the original note.
               if (note.handout_edition) {
                 const targetId = note.id;
                 const token = noteLoadGuardRef.current.next();

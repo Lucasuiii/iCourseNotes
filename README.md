@@ -4,7 +4,7 @@
 
 > 请遵守传播说明，仅用于本人有权访问的课程与个人学习，避免在树洞、班级群、大群或社交媒体等渠道发布、传播或推广。
 
-[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 应用 (v2.2.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.0) · [macOS 使用说明](macos-app/README.md) · [下载 Windows 应用 (v1.2.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.2.0) · [Windows 客户端](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
+[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 应用 (v2.2.1)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.1) · [macOS 使用说明](macos-app/README.md) · [下载 Windows 应用 (v2.0.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0) · [Windows 客户端](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
 ---
 
@@ -27,7 +27,7 @@
 - **加密存储与合并规则**：三端使用同一仓库和 `DB_ENCRYPTION_KEY`，云端文件位于 `data` 分支的 `annotations/annotations.enc`（采用 `ICSGCM01` 加密）。按标记 ID 合并，时间较新的记录优先，同一时间删除优先；请勿把密钥或 PAT 写入网页源码。
 
 
-### 2. 桌面客户端（macOS 原生 SwiftUI / Windows PySide6）
+### 2. 桌面客户端（macOS 原生 SwiftUI / Windows Tauri 2）
 
 | macOS 阅读器（暖纸 · 公式与课堂原图） | macOS 识别页（免 API 方案与实时硬件监控） |
 | --- | --- |
@@ -43,7 +43,7 @@
 | 端侧 | 本地加速引擎 | 核心页面与特色功能 |
 | --- | --- | --- |
 | **macOS 客户端**（[详情](macos-app/README.md)） | Apple Silicon **MLX (`bf16`)** 默认八路解码，可切换双路 | **开箱即用**：内置 Python / MLX / FFmpeg，首次启动引导登录、选课、配 AI 与断点续传下载语音模型，支持签名自动更新<br>**识别**：实时全机 GPU / 功耗 / 内存 / 温度曲线、阶段步进条、块边界暂停与续跑<br>**笔记**：经典导航与可折叠课程目录、多主题阅读器、按「学期 → 课程 → 课次」生成带书签的合并 PDF<br>**同步**：与云端并排比对覆盖或保留云端、一键复制 Claude / Antigravity MCP JSON 配置 |
-| **Windows 客户端**（[详情](windows_app/README.md)） | NVIDIA **PyTorch CUDA** | **双端并行**：除原有 PySide6 客户端（保留作为回退）外，新增基于 Tauri 2 + React 的新版客户端（`windows-tauri/`，按需安装 CUDA 依赖，默认安装至 `%LOCALAPPDATA%\iCourseNotes Desktop`，与旧版及用户数据目录隔离）<br>**识别**：两秒级 NVIDIA GPU 活跃度 / 显存 / 功耗遥测、块边界安全暂停 / 断点续跑、本地音视频导入转写<br>**笔记与同步**：与 macOS 对齐的离线阅读器、DPAPI 本机密钥加密保存、审核后并排校验安全推送 |
+| **Windows 客户端**（[详情](windows_app/README.md)） | NVIDIA **PyTorch CUDA** | **Tauri 2 + React**，阅读与同步无需 NVIDIA 显卡，识别环境按需安装。<br>**识别**：两秒级 NVIDIA GPU 活跃度 / 显存 / 功耗遥测、块边界安全暂停 / 断点续跑、本地音视频导入转写<br>**笔记与同步**：与 macOS 对齐的离线阅读器、DPAPI 本机密钥加密保存、审核后并排校验安全推送 |
 
 此外，两端均支持**「本学期选课」**（读取个人课表，单次检查不改订阅）与**云端/本地课程订阅分离**（更新云端 `COURSE_IDS` 需二次确认），工具栏的**「待处理」**通知中心会统一汇总待审核/待推送笔记、识别或推送异常以及云端每日巡检提醒。
 
@@ -67,8 +67,8 @@
 没有现成同步项目时，桌面端默认进入**个人工作区**（笔记加密保存在本机，无需配置 GitHub 仓库或 `DB_ENCRYPTION_KEY`）。安装后按首次引导依次完成 4 步即可：
 
 #### 第 1 步：安装并打开客户端
-- **macOS (Apple Silicon, macOS 14+)**：下载 [macOS Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.0) 的 DMG 或 ZIP，将 `iCourseNotes.app` 拖入「应用程序」打开（内置 Python、MLX 与 FFmpeg）。详见 [macOS 使用说明](macos-app/README.md)。
-- **Windows (x64 + NVIDIA GPU)**：下载 [Windows Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v1.2.0) 的 `iCourseNotes-Setup.exe` 及同目录下所有 `iCourseNotes-Setup-*.bin` 并运行安装（内置 Python、Qt 与 CUDA 版 PyTorch），或运行源码脚本 `.\windows_app\install.ps1`。使用识别功能前需自行准备 **NVIDIA 显卡驱动**与加入 `PATH` 的 **FFmpeg**（如需 GitHub 同步再备好 **Git** 与 **GitHub CLI**）。详见 [Windows 客户端说明](windows_app/README.md)。
+- **macOS (Apple Silicon, macOS 14+)**：下载 [macOS Releases](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.1) 的 DMG 或 ZIP，将 `iCourseNotes.app` 拖入「应用程序」打开（内置 Python、MLX 与 FFmpeg）。详见 [macOS 使用说明](macos-app/README.md)。
+- **Windows x64**：从 [Windows 2.0.0](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0) 下载单个 `-setup.exe` 安装程序。升级前请退出旧版，保留 `%LOCALAPPDATA%\iCourseNotes`。本机识别需要 NVIDIA 显卡及兼容驱动，CUDA、FFmpeg 和模型可从应用内准备。详见 [Windows 安装与升级](windows_app/README.md)。
 
 #### 第 2 步：登录校园账号并选课
 - 填写学号与 UIS 密码（仅加密保存在本机钥匙串 / Windows DPAPI）。

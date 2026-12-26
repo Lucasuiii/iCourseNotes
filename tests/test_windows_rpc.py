@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from windows_app import materials, rpc
+from windows_app import materials, rpc, rpc_contracts as contracts
 from windows_app.settings import ClientError
 
 
@@ -151,7 +151,7 @@ class RpcServerTests(unittest.TestCase):
                 server.close()
 
     def test_materials_render_page_graceful_error_without_backends(self):
-        with patch.dict(sys.modules, {'pypdfium2': None, 'PySide6': None, 'PySide6.QtCore': None, 'PySide6.QtPdf': None}):
+        with patch.dict(sys.modules, {'pypdfium2': None}):
             with self.assertRaises(ClientError) as ctx:
                 materials.render_page('/nonexistent.pdf', 1)
             self.assertIn('pypdfium2', str(ctx.exception))
@@ -1439,7 +1439,7 @@ class RealControllerRpcContractTests(unittest.TestCase):
                 }), encoding='utf-8')
                 (job2_root / 'resume-state.json').write_text(json.dumps({'resuming': False}), encoding='utf-8')
 
-                # Ensure Controller.status() raw contract for PySide6 stays untouched.
+                # Ensure Controller.status() raw contract stays untouched.
                 raw_status = ctrl.status()
                 raw_by_id = {j['id']: j for j in raw_status['jobs']}
                 self.assertEqual(raw_by_id['1']['status'], 'queued')
@@ -1669,9 +1669,9 @@ class RealControllerRpcContractTests(unittest.TestCase):
 
                 # Spring/fall academic-year code mapping matches note_cache.term_label.
                 with patch('src.api.personal_courses.terms', return_value=[(2026, 'spring')]):
-                    self.assertEqual(rpc._current_term_label(), '2025–2026 春季学期')
+                    self.assertEqual(contracts.current_term_label(), '2025–2026 春季学期')
                 with patch('src.api.personal_courses.terms', return_value=[(2026, 'fall')]):
-                    self.assertEqual(rpc._current_term_label(), '2026–2027 秋季学期')
+                    self.assertEqual(contracts.current_term_label(), '2026–2027 秋季学期')
             finally:
                 server.close()
 
@@ -1713,7 +1713,7 @@ class RealControllerRpcContractTests(unittest.TestCase):
                 self.assertEqual(len(st['jobs']), 1)
                 self.assertEqual(st['jobs'][0]['status'], 'queued')
 
-                # Resume restarts the persisted queued job cleanly (aligned with PySide6).
+                # Resume restarts the persisted queued job cleanly.
                 with patch.object(restarted, '_start') as mock_start:
                     resumed = server.dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'queue.resume'})['result']
                 mock_start.assert_called_once()
@@ -2029,9 +2029,8 @@ class Stage2IsolationAndLifecycleTests(unittest.TestCase):
         nsis = conf['bundle']['windows']['nsis']
         self.assertEqual(nsis['installMode'], 'currentUser')
 
-        iss_text = (repo_root / 'windows_app' / 'packaging' / 'installer.iss').read_text(encoding='utf-8')
-        self.assertIn(r'DefaultDirName={localappdata}\Programs\iCourseNotes', iss_text)
-
+        # 1.x used Inno Setup under Programs. Neither location may become the NSIS target.
+        self.assertEqual(product_name, 'iCourseNotes Desktop')
         tauri_default = f'%LOCALAPPDATA%\\{product_name}'.casefold()
         user_data = r'%LOCALAPPDATA%\iCourseNotes'.casefold()
         pyside6_default = r'%LOCALAPPDATA%\Programs\iCourseNotes'.casefold()
@@ -2414,9 +2413,9 @@ class AuditRemediationTests(unittest.TestCase):
     def test_normalize_helpers_prefer_term_label_over_raw_term_code(self):
         raw_term = '2025-20262'
         label = '2025-2026 春季学期'
-        note = rpc._normalize_note({'id': 'n1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
-        ready = rpc._normalize_ready_lecture({'id': 'r1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
-        course = rpc._normalize_course({'id': '101', 'term': raw_term, 'term_label': label, 'title': '数据结构'})
+        note = contracts.normalize_note({'id': 'n1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
+        ready = contracts.normalize_ready_lecture({'id': 'r1', 'term': raw_term, 'term_label': label, 'title': '第 1 讲'})
+        course = contracts.normalize_course({'id': '101', 'term': raw_term, 'term_label': label, 'title': '数据结构'})
         self.assertEqual(note['term'], label)
         self.assertEqual(ready['term'], label)
         self.assertEqual(course['term'], label)

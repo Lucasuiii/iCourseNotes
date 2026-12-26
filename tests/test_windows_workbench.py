@@ -1,5 +1,4 @@
 """Offline workbench acceptance with synthetic notes and an actual two-page PDF."""
-import importlib.util
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,12 +68,9 @@ class WorkbenchTests(unittest.TestCase):
             with self.assertRaises(ClientError):
                 page_numbers(text)
 
-    @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Qt desktop required')
     def test_pdf_to_reversible_edition(self):
-        from PySide6.QtWidgets import QApplication
         from pypdf import PdfReader, PdfWriter
         from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-        app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp:
             path = Path(tmp)/'sample.pdf'
             from windows_app.note_features import merge_pdf
@@ -119,4 +115,3 @@ class WorkbenchTests(unittest.TestCase):
                 with self.assertRaises(ClientError):
                     library.generate(controller, note['id'], plan)
                 self.assertEqual(call.call_count, 3)
-            app.processEvents()

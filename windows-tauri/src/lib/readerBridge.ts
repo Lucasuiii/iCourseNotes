@@ -16,8 +16,7 @@ export function normalizeReaderNotePayload(note: NotePayload): ReaderNotePayload
 }
 
 /**
- * Normalize reader/retrieval note identifiers to match `ICS.retrieval.canonical`
- * and `windows_app/reader_view.py`.
+ * Normalize reader/retrieval note identifiers to match `ICS.retrieval.canonical`.
  */
 export function canonicalNoteId(rawId: string): string {
   const s = String(rawId || '').trim();

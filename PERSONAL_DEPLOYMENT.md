@@ -129,7 +129,7 @@ Linux、Windows 和 Apple Silicon 的直接及传递版本，新建环境使用 
 
 ```bash
 uv pip compile --universal --python-version 3.12 --no-annotate \
-  requirements/runtime.in requirements/windows.in requirements/qwen.in \
+  requirements/runtime.in requirements/tauri-runtime.in requirements/qwen.in \
   requirements/qwen-model.in requirements/local-mlx.in requirements/ci.in \
   -o requirements/constraints.txt
 ```

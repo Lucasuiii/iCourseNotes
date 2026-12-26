@@ -1,3 +1,4 @@
+import { version } from '../../package.json';
 import { ExternalLink } from 'lucide-react';
 import { native } from '../lib/ipc';
 import type { UiPreferences, WindowMaterial } from '../lib/types';
@@ -14,7 +15,7 @@ export function AboutFeaturesView({ prefs, repository, onUpdatePrefs }: AboutFea
       <div className="page-header">
         <div>
           <h1 className="page-title">版本与功能</h1>
-          <p className="page-subtitle">iCourseNotes Windows (Tauri 2) · v2.2.0</p>
+          <p className="page-subtitle">iCourseNotes Windows · v{version}</p>
         </div>
         <button
           type="button"

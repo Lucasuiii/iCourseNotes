@@ -154,6 +154,12 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(Set(store.annotations(for: ext77).map(\.id)), ["legacy-77"])
         XCTAssertTrue(store.annotations(for: data99).isEmpty)
         XCTAssertEqual(Set(store.annotations(for: winJob).map(\.id)), ["win-local"])
+
+        let rows = [ext42, ext42, arc42, data42, local42, ext77, data99, winJob]
+        let batch = store.annotationsByNote(for: rows)
+        for row in rows {
+            XCTAssertEqual((batch[row.id] ?? []).map(\.id), store.annotations(for: row).map(\.id), row.id)
+        }
     }
 
     func testWorkbenchRoutesPreserveReadingAndRespectPersonalMode() throws {

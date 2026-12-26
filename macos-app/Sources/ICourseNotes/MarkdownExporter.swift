@@ -233,7 +233,7 @@ enum MarkdownExporter {
     /// - `.course`: `<title>/<note>.md` + `<title>/figures/`
     static func exportBatch(_ items: [Item], title: String, scope: Scope,
                             includeAnnotations: Bool = true,
-                            annotationsByLecture: [String: [NoteAnnotation]] = [:],
+                            annotationsByNote: [String: [NoteAnnotation]] = [:],
                             into parentFolder: URL,
                             progress: (Int) -> Void) throws -> ExportResult {
         let fm = FileManager.default
@@ -247,7 +247,7 @@ enum MarkdownExporter {
             progress(i)
             let (summary, assets) = try parsePayload(item.payload)
             let rendered = renderDocument(row: item.row, summary: summary, assets: assets)
-            let anns = annotationsByLecture[item.row.subId] ?? []
+            let anns = annotationsByNote[item.row.id] ?? []
             let finalMarkdown = includeAnnotations ? appendAnnotations(rendered.markdown, annotations: anns) : rendered.markdown
 
             let targetDir: URL

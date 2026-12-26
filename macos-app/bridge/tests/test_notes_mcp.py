@@ -466,6 +466,21 @@ class NotesMCPTests(unittest.TestCase):
 
             self.assertEqual(bridge_mcp.mcp_status_payload(self.bridge)['notes_count'], 4)
 
+    def test_same_number_annotations_keep_their_source(self):
+        for nid in ('d1001', 'l1001', 'g1001', 'archive:1001'):
+            self.bridge.annotations_module().upsert_item(
+                self.bridge.annotations_store(), dict(note_id=nid, quote='sample', note=nid))
+        expected = {'data:1001': {'d1001', 'l1001'}, 'external:1001': {'g1001'},
+                    'archive:1001': {'archive:1001'}}
+        for target, notes in expected.items():
+            rows = self.repo.list_annotations(note_id=target)['annotations']
+            self.assertEqual({(a['note_id'], a['note']) for a in rows}, {(target, n) for n in notes})
+        rows = self.repo.list_annotations()['annotations']
+        self.assertEqual({(a['note_id'], a['note']) for a in rows},
+                         {(target, n) for target, notes in expected.items() for n in notes})
+        read = self.repo.read_note(note_id='data:1001')
+        self.assertEqual({a['note'] for a in read['annotations']}, expected['data:1001'])
+
     def test_annotations_mcp_tool_and_read_note_enrichment(self):
         ann_mod = self.bridge.annotations_module()
         ann_store = self.bridge.annotations_store()

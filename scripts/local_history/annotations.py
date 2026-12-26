@@ -277,22 +277,51 @@ def delete_item(store, ann_id: str) -> bool:
         return True
 
 
+def _isolated_source(note_id: str) -> str:
+    """Same isolated reader IDs as frontend/reader/note-identity.js."""
+    if re.fullmatch(r'g[0-9]+', note_id):
+        return 'external:' + note_id[1:]
+    if note_id.startswith('aarchive-'):
+        return 'archive:' + note_id[1:]
+    return note_id if note_id.startswith(('external:', 'archive:')) else ''
+
+
+def resolved_note_id(record: dict, candidate: str | None) -> str:
+    """Never relabel an external or archive annotation using a same-numbered catalog entry."""
+    stored = str(record.get('note_id') or '').strip()
+    isolated = _isolated_source(stored)
+    if isolated:
+        return isolated
+    if stored and candidate and _isolated_source(candidate):
+        return stored
+    return candidate or stored or record.get('lecture_key') or ''
+
+
 def list_active(
     store,
     *,
     lecture_key: str | None = None,
+    note_id: str | None = None,
     course: str | None = None,
     tag: str | None = None,
     unresolved_only: bool = False,
 ) -> list[dict]:
     doc = load_document(store)
+    target = str(note_id or '').strip()
+    source = _isolated_source(target)
     course_needle = _norm(course) if course else ''
     results: list[dict] = []
     for rec in doc['items'].values():
         if not isinstance(rec, dict) or rec.get('deleted_at'):
             continue
-        if lecture_key and rec.get('lecture_key') != lecture_key:
-            continue
+        stored = str(rec.get('note_id') or '').strip()
+        stored_source = _isolated_source(stored)
+        if target and stored and (source or stored_source):
+            if stored_source != source:
+                continue
+        elif lecture_key and rec.get('lecture_key') != lecture_key:
+            if not (target.startswith('local:local-latest-') and rec.get('lecture_key') == target):
+                continue
         if course_needle:
             cid = _norm(rec.get('course_id'))
             ctitle = _norm(rec.get('course_title'))

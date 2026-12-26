@@ -115,7 +115,7 @@ class NotesRepository:
                 'source': 'data',
                 'status': 'published',
                 'approved': True,
-                'figure_count': row.get('figure_count'),
+                'figure_count': row.get('figures', row.get('figure_count')),
                 'summary_chars': row.get('summary_chars'),
                 'transcript_chars': row.get('transcript_chars'),
                 '_job_id': None,
@@ -420,7 +420,7 @@ class NotesRepository:
                 lkey = ann_mod.canonical_lecture_key(sub_id=result['sub_id'], note_id=canonical_id)
                 result['annotations'] = [
                     dict(a, display_tag=ann_mod.display_tag(a))
-                    for a in ann_mod.list_active(self._annotations_store(key), lecture_key=lkey)
+                    for a in ann_mod.list_active(self._annotations_store(key), lecture_key=lkey, note_id=canonical_id)
                 ]
             except Exception:
                 result['annotations'] = []
@@ -437,6 +437,7 @@ class NotesRepository:
         from scripts.local_history import annotations as ann_mod
         key = self._local_key()
         lecture_key = None
+        canonical_id = note_id
         if note_id and str(note_id).strip():
             try:
                 canonical_id, item, _ = self._resolve_target(note_id)
@@ -447,6 +448,7 @@ class NotesRepository:
         items = ann_mod.list_active(
             self._annotations_store(key),
             lecture_key=lecture_key,
+            note_id=canonical_id,
             course=course,
             tag=tag,
             unresolved_only=bool(unresolved_only),
@@ -468,7 +470,7 @@ class NotesRepository:
             if t in ann_mod.UNRESOLVED_TAGS:
                 unresolved_count += 1
             lkey = rec.get('lecture_key') or ''
-            resolved_nid = by_sub.get(lkey) or rec.get('note_id') or lkey
+            resolved_nid = ann_mod.resolved_note_id(rec, by_sub.get(lkey))
             out.append({
                 'id': rec['id'],
                 'note_id': resolved_nid,

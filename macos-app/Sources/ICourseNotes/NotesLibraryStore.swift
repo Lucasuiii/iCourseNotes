@@ -245,6 +245,23 @@ final class NotesLibraryStore {
         }
     }
 
+    /// Match the single-note view even when multiple sources share a lecture number.
+    func annotationsByNote(for rows: [NoteRow]) -> [String: [NoteAnnotation]] {
+        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let byLecture = Dictionary(grouping: byID.values, by: \.subId)
+        var grouped: [String: [NoteAnnotation]] = [:]
+        for annotation in annotations {
+            let key = annotation.lectureKey
+            let target = NoteRow.readerID(annotation.noteId ?? "")
+            var candidates = byLecture[key] ?? []
+            if let exact = byID[target], exact.subId != key { candidates.append(exact) }
+            for row in candidates where Self.matches(row, lectureKey: key, target: target) {
+                grouped[row.id, default: []].append(annotation)
+            }
+        }
+        return grouped
+    }
+
     func findRowForAnnotation(lectureKey: String, noteId: String) -> NoteRow? {
         let target = NoteRow.readerID(noteId)
         if let exact = noteRows.first(where: { $0.id == target }) { return exact }

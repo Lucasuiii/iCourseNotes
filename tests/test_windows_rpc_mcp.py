@@ -45,6 +45,7 @@ class McpAndCliTests(unittest.TestCase):
             cache_store.save('index.enc', {
                 'lectures': [{
                     'id': 'data:555',
+                    'figures': 1,
                     'sub_id': '555',
                     'course_id': '101',
                     'course_title': '数值分析',
@@ -87,6 +88,10 @@ class McpAndCliTests(unittest.TestCase):
                 'note': '考试常考',
             })
 
+            ann_mod.upsert_item(ann_store, {
+                'note_id': 'g555', 'kind': 'highlight', 'quote': 'sample', 'note': '外部独有',
+            })
+
             # Hold the live Controller open (locking queue/run.lock) while MCP queries all tools!
             ctrl = Controller(ws)
             try:
@@ -101,6 +106,8 @@ class McpAndCliTests(unittest.TestCase):
                     'params': {'name': 'list_notes', 'arguments': {}},
                 })['result']['content'][0]['text'])
                 self.assertEqual(listed['total'], 2)
+                remote = next(n for n in listed['notes'] if n['note_id'] == 'data:555')
+                self.assertEqual(remote['figure_count'], 1)
 
                 searched = json.loads(srv.handle_message({
                     'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
@@ -116,6 +123,8 @@ class McpAndCliTests(unittest.TestCase):
                 self.assertIn('收敛曲线示意', read_res)
                 self.assertNotIn(fig_bytes, read_res)
                 self.assertIn('考试常考', read_res)
+                self.assertNotIn('外部独有', read_res)
+                self.assertEqual([a['note'] for a in ctrl.annotations_for_note('data:555')], ['考试常考'])
 
                 anns = json.loads(srv.handle_message({
                     'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call',

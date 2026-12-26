@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge_runtime import Workspace
@@ -173,6 +174,51 @@ class NotesMCPTests(unittest.TestCase):
             self.assertEqual(self.repo.read_note(note_id='data:1001')['title'], original['title'])
             (store.root / 'titles.enc').write_bytes(b'broken')
             self.assertEqual(self.repo.read_note(note_id='data:1001')['title'], original['title'])
+
+    def _sidecar(self, suffix, text, repository=None):
+        name = 'local-latest-38404-1001-' + suffix
+        control = self.bridge.WORK / name
+        control.mkdir()
+        (control / 'source.json').write_text(json.dumps({'repository': repository or self.bridge.CLOUD_REPOSITORY}))
+        path = self.bridge.OUTPUTS / name / 'asr-transcript.md'
+        path.parent.mkdir()
+        path.write_text(text)
+        return path
+
+    def test_published_asr_uses_only_the_active_repository(self):
+        self.bridge.PERSONAL = False
+        local = self._sidecar('001', '当前仓库')
+        self._sidecar('002', 'other repository', 'fixture/another')
+        with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
+            note = self.repo.read_note(note_id='data:1001', include_asr=True)
+            self.assertEqual(note['asr_transcript'], '当前仓库')
+            self.assertEqual(note['asr_transcript_chars'], 4)
+            with patch.object(self.bridge, 'out') as out:
+                self.notes_mcp.bridge_notes.cmd_note(self.bridge, SimpleNamespace(control=None, sub_id='1001'))
+                self.assertEqual(out.call_args.args[0]['note']['asr_transcript'], '当前仓库')
+            local.unlink()
+            self.assertEqual(self.repo.read_note(note_id='data:1001', include_asr=True)['asr_transcript'], '')
+
+    def test_asr_changes_independently_of_cached_note(self):
+        with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
+            def read():
+                return self.repo.read_note(note_id='data:1001', include_asr=True)['asr_transcript']
+            self.assertEqual(read(), '')
+            path = self._sidecar('001', 'first')
+            self.assertEqual(read(), 'first')
+            path.write_text('second')
+            metadata = self.repo.read_note(note_id='data:1001')
+            self.assertNotIn('asr_transcript', metadata)
+            self.assertEqual(metadata['asr_transcript_chars'], 6)
+            self.assertEqual(read(), 'second')
+            path.unlink()
+            self.assertEqual(read(), '')
+
+    def test_broken_optional_asr_does_not_break_summary_search(self):
+        self._sidecar('001', '').write_bytes(b'\xff')
+        with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):
+            self.assertGreater(self.repo.search_notes(query='高斯消元法')['count'], 0)
+            self.assertIn('高斯消元法', self.repo.read_note(note_id='data:1001')['summary'])
 
     def test_catalog_read_and_search_follow_published_generation(self):
         with patch.object(sys, 'path', [str(BRIDGE_DIR), *sys.path]):

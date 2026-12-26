@@ -339,9 +339,6 @@ class NotesRepository:
                 if not storage.exists(filename):
                     raise self.bridge.Refused(f'本地缓存中未找到笔记 {sid}，请先在应用内同步。')
                 note = bridge_notes.note_with_local_edition(storage.read(filename), bridge_notes.local_note_editions(self.bridge))
-            asr = sorted(self.bridge.OUTPUTS.glob(f"local-latest-{note['course_id']}-{sid}-*/asr-transcript.md"))
-            if asr:
-                note = dict(note, asr_transcript=asr[-1].read_text())
         elif source == 'archive':
             from local_library import note as read_archive_note
 
@@ -525,7 +522,10 @@ class NotesRepository:
         figs = ((payload.get('figures') or {}).get('figures')) or []
         summary = str(payload.get('summary') or '')
         transcript = str(payload.get('transcript') or '')
-        asr_transcript = str(payload.get('asr_transcript') or '')
+        if item['source'] in ('data', 'local_edition'):
+            asr_transcript = bridge_notes.published_asr(self.bridge, payload['course_id'], item['sub_id'])
+        else:
+            asr_transcript = str(payload.get('asr_transcript') or '')
 
         figure_entries = []
         for idx, fig in enumerate(figs, 1):

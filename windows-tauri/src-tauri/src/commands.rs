@@ -20,6 +20,7 @@ pub async fn rpc_call(
     method: String,
     params: Option<Value>,
 ) -> Result<Value, crate::bridge::RpcErrorPayload> {
+    let _active = state.operations.read().await;
     state
         .bridge
         .call_structured(&method, params.unwrap_or(Value::Object(Default::default())))
@@ -250,11 +251,13 @@ pub fn switch_workspace(workspace: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn export_note_pdf(
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
     payload: Value,
     options: Value,
     output_path: String,
 ) -> Result<String, String> {
+    let _active = state.operations.read().await;
     let mut paths = crate::pdf::export_notes_to_pdfs(
         app,
         vec![crate::pdf::PdfNoteJob {
@@ -270,9 +273,11 @@ pub async fn export_note_pdf(
 
 #[tauri::command]
 pub async fn export_batch_pdf(
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
     jobs: Vec<crate::pdf::PdfNoteJob>,
 ) -> Result<Vec<String>, String> {
+    let _active = state.operations.read().await;
     crate::pdf::export_notes_to_pdfs(app, jobs).await
 }
 
@@ -291,6 +296,7 @@ pub async fn export_merged_pdf(
     entries: Vec<crate::pdf::PdfMergeEntry>,
     output_path: String,
 ) -> Result<String, String> {
+    let _active = state.operations.read().await;
     use std::time::{SystemTime, UNIX_EPOCH};
     if entries.is_empty() {
         return Err("没有可合并的笔记。".into());
@@ -334,11 +340,13 @@ pub async fn export_merged_pdf(
 
 #[tauri::command]
 pub async fn export_annotation_summary_pdf(
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
     items: Value,
     title: String,
     output_path: String,
 ) -> Result<String, String> {
+    let _active = state.operations.read().await;
     crate::pdf::export_annotation_summary_pdf(app, items, title, output_path).await
 }
 

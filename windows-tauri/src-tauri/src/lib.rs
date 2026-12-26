@@ -2,6 +2,7 @@ pub mod bridge;
 pub mod commands;
 pub mod pdf;
 pub mod window;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use bridge::PythonBridge;
 
 pub struct AppState {
     pub bridge: Arc<PythonBridge>,
+    operations: tokio::sync::RwLock<()>,
 }
 
 fn parse_cli_args() -> (Option<PathBuf>, Option<PathBuf>) {
@@ -213,7 +215,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { bridge })
+        .manage(AppState { bridge, operations: Default::default() })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 if let Some(out_dir) = smoke_dir.clone() {
@@ -242,6 +244,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::rpc_call,
+            updates::desktop_update,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_close,

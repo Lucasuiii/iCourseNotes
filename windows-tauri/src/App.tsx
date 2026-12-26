@@ -24,6 +24,7 @@ import { useRecognitionActions } from './hooks/useRecognitionActions';
 import { useShortcuts } from './hooks/useShortcuts';
 import { useSyncWorkspace } from './hooks/useSyncWorkspace';
 import { useThemePreferences } from './hooks/useThemePreferences';
+import { useDesktopUpdates } from './hooks/useDesktopUpdates';
 import { useWorkspaceSettings } from './hooks/useWorkspaceSettings';
 import { resolveHandoutDestination } from './lib/aiContract';
 import { executeAnnotationSummaryExport, executeNoteExport } from './lib/exportActions';
@@ -143,6 +144,7 @@ export default function App() {
     monitor.invalidateReady();
   }, [monitor]);
 
+  const updates = useDesktopUpdates(toast);
   const workspaceSettings = useWorkspaceSettings({ invalidateReady, toast });
   const {
     settings,
@@ -663,6 +665,7 @@ export default function App() {
 
               {wbTab === 'about' && (
                 <AboutFeaturesView
+                  updates={updates}
                   prefs={prefs}
                   repository={settings?.repository || 'Lucasuiii/iCourseNotes'}
                   onUpdatePrefs={(p) => void updatePrefs(p)}

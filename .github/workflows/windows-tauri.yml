@@ -4,6 +4,7 @@ name: Windows Tauri client
   pull_request:
     paths:
       - 'windows-tauri/**'
+      - 'macos-app/tools/update-public-key.txt'
       - 'windows_app/*.py'
       - 'frontend/reader/**'
       - 'scripts/local_history/**'
@@ -182,6 +183,8 @@ jobs:
           # 1. Verify bundled isolated Python RPC directly & seed a synthetic note using real encrypted Store.
           Push-Location $env:RUNNER_TEMP
           try {
+            & $bundlePy -I -c "import win32file, win32con, psutil, windows_app.updates as u; assert u.latest([], '2.0.0') is None"
+            if ($LASTEXITCODE) { throw "Bundled update helper dependencies missing" }
             & $bundlePy "$env:GITHUB_WORKSPACE\windows-tauri\packaging\smoke_verify.py" $ws $bundleRoot $bundlePy
             if ($LASTEXITCODE) { throw "Isolated bundled Python RPC verification failed" }
 

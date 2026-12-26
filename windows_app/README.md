@@ -4,6 +4,10 @@
 
 从 [Windows 2.0.0](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.0) 下载 x64 的 `-setup.exe`，双击安装。安装程序内含 Python，未做 Windows 代码签名。请从官方发布页下载并核对 SHA-256。
 
+从 2.0.0 升级到带更新功能的版本需手动安装一次。之后可在「版本与功能」中开启启动检查和后台下载，默认均关闭。客户端只自动下载官方稳定版中通过 Ed25519 签名和 SHA-256 校验的安装包。确认安装时需联网复核，完成当前任务并关闭其他窗口后再继续。安装程序仍会显示安装向导。
+
+维护者发布时，在 Mac 上核对 CI 产物和对应提交，运行 `windows-tauri/packaging/sign_release.sh 安装包路径 新输出目录`。脚本复用 macOS 更新签名密钥。将输出目录中的 EXE、`SHA256SUMS.txt` 和 `SHA256SUMS.sig` 一起发布到 `windows-app-v版本号`。更新清单签名不能替代 Windows Authenticode。
+
 - 从 1.x 升级前，暂停识别并退出旧程序。建议先备份 `%LOCALAPPDATA%\iCourseNotes`，保留同一台机器和 Windows 账号。工作区密钥由 DPAPI 保护，复制目录不能代替跨设备同步。
 - 新版默认安装在 `%LOCALAPPDATA%\iCourseNotes Desktop`，旧版位于 `%LOCALAPPDATA%\Programs\iCourseNotes`。新版沿用原工作区，能发现旧版账号。请勿让两版同时打开同一工作区。确认笔记、批注和设置后可卸载 1.x。
 - 部分 Tauri 测试包版本号为 2.2.0。若提示降级，先备份并退出测试版，再卸载测试版程序，保留用户数据，安装正式版。不要手动清空工作区。

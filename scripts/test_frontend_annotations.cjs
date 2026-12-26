@@ -31,6 +31,50 @@ const DOMPurify = require('dompurify');
   await assert.rejects(api.decode(bytes,key+'x'));
   const deleted={id:'ann_a',lecture_key:'77',updated_at:1,deleted_at:1};
   assert.equal(api.merge(doc,{items:{ann_a:deleted}}).items.ann_a.deleted_at,1);
+
+  const base = id => ({id, kind:'highlight', quote:'q', lecture_key:'77', created_at:1, updated_at:1});
+  const wrap = item => ({schema:1, updated_at:item.updated_at, items:{[item.id]:item}});
+  const cases = [
+    ['old deletion', {...deleted,updated_at:2,deleted_at:2}, record],
+    ['same_del', {id:'ann_del', lecture_key:'77', updated_at:2, deleted_at:2}, {...base('ann_del'), updated_at:2}],
+    ['unicode', {...base('ann_uni'), note:'\u{1F600}'}, {...base('ann_uni'), note:'\uFF01'}],
+    ['priority', {...base('ann_pri'), priority:2, links:['ann_x']}, {...base('ann_pri'), priority:1, links:['ann_y']}],
+    ['links', {...base('ann_lnk'), priority:1, links:['ann_y']}, {...base('ann_lnk'), priority:1, links:['ann_x']}],
+    ['nullable creation', {...base('ann_null'),created_at:1}, {...base('ann_null'),created_at:null}],
+    ['newer', {...base('ann_new'), updated_at:2, note:'new'}, {...base('ann_new'), updated_at:1, note:'old'}],
+  ];
+  const pairs = cases.flatMap(([,win,lose]) => [[wrap(win),wrap(lose)], [wrap(lose),wrap(win)]]);
+  const desktop = JSON.parse(py(`
+from scripts.local_history.annotations import merge_documents
+print(json.dumps([merge_documents(a,b) for a,b in json.load(sys.stdin)]))
+`, JSON.stringify(pairs)));
+  pairs.forEach(([a,b], i) => {
+    const [name, winner] = cases[Math.floor(i / 2)];
+    const web = api.merge(a,b);
+    assert.deepEqual({...web, items:{...web.items}}, desktop[i], name);
+    assert.deepEqual(web.items[winner.id], winner, name);
+  });
+
+  // Use the same JSON values on both sides. In Python bool is a subclass of int.
+  const invalid = [
+    {...doc,schema:true}, {...doc,updated_at:false},
+    ...[{updated_at:true}, {updated_at:null}, {updated_at:'1'}, {updated_at:0},
+        {created_at:false}, {deleted_at:true}].map(change => ({...doc,items:{ann_a:{...record,...change}}})),
+  ];
+  const rejected = JSON.parse(py(`
+def rejected(doc):
+    try:
+        encode(doc,key)
+    except ValueError:
+        return True
+    return False
+print(json.dumps([rejected(d) for d in json.load(sys.stdin)]))
+`, JSON.stringify(invalid)));
+  for (const [i, bad] of invalid.entries()) {
+    assert.equal(rejected[i], true, 'desktop accepted invalid document ' + i);
+    await assert.rejects(api.encode(bad,key));
+  }
+
   const titles={77:{title:'第一节',course_id:'1',date:'2026-12-11',topic:'中心极限定理'}};
   const metadata=py("from src.data.crypto_box import encrypt\nprint(base64.b64encode(encrypt(sys.stdin.buffer.read(),key,aad=b'metadata/titles.enc')).decode())",JSON.stringify({schema:1,items:titles}));
   let puts=0,conflict=false;

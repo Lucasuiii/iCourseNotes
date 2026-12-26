@@ -13,9 +13,46 @@ PATH = 'annotations/annotations.enc'
 LIMIT = 16 * 1024 * 1024
 
 
+def _finite_number(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _optional_time(obj, field):
+    value = obj.get(field)
+    return 0 if value is None else value
+
+
+def _validate(doc):
+    if (not isinstance(doc, dict) or not _finite_number(doc.get('schema'))
+            or doc['schema'] != marks.SCHEMA_VERSION or not isinstance(doc.get('items'), dict)):
+        raise ValueError('Invalid annotation schema')
+    if not _finite_number(_optional_time(doc, 'updated_at')):
+        raise ValueError('Invalid annotation time')
+    for ident, item in doc['items'].items():
+        if (not isinstance(ident, str) or not isinstance(item, dict) or ident != item.get('id')
+                or not marks._ID_RE.fullmatch(ident)
+                or not isinstance(item.get('lecture_key'), str) or not item['lecture_key']
+                or not _finite_number(item.get('updated_at')) or item['updated_at'] <= 0
+                or not _finite_number(_optional_time(item, 'created_at'))
+                or not _finite_number(_optional_time(item, 'deleted_at'))
+                or (not item.get('deleted_at') and (item.get('kind') not in marks.VALID_KINDS
+                                                   or not isinstance(item.get('quote'), str)
+                                                   or not isinstance(item.get('note', ''), str)
+                                                   or len(item.get('note', '')) > marks.MAX_NOTE_LENGTH))):
+            raise ValueError('Invalid annotation record')
+        marks.validate_metadata(item)
+    return doc
+
+
 def encode(doc, key):
     if not key:
         raise ValueError('Missing database key')
+    _validate(doc)
     blob = encrypt(json.dumps(doc, ensure_ascii=False, allow_nan=False).encode(), key, aad=PATH.encode())
     if len(blob) > LIMIT:
         raise ValueError('Annotations too large')
@@ -25,23 +62,7 @@ def encode(doc, key):
 def decode(blob, key):
     if not key or len(blob) > LIMIT:
         raise ValueError('Invalid annotation envelope')
-    doc = json.loads(decrypt(blob, key, aad=PATH.encode(), require_authenticated=True))
-    if not isinstance(doc, dict) or doc.get('schema') != 1 or not isinstance(doc.get('items'), dict):
-        raise ValueError('Invalid annotation schema')
-    if not math.isfinite(doc.get('updated_at', 0)):
-        raise ValueError('Invalid annotation time')
-    for ident, item in doc['items'].items():
-        if (not isinstance(item, dict) or ident != item.get('id') or not marks._ID_RE.fullmatch(ident)
-                or not isinstance(item.get('lecture_key'), str) or not item['lecture_key']
-                or not math.isfinite(item['updated_at']) or item['updated_at'] <= 0
-                or not math.isfinite(item.get('created_at', 0)) or not math.isfinite(item.get('deleted_at') or 0)
-                or (not item.get('deleted_at') and (item.get('kind') not in marks.VALID_KINDS
-                                                   or not isinstance(item.get('quote'), str)
-                                                   or not isinstance(item.get('note', ''), str)
-                                                   or len(item.get('note', '')) > marks.MAX_NOTE_LENGTH))):
-            raise ValueError('Invalid annotation record')
-        marks.validate_metadata(item)
-    return doc
+    return _validate(json.loads(decrypt(blob, key, aad=PATH.encode(), require_authenticated=True)))
 
 
 def _token():
@@ -103,8 +124,8 @@ def sync(store, key, remote):
         sha, blob = remote.read()
         cloud = marks.empty_document() if blob is None else decode(blob, key)
         with store.lock(name=marks.LOCK_FILENAME, wait=True):
-            local = marks.load_document(store)
-            merged = marks.merge_documents(local, cloud, now=0)
+            local = _validate(marks.load_document(store))
+            merged = marks.merge_documents(local, cloud)
             if merged['items'] != local['items']:
                 store.save(marks.STORE_FILENAME, merged)
         if merged['items'] == cloud['items']:

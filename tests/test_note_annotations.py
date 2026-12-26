@@ -153,19 +153,18 @@ class NoteAnnotationsTests(unittest.TestCase):
                     'id': 'ann_deleted_remotely', 'lecture_key': '100',
                     'created_at': 100.0, 'updated_at': 180.0, 'deleted_at': 180.0,
                 },
-                'ann_expired_tombstone': {
-                    'id': 'ann_expired_tombstone', 'lecture_key': '100',
+                'ann_old_tombstone': {
+                    'id': 'ann_old_tombstone', 'lecture_key': '100',
                     'created_at': 10.0, 'updated_at': 20.0, 'deleted_at': 20.0,
                 },
             },
         }
-        now = 20.0 + annotations.TOMBSTONE_TTL_SECONDS + 100.0
-        merged_ab = annotations.merge_documents(local_doc, remote_doc, now=now)
-        merged_ba = annotations.merge_documents(remote_doc, local_doc, now=now)
+        merged_ab = annotations.merge_documents(local_doc, remote_doc)
+        merged_ba = annotations.merge_documents(remote_doc, local_doc)
         self.assertEqual(merged_ab, merged_ba)
         self.assertEqual(merged_ab['items']['ann_keep_newer']['tag'], '已掌握')
         self.assertEqual(merged_ab['items']['ann_deleted_remotely']['deleted_at'], 180.0)
-        self.assertNotIn('ann_expired_tombstone', merged_ab['items'])
+        self.assertEqual(merged_ab['items']['ann_old_tombstone']['deleted_at'], 20.0)
 
     def test_markdown_export_toggle_and_summary_checklist(self):
         note = {'summary': '### 定理 1\n\n设 $X$ 独立。', 'figures': {'figures': []}}

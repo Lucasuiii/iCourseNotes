@@ -18,7 +18,7 @@ import time
 from typing import Any, Callable
 
 from windows_app.rpc_errors import APP_ERROR, INVALID_PARAMS, RpcError
-from windows_app.settings import ROOT, Settings, resolve_workspace_mode, worker_executable
+from windows_app.settings import ROOT, worker_executable
 
 QUESTION_TIMEOUT_SECONDS = 420.0
 MAX_REQUEST_ID_LEN = 128
@@ -32,7 +32,6 @@ MAX_BUFFERED_EVENTS = 2000
 MAX_FINISHED_RUNS = 64
 FINISHED_RUN_TTL_SECONDS = 300.0
 _REQUEST_ID_RE = re.compile(r'^[A-Za-z0-9._:-]+$')
-_REUSABLE_PROVIDERS = ('agy', 'codex')
 
 
 class _WindowsJob:
@@ -126,11 +125,6 @@ def _require_thread_id(params: dict[str, Any]) -> str:
     if not isinstance(thread_id, str) or not thread_id.strip() or len(thread_id) > MAX_THREAD_ID_LEN:
         raise RpcError(INVALID_PARAMS, 'threadId 无效。')
     return thread_id
-
-
-def _is_direct_agent_model(model_id: str) -> bool:
-    prefix, sep, model = model_id.strip().partition(':')
-    return bool(sep and model.strip()) and prefix in _REUSABLE_PROVIDERS
 
 
 def _base_env_snapshot() -> int:
@@ -460,18 +454,6 @@ class QuestionService:
         for _, rid in finished[: max(0, len(finished) - MAX_FINISHED_RUNS)]:
             self._runs.pop(rid, None)
 
-    def _is_personal_workspace(self) -> bool:
-        settings_path = self.workspace / 'settings.private'
-        if settings_path.is_symlink():
-            return False
-        if not settings_path.is_file():
-            return True
-        try:
-            data = Settings(self.workspace).load()
-        except Exception:
-            return False
-        return isinstance(data, dict) and resolve_workspace_mode(data) == 'personal'
-
     def _spawn_worker(self, scratch: str, *, live_agent: bool = False) -> tuple[Any | None, Any]:
         job = self._job_factory() if self._job_factory is not None else None
         cmd = (
@@ -557,7 +539,8 @@ class QuestionService:
     def _handle_start(self, params: dict[str, Any]) -> dict[str, Any]:
         self._require_workspace(params)
         request_id, payload, thread_id, model_id, retry = _validate_start_params(params, self.workspace)
-        eligible = thread_id is not None and _is_direct_agent_model(model_id) and self._is_personal_workspace()
+        from windows_app.question_worker import live_settings
+        eligible = thread_id is not None and live_settings(self.workspace, model_id) is not None
         base_env = _base_env_snapshot() if eligible else 0
         slot_key = (self._workspace_token, thread_id) if thread_id is not None else None
         evicted: list[_AgentSlot] = []

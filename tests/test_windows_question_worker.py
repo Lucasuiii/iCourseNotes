@@ -576,6 +576,16 @@ class TavilyAndLiveAgentTests(unittest.TestCase):
             events = [json.loads(line) for line in out.getvalue().splitlines()]
             self.assertEqual(events, [{'kind': 'answer', 'text': 'q1'}, {'kind': 'answer', 'text': 'q2'}])
 
+    def test_broken_settings_cannot_grant_a_live_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / 'settings.private').write_bytes(b'broken')
+            self.assertIsNone(qw.live_settings(ws, 'agy:default'))
+            request = dict(workspacePath=tmp, thread=_thread('selection'), modelId='codex:default')
+            with patch.object(side_question, 'answer') as answer, self.assertRaises(ValueError):
+                qw.run_request(json.dumps(request), live=_FakeLiveAgent())
+            answer.assert_not_called()
+
     def test_live_agent_rejects_binding_mismatch_and_disallowed_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws1, ws2 = Path(tmp) / 'ws1', Path(tmp) / 'ws2'
@@ -663,43 +673,6 @@ class TavilyAndLiveAgentTests(unittest.TestCase):
             with patch.object(sys, 'stdout', out):
                 self.assertEqual(qw.main(['--unknown']), 1)
             self.assertEqual(json.loads(out.getvalue())['kind'], 'error')
-
-    def test_module_cli_live_agent_subprocess(self):
-        repo_root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = Path(tmp) / 'ws'
-            ws.mkdir()
-            shim = Path(tmp) / 'shim'
-            shim.mkdir()
-            (shim / 'sitecustomize.py').write_text(
-                'import json\n'
-                'from src.ai import side_question\n'
-                'class _Live:\n'
-                '    def __init__(self, persistent=False): self.persistent = persistent; self.n = 0\n'
-                '    def close(self): pass\n'
-                'def _ans(repo, thread, config, live=None):\n'
-                '    live.n += 1\n'
-                '    print(json.dumps({"kind": "answer", "text": f"{live.persistent}:{live.n}:{id(repo)}:{thread[\'turns\'][-1][\'question\']}"}), flush=True)\n'
-                'side_question.LiveAgent = _Live\n'
-                'side_question.answer = _ans\n',
-                encoding='utf-8',
-            )
-            inp = ''.join(
-                json.dumps({'workspacePath': str(ws), 'thread': _thread('selection', question=q), 'modelId': 'agy:gemini-4-neon-medium', 'effort': None}) + '\n'
-                for q in ('first', 'second')
-            )
-            proc = subprocess.run(
-                [sys.executable, '-m', 'windows_app.question_worker', '--live-agent'],
-                input=inp, text=True, encoding='utf-8', capture_output=True,
-                env=dict(os.environ, PYTHONPATH=f'{shim}{os.pathsep}{repo_root}'), cwd=str(repo_root), timeout=15,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            events = [json.loads(line) for line in proc.stdout.splitlines()]
-            self.assertEqual([e['kind'] for e in events], ['answer', 'answer'])
-            p1, n1, r1, q1 = events[0]['text'].split(':')
-            p2, n2, r2, q2 = events[1]['text'].split(':')
-            self.assertEqual((p1, n1, q1, p2, n2, q2), ('True', '1', 'first', 'True', '2', 'second'))
-            self.assertNotEqual(r1, r2)
 
 
 if __name__ == '__main__':

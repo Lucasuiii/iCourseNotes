@@ -113,14 +113,33 @@ class _RedactingStream:
         self._target.flush()
 
 
-def _load_settings_data(workspace: Path) -> dict[str, Any]:
-    if not (workspace / 'settings.private').is_file():
+def _load_settings_data(workspace: Path) -> dict[str, Any] | None:
+    # A new workspace has no settings yet. An unreadable one has unknown
+    # permissions and must never be treated as a personal workspace.
+    try:
+        path = workspace / 'settings.private'
+        path.lstat()
+        if path.is_symlink() or not path.is_file():
+            return None
+    except FileNotFoundError:
         return {}
+    except OSError:
+        return None
     try:
         data = Settings(workspace).load()
     except (ClientError, OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def live_settings(workspace: Path, model_id: str) -> dict[str, Any] | None:
+    provider, _, model = model_id.partition(':')
+    if provider not in _LIVE_KINDS or not model.strip():
+        return None
+    data = _load_settings_data(workspace)
+    if data is None or resolve_workspace_mode(data) != 'personal':
+        return None
+    return data
 
 
 def _validate_service(raw: Any) -> tuple[str, str, dict[str, Any]] | None:
@@ -254,7 +273,7 @@ def _cli_models(kind: str, secrets: list[str]) -> list[dict[str, Any]]:
 def models(workspace: Path | str) -> list[dict[str, Any]]:
     """Return available side-question models without exposing credentials."""
     _ensure_local_bin_on_path()
-    data = _load_settings_data(Path(workspace).expanduser().resolve())
+    data = _load_settings_data(Path(workspace).expanduser().resolve()) or {}
     secrets = _collect_secrets(data, env_tavily=os.environ.get('TAVILY_API_KEY'))
     return [
         *_configured_models(data, secrets),
@@ -398,22 +417,10 @@ def _tavily_env(data: dict[str, Any], thread: dict[str, Any], base_tavily: str |
             os.environ['TAVILY_API_KEY'] = previous
 
 
-def _check_live_request(
-    workspace: Path,
-    thread: dict[str, Any],
-    model_id: str,
-    config: dict[str, Any],
-    data: dict[str, Any],
-    state: dict[str, Any],
-) -> None:
+def _bind_live_request(workspace: Path, thread: dict[str, Any], state: dict[str, Any]) -> None:
     thread_id = thread.get('id')
     if not isinstance(thread_id, str) or not thread_id.strip():
         raise ValueError('missing thread id')
-    prefix, sep, _ = model_id.partition(':')
-    if not sep or prefix not in _LIVE_KINDS or config.get('kind') not in _LIVE_KINDS:
-        raise ValueError('live agent allows only direct agy or codex')
-    if resolve_workspace_mode(data) != 'personal':
-        raise ValueError('live agent allows only personal workspace')
     binding = (workspace, thread_id)
     if state.get('binding') is None:
         state['binding'] = binding
@@ -440,12 +447,16 @@ def run_request(raw: str, *, state: dict[str, Any] | None = None, live: Any = No
     _ensure_local_bin_on_path()
     with redirect_stdout(sys.stderr):
         workspace, thread, model_id, effort = _parse_request(raw)
-        data = _load_settings_data(workspace)
+        if live is not None:
+            _bind_live_request(workspace, thread, ctx)
+            data = live_settings(workspace, model_id)
+            if data is None:
+                raise ValueError('live agent requires a direct model in a personal workspace')
+        else:
+            data = _load_settings_data(workspace) or {}
         ctx['secrets'] = secrets = _collect_secrets(data, env_tavily=base_tavily)
         config = resolve_config(data, model_id, effort)
         ctx['kind'] = config['kind']
-        if live is not None:
-            _check_live_request(workspace, thread, model_id, config, data, ctx)
         repo = QuestionRepository(workspace)
         from src.ai import side_question
     stream = _RedactingStream(sys.stdout, secrets, sys.stderr, single_terminal=live is not None)

@@ -172,6 +172,56 @@ class QuestionServiceTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.ws = Path(self._tmp.name)
 
+    def test_native_agent_checkpoint_survives_worker_release_but_not_retry(self) -> None:
+        # Keep the real service, worker, NDJSON and shared session logic. Substitute
+        # only the external CLI, including its resume handshake on an anonymous pipe.
+        agent = """
+import json, sys
+session = '11111111-2222-3333-4444-555555555555'
+if sys.argv[1]:
+    assert sys.argv[1] == session
+    print(json.dumps(dict(event='init', conversation_id=session)), flush=True)
+for n, line in enumerate(sys.stdin, 1):
+    prompt = json.loads(line)['message']['content']
+    response = ('resume' if sys.argv[1] else 'new') + str(n)
+    print(json.dumps(dict(event='result', result=dict(status='SUCCESS', response=response,
+                          conversation_id=session))), flush=True)
+"""
+        worker = """
+import sys, subprocess
+from src.ai import side_question
+from windows_app.question_worker import main
+def launch(provider, model, effort, prompt, *args, session=None, **kwargs):
+    proc = subprocess.Popen([sys.executable, '-u', '-c', sys.argv[1], session or ''],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    return proc, side_question.agy_input(prompt)
+side_question.launch = launch
+sys.exit(main(sys.argv[2:]))
+"""
+        service = QuestionService(self.ws, command=[sys.executable, '-c', worker, agent])
+        self.addCleanup(service.close)
+        handlers = service.handlers()
+        token = handlers['question.load']({})['workspace']
+        thread = dict(_sample_thread(), scope='selection', turns=[])
+
+        def ask(rid, retry=False):
+            thread['turns'].append(dict(id=rid, question='合成问题', answer=''))
+            handlers['question.start'](dict(workspace=token, requestId=rid, thread=thread,
+                                             modelId='agy:gemini-4-neon-medium', retry=retry))
+            events = {e['kind']: e['text'] for e in _poll_until_done(handlers, token, rid)}
+            self.assertIn('answer', events, events)
+            thread['turns'][-1]['answer'] = events['answer']
+            thread['nativeSession'] = events['checkpoint']
+            return events
+
+        self.assertEqual(ask('a')['answer'], 'new1')
+        self.assertEqual(ask('b')['answer'], 'new2')
+        handlers['question.release'](dict(workspace=token, threadId=thread['id']))
+        restored = ask('c')
+        self.assertEqual(restored['answer'], 'resume1')
+        self.assertIn('reused', restored)
+        self.assertEqual(ask('d', retry=True)['answer'], 'new1')
+
     def test_load_returns_opaque_token_and_other_methods_require_it(self) -> None:
         vault = _FakeVault([_sample_thread()])
         svc = QuestionService(

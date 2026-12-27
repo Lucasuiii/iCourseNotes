@@ -34,12 +34,13 @@ final class SQSessionTests: XCTestCase {
         chat.current.draft = "unsent"
         let first = chat.current.id
         chat.create("d1")
-        let second = chat.current.id
+        XCTAssertTrue(chat.threads.isEmpty)
+        XCTAssertEqual(chat.savedDrafts.map(\.id), [first])
         chat.rename(first, "saved")
         chat.select(first)
         XCTAssertEqual(chat.current.draft, "unsent")
         chat.archive(first, true)
-        XCTAssertEqual(chat.current.id, second)
+        XCTAssertFalse(chat.current.hasContent)
         chat.archive(first, false)
         chat.select(first)
         chat.create("g1")
@@ -48,9 +49,83 @@ final class SQSessionTests: XCTestCase {
         XCTAssertEqual(chat.current.title, "saved")
         chat.delete(first)
         XCTAssertFalse(chat.threads.contains { $0.id == first })
-        XCTAssertEqual(chat.current.id, second)
+        XCTAssertFalse(chat.current.hasContent)
         await chat.flush()
         let stored = try await vault.load()
         XCTAssertFalse(stored.contains { $0.id == first })
+    }
+
+    @MainActor
+    func testEmptyCreateAndDraftPersistence() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let url = dir.appending(path: "test.enc")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = SQVault(file: url, key: SymmetricKey(size: .bits256))
+
+        let s = SQSession()
+        await s.resume(vault, noteID: "a")
+        s.create("a")
+        s.persist()
+        s.create("a")
+        s.persist()
+        await s.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        let empty = try await vault.load()
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertTrue(s.threads.isEmpty)
+
+        s.current.draft = "hello"
+        let draftID = s.current.id
+        s.persist()
+        await s.flush()
+        let saved = try await vault.load()
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertTrue(s.threads.isEmpty)
+
+        await s.resume(vault, noteID: "b")
+        XCTAssertTrue(s.current.draft.isEmpty)
+        XCTAssertTrue(s.threads.isEmpty)
+
+        await s.resume(vault, noteID: "a")
+        XCTAssertEqual(s.current.id, draftID)
+        XCTAssertEqual(s.current.draft, "hello")
+        XCTAssertTrue(s.threads.isEmpty)
+
+        await s.flush()
+        let r = SQSession()
+        await r.resume(vault, noteID: "a")
+        XCTAssertEqual(r.current.id, draftID)
+        XCTAssertEqual(r.current.draft, "hello")
+        XCTAssertTrue(r.threads.isEmpty)
+
+        r.current.draft = ""
+        r.persist()
+        await r.flush()
+        let cleared = try await vault.load()
+        XCTAssertTrue(cleared.isEmpty)
+        XCTAssertTrue(r.threads.isEmpty)
+
+        // Clearing text must not widen a deliberately restricted scope on reopen.
+        r.current.scope = "selection"
+        r.persist()
+        await r.flush()
+        let restricted = try await vault.load()
+        XCTAssertEqual(restricted.first?.scope, "selection")
+        XCTAssertTrue(r.threads.isEmpty)
+
+        var sent = SQThread(noteID: "a")
+        sent.turns = [SQTurn(question: "Hello", sources: [], model: "fixture")]
+        let placeholder = SQThread(noteID: "a", explicitlyCreated: true, draft: "  ")
+        try await vault.save([placeholder, sent])
+        let restored = SQSession()
+        await restored.resume(vault, noteID: "a")
+        XCTAssertEqual(restored.current.id, sent.id)
+        restored.create("a")
+        XCTAssertEqual(restored.threads.map(\.id), [sent.id])
+        XCTAssertTrue(restored.savedDrafts.isEmpty)
+        restored.delete(sent.id)
+        await restored.flush()
+        let final = try await vault.load()
+        XCTAssertTrue(final.isEmpty)
     }
 }

@@ -14,27 +14,28 @@
 <style>
 :root{
   color-scheme:light dark;
-  --bg:#ffffff;--fg:#1d1d1f;--muted:#6e6e73;--bubble:#f0f1f4;
+  --fg:#2c2a26;--muted:#6e6e73;--bubble:#f0ece3;
   --chip:#f5f5f7;--chip-h:#e9e9ee;--border:rgba(0,0,0,.09);
   --code:#f6f7f9;--accent:#0066cc;--fav:#d97706;--err-bg:rgba(220,38,38,.08);--err-fg:#b91c1c;
 }
 @media (prefers-color-scheme:dark){
   :root{
-    --bg:#1c1c1e;--fg:#f2f2f7;--muted:#98989d;--bubble:#2c2c2e;
+    --fg:#e6e1d6;--muted:#98989d;--bubble:#302e29;
     --chip:#28282b;--chip-h:#343438;--border:rgba(255,255,255,.12);
     --code:#242426;--accent:#5aa9ff;--fav:#f59e0b;--err-bg:rgba(239,68,68,.15);--err-fg:#fca5a5;
   }
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);font:14px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:14px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
 #wrap{max-width:780px;margin:0 auto;padding:18px 20px 36px;min-height:100vh;display:flex;flex-direction:column}
 #empty{margin:auto;text-align:center;color:var(--muted);padding:48px 16px;user-select:none}
-#empty .et{font-size:15px;font-weight:600;color:var(--fg);margin-bottom:6px;opacity:.85}
-#empty .es{font-size:12.5px;line-height:1.5}
+#empty svg{display:block;margin:0 auto 14px}
+#empty .et{font-size:16px;font-weight:600;color:var(--fg);margin-bottom:6px;opacity:.85}
+#empty .es{font-size:13px;line-height:1.5}
 #list{display:flex;flex-direction:column;gap:22px}
 .turn{display:flex;flex-direction:column;gap:8px;min-width:0}
 .user-col{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
-.bubble{max-width:82%;padding:9px 13px;border-radius:16px 16px 4px 16px;background:var(--bubble);white-space:pre-wrap;word-break:break-word;user-select:text;font-size:14px;line-height:1.55}
+.bubble{max-width:82%;padding:9px 13px;border-radius:18px;background:var(--bubble);white-space:pre-wrap;word-break:break-word;user-select:text;font-size:14px;line-height:1.55}
 .chips{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
 .chips.user{justify-content:flex-end;max-width:86%}
 .chip{display:inline-flex;align-items:center;gap:4px;max-width:240px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--chip);color:var(--fg);font:11.5px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer;transition:background .12s,border-color .12s}
@@ -88,7 +89,13 @@ details.tools summary:hover{color:var(--fg)}
 </head>
 <body>
 <main id="wrap">
-  <div id="empty"><div class="et">随读提问</div><div class="es">选中原文提问，或直接输入问题</div></div>
+  <div id="empty">
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+      <path d="M22.8 20.2A11.1 11.1 0 1 0 18 24l6.2 1.3zM14 8.6v9.2M9.4 13.2h9.2"/>
+    </svg>
+    <div class="et">随读提问</div>
+    <div class="es">选中原文提问，或直接输入问题</div>
+  </div>
   <div id="list" role="log" aria-live="polite"></div>
 </main>
 <script src="chat.js"></script>

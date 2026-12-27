@@ -291,7 +291,7 @@
       if (!quote || !quote.trim()) return;
       post({ type: 'questionQuote', readerID: opts.readerID, copied: copied, quote: quote,
         heading: anchor ? anchor.heading : currentPosition().heading,
-        anchor: anchor ? JSON.stringify(window.ICSAnnotations.questionAnchor(anchor)) : '' });
+        anchor: anchor && anchor.quote ? JSON.stringify(window.ICSAnnotations.questionAnchor(anchor)) : '' });
     }
     var nativeScroll = false;
     var nativeViewport = { width: window.innerWidth || 800, height: window.innerHeight || 600, top: 0 };
@@ -1109,6 +1109,16 @@
 
     function interruptRestoration() { restoration = null; searchVisit = false; }
 
+    function findSection(heading) {
+      const normalize = s => s.normalize('NFKC').replace(/[\s*$]/g, '').toLowerCase();
+      const title = normalize(heading);
+      if (!title) return null;
+      const exact = readerHeads.filter(h => normalize(h.heading) === title);
+      const hits = exact.length || title.length < 2 ? exact :
+        readerHeads.filter(h => normalize(h.heading).includes(title));
+      return hits.length === 1 ? { node: hits[0].node, exact: true } : null;
+    }
+
     function openLocation(request) {
       if (!note || opts.print) return;
       savePosition();
@@ -1116,8 +1126,9 @@
       if (request && request.annotationId && window.ICSAnnotations && window.ICSAnnotations.focusAnnotation(request)) {
         return;
       }
-      searchVisit = !!(request && request.query);
-      var match = searchVisit ? findBlock(request) : null;
+      var sectionOnly = opts.sideQuestion && request && request.heading && !request.query && !request.position;
+      searchVisit = !!(request && request.query) || !!sectionOnly;
+      var match = sectionOnly ? findSection(request.heading) : searchVisit ? findBlock(request) : null;
       var hit = match ? match.node : null;
       var position = request && request.position;
       var oldHit = content.querySelector('.search-hit');
@@ -1129,7 +1140,7 @@
           window.ICSAnnotations.showToast('未找到精确段落，已定位到对应章节');
         }
       } else if (searchVisit && window.ICSAnnotations && window.ICSAnnotations.showToast) {
-        window.ICSAnnotations.showToast('未能在当前正文中定位该段落');
+        window.ICSAnnotations.showToast(sectionOnly ? '无法唯一定位该小标题' : '未能在当前正文中定位该段落');
         searchVisit = false;
         if (!position) { restoration = null; return; }
       }
@@ -1336,16 +1347,7 @@
 
     document.addEventListener('selectionchange', scheduleSelection);
     ['mouseup', 'keyup'].forEach(function (t) { addEventListener(t, scheduleSelection); });
-    document.addEventListener('copy', function (e) {
-      if (!isActive()) return;
-      var original = readerSelection();
-      if (!original || !e.clipboardData) return;
-      var range = original;
-      var anchor = attachCopies && opts.sideQuestion && window.ICS.annotationAnchors.extractSelectionAnchor(opts);
-      if (!selectionHasKatex(range)) {
-        if (attachCopies) attachSelection(anchor, true, range.toString());
-        return;
-      }
+    function selectionText(range) {
       var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
       var a = edge(range.startContainer), b = edge(range.endContainer);
       if (a) range.setStartBefore(a);
@@ -1353,7 +1355,6 @@
       var box = document.createElement('div');
       box.style.cssText = 'position:fixed;left:-99999px;top:0;width:700px;white-space:normal';
       box.appendChild(range.cloneContents());
-      if (!box.querySelector('.katex')) return;
       box.querySelectorAll('.katex-display').forEach(function (d) {
         var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
       });
@@ -1362,7 +1363,19 @@
       document.body.appendChild(box);
       var text = (box.innerText || box.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
       document.body.removeChild(box);
+      return text;
+    }
+
+    document.addEventListener('copy', function (e) {
+      if (!isActive() || !e.clipboardData) return;
+      var range = readerSelection();
+      if (!range) return;
+      var math = selectionHasKatex(range);
+      if (!math && !attachCopies) return;
+      var anchor = attachCopies && opts.sideQuestion && window.ICS.annotationAnchors.extractSelectionAnchor(opts, true);
+      var text = selectionText(range);
       if (attachCopies) attachSelection(anchor, true, text);
+      if (!math || !text) return;
       e.clipboardData.setData('text/plain', text);
       e.preventDefault();
     });
@@ -1387,7 +1400,10 @@
         var top = (nativeScroll ? getScrollY() : 0) + readerTopOffset() + 62;
         return window.ICSAnnotations.draftAnswer(readerID, text, anchor, top);
       },
-      askSelection: function (anchor) { attachSelection(anchor, false); },
+      askSelection: function (anchor) {
+        var range = anchor.multiBlock && readerSelection();
+        attachSelection(anchor, false, range ? selectionText(range) : null);
+      },
       setQuestions: function (open, copy) {
         attachCopies = open && copy;
         if (questionsOpen === open) return;

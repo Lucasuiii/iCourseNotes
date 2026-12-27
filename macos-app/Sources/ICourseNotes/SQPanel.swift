@@ -17,7 +17,6 @@ struct SQPanel: View {
     @AppStorage("questionProfile") private var profileID = ""
     @AppStorage("questionCopy") private var copy = true
     @State private var profiles: [HandoutProfile] = []
-    @State private var history = false
     @State private var settings = false
     @State private var context = false
     @State private var filter = ""
@@ -47,25 +46,15 @@ struct SQPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(session.current.title).font(.headline).lineLimit(1)
-                Spacer()
-                Button { session.create(row.id) } label: { Image(systemName: "square.and.pencil") }
-                    .help("为当前笔记新建对话").disabled(session.busy || !session.ready)
-                Button { history = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                    .help("对话历史与收藏").disabled(session.busy || !session.ready)
-                Button { session.open = false } label: { Image(systemName: "xmark") }.help("关闭随读提问")
-            }.buttonStyle(.plain).padding(14)
-            Divider()
             SQTranscript(turns: session.current.turns, busy: session.busy, action: handle)
             if !session.notice.isEmpty {
                 Text(session.notice).font(.caption).foregroundStyle(.orange).padding(.horizontal)
             }
             composer.padding(12).disabled(!session.ready)
         }
-        .background(Color(nsColor: .textBackgroundColor))
-        .sheet(isPresented: $history) {
-            SQHistory(threads: session.threads, active: session.current.id, titles: titles,
+        .background(AppTheme.paperBackground)
+        .sheet(isPresented: $session.showHistory) {
+            SQHistory(threads: session.threads, drafts: session.savedDrafts, active: session.current.id, titles: titles,
                       select: session.select, rename: session.rename, archive: session.archive, delete: session.delete)
         }
         .onChange(of: session.focus) { focused = true }
@@ -81,15 +70,11 @@ struct SQPanel: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Button { context.toggle() } label: {
-                HStack {
-                    Image(systemName: "doc.text")
-                    Text(titles[session.current.contextNote] ?? "笔记不可用").lineLimit(1)
-                    Spacer()
-                    if session.usage > 0 { Text("\(session.usage) 字").monospacedDigit() }
-                    Image(systemName: "slider.horizontal.3")
-                }.font(.caption).foregroundStyle(.secondary)
-            }.help("上下文与工具权限 · 上次发送的文本字数").popover(isPresented: $context) { contextOptions }
+            if session.current.scope == "selection" || row.id != session.current.contextNote || !session.current.extras.isEmpty {
+                Button { context = true } label: {
+                    Label(contextLabel, systemImage: "doc.text").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             if !session.current.sources.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -111,19 +96,31 @@ struct SQPanel: View {
             TextField("针对笔记提问…", text: $session.current.draft, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(2...7).focused($focused)
                 .onSubmit { send() }
-            HStack {
+            HStack(spacing: 9) {
+                Button { context.toggle() } label: {
+                    Image(systemName: "plus").font(.system(size: 16))
+                        .frame(width: 24, height: 26).contentShape(Rectangle())
+                }
+                .help("参考其他笔记与工具权限")
+                .accessibilityLabel("上下文与工具权限")
+                .popover(isPresented: $context) { contextOptions }
+                Spacer(minLength: 0)
+                if session.usage > 0 {
+                    Text("\(session.usage.formatted(.number.notation(.compactName))) 字")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize()
+                        .help("上次发送 \(session.usage.formatted()) 字")
+                }
                 Button { settings.toggle() } label: {
                     HStack(spacing: 5) {
                         Text(displayName).lineLimit(1)
                         Image(systemName: "chevron.down").font(.caption2)
                     }.foregroundStyle(.secondary)
                 }.popover(isPresented: $settings) { modelOptions }
-                Spacer()
                 Button {
                     if session.busy { session.stop() } else { send() }
                 } label: {
                     Image(systemName: session.busy ? "stop.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 26)).foregroundStyle(Color.accentColor)
+                        .font(.system(size: 28)).foregroundStyle(.primary)
                 }
                 .help(session.busy ? "停止生成" : "发送 ⌘↩")
                 .keyboardShortcut(.return, modifiers: .command)
@@ -131,8 +128,12 @@ struct SQPanel: View {
             }
         }
         .buttonStyle(.plain).padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
+        .background {
+            RoundedRectangle(cornerRadius: 20)
+                .fill(Color(nsColor: .textBackgroundColor).opacity(0.74))
+                .shadow(color: .black.opacity(0.055), radius: 7, y: 2)
+        }
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.09)))
     }
 
     private func loadProfiles() async {
@@ -172,8 +173,16 @@ struct SQPanel: View {
         }.padding().frame(width: 350)
     }
 
+    private var contextLabel: String {
+        if session.current.scope == "selection" { return "仅引用与对话" }
+        let name = titles[session.current.contextNote] ?? "笔记不可用"
+        let count = session.current.extras.count
+        return count == 0 ? name : "\(name) + \(count) 篇"
+    }
+
     private var contextOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Label(contextLabel, systemImage: "doc.text").font(.headline).lineLimit(2)
             if row.id != session.current.contextNote {
                 Button("切换到当前阅读的笔记") {
                     session.current.contextID = row.id
@@ -182,36 +191,59 @@ struct SQPanel: View {
             }
             Picker("上下文", selection: $session.current.scope) {
                 Text("仅引用与对话").tag("selection")
-                Text("本篇与附加笔记").tag("note")
+                Text("本篇与参考笔记").tag("note")
                 Text("同课程").tag("course")
                 Text("全库索引").tag("library")
             }
+            if let window = session.lastWindow {
+                Text("上次模型窗口 · \(window.formatted()) tokens")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if session.current.scope != "selection" {
-                Text("默认发送本篇正文。按范围加入同课目录、其他课程标题，模型每轮最多再查阅三次。")
+                Text("优先发送本篇正文，长文会节选。其他讲次按范围提供目录或标题。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Toggle("允许查阅转写", isOn: $session.current.transcript)
                 Toggle("允许查阅板书图片", isOn: $session.current.figures)
                 Toggle("允许查阅个人批注", isOn: $session.current.annotations)
                 Divider()
-                TextField("添加笔记", text: $filter)
-                ScrollView {
-                    LazyVStack(alignment: .leading) {
-                        ForEach(app.noteRows.filter { $0.id != session.current.contextNote &&
-                            (filter.isEmpty || ($0.courseTitle + $0.title).localizedCaseInsensitiveContains(filter)) }) { note in
-                            Toggle(note.courseTitle + " · " + note.title, isOn: Binding(
-                                get: { session.current.extras.contains(note.id) },
-                                set: { on in
-                                    if on { session.current.extras.append(note.id) }
-                                    else { session.current.extras.removeAll { $0 == note.id } }
-                                })).lineLimit(1)
-                        }
+                DisclosureGroup {
+                    referenceNotes
+                } label: {
+                    Text("参考其他笔记")
+                    if !session.current.extras.isEmpty {
+                        Text("\(session.current.extras.count) 篇").foregroundStyle(.secondary)
                     }
-                }.frame(height: 145)
+                }
             }
             Toggle("允许联网搜索（Codex）", isOn: $session.current.web)
                 .disabled(provider != "codex" && !(provider == "configured" && profile?.api?.kind == "codex"))
             Text("历史问答会随请求发送。更改权限只影响后续查阅。").font(.caption).foregroundStyle(.secondary)
-        }.padding().frame(width: 330).disabled(session.busy).onDisappear { session.persist() }
+        }.padding().frame(width: 330).disabled(session.busy).onDisappear { filter = ""; session.persist() }
+    }
+
+    private var referenceNotes: some View {
+        let selected = Set(session.current.extras)
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rows = app.noteRows.filter { $0.id != session.current.contextNote &&
+            (query.isEmpty || ($0.courseTitle + $0.title).localizedCaseInsensitiveContains(query)) }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("勾选后，每次提问都会附上这些笔记的正文或节选。取消勾选即可停止附带。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("搜索课程或笔记标题", text: $filter)
+            ScrollView {
+                LazyVStack(alignment: .leading) {
+                    ForEach(rows.filter { selected.contains($0.id) } + rows.filter { !selected.contains($0.id) }) { note in
+                        Toggle(note.courseTitle + " · " + note.title, isOn: Binding(
+                            get: { session.current.extras.contains(note.id) },
+                            set: { on in
+                                if !on { session.current.extras.removeAll { $0 == note.id } }
+                                else if !session.current.extras.contains(note.id) { session.current.extras.append(note.id) }
+                            })).lineLimit(1)
+                    }
+                    if rows.isEmpty { Text("没有匹配的笔记").foregroundStyle(.secondary) }
+                }
+            }.frame(height: 145)
+        }.padding(.top, 6)
     }
 
     private func send(retry: Bool = false) {
@@ -238,8 +270,7 @@ struct SQPanel: View {
             if let src = (turn.sources + turn.references).first(where: { $0.id.uuidString == value }) { jump(src) }
         case "link":
             if value.hasPrefix("note:") {
-                let note = String(value.dropFirst(5))
-                if let title = titles[note] { jump(SQSource(noteID: note, title: title, quote: "")) }
+                if let ref = SQSource.reference(String(value.dropFirst(5)), titles: titles) { jump(ref) }
             } else if let url = URL(string: value), url.scheme == "https", url.host != nil, url.user == nil {
                 NSWorkspace.shared.open(url)
             }

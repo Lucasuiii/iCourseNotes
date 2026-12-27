@@ -84,4 +84,24 @@ final class SQRecoveryTests: XCTestCase {
         XCTAssertEqual(session.current.turns.filter(\.favorite), [saved])
         await session.flush()
     }
+
+    func testSuggestedTitleAndManualOverride() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = SQSession()
+        await session.resume(SQVault(file: dir.appending(path: "t.enc"), key: SymmetricKey(size: .bits256)), noteID: "d1")
+        for manual in [false,true] {
+            session.create("d1")
+            session.current.draft = "Explain this"
+            let provider = ControlledProvider()
+            session.send(provider, titles: [:])
+            if manual { session.rename(session.current.id, "My title") }
+            provider.emit("title", "条件概率")
+            provider.emit("answer", "Answer")
+            try await wait { !session.busy }
+            XCTAssertEqual(session.current.title, manual ? "My title" : "条件概率")
+            XCTAssertEqual(session.current.turns.last?.answer, "Answer")
+        }
+        await session.flush()
+    }
 }

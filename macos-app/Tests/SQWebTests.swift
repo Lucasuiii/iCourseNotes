@@ -77,6 +77,47 @@ final class SQWebTests: XCTestCase {
         let location = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(askAnchor.utf8)) as? [String: Any])
         XCTAssertNil(location["id"])
         XCTAssertEqual(location["blockIndex"] as? Int, 0)
+        // A selection spanning blocks cannot use the single-paragraph highlight contract.
+        _ = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## Heading\n\nBEGIN $x^2$ '+ '中'.repeat(11000) +'\n\nLast paragraph END',title:'Fixture'},
+          {readerID:'d1',allAnnotations:[],sideQuestion:true,relatedLookup:true});
+        window.selectLong = () => {
+          const paragraphs = document.querySelectorAll('#prose p');
+          const first = paragraphs[0], last = paragraphs[paragraphs.length-1];
+          const range = document.createRange();
+          range.setStart(first, 0);
+          range.setEnd(last, last.childNodes.length);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          last.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+        };
+        selectLong(); true
+        """#)
+        for _ in 0..<25 {
+            try await Task.sleep(for: .milliseconds(30))
+            if try await view.evaluateJavaScript("document.querySelector('[data-act=ask]').getClientRects().length > 0") as? Bool == true { break }
+        }
+        let visible = try await view.evaluateJavaScript(#"""
+        ['ask','note'].every(act => document.querySelector('[data-act='+act+']').getClientRects().length > 0)
+        """#)
+        XCTAssertEqual(visible as? Bool, true)
+        let before = sink.events.count
+        _ = try await view.evaluateJavaScript(#"""
+        document.querySelector('[data-act=ask]').click();
+        ICSApp.setQuestions(true,true);
+        selectLong();
+        const ev = new Event('copy',{bubbles:true,cancelable:true});
+        Object.defineProperty(ev,'clipboardData',{value:{setData:(_,s)=>{window.longCopy=s}}});
+        document.dispatchEvent(ev); true
+        """#)
+        let longQuotes = sink.events.dropFirst(before).filter { $0["type"] as? String == "questionQuote" }
+        XCTAssertEqual(longQuotes.compactMap { $0["copied"] as? Bool }, [false,true])
+        let text = try XCTUnwrap(longQuotes.first?["quote"] as? String)
+        XCTAssertTrue(text.hasPrefix("BEGIN $x^2$") && text.hasSuffix("END") && text.count > 11000)
+        XCTAssertTrue(text == longQuotes.last?["quote"] as? String)
+        let clipboard = try await view.evaluateJavaScript("window.longCopy")
+        XCTAssertTrue(text == clipboard as? String)
         let draft = try await view.evaluateJavaScript("ICSApp.draftAnswer('d1','Synthetic answer',null); document.querySelector('#ics-modal-input').value")
         XCTAssertEqual(draft as? String, "Synthetic answer")
         let repeated = try await view.evaluateJavaScript(#"""
@@ -113,6 +154,35 @@ final class SQWebTests: XCTestCase {
         """#) as? [Int]
         XCTAssertEqual(counts, [1,1,1,1,1,1,0])
         XCTAssertEqual(sink.events.last?["action"] as? String, "copy")
+        _ = try await view.evaluateJavaScript(#"""
+        window.update([{id:'cite',answer:'[条件概率](note:d2)',references:[{id:'rid',noteID:'d2',title:'课堂'}]}],false);
+        document.querySelector('.answer [data-link]').click();
+        document.querySelector('.refs [data-source]').click();
+        true
+        """#)
+        let links = sink.events.suffix(2).compactMap { $0["value"] as? String }
+        XCTAssertEqual(links, ["note:d2#条件概率", "note:d2#条件概率"])
+        let ref = try XCTUnwrap(SQSource.reference(String(try XCTUnwrap(links.first).dropFirst(5)), titles: ["d2":"课堂"]))
+        XCTAssertEqual(ref.heading, "条件概率")
+        XCTAssertNil(SQSource.reference("d9#条件概率", titles: ["d2":"课堂"]))
+        try await load("reader.html", "!!window.ICSApp")
+        _ = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## 第一章\n\n'+ '前文。\n\n'.repeat(50)+'### 2. 条件概率\n\n'+ '正文。\n\n'.repeat(30),title:'课堂'},
+          {readerID:'d2',allAnnotations:[],sideQuestion:true,request:{heading:'条件概率'}});
+        true
+        """#)
+        try await Task.sleep(for: .milliseconds(230))
+        let hit = try await view.evaluateJavaScript("document.querySelector('h3.search-hit')?.textContent || ''") as? String
+        XCTAssertTrue(hit?.contains("条件概率") == true)
+        let moved = try await view.evaluateJavaScript("scrollY > 100") as? Bool
+        XCTAssertEqual(moved, true)
+        let ambiguous = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## 同名\n\nA\n\n## 同名\n\nB',title:'课堂'},
+          {readerID:'d3',allAnnotations:[],sideQuestion:true,request:{heading:'同名'}});
+        !!document.querySelector('.search-hit')
+        """#) as? Bool
+        XCTAssertEqual(ambiguous, false)
+        try await load("chat.html", "!!window.update")
         let linkTest = try await view.evaluateJavaScript(#"""
         window.update([{id:'2',answer:'`[示例](note:d1)`\n\n```md\n[代码](note:d2)\n```\n\n[标题](note:d3 "出处") [讲义][ref]\n\n[ref]: note:g2\n\n[网页](https://example.org)'}],false);
         [...document.querySelectorAll('.answer code,.answer [data-link]')].map(el => el.dataset.link || el.textContent.trim())

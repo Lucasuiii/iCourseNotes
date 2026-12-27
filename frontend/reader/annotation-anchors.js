@@ -108,7 +108,7 @@ window.ICS.annotationAnchors = (() => {
     return lastEnd;
   }
 
-  function extractSelectionAnchor(currentOpts) {
+  function extractSelectionAnchor(currentOpts, allowQuestion = false) {
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
     const prose = document.getElementById('prose');
@@ -149,12 +149,29 @@ window.ICS.annotationAnchors = (() => {
       };
     }
 
+    // A note mark must stay inside one block. A question can span the whole selection.
+    if (allowQuestion && currentOpts.sideQuestion && !dispOnly &&
+        (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock))) {
+      let first = null;
+      if (startBlock && isAnnotatableBlock(startBlock)) {
+        const partial = range.cloneRange();
+        partial.setEnd(startBlock, startBlock.childNodes.length);
+        first = blockAnchor(startBlock, partial);
+      }
+      return { ...first, heading: first?.heading || enclosingHeading(startEl),
+        multiBlock: true, rect: range.getBoundingClientRect() };
+    }
     if (disp && currentOpts.relatedLookup === true && (!startBlock || !isAnnotatableBlock(startBlock) || dispOnly)) {
       return formulaOnlyAnchor();
     }
     if (dispOnly) return null;
     if (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock)) return null;
 
+    return blockAnchor(startBlock, range) ||
+      (disp && currentOpts.relatedLookup === true ? formulaOnlyAnchor() : null);
+  }
+
+  function blockAnchor(startBlock, range) {
     const map = buildCanonicalMap(startBlock);
     let s = boundaryToCharOffset(startBlock, map, range.startContainer, range.startOffset, false);
     let e = boundaryToCharOffset(startBlock, map, range.endContainer, range.endOffset, true);
@@ -162,9 +179,7 @@ window.ICS.annotationAnchors = (() => {
     while (s < e && /\s/.test(map.fullText[s])) s++;
     while (e > s && /\s/.test(map.fullText[e - 1])) e--;
     const quote = map.fullText.slice(s, e);
-    if (quote.length < 2) {
-      return disp && currentOpts.relatedLookup === true ? formulaOnlyAnchor() : null;
-    }
+    if (quote.length < 2) return null;
 
     return {
       kind: 'highlight',

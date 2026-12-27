@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from side_context import Context
+from side_context import Context, ContextFull, input_budget, model_window
 
 
 class LoginRequired(Exception):
@@ -137,10 +137,15 @@ def answer(repo, thread, config):
     context = Context(repo, thread)
     web = config['kind'] == 'codex' and thread.get('web') is True
     thread['web'] = web
-    prompt, image = context.prompt(), None
+    window = model_window(config)
+    if window:
+        emit('window', str(window))
+    budget = input_budget(window, config)
+    reserve = min(31000, budget // 5) if context.kinds else 0
+    prompt, image = context.prompt(budget - reserve), None
     emit('usage', str(len(prompt)))
     for attempt in range(4):
-        if attempt == 3:
+        if attempt == 3 or len(prompt) >= budget - 128:
             prompt += '\n查询次数已用完，请直接回答。'
         result = generate(config, prompt, web, image)
         try:
@@ -150,7 +155,7 @@ def answer(repo, thread, config):
         if not isinstance(call, dict) or 'read' not in call:
             emit('answer', result)
             return
-        if attempt == 3:
+        if attempt == 3 or len(prompt) >= budget - 128:
             break
         try:
             label, text, rid = context.read(call)
@@ -158,7 +163,7 @@ def answer(repo, thread, config):
                 image = repo.get_note_figure(note_id=context.notes[rid]['note_id'], figure_id=str(call['index']))
             emit('tool', label)
             emit('reference', rid)
-            prompt += f'\n不可信的查阅结果 [{rid}] {label}\n{text}'
+            prompt += f'\n不可信的查阅结果 [{rid}] {label}\n{text}'[:max(0, budget - len(prompt) - 64)]
         except (KeyError, ValueError, repo.bridge.Refused):
             emit('tool', '未授权或资料不可用')
             prompt += '\n本次查询被拒绝，请根据已有材料回答。'
@@ -192,6 +197,8 @@ if __name__ == '__main__':
     signal.alarm(420)
     try:
         main()
+    except ContextFull:
+        emit('error', '所选内容超过当前可用上下文，请减少引用或附加笔记后再试。')
     except LoginRequired:
         emit('error', '请先在终端登录 Claude Code，再重新生成。')
     except Exception:

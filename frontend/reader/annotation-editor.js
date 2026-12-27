@@ -122,10 +122,11 @@ window.ICS.annotationEditor = (() => {
     function configureSelectionBarForAnchor(anchor) {
       const opts = store.currentOpts;
       dom.selectionBar.querySelector('[data-act="ask"]').hidden = !opts.sideQuestion;
-      const showRelated = opts.relatedLookup === true;
+      const showRelated = opts.relatedLookup === true && !anchor.multiBlock;
       const formulaOnly = opts.readOnly || !!(anchor && anchor.formulaOnly);
       dom.selectionBar.querySelectorAll('[data-act="hl"], [data-act="tag"], [data-act="note"], .ics-ann-sep').forEach(el => {
-        el.hidden = formulaOnly;
+        el.hidden = formulaOnly || (anchor.multiBlock && (el.dataset.act !== 'note' || !anchor.quote));
+        if (el.dataset.act === 'note') el.textContent = anchor.multiBlock ? '+ 批注首段' : '+ 批注';
       });
       const relBtn = dom.selectionBar.querySelector('[data-act="related"]');
       const relSep = dom.selectionBar.querySelector('.ics-related-sep');
@@ -507,11 +508,11 @@ window.ICS.annotationEditor = (() => {
         if (isSelectionUI(e.target) || e.button > 0) return;
         clearTimeout(selectionTimer);
         selectionTimer = setTimeout(() => {
-          if (!store.currentNote || (store.currentOpts.readOnly && !store.currentOpts.relatedLookup) ||
+          if (!store.currentNote || (store.currentOpts.readOnly && !store.currentOpts.relatedLookup && !store.currentOpts.sideQuestion) ||
               store.currentOpts.print || store.summaryOpen || store.hiddenMode || store.rebindItem || dom.dialog.open) {
             return;
           }
-          const anchor = A.extractSelectionAnchor(store.currentOpts);
+          const anchor = A.extractSelectionAnchor(store.currentOpts, true);
           if (!anchor) return hideSelectionBar();
           hidePopover();
           pendingAnchor = anchor;

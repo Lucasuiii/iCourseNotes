@@ -33,7 +33,6 @@ struct SQThread: Codable, Identifiable {
     var contextID: String?
     var contextNote: String { contextID ?? noteID }
     var scope = "library"
-    var contextLimit: Int?
     var extras: [String] = []
     var transcript = false
     var annotations = false
@@ -50,6 +49,7 @@ final class SQSession {
     private(set) var others: [SQThread] = []
     private(set) var ready = false
     private(set) var busy = false
+    private(set) var lastWindow: Int?
     private(set) var usage = 0
     var notice = ""
     var focus = 0
@@ -69,6 +69,7 @@ final class SQSession {
         pending = []
         others = []
         current = SQThread(noteID: "")
+        lastWindow = nil
         usage = 0
         notice = ""
         headings = []
@@ -143,6 +144,7 @@ final class SQSession {
         }
         others.removeAll { $0.id == thread.id }
         current = thread
+        lastWindow = nil
         usage = 0
         drain()
         persist()
@@ -212,8 +214,8 @@ final class SQSession {
             sources = last.sources
         }
         guard !question.isEmpty else { return }
-        guard question.unicodeScalars.count <= 4000, sources.reduce(0, { $0 + $1.quote.unicodeScalars.count + 64 }) <= 10000 else {
-            notice = "请将问题缩短到 4000 字以内，引用总长限制为约 1 万字。"
+        guard question.unicodeScalars.count <= 4000 else {
+            notice = "请将问题缩短到 4000 字以内。"
             return
         }
         notice = ""
@@ -228,11 +230,12 @@ final class SQSession {
         current.turns.append(turn)
         let index = current.turns.count - 1
         busy = true
+        lastWindow = nil
         usage = 0
         persist()
         var request = current
         request.noteID = request.contextNote
-        request.turns = Array(request.turns.suffix(current.contextLimit ?? 48_000 > 48_000 ? 65 : 9))
+        request.turns = Array(request.turns.suffix(65))
         request.draft = ""
         request.sources = []
         generation = Task {
@@ -241,6 +244,7 @@ final class SQSession {
                 for try await event in provider.stream(request) {
                     guard !Task.isCancelled else { return }
                     switch event.kind {
+                    case "window": lastWindow = Int(event.text)
                     case "usage": usage = Int(event.text) ?? 0
                     case "partial": turn.answer = event.text
                     case "answer": turn.answer = event.text; complete = true

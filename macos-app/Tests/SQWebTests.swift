@@ -71,6 +71,47 @@ final class SQWebTests: XCTestCase {
         let asked = sink.events.last { $0["type"] as? String == "questionQuote" }
         XCTAssertEqual(asked?["copied"] as? Bool, false)
         XCTAssertTrue((asked?["quote"] as? String)?.contains("$x^2$") == true)
+        // A selection spanning blocks cannot use the single-paragraph highlight contract.
+        _ = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## Heading\n\nBEGIN $x^2$ '+ '中'.repeat(11000) +'\n\nLast paragraph END',title:'Fixture'},
+          {readerID:'d1',allAnnotations:[],sideQuestion:true,relatedLookup:true});
+        window.selectLong = () => {
+          const paragraphs = document.querySelectorAll('#prose p');
+          const first = paragraphs[0], last = paragraphs[paragraphs.length-1];
+          const range = document.createRange();
+          range.setStart(first, 0);
+          range.setEnd(last, last.childNodes.length);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          last.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+        };
+        selectLong(); true
+        """#)
+        for _ in 0..<25 {
+            try await Task.sleep(for: .milliseconds(30))
+            if try await view.evaluateJavaScript("document.querySelector('[data-act=ask]').getClientRects().length > 0") as? Bool == true { break }
+        }
+        let visible = try await view.evaluateJavaScript(#"""
+        ['ask','note'].every(act => document.querySelector('[data-act='+act+']').getClientRects().length > 0)
+        """#)
+        XCTAssertEqual(visible as? Bool, true)
+        let before = sink.events.count
+        _ = try await view.evaluateJavaScript(#"""
+        document.querySelector('[data-act=ask]').click();
+        ICSApp.setQuestions(true,true);
+        selectLong();
+        const ev = new Event('copy',{bubbles:true,cancelable:true});
+        Object.defineProperty(ev,'clipboardData',{value:{setData:(_,s)=>{window.longCopy=s}}});
+        document.dispatchEvent(ev); true
+        """#)
+        let longQuotes = sink.events.dropFirst(before).filter { $0["type"] as? String == "questionQuote" }
+        XCTAssertEqual(longQuotes.compactMap { $0["copied"] as? Bool }, [false,true])
+        let text = try XCTUnwrap(longQuotes.first?["quote"] as? String)
+        XCTAssertTrue(text.hasPrefix("BEGIN $x^2$") && text.hasSuffix("END") && text.count > 11000)
+        XCTAssertTrue(text == longQuotes.last?["quote"] as? String)
+        let clipboard = try await view.evaluateJavaScript("window.longCopy")
+        XCTAssertTrue(text == clipboard as? String)
         let draft = try await view.evaluateJavaScript("ICSApp.draftAnswer('d1','Synthetic answer',null); document.querySelector('#ics-modal-input').value")
         XCTAssertEqual(draft as? String, "Synthetic answer")
         try await load("chat.html", "!!window.update")

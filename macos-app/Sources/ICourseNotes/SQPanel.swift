@@ -186,16 +186,10 @@ struct SQPanel: View {
                 Text("同课程").tag("course")
                 Text("全库索引").tag("library")
             }
-            Picker("输入预算", selection: Binding(
-                get: { session.current.contextLimit ?? 48_000 },
-                set: { session.current.contextLimit = $0 }
-            )) {
-                ForEach([48_000, 128_000, 256_000, 1_000_000], id: \.self) { limit in
-                    Text("\(limit.formatted()) 字符").tag(limit)
-                }
+            if let window = session.lastWindow {
+                Text("上次模型窗口 · \(window.formatted()) tokens")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Text("按字符限制每次初始输入，含问题、引用和近期对话。模型按 token 计量，长输入可能超限或增加用量。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if session.current.scope != "selection" {
                 Text("优先本篇与附加笔记，长文节选。其余空间按范围补入目录和标题，最多追加查阅三次。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

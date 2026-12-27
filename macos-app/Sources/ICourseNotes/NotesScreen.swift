@@ -351,6 +351,9 @@ struct NotesScreen: View {
                 handleOpenRelatedTarget(noteId: source.noteID, heading: source.heading,
                                         anchor: query.isEmpty ? nil : query, returnPosition: nil)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                if width > 0 { toolbarBridge.questionPanelWidth = width }
+            }
             .frame(minWidth: 290, idealWidth: dragWidth ?? questionWidth, maxWidth: dragWidth ?? questionWidth)
             .layoutPriority(1)
         }

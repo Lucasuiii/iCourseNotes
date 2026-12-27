@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class NotesToolbarBridge {
     let readerSession = ReaderScrollSession()
     let questions = SQSession()
+    var questionPanelWidth: CGFloat = 390
     var undoSignal = 0
     var canUndoHandout = false
     var canExportCurrent = false
@@ -223,6 +224,20 @@ struct RootView: View {
                     } label: { Label("历史队列", systemImage: "clock.arrow.circlepath") }
                     .help("查看以前的识别队列")
                 }
+            }
+            if reading && notesToolbar.questions.open && model.selectedNote != nil {
+                #if compiler(>=6.2)
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .primaryAction) { questionTitle }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .primaryAction) { questionTitle }
+                }
+                #else
+                ToolbarItem(placement: .primaryAction) { questionTitle }
+                #endif
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
                 if model.bridge != nil, model.section == .notes {
                     if notesToolbar.questions.open, let row = model.selectedNote {
                         questionControls(row)
@@ -314,15 +329,26 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private func questionControls(_ row: NoteRow) -> some View {
+    private var questionTitle: some View {
         let chat = notesToolbar.questions
         let title = chat.current.turns.isEmpty ? "随读提问" : chat.current.title
-        Menu {
-            Button("关闭随读提问", systemImage: "xmark") { chat.open = false }
-        } label: {
-            Text(title.count > 12 ? String(title.prefix(11)) + "…" : title).lineLimit(1)
+        // Reserve the trailing five compact toolbar buttons and their margins.
+        let width = max(80, notesToolbar.questionPanelWidth - 196)
+        return HStack(spacing: 0) {
+            Menu {
+                Button("关闭随读提问", systemImage: "xmark") { chat.open = false }
+            } label: {
+                Text(title).font(.headline).lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(title + " · 关闭随读提问")
         }
-        .help(title + " · 关闭随读提问")
+        .frame(width: width, alignment: .leading)
+    }
+
+    @ViewBuilder private func questionControls(_ row: NoteRow) -> some View {
+        let chat = notesToolbar.questions
         Button { chat.create(row.id) } label: { Label("新建对话", systemImage: "plus") }
             .disabled(chat.busy || !chat.ready)
             .help("为当前笔记新建对话")

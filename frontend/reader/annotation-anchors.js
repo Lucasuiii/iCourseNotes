@@ -108,7 +108,7 @@ window.ICS.annotationAnchors = (() => {
     return lastEnd;
   }
 
-  function extractSelectionAnchor(currentOpts) {
+  function extractSelectionAnchor(currentOpts, allowQuestion = false) {
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
     const prose = document.getElementById('prose');
@@ -149,12 +149,29 @@ window.ICS.annotationAnchors = (() => {
       };
     }
 
+    // A note mark must stay inside one block. A question can span the whole selection.
+    if (allowQuestion && currentOpts.sideQuestion && !dispOnly &&
+        (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock))) {
+      let first = null;
+      if (startBlock && isAnnotatableBlock(startBlock)) {
+        const partial = range.cloneRange();
+        partial.setEnd(startBlock, startBlock.childNodes.length);
+        first = blockAnchor(startBlock, partial);
+      }
+      return { ...first, heading: first?.heading || enclosingHeading(startEl),
+        multiBlock: true, rect: range.getBoundingClientRect() };
+    }
     if (disp && currentOpts.relatedLookup === true && (!startBlock || !isAnnotatableBlock(startBlock) || dispOnly)) {
       return formulaOnlyAnchor();
     }
     if (dispOnly) return null;
     if (!startBlock || startBlock !== endBlock || !isAnnotatableBlock(startBlock)) return null;
 
+    return blockAnchor(startBlock, range) ||
+      (disp && currentOpts.relatedLookup === true ? formulaOnlyAnchor() : null);
+  }
+
+  function blockAnchor(startBlock, range) {
     const map = buildCanonicalMap(startBlock);
     let s = boundaryToCharOffset(startBlock, map, range.startContainer, range.startOffset, false);
     let e = boundaryToCharOffset(startBlock, map, range.endContainer, range.endOffset, true);
@@ -162,9 +179,7 @@ window.ICS.annotationAnchors = (() => {
     while (s < e && /\s/.test(map.fullText[s])) s++;
     while (e > s && /\s/.test(map.fullText[e - 1])) e--;
     const quote = map.fullText.slice(s, e);
-    if (quote.length < 2) {
-      return disp && currentOpts.relatedLookup === true ? formulaOnlyAnchor() : null;
-    }
+    if (quote.length < 2) return null;
 
     return {
       kind: 'highlight',
@@ -204,7 +219,8 @@ window.ICS.annotationAnchors = (() => {
     });
   }
 
-  function findHighlightMatch(blocksMeta, ann) {
+  function findHighlightMatch(blocksMeta, ann, strict = false) {
+    let ambiguous = false;
     const quote = ann.quote || '';
     if (!quote) return null;
     let best = null;
@@ -230,13 +246,17 @@ window.ICS.annotationAnchors = (() => {
           if (suf === ann.suffix) score += 20;
           else if (suf.slice(0, 8) === ann.suffix.slice(0, 8)) score += 8;
         }
+        if (strict && bm.index === ann.blockIndex) score++;
+        if (score === bestScore && best?.bm !== bm) ambiguous = true;
         if (score > bestScore) {
+          ambiguous = false;
           bestScore = score;
           best = { bm, start: idx, end: idx + quote.length, fuzzy: false };
         }
         from = idx + 1;
       }
     }
+    if (strict) return ambiguous ? null : best;
     if (best) return best;
 
     // Tier 2: Whitespace-normalized or prefix+suffix fuzzy match within same heading
@@ -263,6 +283,35 @@ window.ICS.annotationAnchors = (() => {
       }
     }
     return null;
+  }
+
+  function quoteBlocks(kind) {
+    const selector = kind === 'formula' ? '.katex-display' : 'p, li';
+    const blocks = Array.from(document.getElementById('prose').querySelectorAll(selector));
+    return kind === 'formula' ? blocks : blocks.filter(isAnnotatableBlock);
+  }
+
+  function questionAnchor(anchor) {
+    const { kind, heading, quote, prefix, suffix, formula_tex } = anchor;
+    return { kind, heading, quote, prefix, suffix, formula_tex, blockIndex: quoteBlocks(kind).indexOf(anchor.block) };
+  }
+
+  function locateQuestion(anchor) {
+    if (!anchor?.quote) return null;
+    const blocks = quoteBlocks(anchor.kind);
+    if (anchor.kind === 'formula') {
+      const tex = S.normFormula(anchor.formula_tex || anchor.quote);
+      const matches = blocks.filter(el => S.normFormula(S.texOf(el)) === tex &&
+        (!anchor.heading || enclosingHeading(el) === anchor.heading));
+      if (matches.length === 1) return matches[0];
+      return matches.includes(blocks[anchor.blockIndex]) ? blocks[anchor.blockIndex] : null;
+    }
+    const candidates = [];
+    blocks.forEach((el, index) => {
+      const map = buildCanonicalMap(el);
+      if (map.fullText.includes(anchor.quote)) candidates.push({ el, index, map, heading: enclosingHeading(el) });
+    });
+    return findHighlightMatch(candidates, anchor, true)?.bm.el || null;
   }
 
   function applyHighlightRange(block, start, end, ann, activePopoverId) {
@@ -557,6 +606,8 @@ window.ICS.annotationAnchors = (() => {
     enclosingHeading,
     buildCanonicalMap,
     extractSelectionAnchor,
+    questionAnchor,
+    locateQuestion,
     clearReaderSelection,
     clearPaintedAnnotations,
     paintLectureAnnotations,

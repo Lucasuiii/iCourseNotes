@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct NotesScreen: View {
+    @AppStorage("questionWidth") private var questionWidth = 390.0
+    @State private var dragWidth: Double?
+    @State private var initialPanelWidth: CGFloat?
     @State private var profile: GitHubProfile?
 
     @Environment(AppModel.self) private var model
@@ -81,10 +84,9 @@ struct NotesScreen: View {
         return (index > 0 ? rows[index - 1] : nil, index + 1 < rows.count ? rows[index + 1] : nil)
     }
 
-    var body: some View {
-        @Bindable var model = model
+    private var readerLayout: some View {
         let width = min(280, max(200, liveSidebarWidth ?? sidebarWidth))
-        HStack(spacing: 0) {
+        return HStack(spacing: 0) {
             NotesSidebarView(
                 profile: profile,
                 chosenTerm: $chosenTerm,
@@ -139,10 +141,19 @@ struct NotesScreen: View {
                 onNavigate: navigate,
                 onSyncToolbarBridge: syncToolbarBridge,
                 onLookupRelated: handleLookupRelated,
-                onOpenRelatedTarget: handleOpenRelatedTarget,
+                onOpenRelatedTarget: { id, heading, anchor, position in
+                    handleOpenRelatedTarget(noteId: id, heading: heading, anchor: anchor, returnPosition: position)
+                },
                 onReloadNote: reloadNote
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: toolbarBridge.questions.open ? 420 : 0, maxWidth: .infinity, maxHeight: .infinity)
+            if toolbarBridge.questions.open, let bridge = model.bridge, let row = model.selectedNote {
+                questionSidebar(bridge, row)
+            }
+        }
+        .onChange(of: model.bridge?.projectRoot) { _, _ in
+            toolbarBridge.questions.reset()
+            toolbarBridge.questions.open = false
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: sidebarVisible)
         .onChange(of: sidebarVisible) { _, visible in
@@ -189,6 +200,11 @@ struct NotesScreen: View {
             toolbarBridge.onReturnToReading = nil
             toolbarBridge.onToggleToc = nil
         }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        readerLayout
         .sheet(isPresented: $model.showBatchExport) { ExportSheet() }
         .sheet(isPresented: $model.showCurrentExport) {
             if canExportCurrent, let row = model.selectedNote, let payload = loadedDocument?.payload {
@@ -313,6 +329,48 @@ struct NotesScreen: View {
         }
     }
 
+    private func questionSidebar(_ bridge: Bridge, _ row: NoteRow) -> some View {
+        let chat = toolbarBridge.questions
+        return HStack(spacing: 0) {
+            if !chat.headings.isEmpty && !summaryViewOpen {
+                SQOutline(items: chat.headings, active: chat.section) { id in
+                    guard let index = chat.headings.firstIndex(where: { $0.id == id }) else { return }
+                    let pos = ReaderPosition(heading: chat.headings[index].title, index: index, offset: 0, fraction: 0)
+                    readerRequest = ReaderRequest(noteID: row.id, position: pos)
+                }
+            }
+            Divider().overlay {
+                Color.clear.frame(width: 8).contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(DragGesture(coordinateSpace: .global)
+                        .onChanged { drag in
+                            let start = initialPanelWidth ?? toolbarBridge.questionPanelWidth
+                            initialPanelWidth = start
+                            dragWidth = min(720, max(300, start - drag.translation.width))
+                        }
+                        .onEnded { _ in
+                            questionWidth = dragWidth ?? questionWidth
+                            initialPanelWidth = nil
+                            dragWidth = nil
+                        })
+            }
+            SQPanel(session: chat, bridge: bridge, row: row, reader: toolbarBridge.readerSession) { source in
+                let firstLine = source.quote.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+                let query = String(firstLine.replacingOccurrences(of: "$", with: "").prefix(240))
+                handleOpenRelatedTarget(noteId: source.noteID, heading: source.heading,
+                                        anchor: query.isEmpty ? nil : query, returnPosition: nil,
+                                        questionAnchor: source.anchor)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                if width > 0 { toolbarBridge.questionPanelWidth = width }
+            }
+            .frame(minWidth: 290, idealWidth: dragWidth ?? questionWidth, maxWidth: dragWidth ?? questionWidth)
+            .layoutPriority(1)
+        }
+    }
+
     private func open(_ result: NoteSearchResult) {
         if let current = model.selectedNote, searchReturn == nil {
             searchReturn = ReaderRequest(noteID: current.id,
@@ -391,7 +449,8 @@ struct NotesScreen: View {
         }
     }
 
-    private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?, returnPosition: ReaderPosition?) {
+    private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?,
+                                         returnPosition: ReaderPosition?, questionAnchor: String? = nil) {
         let localID = NoteRow.readerID(noteId)
         guard let target = model.noteRows.first(where: { $0.id == localID })
             ?? (localID.hasPrefix("l") && !localID.contains(":") ? model.noteRows.first(where: { $0.id == "d" + localID.dropFirst() }) : nil) else {
@@ -405,7 +464,7 @@ struct NotesScreen: View {
         summaryViewOpen = false
         syncToolbarBridge()
         if !target.termLabel.isEmpty { chosenTerm = target.termLabel }
-        readerRequest = ReaderRequest(noteID: target.id, query: anchor, heading: heading)
+        readerRequest = ReaderRequest(noteID: target.id, query: anchor, heading: heading, questionAnchor: questionAnchor)
         model.selectedNote = target
     }
 

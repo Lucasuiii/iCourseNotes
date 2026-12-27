@@ -55,6 +55,7 @@ struct ReaderRequest: Encodable {
     var heading: String? = nil
     var annotationId: String? = nil
     var position: ReaderPosition? = nil
+    var questionAnchor: String? = nil
 }
 
 /// Keep the live location for one view replacement, without overwriting saved search history.
@@ -104,6 +105,9 @@ struct NoteWebView: NSViewRepresentable {
     let scale: Double
     let accent: String
     let isActive: Bool
+    var questionOpen = false
+    var questionCopy = false
+    var onQuestion: (([String: Any]) -> Void)?
     let tocToggleSignal: Int
     let summaryToggleSignal: Int
     let visibilityToggleSignal: Int
@@ -254,8 +258,14 @@ struct NoteWebView: NSViewRepresentable {
             keyboardMonitor = nil
         }
 
+        private var questionMode: String?
         func apply() {
             guard ready, let web else { return }
+            let mode = "\(parent.questionOpen),\(parent.questionCopy)"
+            if mode != questionMode {
+                questionMode = mode
+                web.evaluateJavaScript("ICSApp.setQuestions(\(mode))")
+            }
             if parent.hideHandouts != hiddenHandouts {
                 hiddenHandouts = parent.hideHandouts
                 web.evaluateJavaScript("document.documentElement.classList.toggle('hide-handouts', \(parent.hideHandouts))")
@@ -294,7 +304,7 @@ struct NoteWebView: NSViewRepresentable {
                     if let request { shownRequest = request.id }
                     let request = parent.readerSession.takeLocation(for: id) ?? request
                     shownRelatedToken = parent.relatedLookupResponse?.token
-                    web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON), relatedLookup:true})")
+                    web.evaluateJavaScript("ICSApp.load(\(json), {readerID:\(encode(id)), position:\(encode(location)), request:\(encode(request)), allAnnotations:\(parent.annotationsJSON), sideQuestion:true, relatedLookup:true})")
                 } else {
                     web.evaluateJavaScript("ICSApp.clear()")
                 }
@@ -341,7 +351,12 @@ struct NoteWebView: NSViewRepresentable {
             case "handout":
                 if let index = body["index"] as? Int, let page = body["page"] as? Int,
                    let id = body["readerID"] as? String, id == parent.noteID { parent.openHandout(index, page) }
+            case "questionSection", "questionQuote", "questionOutline":
+                if let id = body["readerID"] as? String, id == parent.noteID, id == shownNoteID {
+                    parent.onQuestion?(body)
+                }
             case "ready":
+                questionMode = nil
                 hiddenHandouts = nil
                 ready = true; shownPayloadVersion = nil; shownNoteID = nil; shownRequest = nil
                 shownScale = nil; shownAccent = nil; shownNeighbors = nil; shownAnnotationsVersion = nil

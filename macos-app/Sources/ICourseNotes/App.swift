@@ -57,7 +57,7 @@ struct ICourseLocalApp: App {
                     NSApp.appearance = newAppearance.nativeAppearance
                 }
         }
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appSettings) {
@@ -105,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor @Observable
 final class NotesToolbarBridge {
     let readerSession = ReaderScrollSession()
+    let questions = SQSession()
+    var questionPanelWidth: CGFloat = 390
     var undoSignal = 0
     var canUndoHandout = false
     var canExportCurrent = false
@@ -131,6 +133,7 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
+        let reading = model.bridge != nil && model.section == .notes
         Group {
             if model.bridge == nil {
                 ProjectPicker()
@@ -151,6 +154,10 @@ struct RootView: View {
                 }
             }
         }
+        .background {
+            if reading { AppTheme.paperBackground.ignoresSafeArea(.container, edges: .top) }
+        }
+        .toolbarBackground(reading ? .hidden : .automatic, for: .windowToolbar)
         .sheet(isPresented: $model.showSetup) {
             AccountSettings(model: model, onboarding: true, retainDraft: .constant(false), switchWorkspace: { _ in })
                 .tint(AppTheme.accent(for: model.accent))
@@ -217,72 +224,75 @@ struct RootView: View {
                     } label: { Label("历史队列", systemImage: "clock.arrow.circlepath") }
                     .help("查看以前的识别队列")
                 }
-                if model.bridge != nil, model.section == .notes {
-                    if notesToolbar.canReturnToReading {
-                        Button { notesToolbar.onReturnToReading?() } label: {
-                            Label("返回阅读位置", systemImage: "arrow.uturn.backward")
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if reading {
+                    if notesToolbar.summaryOpen {
+                        Button("返回正文", systemImage: "doc.text") { notesToolbar.onToggleSummary?() }
+                            .help("返回正文")
+                    } else if !notesToolbar.questions.open {
+                        Button { notesToolbar.questions.open = true } label: {
+                            Label("随读提问", systemImage: "questionmark.bubble")
                         }
-                        .help("返回搜索前读到的位置")
+                        .keyboardShortcut("j", modifiers: [.command, .option])
+                        .disabled(model.selectedNote == nil)
+                        .help("随读提问（⌘⌥J）")
                     }
-                    if notesToolbar.showTocButton && !notesToolbar.summaryOpen {
-                        Button { notesToolbar.onToggleToc?() } label: {
-                            Label("目录", systemImage: "list.bullet.indent")
-                        }
-                        .help(notesToolbar.tocOpen ? "收起目录" : "展开目录")
-                    }
-                    Button { notesToolbar.onToggleSummary?() } label: {
-                        Label(notesToolbar.summaryOpen ? "返回正文" : "标记汇总",
-                              systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter")
-                    }
-                    .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
                     Menu {
-                        Button("当前笔记导出…") { model.showCurrentExport = true }
-                            .disabled(!notesToolbar.canExportCurrent)
+                        Button("当前笔记导出…", systemImage: "square.and.arrow.up") { model.showCurrentExport = true }
+                            .disabled(!notesToolbar.canExportCurrent || model.exporting != nil)
                         Button("批量导出…") { model.showBatchExport = true }
-                    } label: { Label("导出", systemImage: "square.and.arrow.up") }
-                    .help("导出 PDF 或 Markdown")
-                    .disabled(model.exporting != nil)
-                    Menu {
-                        Picker("字号", selection: $readerScale) {
-                            Text("小").tag(0.92)
-                            Text("标准").tag(1.0)
-                            Text("大").tag(1.1)
-                            Text("特大").tag(1.22)
-                        }
-                        .pickerStyle(.inline)
-                    } label: { Label("字号", systemImage: "textformat.size") }
-                    .help("阅读字号")
-                }
-                Menu {
-                    Picker("外观", selection: $appearance) {
-                        ForEach(AppAppearance.allCases) { option in
-                            Label(option.title, systemImage: option.icon).tag(option)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    Divider()
-                    Picker("重点色", selection: $model.accent) {
-                        ForEach(AppAccent.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    if model.section == .notes {
+                            .disabled(model.exporting != nil)
                         Divider()
-                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
-                        if notesToolbar.canUndoHandout {
-                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        Button(notesToolbar.summaryOpen ? "返回正文" : "标记汇总", systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter") {
+                            notesToolbar.onToggleSummary?()
                         }
                         Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
                             notesToolbar.onToggleAnnotationsVisible?()
                         }
-                    }
-                } label: {
-                    Label("外观", systemImage: appearance.icon)
+                    } label: { Label("分享", systemImage: "square.and.arrow.up") }
+                    .menuIndicator(.hidden).help("分享 · 导出与批注")
                 }
-                .accessibilityLabel("外观与重点色")
+                Menu {
+                    if reading {
+                        if notesToolbar.canReturnToReading {
+                            Button("返回阅读位置", systemImage: "arrow.uturn.backward") { notesToolbar.onReturnToReading?() }
+                        }
+                        if notesToolbar.showTocButton && !notesToolbar.questions.open && !notesToolbar.summaryOpen {
+                            Button(notesToolbar.tocOpen ? "收起目录" : "展开目录", systemImage: "list.bullet.indent") {
+                                notesToolbar.onToggleToc?()
+                            }
+                        }
+                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
+                        if notesToolbar.canUndoHandout {
+                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        }
+                        Menu("字号", systemImage: "textformat.size") {
+                            Picker("字号", selection: $readerScale) {
+                                Text("小").tag(0.92)
+                                Text("标准").tag(1.0)
+                                Text("大").tag(1.1)
+                                Text("特大").tag(1.22)
+                            }.pickerStyle(.inline)
+                        }
+                        Divider()
+                    }
+                    appearanceOptions
+                } label: { Label("外观", systemImage: appearance.icon) }
+                .menuIndicator(.hidden).help("外观")
                 .accessibilityValue("\(appearance.title)，\(model.accent.title)")
-                .help("外观 · \(appearance.title) · 重点色 · \(model.accent.title)")
+            }
+            if reading, notesToolbar.questions.open, let row = model.selectedNote {
+                #if compiler(>=6.2)
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .primaryAction) { questionHeader(row) }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .primaryAction) { questionHeader(row) }
+                }
+                #else
+                ToolbarItem(placement: .primaryAction) { questionHeader(row) }
+                #endif
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -313,6 +323,56 @@ struct RootView: View {
             }
             .animation(.spring(duration: 0.35), value: model.toast)
         }
+    }
+
+    private func questionHeader(_ row: NoteRow) -> some View {
+        let chat = notesToolbar.questions
+        let title = chat.current.turns.isEmpty ? "随读提问" : chat.current.title
+        return HStack(spacing: 6) {
+            Divider().frame(height: 40)
+            HStack(spacing: 6) {
+                Image(systemName: "plus.bubble")
+                Text(title).lineLimit(1).help(title)
+                Spacer(minLength: 0)
+                Button { chat.open = false } label: {
+                    Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary)
+                        .frame(width: 22, height: 24).contentShape(Rectangle())
+                }.help("关闭随读提问")
+            }
+            .padding(.leading, 10).padding(.trailing, 3)
+            .frame(maxWidth: 238, minHeight: 28)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            Button { chat.create(row.id) } label: {
+                Image(systemName: "plus").frame(width: 26, height: 28).contentShape(Rectangle())
+            }.disabled(chat.busy || !chat.ready).help("为当前笔记新建对话")
+            Spacer(minLength: 0)
+            Button { chat.showHistory = true } label: {
+                Image(systemName: "clock.arrow.circlepath").frame(width: 26, height: 28).contentShape(Rectangle())
+            }.disabled(chat.busy || !chat.ready).help("对话历史与收藏")
+            Button { chat.open = false } label: {
+                Image(systemName: "sidebar.trailing").frame(width: 28, height: 28)
+                    .background(.primary.opacity(0.055), in: Circle())
+            }.keyboardShortcut("j", modifiers: [.command, .option]).help("收起随读提问（⌘⌥J）")
+        }
+        .buttonStyle(.plain)
+        .frame(width: max(260, notesToolbar.questionPanelWidth - 7))
+    }
+
+    @ViewBuilder private var appearanceOptions: some View {
+        @Bindable var model = model
+        Picker("外观", selection: $appearance) {
+            ForEach(AppAppearance.allCases) { option in
+                Label(option.title, systemImage: option.icon).tag(option)
+            }
+        }
+        .pickerStyle(.inline)
+        Divider()
+        Picker("重点色", selection: $model.accent) {
+            ForEach(AppAccent.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.inline)
     }
 
     private var notesTitle: String {

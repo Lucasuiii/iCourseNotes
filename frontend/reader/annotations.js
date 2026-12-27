@@ -192,6 +192,20 @@
 
   window.ICSAnnotations = {
     describe: S.describe,
+    questionAnchor: A.questionAnchor,
+    draftAnswer: function (readerID, text, anchor, top) {
+      if (!store.currentOpts.sideQuestion || readerID !== store.currentOpts.readerID || store.summaryOpen) return false;
+      if (!anchor) {
+        const blocks = Array.from(document.querySelectorAll('#prose p, #prose li')).filter(A.isAnnotatableBlock);
+        const block = blocks.find(el => el.getBoundingClientRect().bottom > top) || blocks.at(-1);
+        if (!block) return false;
+        const quote = A.buildCanonicalMap(block).fullText.trim().slice(0, 160);
+        if (!quote) return false;
+        anchor = { kind: 'highlight', heading: A.enclosingHeading(block), quote };
+      }
+      editor.openCreateDialog(anchor, '', text);
+      return true;
+    },
     showToast: S.showToast,
     receiveRelatedResults: payload => related.receiveResults(payload),
 

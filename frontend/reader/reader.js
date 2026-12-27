@@ -258,6 +258,41 @@
     var restoration = null;
     var searchVisit = false;
     var outlineOverride = true;
+    var questionsOpen = false, attachCopies = false, lastSection = null;
+    function reportSection() {
+      if (!questionsOpen || !opts.readerID || !note) return;
+      var line = getScrollY() + readerTopOffset() + 62;
+      var lo = 0, hi = readerHeads.length;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (docTopOf(readerHeads[mid].node) <= line) lo = mid + 1;
+        else hi = mid;
+      }
+      var id = 'sec-' + Math.max(0, lo - 1);
+      if (id !== lastSection) {
+        lastSection = id;
+        post({ type: 'questionSection', readerID: opts.readerID, id: id });
+      }
+    }
+    function reportOutline() {
+      if (!questionsOpen || !opts.readerID) return;
+      var items = readerHeads.map(function (h) {
+        var next = h.node.nextElementSibling;
+        return { id: h.node.id, title: h.heading.slice(0, 500), level: h.level,
+          preview: next ? blockText(next).slice(0, 140) : '' };
+      });
+      post({ type: 'questionOutline', readerID: opts.readerID, items: items });
+      lastSection = null;
+      reportSection();
+    }
+    function attachSelection(anchor, copied, text) {
+      if (!opts.sideQuestion || !opts.readerID || (copied && !attachCopies)) return;
+      var quote = text || (anchor && (anchor.formula_tex ? '$$' + anchor.formula_tex + '$$' : anchor.quote));
+      if (!quote || !quote.trim()) return;
+      post({ type: 'questionQuote', readerID: opts.readerID, copied: copied, quote: quote,
+        heading: anchor ? anchor.heading : currentPosition().heading,
+        anchor: anchor && anchor.quote ? JSON.stringify(window.ICSAnnotations.questionAnchor(anchor)) : '' });
+    }
     var nativeScroll = false;
     var nativeViewport = { width: window.innerWidth || 800, height: window.innerHeight || 600, top: 0 };
     var nativeLayoutInfo = { showOutline: false, drawer: false, tocFrame: null };
@@ -396,6 +431,7 @@
       var nextH = Number.isFinite(vp.height) && vp.height > 0 ? vp.height : nativeViewport.height;
       var nextTop = Number.isFinite(vp.top) && vp.top >= 0 ? vp.top : nativeViewport.top;
       nativeViewport = { width: nextW, height: nextH, top: nextTop };
+      reportSection();
       var root = document.documentElement;
       root.style.setProperty('--native-viewport-top', Math.round(nextTop) + 'px');
       root.style.setProperty('--native-viewport-height', Math.round(nextH) + 'px');
@@ -690,6 +726,7 @@
         node.id = 'sec-' + index;
         return { node: node, heading: blockText(node), label: tocHeadingText(node), level: Number(node.tagName[1]) };
       });
+      reportOutline();
       if (opts.print || !readerHeads.length) {
         if (toc) toc.hidden = true;
         layout();
@@ -744,6 +781,7 @@
     }
 
     function onScroll(fromUserScroll) {
+      reportSection();
       if (nativeScroll || !isActive() || !note) return;
       var max = document.documentElement.scrollHeight - innerHeight;
       var y = scrollY;
@@ -1052,6 +1090,13 @@
     }
 
     function findBlock(request) {
+      if (opts.sideQuestion && request.questionAnchor) {
+        try {
+          var anchor = JSON.parse(request.questionAnchor);
+          var hit = window.ICS.annotationAnchors.locateQuestion(anchor);
+          if (hit) return { node: hit, exact: true };
+        } catch (_) { /* Older or incomplete references still have the search excerpt. */ }
+      }
       return window.ICS.retrieval.locate(content.querySelector('#prose'), request);
     }
 
@@ -1064,6 +1109,16 @@
 
     function interruptRestoration() { restoration = null; searchVisit = false; }
 
+    function findSection(heading) {
+      const normalize = s => s.normalize('NFKC').replace(/[\s*$]/g, '').toLowerCase();
+      const title = normalize(heading);
+      if (!title) return null;
+      const exact = readerHeads.filter(h => normalize(h.heading) === title);
+      const hits = exact.length || title.length < 2 ? exact :
+        readerHeads.filter(h => normalize(h.heading).includes(title));
+      return hits.length === 1 ? { node: hits[0].node, exact: true } : null;
+    }
+
     function openLocation(request) {
       if (!note || opts.print) return;
       savePosition();
@@ -1071,8 +1126,9 @@
       if (request && request.annotationId && window.ICSAnnotations && window.ICSAnnotations.focusAnnotation(request)) {
         return;
       }
-      searchVisit = !!(request && request.query);
-      var match = searchVisit ? findBlock(request) : null;
+      var sectionOnly = opts.sideQuestion && request && request.heading && !request.query && !request.position;
+      searchVisit = !!(request && request.query) || !!sectionOnly;
+      var match = sectionOnly ? findSection(request.heading) : searchVisit ? findBlock(request) : null;
       var hit = match ? match.node : null;
       var position = request && request.position;
       var oldHit = content.querySelector('.search-hit');
@@ -1084,7 +1140,7 @@
           window.ICSAnnotations.showToast('未找到精确段落，已定位到对应章节');
         }
       } else if (searchVisit && window.ICSAnnotations && window.ICSAnnotations.showToast) {
-        window.ICSAnnotations.showToast('未能在当前正文中定位该段落');
+        window.ICSAnnotations.showToast(sectionOnly ? '无法唯一定位该小标题' : '未能在当前正文中定位该段落');
         searchVisit = false;
         if (!position) { restoration = null; return; }
       }
@@ -1291,12 +1347,7 @@
 
     document.addEventListener('selectionchange', scheduleSelection);
     ['mouseup', 'keyup'].forEach(function (t) { addEventListener(t, scheduleSelection); });
-    document.addEventListener('copy', function (e) {
-      if (!isActive()) return;
-      var original = readerSelection();
-      if (!original || !e.clipboardData) return;
-      var range = original;
-      if (!selectionHasKatex(range)) return;
+    function selectionText(range) {
       var edge = function (node) { var el = node.nodeType === 1 ? node : node.parentElement; return el && (el.closest('.katex-display') || el.closest('.katex')); };
       var a = edge(range.startContainer), b = edge(range.endContainer);
       if (a) range.setStartBefore(a);
@@ -1304,7 +1355,6 @@
       var box = document.createElement('div');
       box.style.cssText = 'position:fixed;left:-99999px;top:0;width:700px;white-space:normal';
       box.appendChild(range.cloneContents());
-      if (!box.querySelector('.katex')) return;
       box.querySelectorAll('.katex-display').forEach(function (d) {
         var p = document.createElement('p'); p.textContent = '$$' + texOf(d) + '$$'; d.replaceWith(p);
       });
@@ -1313,6 +1363,19 @@
       document.body.appendChild(box);
       var text = (box.innerText || box.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
       document.body.removeChild(box);
+      return text;
+    }
+
+    document.addEventListener('copy', function (e) {
+      if (!isActive() || !e.clipboardData) return;
+      var range = readerSelection();
+      if (!range) return;
+      var math = selectionHasKatex(range);
+      if (!math && !attachCopies) return;
+      var anchor = attachCopies && opts.sideQuestion && window.ICS.annotationAnchors.extractSelectionAnchor(opts, true);
+      var text = selectionText(range);
+      if (attachCopies) attachSelection(anchor, true, text);
+      if (!math || !text) return;
       e.clipboardData.setData('text/plain', text);
       e.preventDefault();
     });
@@ -1333,6 +1396,23 @@
       setNeighbors: function (value) { neighbors = value || {}; updateNeighbors(); },
       handleArrow: handleArrow,
       layout: layout,
+      draftAnswer: function (readerID, text, anchor) {
+        var top = (nativeScroll ? getScrollY() : 0) + readerTopOffset() + 62;
+        return window.ICSAnnotations.draftAnswer(readerID, text, anchor, top);
+      },
+      askSelection: function (anchor) {
+        var range = anchor.multiBlock && readerSelection();
+        attachSelection(anchor, false, range ? selectionText(range) : null);
+      },
+      setQuestions: function (open, copy) {
+        attachCopies = open && copy;
+        if (questionsOpen === open) return;
+        questionsOpen = open;
+        var position = note && currentPosition();
+        api.setOutlineEnabled(!open);
+        reportOutline();
+        if (position) openLocation({ position: position });
+      },
       setOutlineEnabled: function (enabled) {
         if (!enabled) interruptRestoration();
         outlineOverride = !!enabled;

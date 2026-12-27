@@ -33,6 +33,7 @@ struct SQThread: Codable, Identifiable {
     var contextID: String?
     var contextNote: String { contextID ?? noteID }
     var scope = "library"
+    var contextLimit: Int?
     var extras: [String] = []
     var transcript = false
     var annotations = false
@@ -231,7 +232,7 @@ final class SQSession {
         persist()
         var request = current
         request.noteID = request.contextNote
-        request.turns = Array(request.turns.suffix(9))
+        request.turns = Array(request.turns.suffix(current.contextLimit ?? 48_000 > 48_000 ? 65 : 9))
         request.draft = ""
         request.sources = []
         generation = Task {

@@ -187,3 +187,31 @@ class SideTurnTests(unittest.TestCase):
         ctx = Context(repo, _req())
         self.assertIn('PeerBody', ctx.read({'read': 'l2', 'kind': 'summary'})[1])
         self.assertNotIn('control-name', ctx.prompt())
+
+
+class TestLongContext(unittest.TestCase):
+    def test_long_note_with_opt_in_and_invalid_limits(self):
+        repo = FakeRepo("课" * 900000 + "END_MARK")
+        for limit in (None, True, -1, 1000001, "1000000", 48000, 128000, 256000, 1000000):
+            with self.subTest(limit=limit):
+                req = dict(_req("note"), contextLimit=limit)
+                prompt = Context(repo, req).prompt()
+                expected = limit if limit in (128000, 256000, 1000000) else 48000
+                self.assertLessEqual(len(prompt), expected)
+                self.assertGreater(len(prompt), min(expected, 900000) - 64)
+                self.assertEqual("END_MARK" in prompt, limit == 1000000)
+
+    def test_recent_answers_and_selection_privacy(self):
+        repo = FakeRepo()
+        req = dict(_req("selection"), contextLimit=128000)
+        req["turns"][:0] = [
+            dict(question="older", answer="X" * 160000),
+            dict(question="recent", answer="Y" * 9000 + "END"),
+            dict(question="failed", answer="SECRET", error="cancelled"),
+        ]
+        prompt = Context(repo, req).prompt()
+        self.assertLessEqual(len(prompt), 128000)
+        self.assertIn("recent\n答 " + "Y" * 9000 + "END", prompt)
+        self.assertNotIn("SECRET", prompt)
+        self.assertEqual(repo.lists, 0)
+        self.assertFalse(repo.calls)

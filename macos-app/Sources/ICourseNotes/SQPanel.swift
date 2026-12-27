@@ -63,7 +63,7 @@ struct SQPanel: View {
             }
             composer.padding(12).disabled(!session.ready)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(AppTheme.paperBackground)
         .sheet(isPresented: $history) {
             SQHistory(threads: session.threads, active: session.current.id, titles: titles,
                       select: session.select, rename: session.rename, archive: session.archive, delete: session.delete)
@@ -86,7 +86,7 @@ struct SQPanel: View {
                     Image(systemName: "doc.text")
                     Text(titles[session.current.contextNote] ?? "笔记不可用").lineLimit(1)
                     Spacer()
-                    if session.usage > 0 { Text("\(session.usage) 字").monospacedDigit() }
+                    if session.usage > 0 { Text("上次 \(session.usage.formatted()) 字").monospacedDigit() }
                     Image(systemName: "slider.horizontal.3")
                 }.font(.caption).foregroundStyle(.secondary)
             }.help("上下文与工具权限 · 上次发送的文本字数").popover(isPresented: $context) { contextOptions }
@@ -186,8 +186,18 @@ struct SQPanel: View {
                 Text("同课程").tag("course")
                 Text("全库索引").tag("library")
             }
+            Picker("输入预算", selection: Binding(
+                get: { session.current.contextLimit ?? 48_000 },
+                set: { session.current.contextLimit = $0 }
+            )) {
+                ForEach([48_000, 128_000, 256_000, 1_000_000], id: \.self) { limit in
+                    Text("\(limit.formatted()) 字符").tag(limit)
+                }
+            }
+            Text("按字符限制每次初始输入，含问题、引用和近期对话。模型按 token 计量，长输入可能超限或增加用量。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if session.current.scope != "selection" {
-                Text("每次提问的初始上下文上限为 4.8 万字，含问题、引用和历史。优先放入本篇和附加笔记，长文节选。剩余空间按范围加入同课目录和其他课程标题。每次提问最多再查阅三次。")
+                Text("优先本篇与附加笔记，长文节选。其余空间按范围补入目录和标题，最多追加查阅三次。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Toggle("允许查阅转写", isOn: $session.current.transcript)
                 Toggle("允许查阅板书图片", isOn: $session.current.figures)

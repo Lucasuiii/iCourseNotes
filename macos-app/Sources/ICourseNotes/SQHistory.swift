@@ -33,27 +33,39 @@ struct SQHistory: View {
         let items = filtered
         let pinned = items.first(where: { $0.id == active })
         let rest = items.filter { $0.id != active }
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("筛选", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 16).padding(.vertical, 10)
-                Divider()
-                if items.isEmpty {
-                    emptyView.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List {
-                        if let pinned { Section("当前对话") { row(pinned, isCurrent: true) } }
-                        if !rest.isEmpty {
-                            Section(q.isEmpty ? (pinned == nil ? tab.rawValue : "其他对话") : "搜索结果（\(rest.count)）") {
-                                ForEach(rest) { row($0, isCurrent: false) }
-                            }
-                        }
-                    }.listStyle(.inset)
+        VStack(spacing: 0) {
+            HStack {
+                Button { dismiss() } label: { Label("返回对话", systemImage: "chevron.left") }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+            }
+            .overlay { Text("对话历史").font(.headline) }
+            .padding(16)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索笔记标题或对话内容", text: $query).textFieldStyle(.plain)
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).help("清空搜索")
                 }
             }
-            .navigationTitle("对话历史")
-            .searchable(text: $query, prompt: "搜索笔记标题或对话内容")
-            .toolbar { ToolbarItem(placement: .primaryAction) { Button("完成") { dismiss() }.keyboardShortcut(.cancelAction) } }
+            .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 16)
+            Picker("筛选", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
+                .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 16).padding(.vertical, 10)
+            Divider()
+            if items.isEmpty {
+                emptyView.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    if let pinned { Section("当前对话") { row(pinned, isCurrent: true) } }
+                    if !rest.isEmpty {
+                        Section(q.isEmpty ? (pinned == nil ? tab.rawValue : "其他对话") : "搜索结果（\(rest.count)）") {
+                            ForEach(rest) { row($0, isCurrent: false) }
+                        }
+                    }
+                }.listStyle(.inset)
+            }
         }
         .frame(minWidth: 520, idealWidth: 580, minHeight: 420, idealHeight: 540)
         .alert("重命名对话", isPresented: isPresent($renameTarget), presenting: renameTarget) { t in

@@ -94,10 +94,26 @@ class Context:
         if self.request.get('web'):
             head += '允许使用内置网页搜索，仅搜索公开知识，不发送笔记原文或个人信息。'
         quotes = '\n'.join(f"[{s['noteID']}] {s['quote']}" for s in turn.get('sources', []))
-        past = '\n'.join(f"问 {t['question'][:800]}\n答 {t['answer'][:1500]}" for t in history[-8:] if not t.get('error'))
-        tail = f"\n历史\n{past[-6000:]}\n引用\n{quotes[:10000]}\n用户问题\n{turn['question'][:4000]}"
+        limit = self.request.get('contextLimit')
+        if type(limit) is not int or limit not in (MAX_PROMPT, 128000, 256000, 1000000):
+            limit = MAX_PROMPT
+        # Keep the most recent exchanges, including the ends of long answers.
+        remaining_history = limit // 8 if self.notes else limit - len(head) - min(len(quotes), 10000) - 4100
+        parts = []
+        for t in reversed(history):
+            if t.get('error'):
+                continue
+            prefix = f"问 {t['question']}\n答 "
+            room = remaining_history - len(prefix)
+            if room <= 0:
+                break
+            part = prefix + t['answer'][-room:]
+            parts.append(part)
+            remaining_history -= len(part) + 1
+        past = '\n'.join(reversed(parts))
+        tail = f"\n历史\n{past}\n引用\n{quotes[:10000]}\n用户问题\n{turn['question'][:4000]}"
         chunks = []
-        remaining = MAX_PROMPT - len(head) - len(tail)
+        remaining = limit - len(head) - len(tail)
 
         def add(text):
             nonlocal remaining

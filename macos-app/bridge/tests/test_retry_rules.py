@@ -74,6 +74,39 @@ class RetryRuleTests(unittest.TestCase):
             self.assertNotEqual(second.LAUNCH, self.b.LAUNCH)
             self.assertEqual(self.b.ENV['ICOURSE_STATE'], str(self.b.STATE))
 
+    def test_reader_rechecks_cached_control_after_repository_switch(self):
+        import subprocess
+        b = self.b
+        b.STATE.mkdir()
+        setting = b.STATE / 'github-repository'
+        setting.write_text('demo/one')
+        control = b.WORK / 'local-latest-10-20-test'
+        control.mkdir()
+        b.write_json(control / 'source.json', {'repository': 'Demo/One'})
+        b.write_json(control / 'selection.json', {
+            'course_id': '10', 'course_title': 'Test', 'sub_id': '20', 'date': '2025-01-01', 'title': 'Note'})
+        b.write_json(control / 'execution-status.json', {'status': 'awaiting_content_review'})
+        output = b.OUTPUTS / control.name
+        output.mkdir(parents=True)
+        (output / 'summary.md').write_text('Fixture body')
+
+        def invoke(*args):
+            result = subprocess.run([sys.executable, str(b.HERE / 'app_bridge.py'), *args],
+                                    env={'ICOURSE_PROJECT_ROOT': str(self.root), 'PYTHONDONTWRITEBYTECODE': '1'},
+                                    cwd=self.root, capture_output=True, check=True, timeout=20)
+            return json.loads(result.stdout)
+
+        cached = invoke('notes-list')['local'][0]['control']
+        self.assertEqual(invoke('note', '--control', cached)['note']['summary'], 'Fixture body')
+        setting.write_text('demo/two')
+        self.assertEqual(invoke('notes-list')['local'], [])
+        refused = invoke('note', '--control', cached)
+        self.assertFalse(refused['ok'])
+        self.assertNotIn('note', refused)
+        self.assertIn('其他仓库', refused['message'])
+        (output / 'summary.md').rename(output / 'hidden.md')
+        self.assertEqual(invoke('note', '--control', cached), refused)
+
     def test_fork_scope(self):
         b = self.b
         b.STATE.mkdir()

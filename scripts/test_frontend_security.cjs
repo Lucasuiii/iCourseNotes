@@ -68,6 +68,22 @@ for (const [markdown, latex] of [
   window.ICS.render.activateKaTeX(target);
   assert.equal(renderedInput, latex, 'KaTeX must receive the complete LaTeX text');
 }
+// Shell variables and literal math examples in code must survive the math pass.
+for (const [markdown, literal] of [
+  ['Use `echo "$HOME $USER"` then $x_1$', 'echo "$HOME $USER"'],
+  ['```sh\necho $HOME\n```\n\n$x_1$', 'echo $HOME'],
+  ['````markdown\n```math\n$x$\n```\n````\n\n$x_1$', '```math\n$x$\n```'],
+  ['~~~sh\necho $1 $2\n~~~\n\n$x_1$', 'echo $1 $2'],
+  ['``literal `$x$` span`` and $x_1$', 'literal `$x$` span'],
+  ['`$a < b$` and $x_1$', '$a < b$'],
+]) {
+  target.innerHTML = window.ICS.render.renderMarkdown(markdown);
+  assert.equal(target.querySelector('code')?.textContent.trim(), literal);
+  assert.ok(target.textContent.includes('\\(x_1\\)'));
+}
+const literalMarker = '\uE0000\uE001';
+target.innerHTML = window.ICS.render.renderMarkdown(literalMarker + ' $x$');
+assert.equal(target.textContent.trim(), literalMarker + ' \\(x\\)');
 const revoked = [];
 window.URL.createObjectURL = () => 'blob:https://frontend.invalid/test-figure';
 window.URL.revokeObjectURL = url => revoked.push(url);

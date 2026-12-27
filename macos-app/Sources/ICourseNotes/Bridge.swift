@@ -233,36 +233,42 @@ struct Bridge: Sendable {
                 if let inp { p.standardInput = inp }
                 p.standardOutput = out
                 p.standardError = err
-                var collected = Data()
-                let lock = NSLock()
-                out.fileHandleForReading.readabilityHandler = { h in
-                    let d = h.availableData
-                    lock.lock(); collected.append(d); lock.unlock()
-                }
-                err.fileHandleForReading.readabilityHandler = { h in
-                    let data = h.availableData
-                    if !data.isEmpty { onProgress?(data) }
-                }
                 do {
                     try p.run()
-                    if let inp, let input {
-                        try? inp.fileHandleForWriting.write(contentsOf: input)
-                        try? inp.fileHandleForWriting.close()
-                    }
                 } catch {
                     cont.resume(throwing: BridgeError(message: "无法启动 Python 环境：\(python.path)"))
                     return
                 }
+                // Start the deadline before a large request can fill the input pipe.
                 let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+                let streams = DispatchGroup()
+                if let inp, let input {
+                    DispatchQueue.global().async(group: streams) {
+                        let writer = inp.fileHandleForWriting
+                        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+                        try? writer.write(contentsOf: input)
+                        try? writer.close()
+                    }
+                }
+                // One reader per stream. Finish progress delivery before returning
+                // so a delayed callback cannot update the next operation.
+                DispatchQueue.global().async(group: streams) {
+                    while true {
+                        let data = err.fileHandleForReading.availableData
+                        if data.isEmpty { break }
+                        onProgress?(data)
+                    }
+                }
+                let result = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
                 timer.cancel()
-                out.fileHandleForReading.readabilityHandler = nil
-                err.fileHandleForReading.readabilityHandler = nil
-                let rest = out.fileHandleForReading.readDataToEndOfFile()
-                lock.lock(); collected.append(rest); let result = collected; lock.unlock()
-                if result.isEmpty {
-                    cont.resume(throwing: BridgeError(message: p.terminationReason == .uncaughtSignal ? "后端超时" : "后端没有返回结果"))
+                streams.wait()
+                if p.terminationReason == .uncaughtSignal {
+                    let message = p.terminationStatus == SIGTERM ? "后端超时" : "后端意外退出"
+                    cont.resume(throwing: BridgeError(message: message))
+                } else if result.isEmpty {
+                    cont.resume(throwing: BridgeError(message: "后端没有返回结果"))
                 } else {
                     cont.resume(returning: result)
                 }

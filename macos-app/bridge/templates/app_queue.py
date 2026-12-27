@@ -7,8 +7,14 @@ stages) and the queue ends paused once they have stopped.  `--resume`
 continues paused lectures, and failed ones only with `--retry-failed`; finished
 lectures are never run again.
 """
-import os,sys,json,time,subprocess
+import os,sys,json,time,subprocess,signal
 from pathlib import Path
+
+# POSIX preserves ignored signals across exec. A background launcher may
+# ignore SIGINT, but recognition workers need it to checkpoint on pause.
+if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+
 os.umask(0o077);R=Path(__file__).resolve().parent;PY=Path(sys.executable) if os.environ.get('ICOURSE_PERSONAL')=='1' else R.parent/'qwen-local-asr-test-env/bin/python'
 RESUME='--resume' in sys.argv;RETRY='--retry-failed' in sys.argv;CONFIRM_REVIEW='--confirm-review-retry' in sys.argv
 ONLY=sys.argv[sys.argv.index('--only')+1] if '--only' in sys.argv else None

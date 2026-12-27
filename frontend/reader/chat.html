@@ -17,6 +17,7 @@
   --fg:#2c2a26;--muted:#6e6e73;--bubble:#f0ece3;
   --chip:#f5f5f7;--chip-h:#e9e9ee;--border:rgba(0,0,0,.09);
   --code:#f6f7f9;--accent:#0066cc;--fav:#d97706;--err-bg:rgba(220,38,38,.08);--err-fg:#b91c1c;
+  --pop-bg:rgba(255,255,255,.94);--pop-sh:0 6px 18px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08);
 }
 :root[data-theme="light"]{color-scheme:light}
 @media (prefers-color-scheme:dark){
@@ -24,6 +25,7 @@
     --fg:#e6e1d6;--muted:#98989d;--bubble:#302e29;
     --chip:#28282b;--chip-h:#343438;--border:rgba(255,255,255,.12);
     --code:#242426;--accent:#5aa9ff;--fav:#f59e0b;--err-bg:rgba(239,68,68,.15);--err-fg:#fca5a5;
+    --pop-bg:rgba(44,44,46,.94);--pop-sh:0 6px 20px rgba(0,0,0,.42),0 1px 3px rgba(0,0,0,.28);
   }
 }
 :root[data-theme="dark"]{
@@ -93,6 +95,10 @@ details.tools summary:hover{color:var(--fg)}
 .btn.fav-on{color:var(--fav)}
 .btn.fav-on svg{fill:currentColor}
 .model{margin-left:6px;font-size:11px;color:var(--muted);opacity:.75;user-select:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#followup{position:fixed;z-index:20;display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:1px solid var(--border);border-radius:999px;background:var(--pop-bg);color:var(--fg);box-shadow:var(--pop-sh);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:12px/1.25 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;cursor:pointer;user-select:none;-webkit-user-select:none;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+#followup:hover{background:var(--chip-h);border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--accent)}
+#followup:active{transform:translateY(.5px)}
+#followup svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -107,6 +113,10 @@ details.tools summary:hover{color:var(--fg)}
   </div>
   <div id="list" role="log" aria-live="polite"></div>
 </main>
+<button id="followup" type="button" hidden aria-label="追问选中内容">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 11.4A6.1 6.1 0 1 0 10.6 13.4l3 .6zM8 5.2v4.6M5.7 7.5h4.6"/></svg>
+  <span>追问</span>
+</button>
 <script src="chat.js"></script>
 </body>
 </html>

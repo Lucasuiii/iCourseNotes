@@ -17,6 +17,37 @@ final class SQRecoveryTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    func testOnlyCompletedSessionIsRestoredFromEncryptedHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "test.enc")
+        let vault = SQVault(file: file, key: SymmetricKey(size: .bits256))
+        let chat = SQSession()
+        await chat.resume(vault, noteID: "d1")
+        chat.current.draft = "First"
+        let provider = ControlledProvider()
+        chat.send(provider, titles: [:])
+        provider.emit("checkpoint", "fixture-session")
+        provider.emit("answer", "OK")
+        provider.events.continuation.finish()
+        try await wait { !chat.busy }
+        await chat.flush()
+        XCTAssertNil(try Data(contentsOf: file).range(of: Data("fixture-session".utf8)))
+        let restored = SQSession()
+        await restored.resume(vault, noteID: "d1")
+        XCTAssertEqual(restored.current.nativeSession, "fixture-session")
+        restored.current.draft = "Next"
+        let next = ControlledProvider()
+        restored.send(next, titles: [:])
+        next.emit("checkpoint", "incomplete")
+        next.emit("partial", "fragment")
+        try await wait { restored.current.turns.last?.answer == "fragment" }
+        restored.stop()
+        await restored.flush()
+        let records = try await vault.load()
+        XCTAssertNil(records.first?.nativeSession)
+    }
+
     func testFailedRetryRetainsOriginalIncludingDuringAutosave() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -63,6 +94,7 @@ final class SQRecoveryTests: XCTestCase {
         session.send(fresh, titles: [:])
         old.emit("answer", "迟到的结果")
         old.events.continuation.finish()
+        fresh.emit("context", "第二课")
         fresh.emit("activity", "正在查阅资料")
         try await wait { session.current.turns.last?.activity == "正在查阅资料" }
         fresh.emit("tool", "查阅笔记")
@@ -70,6 +102,8 @@ final class SQRecoveryTests: XCTestCase {
         fresh.emit("answer", "新回答")
         try await wait { !session.busy }
         XCTAssertNil(session.current.turns.last?.activity)
+        XCTAssertNotNil(session.current.turns.last?.elapsedMS)
+        XCTAssertEqual(session.current.turns.last?.contextNotes, ["第二课"])
         XCTAssertEqual(session.current.turns.last?.tools, ["查阅笔记"])
         XCTAssertEqual(session.current.turns.last?.reasoning, "新摘要")
         XCTAssertEqual(session.current.turns.map(\.answer), ["新回答"])

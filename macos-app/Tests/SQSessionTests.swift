@@ -3,6 +3,27 @@ import XCTest
 @testable import ICourseNotes
 
 final class SQSessionTests: XCTestCase {
+    @MainActor func testReplySelectionSurvivesEncryptedDraftRestore() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = SQVault(file: dir.appending(path: "draft.enc"), key: SymmetricKey(size: .bits256))
+        let chat = SQSession()
+        await chat.resume(vault, noteID: "d1")
+        let turn = SQTurn(question: "问题", sources: [], model: "fixture", answer: "前文 $x^2$ 结尾")
+        chat.current.turns = [turn]
+        chat.current.draft = "保留草稿"
+        chat.followUp(UUID(), text: "其他会话", block: 1)
+        chat.followUp(turn.id, text: "$x^2$", block: 1)
+        chat.followUp(turn.id, text: "$x^2$", block: 1)
+        await chat.flush()
+        let restored = SQSession()
+        await restored.resume(vault, noteID: "d1")
+        XCTAssertEqual(restored.current.draft, "保留草稿")
+        XCTAssertEqual(restored.current.turns.count, 1)
+        XCTAssertEqual(restored.current.sources.map(\.replyID), [turn.id])
+        XCTAssertEqual(restored.current.sources.first?.quote, "$x^2$")
+    }
+
     @MainActor func testCopyGatingAndConversationLifetime() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

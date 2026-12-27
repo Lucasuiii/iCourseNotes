@@ -149,6 +149,25 @@ def anthropic_content(content):
     return result
 
 
+def _optional_token_count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _cache_usage(protocol, usage):
+    if not isinstance(usage, dict):
+        return None, None
+    if protocol == 'deepseek':
+        return (_optional_token_count(usage.get('prompt_cache_hit_tokens')),
+                _optional_token_count(usage.get('prompt_cache_miss_tokens')))
+    if protocol == 'openai':
+        details = usage.get('prompt_tokens_details')
+        hit = details.get('cached_tokens') if isinstance(details, dict) else None
+        return _optional_token_count(hit), None
+    if protocol == 'anthropic':
+        return _optional_token_count(usage.get('cache_read_input_tokens')), None
+    return None, None
+
+
 class Client:
     """Subset used by the shared summary, image and editorial pipelines."""
     def __init__(self, service):
@@ -239,4 +258,7 @@ class Client:
             else:
                 message.reasoning_content = choice['message'].get('reasoning_content')
         choice = SimpleNamespace(message=message, finish_reason='stop')
-        return SimpleNamespace(choices=[choice], usage=SimpleNamespace(prompt_tokens=counts[0], completion_tokens=counts[1]))
+        hits, misses = _cache_usage(self.protocol, usage)
+        return SimpleNamespace(choices=[choice], usage=SimpleNamespace(
+            prompt_tokens=counts[0], completion_tokens=counts[1],
+            prompt_cache_hit_tokens=hits, prompt_cache_miss_tokens=misses))

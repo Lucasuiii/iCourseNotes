@@ -4,6 +4,7 @@ import WebKit
 struct SQTranscript: NSViewRepresentable {
     let turns: [SQTurn]
     let busy: Bool
+    var reveal: SQSource? = nil
     let action: (String, UUID, String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -32,6 +33,7 @@ struct SQTranscript: NSViewRepresentable {
         var parent: SQTranscript
         var ready = false
         private var lastTurns: [SQTurn]?
+        private var lastReveal: UUID?
         private var lastBusy = false
         init(_ parent: SQTranscript) { self.parent = parent }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -45,6 +47,12 @@ struct SQTranscript: NSViewRepresentable {
         }
         func render(_ view: WKWebView) {
             guard ready else { return }
+            if let target = parent.reveal, let reply = target.replyID, lastReveal != target.id {
+                lastReveal = target.id
+                view.callAsyncJavaScript("window.revealReply(id, block)",
+                                         arguments: ["id": reply.uuidString, "block": target.replyBlock ?? -1],
+                                         in: nil, in: .page, completionHandler: nil)
+            }
             let turns = parent.turns
             let data: Data
             if let old = lastTurns, let tail = turns.last, old.count == turns.count,

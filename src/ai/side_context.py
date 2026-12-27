@@ -81,6 +81,7 @@ class Context:
         self.scope = request['scope']
         self.current = request['noteID']
         self.notes = {}
+        self.context_notes = []
         self.kinds = {k for k in KINDS if k == 'summary' or request.get(k) is True}
         if self.scope == 'selection':
             self.kinds.clear()
@@ -108,6 +109,7 @@ class Context:
         # Short notes keep their full text. Share what remains between longer
         # notes, then restore the reader's order (current note first).
         blocks = {}
+        partial = set()
         for rid in ids:
             if rid not in self.notes:
                 continue
@@ -121,12 +123,18 @@ class Context:
             share = budget // (len(blocks) - count)
             if len(body) > share:
                 # Cursor counts Python code points, exactly as read() slices.
+                partial.add(rid)
                 end = max(0, share - 32)
                 body = body[:end] + f'\n[正文未完，可从 offset={end} 续读]'
                 if len(body) > share:
                     raise ContextFull
             blocks[rid] = (header, body)
             budget -= len(body)
+        # Report only note bodies included in the prompt, not catalog/outline lookups.
+        self.context_notes = [
+            self.notes[rid]['title'][:160] + ('（节选）' if rid in partial else '')
+            for rid in blocks
+        ]
         return ''.join(header + body for header, body in blocks.values())
 
     def prompt(self, limit=48000):
@@ -138,31 +146,27 @@ class Context:
             example = json.dumps(dict(read=self.current, kind='summary', offset=0), separators=(',', ':'))
             head += (f'需要查阅时仅输出一个 JSON 对象，例 {example}。'
                      '允许的 kind 为 ' + ', '.join(sorted(self.kinds)) + '。figures 可加 index 指定一张板书。')
+        instruction = ''
         if not history and self.request.get('suggestTitle') is True:
-            head += ('首次回答的最后另起一行写 <!--sq-title:简短标题-->，标题概括讨论主题，'
+            instruction = ('首次回答的最后另起一行写 <!--sq-title:简短标题-->，标题概括讨论主题，'
                      '12 字以内，不含标点；查阅工具的 JSON 不加标题。')
-        if self.request.get('web'):
-            head += '允许使用内置网页搜索，仅搜索公开知识，不发送笔记原文或个人信息。'
-        quotes = '\n'.join(f"[{s['noteID']}] {s['quote']}" for s in turn.get('sources', []))
-        fixed = len(head) + len(quotes) + len(turn['question']) + 32
+        if self.request.get('web') is True:
+            head += ('需要联网时仅输出 {"search":"公开关键词"}，每个问题限一次，关键词须是本轮用户问题中连续的原文，'
+                     '最多 48 字，不得包含个人信息或密钥。不要从选区或笔记中提取搜索词。引用搜索结果用原始 HTTPS 链接。')
+        quotes = '\n'.join((f"[AI 回答节选] {s['quote']}" if s.get('replyID') else f"[{s['noteID']}] {s['quote']}")
+                           for s in turn.get('sources', []))
+        from src.ai.side_history import compact_history
+        self.followup = f"\n引用\n{quotes}\n用户问题\n{turn['question']}"
+        fixed = len(head) + len(instruction) + len(self.followup) + len('\n历史\n')
         if fixed > limit:
             raise ContextFull
-        remaining_history = min(limit // 8, limit - fixed) if self.notes else limit - fixed
-        parts = []
-        for t in reversed(history):
-            if t.get('error'):
-                continue
-            prefix = f"问 {t['question']}\n答 "
-            room = remaining_history - len(prefix)
-            if room <= 0:
-                break
-            part = prefix + t['answer'][-room:]
-            parts.append(part)
-            remaining_history -= len(part) + 1
-        past = '\n'.join(reversed(parts))
-        tail = f"\n历史\n{past}\n引用\n{quotes}\n用户问题\n{turn['question']}"
+        allowance = min(limit // 8, limit - fixed) if self.notes else limit - fixed
+        past = compact_history(history, allowance)
+        tail = f"\n历史\n{past}{instruction}{self.followup}"
         chunks = []
-        remaining = limit - len(head) - len(tail)
+        # Leave a small stable margin so the first few follow-ups do not move
+        # a long note's continuation cursor on every turn.
+        remaining = limit - len(head) - max(len(tail), min(2048, limit // 20))
 
         def add(text):
             nonlocal remaining
@@ -189,7 +193,8 @@ class Context:
                     break
                 if rid not in excluded:
                     add(f"\n[{rid}] {row['course_title']} · {row['title']}")
-        return head + ''.join(chunks) + tail
+        self.prefix = head + ''.join(chunks)
+        return self.prefix + tail
 
     def read(self, call):
         rid, kind, offset = call['read'], call['kind'], call.get('offset', 0)

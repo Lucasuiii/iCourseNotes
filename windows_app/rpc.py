@@ -29,6 +29,7 @@ from windows_app import cuda_setup, mcp_config, rpc_contracts as contracts
 from windows_app.rpc_errors import (
     APP_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR, REVIEW_BLOCKED, RpcError,
 )
+from windows_app.questions import QuestionService
 from windows_app.rpc_materials import MaterialHandlers
 from windows_app.rpc_notes import NoteHandlers
 from windows_app.rpc_state import WorkspaceState
@@ -189,6 +190,7 @@ class RpcServer:
         self._last_scan: str = ''
         self._last_sync_remote_sha: str | None = None
         self._last_sync_local_sha: str | None = None
+        self._questions = QuestionService(self.workspace)
         self._handlers: dict[str, Callable[[dict[str, Any]], Any]] = self._build_handlers()
 
     def controller(self) -> Any:
@@ -201,6 +203,7 @@ class RpcServer:
 
     def close(self) -> None:
         self._shutdown_event.set()
+        self._questions.close()
         self._executor.shutdown(wait=False, cancel_futures=True)
         with self._enrollment_lock:
             self._close_enrollment_locked(clear_secret=True)
@@ -230,6 +233,7 @@ class RpcServer:
         notes = NoteHandlers(self.controller)
         materials = MaterialHandlers(self.controller)
         return {
+            **self._questions.handlers(),
             # Lifecycle
             'rpc.ping': lambda _p: {'pong': True, 'ts': time.time()},
             'rpc.info': lambda _p: {

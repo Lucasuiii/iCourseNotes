@@ -51,6 +51,8 @@ final class SQRecoveryTests: XCTestCase {
         session.current.turns = [saved]
         let old = ControlledProvider()
         session.send(old, titles: [:], retry: true)
+        old.emit("activity", "正在搜索网页")
+        old.emit("summary", "旧摘要")
         old.emit("partial", "重试残缺片段")
         try await wait { session.current.turns.last?.answer == "重试残缺片段" }
         session.stop()
@@ -61,8 +63,15 @@ final class SQRecoveryTests: XCTestCase {
         session.send(fresh, titles: [:])
         old.emit("answer", "迟到的结果")
         old.events.continuation.finish()
+        fresh.emit("activity", "正在查阅资料")
+        try await wait { session.current.turns.last?.activity == "正在查阅资料" }
+        fresh.emit("tool", "查阅笔记")
+        fresh.emit("summary", "新摘要")
         fresh.emit("answer", "新回答")
         try await wait { !session.busy }
+        XCTAssertNil(session.current.turns.last?.activity)
+        XCTAssertEqual(session.current.turns.last?.tools, ["查阅笔记"])
+        XCTAssertEqual(session.current.turns.last?.reasoning, "新摘要")
         XCTAssertEqual(session.current.turns.map(\.answer), ["新回答"])
         XCTAssertEqual(session.others.first?.turns, [saved])
         await session.flush()

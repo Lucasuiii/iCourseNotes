@@ -4,6 +4,7 @@ import {
   FileText,
   Highlighter,
   ListTree,
+  MessageCircleQuestion,
   Minus,
   PanelLeft,
   Share,
@@ -38,6 +39,8 @@ interface TitleBarProps {
   onToggleAnnotationSummary: () => void;
   annotationsHidden: boolean;
   onToggleAnnotationsVisible: () => void;
+  questionsOpen?: boolean;
+  onToggleQuestions?: () => void;
   onOpenExport: () => void;
   prefs: UiPreferences;
   resolvedTheme: 'light' | 'dark';
@@ -162,6 +165,8 @@ export function TitleBar(props: TitleBarProps) {
     annotationsHidden,
     onToggleAnnotationsVisible,
     onOpenExport,
+    questionsOpen,
+    onToggleQuestions,
     prefs,
     resolvedTheme,
     onUpdatePrefs,
@@ -231,6 +236,18 @@ export function TitleBar(props: TitleBarProps) {
                   aria-label="返回上次阅读位置"
                 >
                   <Undo2 size={14} />
+                </button>
+              )}
+              {onToggleQuestions && (
+                <button
+                  type="button"
+                  className={`icon-btn ${questionsOpen ? 'active' : ''}`}
+                  onClick={onToggleQuestions}
+                  title="随读提问"
+                  aria-label="随读提问"
+                  aria-pressed={questionsOpen}
+                >
+                  <MessageCircleQuestion size={16} />
                 </button>
               )}
               {showTocButton && !annotationSummaryOpen && (

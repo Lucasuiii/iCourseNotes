@@ -22,6 +22,8 @@ struct SQTurn: Codable, Equatable, Identifiable {
     var model: String
     var answer = ""
     var tools: [String] = []
+    var activity: String?
+    var reasoning: String?
     var references: [SQSource] = []
     var favorite = false
     var error: String?
@@ -208,6 +210,7 @@ final class SQSession {
         if let previousAnswer {
             snapshot[0].turns[snapshot[0].turns.count - 1] = previousAnswer
         } else if busy {
+            snapshot[0].turns[snapshot[0].turns.count - 1].activity = nil
             snapshot[0].turns[snapshot[0].turns.count - 1].error = "生成中断"
         }
         saving = Task {
@@ -231,6 +234,7 @@ final class SQSession {
 
     private func finish(error: String?) {
         let last = current.turns.count - 1
+        current.turns[last].activity = nil
         if let previousAnswer, let error {
             current.turns[last] = previousAnswer
             notice = error + "，已保留原回答。"
@@ -278,7 +282,12 @@ final class SQSession {
         var request = current
         request.suggestTitle = suggest
         request.noteID = request.contextNote
-        request.turns = Array(request.turns.suffix(65))
+        request.turns = request.turns.suffix(65).map { turn in
+            var input = turn
+            input.reasoning = nil
+            input.activity = nil
+            return input
+        }
         request.draft = ""
         request.sources = []
         generation = Task {
@@ -302,7 +311,13 @@ final class SQSession {
                         current.turns[index].answer = event.text
                         finish(error: nil)
                         return
-                    case "tool": turn.tools.append(event.text)
+                    case "activity": turn.activity = event.text
+                    case "summary":
+                        let prefix = turn.reasoning.map { $0 + "\n\n" } ?? ""
+                        turn.reasoning = String((prefix + event.text).prefix(8000))
+                    case "tool":
+                        turn.activity = nil
+                        turn.tools.append(event.text)
                     case "reference":
                         if let ref = SQSource.reference(event.text, titles: titles),
                            !turn.references.contains(where: { $0.noteID == ref.noteID && $0.heading == ref.heading }) {

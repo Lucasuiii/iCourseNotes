@@ -121,6 +121,9 @@ jobs:
         working-directory: windows-tauri
         run: npm ci
 
+      - name: Install WebView2 test driver outside the application bundle
+        run: npm install --prefix "$env:RUNNER_TEMP" --no-save --ignore-scripts --no-audit playwright-core@1.56.1
+
       - name: Check and test Rust host
         working-directory: windows-tauri/src-tauri
         run: |
@@ -202,6 +205,10 @@ jobs:
             # 2b. Verify real PDF contents, export option filtering, and merged bookmarks with pypdf.
             & $bundlePy "$env:GITHUB_WORKSPACE\windows-tauri\packaging\smoke_verify.py" --verify-pdfs $pdfOutDir
             if ($LASTEXITCODE) { throw "Exported PDF content verification failed" }
+
+            # Exercise the installed React / WebView2 / Tauri / Python path with a loopback provider.
+            node "$env:GITHUB_WORKSPACE\windows-tauri\packaging\question_smoke.mjs" $appExe $ws $bundlePy
+            if ($LASTEXITCODE) { throw "Installed question panel verification failed" }
 
             # 3. Verify zero stray bundled python processes after app exit.
             Start-Sleep -Seconds 1

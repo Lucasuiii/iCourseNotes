@@ -10,7 +10,7 @@ final class SQStreamRenderTests: XCTestCase {
         }
         _ = NSApplication.shared
         let web = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "web")
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "frontend/reader")
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 380, height: 500), configuration: config)

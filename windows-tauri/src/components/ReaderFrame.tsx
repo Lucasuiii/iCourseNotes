@@ -12,9 +12,10 @@ export interface ReaderFrameHandle {
   respondRelatedLookup: (request: Record<string, unknown>, rows: unknown[] | null | false) => void;
   resetRetrievalIndex: () => void;
   currentPosition: () => unknown;
+  draftAnswer: (noteID: string, answer: string, anchor?: string) => boolean;
 }
 
-interface ReaderMessage {
+export interface ReaderMessage {
   type: string;
   [key: string]: unknown;
 }
@@ -37,7 +38,14 @@ export interface AnnotationTargetPayload {
   returnPosition?: unknown;
 }
 
+export interface QuestionBridge {
+  open: boolean;
+  copy: boolean;
+  receive(message: ReaderMessage): void;
+}
+
 interface ReaderFrameProps {
+  questions?: QuestionBridge;
   note: NotePayload | null;
   allAnnotations: AnnotationItem[];
   theme: 'light' | 'dark';
@@ -93,6 +101,8 @@ interface ReaderWindow extends Window {
     toggleAnnotationsVisible: () => boolean;
     openLocation: (req: unknown) => void;
     receiveRelatedResults: (payload: unknown) => void;
+    draftAnswer: (noteID: string, answer: string, anchor: unknown) => boolean;
+    setQuestions?: (open: boolean, copy: boolean) => void;
     currentPosition?: () => unknown;
   };
 }
@@ -132,6 +142,11 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     boundPostMessageRef.current = (msg: ReaderMessage) => {
       const h = handlersRef.current;
       switch (msg.type) {
+        case 'questionQuote':
+        case 'questionOutline':
+        case 'questionSection':
+          if (h.note && msg.readerID === h.note.id) h.questions?.receive(msg);
+          break;
         case 'rendered':
           h.onRendered?.({
             katex: Number(msg.katex || 0),
@@ -303,6 +318,7 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     win.ICSApp.load(normalizeReaderNotePayload(note), {
       readerID: note.id,
       relatedLookup: true,
+      sideQuestion: !!props.questions,
       includeAnnotations: true,
       allAnnotations,
       position,
@@ -314,6 +330,10 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
     applyReaderTheme(win);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readySeq, note]);
+
+  useEffect(() => {
+    if (readySeq && note) getWin()?.ICSApp?.setQuestions?.(!!props.questions?.open, !!props.questions?.copy);
+  }, [readySeq, note, props.questions?.open, props.questions?.copy]);
 
   useEffect(() => {
     if (!pendingRequest) {
@@ -374,6 +394,11 @@ export const ReaderFrame = forwardRef<ReaderFrameHandle, ReaderFrameProps>(funct
       }
     },
     resetRetrievalIndex: () => getWin()?.ICS?.retrieval?.reset?.(),
+    draftAnswer: (id, answer, anchor) => {
+      try {
+        return getWin()?.ICSApp?.draftAnswer(id, answer, anchor ? JSON.parse(anchor) : null) ?? false;
+      } catch { return false; }
+    },
     currentPosition: () => getWin()?.ICSApp?.currentPosition?.() ?? null,
   }));
 

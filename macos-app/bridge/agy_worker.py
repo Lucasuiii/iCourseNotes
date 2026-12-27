@@ -31,13 +31,13 @@ def adapter_kinds(routes):
     return {s['kind'] for s in json.loads(routes or '{}').values() if needs_adapter(s)}
 
 
-def prepare_routes():
+def prepare_routes(*extra_modules):
     """Use the app's routing adapters even when a project pins an older engine."""
     import src.ai
     folder = Path(__file__).resolve().parents[1] / 'engine/source/src/ai'
     if not folder.is_dir():
         folder = Path(__file__).resolve().parents[2] / 'src/ai'
-    for name in ('agy_provider', 'cli_provider', 'desktop_api'):
+    for name in ('agy_provider', 'cli_provider', 'desktop_api', *extra_modules):
         spec = importlib.util.spec_from_file_location('src.ai.' + name, folder / (name + '.py'))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

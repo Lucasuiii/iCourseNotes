@@ -132,6 +132,7 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
+        let reading = model.bridge != nil && model.section == .notes
         Group {
             if model.bridge == nil {
                 ProjectPicker()
@@ -152,6 +153,10 @@ struct RootView: View {
                 }
             }
         }
+        .background {
+            if reading { AppTheme.paperBackground.ignoresSafeArea(.container, edges: .top) }
+        }
+        .toolbarBackground(reading ? .hidden : .automatic, for: .windowToolbar)
         .sheet(isPresented: $model.showSetup) {
             AccountSettings(model: model, onboarding: true, retainDraft: .constant(false), switchWorkspace: { _ in })
                 .tint(AppTheme.accent(for: model.accent))
@@ -225,72 +230,57 @@ struct RootView: View {
                         }
                         .help("返回搜索前读到的位置")
                     }
-                    Button {
-                        notesToolbar.questions.open.toggle()
-                    } label: {
-                        Label("随读提问", systemImage: notesToolbar.questions.open ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
-                    }
-                    .disabled(model.selectedNote == nil || notesToolbar.summaryOpen)
-                    .help("随读提问")
-                    if notesToolbar.showTocButton && !notesToolbar.summaryOpen && !notesToolbar.questions.open {
-                        Button { notesToolbar.onToggleToc?() } label: {
-                            Label("目录", systemImage: "list.bullet.indent")
+                    if notesToolbar.summaryOpen {
+                        Button { notesToolbar.onToggleSummary?() } label: {
+                            Label("返回正文", systemImage: "doc.text")
+                        }.help("返回当前笔记正文")
+                    } else {
+                        if notesToolbar.showTocButton && !notesToolbar.questions.open {
+                            Button { notesToolbar.onToggleToc?() } label: {
+                                Label("目录", systemImage: "list.bullet.indent")
+                            }.help(notesToolbar.tocOpen ? "收起目录" : "展开目录")
                         }
-                        .help(notesToolbar.tocOpen ? "收起目录" : "展开目录")
+                        Button { notesToolbar.questions.open.toggle() } label: {
+                            Label("随读提问", systemImage: notesToolbar.questions.open ? "bubble.left.fill" : "bubble.left")
+                        }
+                        .disabled(model.selectedNote == nil)
+                        .help(notesToolbar.questions.open ? "关闭随读提问" : "随读提问")
                     }
-                    Button { notesToolbar.onToggleSummary?() } label: {
-                        Label(notesToolbar.summaryOpen ? "返回正文" : "标记汇总",
-                              systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter")
-                    }
-                    .help(notesToolbar.summaryOpen ? "返回当前笔记正文" : "按课程汇总所有重点标记与疑点")
                     Menu {
-                        Button("当前笔记导出…") { model.showCurrentExport = true }
-                            .disabled(!notesToolbar.canExportCurrent)
-                        Button("批量导出…") { model.showBatchExport = true }
-                    } label: { Label("导出", systemImage: "square.and.arrow.up") }
-                    .help("导出 PDF 或 Markdown")
-                    .disabled(model.exporting != nil)
-                    Menu {
-                        Picker("字号", selection: $readerScale) {
-                            Text("小").tag(0.92)
-                            Text("标准").tag(1.0)
-                            Text("大").tag(1.1)
-                            Text("特大").tag(1.22)
-                        }
-                        .pickerStyle(.inline)
-                    } label: { Label("字号", systemImage: "textformat.size") }
-                    .help("阅读字号")
-                }
-                Menu {
-                    Picker("外观", selection: $appearance) {
-                        ForEach(AppAppearance.allCases) { option in
-                            Label(option.title, systemImage: option.icon).tag(option)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    Divider()
-                    Picker("重点色", selection: $model.accent) {
-                        ForEach(AppAccent.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    if model.section == .notes {
-                        Divider()
-                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
-                        if notesToolbar.canUndoHandout {
-                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        if !notesToolbar.summaryOpen {
+                            Button("标记汇总", systemImage: "highlighter") { notesToolbar.onToggleSummary?() }
                         }
                         Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
                             notesToolbar.onToggleAnnotationsVisible?()
                         }
-                    }
-                } label: {
-                    Label("外观", systemImage: appearance.icon)
+                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
+                        if notesToolbar.canUndoHandout {
+                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        }
+                        Divider()
+                        Menu("字号", systemImage: "textformat.size") {
+                            Picker("字号", selection: $readerScale) {
+                                Text("小").tag(0.92)
+                                Text("标准").tag(1.0)
+                                Text("大").tag(1.1)
+                                Text("特大").tag(1.22)
+                            }.pickerStyle(.inline)
+                        }
+                        Menu("外观", systemImage: appearance.icon) { appearanceOptions }
+                        Divider()
+                        Button("当前笔记导出…", systemImage: "square.and.arrow.up") { model.showCurrentExport = true }
+                            .disabled(!notesToolbar.canExportCurrent || model.exporting != nil)
+                        Button("批量导出…") { model.showBatchExport = true }
+                            .disabled(model.exporting != nil)
+                    } label: { Label("更多阅读选项", systemImage: "ellipsis") }
+                    .menuIndicator(.hidden)
+                    .help("更多阅读选项")
+                } else {
+                    Menu { appearanceOptions } label: { Label("外观", systemImage: appearance.icon) }
+                        .accessibilityLabel("外观与重点色")
+                        .accessibilityValue("\(appearance.title)，\(model.accent.title)")
+                        .help("外观 · \(appearance.title) · 重点色 · \(model.accent.title)")
                 }
-                .accessibilityLabel("外观与重点色")
-                .accessibilityValue("\(appearance.title)，\(model.accent.title)")
-                .help("外观 · \(appearance.title) · 重点色 · \(model.accent.title)")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -321,6 +311,23 @@ struct RootView: View {
             }
             .animation(.spring(duration: 0.35), value: model.toast)
         }
+    }
+
+    @ViewBuilder private var appearanceOptions: some View {
+        @Bindable var model = model
+        Picker("外观", selection: $appearance) {
+            ForEach(AppAppearance.allCases) { option in
+                Label(option.title, systemImage: option.icon).tag(option)
+            }
+        }
+        .pickerStyle(.inline)
+        Divider()
+        Picker("重点色", selection: $model.accent) {
+            ForEach(AppAccent.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.inline)
     }
 
     private var notesTitle: String {

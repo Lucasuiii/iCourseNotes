@@ -47,16 +47,30 @@ struct SQPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(session.current.turns.isEmpty ? "随读提问" : session.current.title).font(.headline).lineLimit(1)
-                Spacer()
-                Button { session.create(row.id) } label: { Image(systemName: "square.and.pencil") }
+            HStack(spacing: 8) {
+                Button { history = true } label: {
+                    HStack(spacing: 5) {
+                        Text(session.current.turns.isEmpty ? "随读提问" : session.current.title)
+                            .font(.headline).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 26).contentShape(Rectangle())
+                }
+                .help("对话历史与收藏").accessibilityHint("打开对话历史与收藏")
+                .disabled(session.busy || !session.ready)
+                Spacer(minLength: 0)
+                if session.current.hasContent || session.current.noteID != row.id {
+                    Button { session.create(row.id) } label: {
+                        Image(systemName: "square.and.pencil").frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
                     .help("为当前笔记新建对话").disabled(session.busy || !session.ready)
-                Button { history = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                    .help("对话历史与收藏").disabled(session.busy || !session.ready)
-                Button { session.open = false } label: { Image(systemName: "xmark") }.help("关闭随读提问")
-            }.buttonStyle(.plain).padding(14)
-            Divider()
+                }
+                Button { session.open = false } label: {
+                    Image(systemName: "xmark").frame(width: 26, height: 26).contentShape(Rectangle())
+                }.help("关闭随读提问")
+            }
+            .buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 8)
             SQTranscript(turns: session.current.turns, busy: session.busy, action: handle)
             if !session.notice.isEmpty {
                 Text(session.notice).font(.caption).foregroundStyle(.orange).padding(.horizontal)

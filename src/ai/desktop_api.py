@@ -149,6 +149,25 @@ def anthropic_content(content):
     return result
 
 
+def _optional_token_count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _cache_usage(protocol, usage):
+    if not isinstance(usage, dict):
+        return None, None
+    if protocol == 'deepseek':
+        return (_optional_token_count(usage.get('prompt_cache_hit_tokens')),
+                _optional_token_count(usage.get('prompt_cache_miss_tokens')))
+    if protocol == 'openai':
+        details = usage.get('prompt_tokens_details')
+        hit = details.get('cached_tokens') if isinstance(details, dict) else None
+        return _optional_token_count(hit), None
+    if protocol == 'anthropic':
+        return _optional_token_count(usage.get('cache_read_input_tokens')), None
+    return None, None
+
+
 class Client:
     """Subset used by the shared summary, image and editorial pipelines."""
     def __init__(self, service):
@@ -162,7 +181,7 @@ class Client:
         return self
 
     def create(self, *, model, messages, timeout=180, max_tokens=None, response_format=None,
-               temperature=None, extra_body=None, reasoning_effort=None):
+               temperature=None, extra_body=None, reasoning_effort=None, include_reasoning=False):
         if self.protocol in CLI_KINDS:
             from src.ai.cli_provider import complete
             if self.service.get('key') or self.service.get('base') or model != self.service['model']:
@@ -230,5 +249,16 @@ class Client:
             text = content.strip()
             if text.startswith('```') and text.endswith('```'):
                 content = text.partition('\n')[2][:-3].strip()
-        choice = SimpleNamespace(message=SimpleNamespace(content=content), finish_reason='stop')
-        return SimpleNamespace(choices=[choice], usage=SimpleNamespace(prompt_tokens=counts[0], completion_tokens=counts[1]))
+        message = SimpleNamespace(content=content)
+        if include_reasoning:
+            if self.protocol == 'anthropic':
+                message.reasoning_content = '\n'.join(
+                    p['thinking'] for p in data['content']
+                    if p.get('type') == 'thinking' and isinstance(p.get('thinking'), str))
+            else:
+                message.reasoning_content = choice['message'].get('reasoning_content')
+        choice = SimpleNamespace(message=message, finish_reason='stop')
+        hits, misses = _cache_usage(self.protocol, usage)
+        return SimpleNamespace(choices=[choice], usage=SimpleNamespace(
+            prompt_tokens=counts[0], completion_tokens=counts[1],
+            prompt_cache_hit_tokens=hits, prompt_cache_miss_tokens=misses))

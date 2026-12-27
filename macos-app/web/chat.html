@@ -17,12 +17,14 @@
   --fg:#2c2a26;--muted:#6e6e73;--bubble:#f0ece3;
   --chip:#f5f5f7;--chip-h:#e9e9ee;--border:rgba(0,0,0,.09);
   --code:#f6f7f9;--accent:#0066cc;--fav:#d97706;--err-bg:rgba(220,38,38,.08);--err-fg:#b91c1c;
+  --pop-bg:rgba(255,255,255,.94);--pop-sh:0 6px 18px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.08);
 }
 @media (prefers-color-scheme:dark){
   :root{
     --fg:#e6e1d6;--muted:#98989d;--bubble:#302e29;
     --chip:#28282b;--chip-h:#343438;--border:rgba(255,255,255,.12);
     --code:#242426;--accent:#5aa9ff;--fav:#f59e0b;--err-bg:rgba(239,68,68,.15);--err-fg:#fca5a5;
+    --pop-bg:rgba(44,44,46,.94);--pop-sh:0 6px 20px rgba(0,0,0,.42),0 1px 3px rgba(0,0,0,.28);
   }
 }
 *{box-sizing:border-box}
@@ -42,12 +44,14 @@ html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:14px/1.
 .chip:hover{background:var(--chip-h);border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}
 .chip svg{width:11px;height:11px;flex:none;opacity:.65}
 .chip-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-details.tools{font-size:12px;color:var(--muted);margin:1px 0}
-details.tools summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:5px;padding:2px 4px;border-radius:6px;user-select:none}
+details.tools{min-width:0;font-size:12px;color:var(--muted);margin:1px 0}
+details.tools summary{cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:2px 4px;border-radius:6px;user-select:none}
 details.tools summary::-webkit-details-marker{display:none}
-details.tools summary::before{content:"";width:5px;height:5px;border-right:1.4px solid currentColor;border-bottom:1.4px solid currentColor;transform:rotate(-45deg);transition:transform .14s;margin-left:1px}
+details.tools summary::before{content:"";display:inline-block;margin:0 8px 2px 0;width:5px;height:5px;border-right:1.4px solid currentColor;border-bottom:1.4px solid currentColor;transform:rotate(-45deg);transition:transform .14s;margin-left:1px}
 details.tools[open] summary::before{transform:rotate(45deg)}
 details.tools summary:hover{color:var(--fg)}
+.reasoning{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:1.65;margin:6px 4px 4px 12px;border-left:1.5px solid var(--border);padding-left:10px}
+.reasoning::before{content:"模型推理";display:block;font-weight:500;margin-bottom:3px}
 .tool-list{margin:4px 0 2px 12px;padding:0 0 0 10px;list-style:none;border-left:1.5px solid var(--border);display:flex;flex-direction:column;gap:3px}
 .tool-list li{font-size:11.5px;line-height:1.45;word-break:break-word;user-select:text}
 .answer{min-width:0;user-select:text;word-break:break-word;line-height:1.65}
@@ -84,6 +88,10 @@ details.tools summary:hover{color:var(--fg)}
 .btn.fav-on{color:var(--fav)}
 .btn.fav-on svg{fill:currentColor}
 .model{margin-left:6px;font-size:11px;color:var(--muted);opacity:.75;user-select:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#followup{position:fixed;z-index:20;display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border:1px solid var(--border);border-radius:999px;background:var(--pop-bg);color:var(--fg);box-shadow:var(--pop-sh);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:12px/1.25 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;cursor:pointer;user-select:none;-webkit-user-select:none;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+#followup:hover{background:var(--chip-h);border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--accent)}
+#followup:active{transform:translateY(.5px)}
+#followup svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -98,6 +106,10 @@ details.tools summary:hover{color:var(--fg)}
   </div>
   <div id="list" role="log" aria-live="polite"></div>
 </main>
+<button id="followup" type="button" hidden aria-label="追问选中内容">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 11.4A6.1 6.1 0 1 0 10.6 13.4l3 .6zM8 5.2v4.6M5.7 7.5h4.6"/></svg>
+  <span>追问</span>
+</button>
 <script src="chat.js"></script>
 </body>
 </html>

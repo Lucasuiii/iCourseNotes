@@ -143,6 +143,121 @@ final class SQWebTests: XCTestCase {
         """#) as? Bool
         XCTAssertEqual(restored, true)
         try await load("chat.html", "!!window.update")
+        let selected = try await view.evaluateJavaScript(#"""
+        (() => {
+        const select = node => {
+          const r = document.createRange();
+          r.selectNodeContents(node);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+          // Offscreen WKWebViews throttle animation frames. Flush the selection frame explicitly.
+          const raf = window.requestAnimationFrame;
+          let frame;
+          window.requestAnimationFrame = callback => { frame = callback; return 1; };
+          document.dispatchEvent(new Event('selectionchange'));
+          window.requestAnimationFrame = raf;
+          frame?.();
+          return !document.getElementById('followup').hidden;
+        };
+        const t = {id:'follow',question:'问题',answer:'前文 $x^2$ 结尾\n\n前文 $x^2$ 结尾'};
+        window.update([t], true);
+        const answer = document.querySelector('.answer');
+        if (select(answer)) return false;
+        window.update([t], false);
+        if (select(document.querySelector('.bubble'))) return false;
+        if (!select(answer.querySelectorAll('p')[1])) return false;
+        document.getElementById('followup').click();
+        return document.getElementById('followup').hidden;
+        })()
+        """#)
+        XCTAssertEqual(selected as? Bool, true)
+        XCTAssertEqual(sink.events.last?["action"] as? String, "followUp")
+        let payload = try XCTUnwrap(sink.events.last?["value"] as? String)
+        let selection = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+        XCTAssertEqual(selection?["quote"] as? String, "前文 $x^2$ 结尾")
+        XCTAssertEqual(selection?["block"] as? Int, 1)
+        let highlighted = try await view.evaluateJavaScript("""
+        window.revealReply('follow', 1);
+        document.querySelectorAll('.answer p')[1].getAnimations().length
+        """)
+        XCTAssertEqual(highlighted as? Int, 1)
+        let completionMeta = try await view.evaluateJavaScript(#"""
+        (() => {
+          const hostile = '<img src=x onerror="window.BAD=1">讲义';
+          const old = {id:'old', question:'Old', answer:'Old answer'};
+          const cur = {
+            id:'cur',
+            question:'New',
+            answer:'段落\n\n',
+            contextNotes:[hostile],
+            elapsedMS:37000
+          };
+          window.BAD = 0;
+          window.update([old, cur], true);
+          const streamDs = [...document.querySelectorAll('details.tools')];
+          const streamAns = [...document.querySelectorAll('.answer')];
+          if (streamDs.length !== 2 || streamAns.length !== 2) return false;
+          const streamingBefore = streamDs[1].nextSibling === streamAns[1] &&
+            !!(streamAns[1].compareDocumentPosition(streamDs[1]) & Node.DOCUMENT_POSITION_PRECEDING);
+          const streamingPos = [...streamDs[1].parentElement.children].indexOf(streamDs[1]);
+          cur.answer = '段落\n\n'.repeat(40) + '结尾';
+          window.update([old, cur], false);
+          const ds = [...document.querySelectorAll('details.tools')];
+          const ans = [...document.querySelectorAll('.answer')];
+          if (ds.length !== 2 || ans.length !== 2) return false;
+          const [oldD, curD] = ds;
+          const curAns = ans[1];
+          const sum = curD.querySelector('summary')?.textContent || '';
+          const oldText = oldD.parentElement?.textContent || oldD.textContent;
+          const visible = oldD.hidden &&
+            !/\d+\s*(?:s|ms|秒|分)/i.test(oldText) &&
+            !curD.hidden && !curD.open &&
+            curD.getClientRects().length > 0 &&
+            streamingBefore &&
+            curD === streamDs[1] &&
+            curAns === streamAns[1] &&
+            curD.nextSibling === curAns &&
+            [...curD.parentElement.children].indexOf(curD) === streamingPos &&
+            !!(curAns.compareDocumentPosition(curD) & Node.DOCUMENT_POSITION_PRECEDING) &&
+            sum.includes('37') &&
+            curD.textContent.includes(hostile) &&
+            !curD.querySelector('img,script') &&
+            !window.BAD;
+          window.update([{id:'time',answer:'ok',elapsedMS:2600}],false);
+          const timed = document.querySelector('details.tools');
+          const timedAns = document.querySelector('.answer');
+          if (timed.hidden || timed.nextSibling !== timedAns || timed.querySelector('summary').textContent !== '用时 3 秒') return false;
+          window.update({id:'time',answer:'ok',elapsedMS:2600,reused:true,contextNotes:['讲义']},false);
+          if (!timed.textContent.includes('已复用上下文') || !timed.textContent.includes('沿用笔记 · 讲义')) return false;
+          window.update({id:'time',answer:'ok',elapsedMS:2600,cachedTokens:123},false);
+          if (!timed.textContent.includes('缓存命中 123') || timed.textContent.includes('沿用笔记')) return false;
+          return visible && !timed.hidden && timed.nextSibling === timedAns
+            && timed.querySelector('summary').textContent === '用时 3 秒'
+            && timed.querySelector('.reasoning').hidden;
+        })()
+        """#) as? Bool
+        XCTAssertEqual(completionMeta, true)
+        let activity = try await view.evaluateJavaScript(#"""
+        (() => {
+          const turn = {id:'activity',activity:'正在搜索网页'};
+          window.update([turn],true);
+          const d = document.querySelector('details.tools');
+          const a = document.querySelector('.answer');
+          const started = d.hidden && d.nextSibling === a && document.querySelector('.thinking').textContent === turn.activity;
+          turn.tools = ['读取笔记'];
+          window.update(turn,true);
+          if (d.hidden || d.nextSibling !== a || d.querySelector('summary').textContent !== turn.activity) return false;
+          d.open = true;
+          turn.tools = ['搜索网页 · <script>bad()</script>', '查阅笔记'];
+          turn.reasoning = '对照 <img src=x onerror=bad()> 与定义';
+          window.update(turn,false);
+          return started && d.open && d.nextSibling === a && d.querySelectorAll('li').length === 2 &&
+            d.querySelector('.reasoning').textContent === turn.reasoning &&
+            !d.querySelector('img,script') && !d.querySelector('summary').textContent.includes('正在');
+        })()
+        """#) as? Bool
+        XCTAssertEqual(activity, true)
         let counts = try await view.evaluateJavaScript(#"""
         window.turn={id:'1',question:'Example',answer:'$x^2$\n\n|A|B|\n|-|-|\n|1|2|\n\n```js\nlet n=1\n```\n\n[来源](note:d1) [站点](https://example.org) <img src="https://invalid.invalid" onerror="window.BAD=1"><style>body{display:none}</style>',tools:['读取目录']};
         window.update([turn],true);
@@ -165,6 +280,13 @@ final class SQWebTests: XCTestCase {
         let ref = try XCTUnwrap(SQSource.reference(String(try XCTUnwrap(links.first).dropFirst(5)), titles: ["d2":"课堂"]))
         XCTAssertEqual(ref.heading, "条件概率")
         XCTAssertNil(SQSource.reference("d9#条件概率", titles: ["d2":"课堂"]))
+        let count = try await view.evaluateJavaScript(#"""
+        window.update([{id:'web', answer:'ok', webSources:['https://example.org/doc','javascript:alert(1)','https://user@example.org/']}],false);
+        document.querySelector('.refs [data-link]').click();
+        document.querySelectorAll('.refs [data-link]').length
+        """#)
+        XCTAssertEqual(count as? Int, 1)
+        XCTAssertEqual(sink.events.last?["value"] as? String, "https://example.org/doc")
         try await load("reader.html", "!!window.ICSApp")
         _ = try await view.evaluateJavaScript(#"""
         ICSApp.load({summary:'## 第一章\n\n'+ '前文。\n\n'.repeat(50)+'### 2. 条件概率\n\n'+ '正文。\n\n'.repeat(30),title:'课堂'},

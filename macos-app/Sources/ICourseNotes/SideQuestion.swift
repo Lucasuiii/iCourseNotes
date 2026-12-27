@@ -7,6 +7,8 @@ struct SQSource: Codable, Hashable, Identifiable {
     var quote: String
     var heading: String = ""
     var anchor: String? = nil
+    var replyID: UUID?
+    var replyBlock: Int?
 
     static func reference(_ target: String, titles: [String: String]) -> SQSource? {
         let parts = target.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -22,10 +24,17 @@ struct SQTurn: Codable, Equatable, Identifiable {
     var model: String
     var answer = ""
     var tools: [String] = []
+    var activity: String?
+    var reasoning: String?
     var references: [SQSource] = []
     var favorite = false
     var error: String?
     var origin: String?
+    var elapsedMS: Int?
+    var contextNotes: [String]?
+    var reused: Bool?
+    var webSources: [String]?
+    var cachedTokens: Int?
 }
 struct SQThread: Codable, Identifiable {
     var id = UUID()
@@ -45,6 +54,7 @@ struct SQThread: Codable, Identifiable {
     var annotations = false
     var figures = false
     var web = false
+    var nativeSession: String? // Opaque checkpoint stored only in the encrypted vault.
     var suggestTitle: Bool? // Only set on the request copy.
 
     var hasContent: Bool {
@@ -76,11 +86,34 @@ final class SQSession {
     @ObservationIgnored private var previousAnswer: SQTurn?
     @ObservationIgnored private var generation: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var agents: [(id: UUID, slot: SQAgentSlot)] = []
+    @ObservationIgnored private let pressure = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.warning, .critical], queue: .main)
+
+    init() {
+        pressure.setEventHandler { [weak self] in
+            Task { @MainActor in self?.agents.removeAll() }
+        }
+        pressure.resume()
+    }
+
+    func agentSlot(enabled: Bool, retry: Bool) -> SQAgentSlot? {
+        let previous = agents.first { $0.id == current.id }?.slot
+        agents.removeAll { $0.id == current.id }
+        guard enabled else { return nil }
+        let slot = retry ? SQAgentSlot() : previous ?? SQAgentSlot()
+        agents.append((current.id, slot))
+        if agents.count > 3 { agents.removeFirst() }
+        return slot
+    }
+
+    @ObservationIgnored private var started: ContinuousClock.Instant?
     @ObservationIgnored private var target = ""
 
     func reset() {
         stop()
         persist()
+        agents.removeAll()
         vault = nil
         showHistory = false
         ready = false
@@ -142,9 +175,18 @@ final class SQSession {
         pending = []
     }
 
+    func followUp(_ id: UUID, text: String, block: Int) {
+        let quote = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ready, !quote.isEmpty, let turn = current.turns.first(where: { $0.id == id }),
+              !turn.answer.isEmpty, !(busy && current.turns.last?.id == id) else { return }
+        attach(SQSource(noteID: "", title: "AI 回答", quote: quote, replyID: id, replyBlock: block))
+        focus += 1
+    }
+
     private func attach(_ source: SQSource) {
         guard !current.sources.contains(where: {
-            $0.noteID == source.noteID && $0.heading == source.heading && $0.quote == source.quote && $0.anchor == source.anchor
+            $0.replyID == source.replyID && $0.replyBlock == source.replyBlock
+                && $0.noteID == source.noteID && $0.heading == source.heading && $0.quote == source.quote && $0.anchor == source.anchor
         }) else { return }
         current.sources.append(source)
         persist()
@@ -179,6 +221,7 @@ final class SQSession {
     }
     func archive(_ id: UUID, _ archived: Bool) {
         guard !busy else { return }
+        agents.removeAll { $0.id == id }
         if current.id == id {
             current.archived = true
             others.append(current)
@@ -190,6 +233,7 @@ final class SQSession {
     }
     func delete(_ id: UUID) {
         guard !busy else { return }
+        agents.removeAll { $0.id == id }
         if current.id == id { replaceActive() }
         else { others.removeAll { $0.id == id }; persist() }
     }
@@ -208,6 +252,7 @@ final class SQSession {
         if let previousAnswer {
             snapshot[0].turns[snapshot[0].turns.count - 1] = previousAnswer
         } else if busy {
+            snapshot[0].turns[snapshot[0].turns.count - 1].activity = nil
             snapshot[0].turns[snapshot[0].turns.count - 1].error = "生成中断"
         }
         saving = Task {
@@ -225,19 +270,29 @@ final class SQSession {
 
     func stop() {
         guard busy else { return }
+        agents.removeAll { $0.id == current.id }
         generation?.cancel()
         finish(error: "已停止生成")
     }
 
     private func finish(error: String?) {
         let last = current.turns.count - 1
+        let elapsed = started.map { start -> Int in
+            let parts = start.duration(to: .now).components
+            return Int(max(0, parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000))
+        }
+        started = nil
+        current.turns[last].activity = nil
         if let previousAnswer, let error {
             current.turns[last] = previousAnswer
             notice = error + "，已保留原回答。"
-        } else if let error {
-            current.turns[last].error = error
-        } else if let previousAnswer, previousAnswer.favorite {
-            current.turns.insert(previousAnswer, at: last)
+        } else {
+            current.turns[last].elapsedMS = elapsed
+            if let error {
+                current.turns[last].error = error
+            } else if let previousAnswer, previousAnswer.favorite {
+                current.turns.insert(previousAnswer, at: last)
+            }
         }
         previousAnswer = nil
         generation = nil
@@ -272,22 +327,37 @@ final class SQSession {
         current.turns.append(turn)
         let index = current.turns.count - 1
         busy = true
+        started = ContinuousClock.now
         lastWindow = nil
         usage = 0
-        persist()
         var request = current
+        if retry { request.nativeSession = nil }
+        current.nativeSession = nil
+        persist()
         request.suggestTitle = suggest
         request.noteID = request.contextNote
-        request.turns = Array(request.turns.suffix(65))
+        request.turns = request.turns.suffix(65).map { turn in
+            var input = turn
+            input.reasoning = nil
+            input.activity = nil
+            input.elapsedMS = nil
+            input.contextNotes = nil
+            input.reused = nil
+            input.cachedTokens = nil
+            input.webSources = nil
+            return input
+        }
         request.draft = ""
         request.sources = []
         generation = Task {
             var suggestion: String?
+            var checkpoint: String?
             guard !Task.isCancelled else { return }
             do {
                 for try await event in provider.stream(request) {
                     guard !Task.isCancelled else { return }
                     switch event.kind {
+                    case "checkpoint": checkpoint = event.text
                     case "title":
                         if suggest && !event.text.isEmpty && event.text.count <= 24 { suggestion = event.text }
                     case "window": lastWindow = Int(event.text)
@@ -299,10 +369,28 @@ final class SQSession {
                             return
                         }
                         if let suggestion, current.title == request.title { current.title = suggestion }
+                        current.nativeSession = checkpoint
                         current.turns[index].answer = event.text
                         finish(error: nil)
                         return
-                    case "tool": turn.tools.append(event.text)
+                    case "activity": turn.activity = event.text
+                    case "summary":
+                        let prefix = turn.reasoning.map { $0 + "\n\n" } ?? ""
+                        turn.reasoning = String((prefix + event.text).prefix(8000))
+                    case "tool":
+                        turn.activity = nil
+                        turn.tools.append(event.text)
+                    case "reused": turn.reused = true
+                    case "cache":
+                        if let hits = Int(event.text), (0...100_000_000).contains(hits) {
+                            turn.cachedTokens = (turn.cachedTokens ?? 0) + hits
+                        }
+                    case "context":
+                        turn.contextNotes = (turn.contextNotes ?? []) + [event.text]
+                    case "webSource":
+                        if let url = URL(string: event.text), url.scheme == "https", url.host != nil, url.user == nil {
+                            turn.webSources = (turn.webSources ?? []) + [event.text]
+                        }
                     case "reference":
                         if let ref = SQSource.reference(event.text, titles: titles),
                            !turn.references.contains(where: { $0.noteID == ref.noteID && $0.heading == ref.heading }) {

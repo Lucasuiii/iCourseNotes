@@ -19,6 +19,7 @@ struct SQPanel: View {
     @State private var profiles: [HandoutProfile] = []
     @State private var settings = false
     @State private var context = false
+    @State private var reveal: SQSource?
     @State private var filter = ""
     @FocusState private var focused: Bool
 
@@ -46,7 +47,7 @@ struct SQPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SQTranscript(turns: session.current.turns, busy: session.busy, action: handle)
+            SQTranscript(turns: session.current.turns, busy: session.busy, reveal: reveal, action: handle)
             if !session.notice.isEmpty {
                 Text(session.notice).font(.caption).foregroundStyle(.orange).padding(.horizontal)
             }
@@ -80,7 +81,8 @@ struct SQPanel: View {
                     HStack {
                         ForEach(session.current.sources) { src in
                             HStack {
-                                Button { jump(src) } label: {
+                                Button { showSource(src) } label: {
+                                    if src.replyID != nil { Image(systemName: "quote.bubble") }
                                     Text(src.quote).lineLimit(1).frame(maxWidth: 150)
                                 }.help(src.title + "\n" + String(src.quote.prefix(300)))
                                 Button {
@@ -215,8 +217,11 @@ struct SQPanel: View {
                     }
                 }
             }
-            Toggle("允许联网搜索（Codex）", isOn: $session.current.web)
-                .disabled(provider != "codex" && !(provider == "configured" && profile?.api?.kind == "codex"))
+            Toggle("允许联网搜索", isOn: $session.current.web)
+            if session.current.web {
+                Text("仅搜索本轮问题中的关键词。优先用已配置的 Tavily，否则使用本机 Codex，会消耗相应额度。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("历史问答会随请求发送。更改权限只影响后续查阅。").font(.caption).foregroundStyle(.secondary)
         }.padding().frame(width: 330).disabled(session.busy).onDisappear { filter = ""; session.persist() }
     }
@@ -251,14 +256,30 @@ struct SQPanel: View {
         let effort = provider == "codex" ? codexEffort : claudeEffort
         let client = SQProvider(bridge: bridge, kind: provider, model: modelName,
                                 effort: provider == "agy" ? nil : effort,
-                                profile: provider == "configured" ? profile : nil)
+                                profile: provider == "configured" ? profile : nil,
+                                slot: session.agentSlot(enabled: ["agy", "codex"].contains(provider) && bridge.personal, retry: retry))
         session.send(client, titles: titles, retry: retry)
+    }
+
+    private func showSource(_ source: SQSource) {
+        guard let reply = source.replyID else { jump(source); return }
+        guard session.current.turns.contains(where: { $0.id == reply }) else {
+            session.notice = "原回答已重新生成，引用文本仍保留。"
+            return
+        }
+        var target = source
+        target.id = UUID()
+        reveal = target
     }
 
     private func handle(_ action: String, _ id: UUID, _ value: String) {
         guard let i = session.current.turns.firstIndex(where: { $0.id == id }) else { return }
         let turn = session.current.turns[i]
         switch action {
+        case "followUp":
+            struct Selection: Decodable { let quote: String; let block: Int }
+            guard let selection = try? JSONDecoder().decode(Selection.self, from: Data(value.utf8)) else { return }
+            session.followUp(id, text: selection.quote, block: selection.block)
         case "copy":
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(turn.answer, forType: .string)
@@ -267,7 +288,7 @@ struct SQPanel: View {
             session.persist()
         case "retry": if i == session.current.turns.count - 1 { send(retry: true) }
         case "source":
-            if let src = (turn.sources + turn.references).first(where: { $0.id.uuidString == value }) { jump(src) }
+            if let src = (turn.sources + turn.references).first(where: { $0.id.uuidString == value }) { showSource(src) }
         case "link":
             if value.hasPrefix("note:") {
                 if let ref = SQSource.reference(String(value.dropFirst(5)), titles: titles) { jump(ref) }
@@ -279,7 +300,7 @@ struct SQPanel: View {
                 session.notice = "批注需要 1 至 8000 字的回答。"
                 return
             }
-            let source = turn.sources.first
+            let source = turn.sources.first { $0.replyID == nil }
             let note = source?.noteID ?? turn.origin ?? session.current.contextNote
             guard note == row.id, let web = reader.reader?.web else {
                 if let title = titles[note] { jump(source ?? SQSource(noteID: note, title: title, quote: "")) }

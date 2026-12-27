@@ -17,6 +17,37 @@ final class SQRecoveryTests: XCTestCase {
         XCTAssertTrue(condition())
     }
 
+    func testOnlyCompletedSessionIsRestoredFromEncryptedHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "test.enc")
+        let vault = SQVault(file: file, key: SymmetricKey(size: .bits256))
+        let chat = SQSession()
+        await chat.resume(vault, noteID: "d1")
+        chat.current.draft = "First"
+        let provider = ControlledProvider()
+        chat.send(provider, titles: [:])
+        provider.emit("checkpoint", "fixture-session")
+        provider.emit("answer", "OK")
+        provider.events.continuation.finish()
+        try await wait { !chat.busy }
+        await chat.flush()
+        XCTAssertNil(try Data(contentsOf: file).range(of: Data("fixture-session".utf8)))
+        let restored = SQSession()
+        await restored.resume(vault, noteID: "d1")
+        XCTAssertEqual(restored.current.nativeSession, "fixture-session")
+        restored.current.draft = "Next"
+        let next = ControlledProvider()
+        restored.send(next, titles: [:])
+        next.emit("checkpoint", "incomplete")
+        next.emit("partial", "fragment")
+        try await wait { restored.current.turns.last?.answer == "fragment" }
+        restored.stop()
+        await restored.flush()
+        let records = try await vault.load()
+        XCTAssertNil(records.first?.nativeSession)
+    }
+
     func testFailedRetryRetainsOriginalIncludingDuringAutosave() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

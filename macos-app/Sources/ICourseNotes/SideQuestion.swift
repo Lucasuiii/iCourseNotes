@@ -54,6 +54,7 @@ struct SQThread: Codable, Identifiable {
     var annotations = false
     var figures = false
     var web = false
+    var nativeSession: String? // Opaque checkpoint stored only in the encrypted vault.
     var suggestTitle: Bool? // Only set on the request copy.
 
     var hasContent: Bool {
@@ -329,8 +330,10 @@ final class SQSession {
         started = ContinuousClock.now
         lastWindow = nil
         usage = 0
-        persist()
         var request = current
+        if retry { request.nativeSession = nil }
+        current.nativeSession = nil
+        persist()
         request.suggestTitle = suggest
         request.noteID = request.contextNote
         request.turns = request.turns.suffix(65).map { turn in
@@ -348,11 +351,13 @@ final class SQSession {
         request.sources = []
         generation = Task {
             var suggestion: String?
+            var checkpoint: String?
             guard !Task.isCancelled else { return }
             do {
                 for try await event in provider.stream(request) {
                     guard !Task.isCancelled else { return }
                     switch event.kind {
+                    case "checkpoint": checkpoint = event.text
                     case "title":
                         if suggest && !event.text.isEmpty && event.text.count <= 24 { suggestion = event.text }
                     case "window": lastWindow = Int(event.text)
@@ -364,6 +369,7 @@ final class SQSession {
                             return
                         }
                         if let suggestion, current.title == request.title { current.title = suggestion }
+                        current.nativeSession = checkpoint
                         current.turns[index].answer = event.text
                         finish(error: nil)
                         return

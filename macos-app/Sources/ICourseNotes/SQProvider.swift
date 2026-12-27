@@ -94,7 +94,9 @@ struct SQProvider: SQStreaming {
                     }
                     let service = try profile.map { try bridge.handoutService(matching: $0).service }
                         ?? AIService(kind: kind, base: "", model: model, effort: effort)
-                    var payload = try JSONEncoder().encode(Request(thread: thread, config: service))
+                    var request = thread
+                    if slot == nil { request.nativeSession = nil }
+                    var payload = try JSONEncoder().encode(Request(thread: request, config: service))
                     let cached = slot?.take(environment: env)
                     let pair = cached ?? SQAgentSlot.PipePair()
                     active.withLock { $0 = pair }

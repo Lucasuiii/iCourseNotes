@@ -52,6 +52,25 @@ class CodexThreadTests(unittest.TestCase):
         inputs = json.loads(proc.stdin.write.call_args.args[0])['params']['input']
         self.assertEqual(inputs[-1], dict(type='image', url='data:image/png;base64,YQ=='))
 
+    def test_resume_verifies_last_turn_and_tools_before_submission(self):
+        saved = dict(session='t1', cursor='expected')
+        for change in ('ok', 'wrong thread', 'new turn', 'tools'):
+            thread = dict(id='other' if change == 'wrong thread' else 't1', ephemeral=False,
+                          path='/fixture', turns=[dict(status='completed', id='new' if change == 'new turn' else 'expected')])
+            start = dict(start_result(), thread=thread, isolatedDynamicTools=None)
+            servers = [dict(tools={'unexpected': {}}, resources=[], resourceTemplates=[])] if change == 'tools' else []
+            proc = fake_process(start, dict(id=3, result=dict(data=servers)))
+            rpc = CodexThread(proc)
+            rpc.initialize()
+            with self.subTest(change=change):
+                if change == 'ok':
+                    rpc.start(dict(model='default'), '/tmp', persistent=True, saved=saved)
+                    self.assertEqual(rpc.thread, 't1')
+                else:
+                    with self.assertRaises(ValueError):
+                        rpc.start(dict(model='default'), '/tmp', persistent=True, saved=saved)
+                self.assertNotIn('turn/start', [json.loads(c.args[0])['method'] for c in proc.stdin.write.call_args_list])
+
     def test_fallback_only_before_submission(self):
         config = dict(kind='codex', model='default')
         request = dict(id='chat', noteID='d1', scope='selection', turns=[dict(id='q', question='private')])

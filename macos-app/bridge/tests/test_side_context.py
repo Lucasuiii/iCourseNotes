@@ -329,29 +329,101 @@ class AgentReuseTests(unittest.TestCase):
         self.assertIn('[AI 回答节选] example math', replay)
         self.assertNotIn('private note', replay)
 
-    def test_board_reader_does_not_get_thread_history_or_replace_live_agent(self):
+    def test_resume_checks_thread_model_permissions_and_content_before_launch(self):
+        import json
         from unittest.mock import Mock, patch
         import side_question as sq
-        req = dict(_req("note", figures=True), id='session')
-        req['turns'][0]['id'] = 'first'
-        repo = FakeRepo()
-        image = dict(data='YQ==', mime='image/png')
-        repo.get_note_figure = Mock(return_value=image)
-        live = sq.LiveAgent()
-        events = ['{"read":"d1","kind":"figures","index":1}', 'blue diagram', 'done']
-        with patch.object(sq, 'emit'), patch.object(sq, 'generate', side_effect=events) as generate:
-            sq.answer(repo, req, dict(kind='agy', model='fixture'), live)
-        _, reader, final = generate.call_args_list
-        self.assertNotIn('AlphaBody', reader.args[1])
-        self.assertEqual(reader.args[2], image)
-        self.assertFalse(reader.kwargs['stream'])
-        self.assertIn('blue diagram', final.args[1])
-        self.assertIsNone(final.args[2])
-        self.assertIs(final.args[3], live)
-        self.assertEqual(live.last, 'first')
-        self.assertTrue(live.unchanged(Context(repo, req)))
-        image['data'] = 'Yg=='
-        self.assertFalse(live.unchanged(Context(repo, req)))
+        from src.ai import cli_provider
+        session = '11111111-2222-3333-4444-555555555555'
+        cfg = dict(kind='agy', model='fixture')
+        req = dict(_req('note', figures=True), id='A')
+        req['turns'][0].update(id='first', answer='OK')
+        agent = sq.LiveAgent(persistent=True)
+        ctx = Context(FakeRepo(), req)
+        agent.begin(cfg, ctx, ctx.prompt(), 10000)
+        agent.session, agent.last = session, 'first'
+        with patch.object(sq, 'emit') as emit:
+            agent.checkpoint()
+            req['nativeSession'] = emit.call_args.args[1]
+        self.assertNotIn('AlphaBody', req['nativeSession'])
+        req['turns'].append(dict(id='second', question='follow up'))
+        for change in ['same', 'thread', 'model', 'permission', 'body', 'invalid', 'wrong ID']:
+            with self.subTest(change=change), patch('select.select', return_value=([1], [], [])), \
+                    patch.object(sq, 'launch') as launch, \
+                    patch.object(sq, 'emit'), patch.object(cli_provider, 'stop'):
+                current = dict(req)
+                if change == 'thread':
+                    current['id'] = 'B'
+                if change == 'permission':
+                    current['figures'] = False
+                if change == 'invalid':
+                    current['nativeSession'] = '{'
+                ctx = Context(FakeRepo('updated' if change == 'body' else None), current)
+                prompt = ctx.prompt()
+                proc = Mock()
+                proc.stdout.readline.return_value = json.dumps(dict(
+                    event='init', conversation_id='other' if change == 'wrong ID' else session))
+                launch.return_value = proc, ''
+                live = sq.LiveAgent(persistent=True)
+                try:
+                    config = dict(cfg, model='alternate') if change == 'model' else cfg
+                    outgoing = live.begin(config, ctx, prompt, 10000)
+                    self.assertEqual(outgoing, ctx.followup if change == 'same' else prompt)
+                    if change in ('same', 'wrong ID'):
+                        self.assertEqual(launch.call_args.kwargs['session'], session)
+                        proc.stdin.write.assert_not_called()
+                    else:
+                        launch.assert_not_called()
+                finally:
+                    live.close()
+
+    def test_agy_board_requires_verified_read_and_always_removes_file(self):
+        import json
+        from unittest.mock import Mock, patch
+        import side_question as sq
+        from src.ai import cli_provider
+        for verified in (True, False):
+            req = dict(_req('note', figures=True), id='session')
+            req['turns'][0]['id'] = 'first'
+            repo = FakeRepo()
+            image = dict(data='YQ==', mime='image/png')
+            repo.get_note_figure = Mock(return_value=image)
+            live = sq.LiveAgent()
+
+            def stream():
+                yield json.dumps(dict(event='result', result=dict(
+                    status='SUCCESS', response='{"read":"d1","kind":"figures","index":1}')))
+                board = Path(live.folder.name) / 'board.png'
+                self.assertEqual(board.read_bytes(), b'a')
+                if verified:
+                    yield json.dumps(dict(event='step_update', step_update=dict(
+                        step_type='tool', tool_name='read_file', state='DONE',
+                        tool_info=dict(parameters=dict(Path=str(board)))))).encode()
+                yield json.dumps(dict(step_update=dict(step_type='agent_response', text_delta='guess')))
+                yield json.dumps(dict(event='result', result=dict(status='SUCCESS', response='blue')))
+
+            proc = Mock(stdout=stream())
+            with self.subTest(verified=verified), patch.object(sq, 'launch', return_value=(proc, 'initial')) as launch, \
+                    patch.object(sq, 'emit') as emit, patch.object(cli_provider, 'stop'):
+                try:
+                    if verified:
+                        sq.answer(repo, req, dict(kind='agy', model='fixture'), live)
+                        emit.assert_any_call('answer', 'blue')
+                        self.assertTrue(live.unchanged(Context(repo, req)))
+                        image['data'] = 'Yg=='
+                        self.assertFalse(live.unchanged(Context(repo, req)))
+                    else:
+                        with self.assertRaises(ValueError):
+                            sq.answer(repo, req, dict(kind='agy', model='fixture'), live)
+                        self.assertFalse(any(c.args[0] in ('answer', 'partial') for c in emit.call_args_list))
+                    launch.assert_called_once()
+                    self.assertTrue(launch.call_args.kwargs['allow_read'])
+                    self.assertFalse((Path(live.folder.name) / 'board.png').exists())
+                    payload = json.loads(proc.stdin.write.call_args.args[0])['message']['content']
+                    self.assertIn('board.png', payload)
+                    self.assertNotIn('AlphaBody', payload)
+                finally:
+                    live.close()
 
     def test_cache_usage_is_reported_only_when_measured(self):
         from side_question import event

@@ -113,5 +113,10 @@ final class SQWebTests: XCTestCase {
         """#) as? [Int]
         XCTAssertEqual(counts, [1,1,1,1,1,1,0])
         XCTAssertEqual(sink.events.last?["action"] as? String, "copy")
+        let linkTest = try await view.evaluateJavaScript(#"""
+        window.update([{id:'2',answer:'`[示例](note:d1)`\n\n```md\n[代码](note:d2)\n```\n\n[标题](note:d3 "出处") [讲义][ref]\n\n[ref]: note:g2\n\n[网页](https://example.org)'}],false);
+        [...document.querySelectorAll('.answer code,.answer [data-link]')].map(el => el.dataset.link || el.textContent.trim())
+        """#) as? [String]
+        XCTAssertEqual(linkTest, ["[示例](note:d1)", "[代码](note:d2)", "note:d3", "note:g2", "https://example.org/"])
     }
 }

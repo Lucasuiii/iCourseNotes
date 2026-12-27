@@ -12,9 +12,6 @@
 
 window.ICS = window.ICS || {};
 
-var _FORMULA_PLACEHOLDER_PREFIX = "";
-var _FORMULA_PLACEHOLDER_SUFFIX = "";
-
 function _escapeHtmlText(text) {
   return String(text).replace(/[&<>"']/g, ch => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -26,41 +23,37 @@ function _sanitizeHighlight(html, plainText) {
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: ["mark"], ALLOWED_ATTR: [] });
 }
 
-/** Replace $...$ and $$...$$ with placeholders so marked won't touch them. */
+/** Leave Markdown code intact and protect formulas from emphasis parsing. */
 function _stashFormulas(mdText) {
-  var formulas = [];
-  function stash(replacement) {
-    var key = _FORMULA_PLACEHOLDER_PREFIX + formulas.length + _FORMULA_PLACEHOLDER_SUFFIX;
-    formulas.push(replacement);
-    return key;
+  const formulas = [];
+  let prefix = '\uE000', serial = 0;
+  while (mdText.includes(prefix)) prefix = '\uE000' + (++serial) + ':';
+  // Match opening fences/spans alongside TeX so a completed code token
+  // is skipped before its dollar signs can pair with a later formula.
+  const tokens = /^ {0,3}(?:`{3,}|~{3,})|`+|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$([\s\S]*?)\$\$|\$([^$]+?)\$/gm;
+  let tokenizer, cursor = 0, text = '', match;
+  while ((match = tokens.exec(mdText))) {
+    if (/^[ `~]/.test(match[0])) {
+      tokenizer ||= new marked.Lexer().tokenizer;
+      const rest = mdText.slice(match.index);
+      const block = match.index === 0 || mdText[match.index - 1] === '\n';
+      const code = (block && tokenizer.fences(rest)) || tokenizer.codespan(rest);
+      if (code) tokens.lastIndex = match.index + code.raw.length;
+      continue;
+    }
+    text += mdText.slice(cursor, match.index) + prefix + formulas.length + '\uE001';
+    formulas.push(match[1] !== undefined ? '\\[' + match[1] + '\\]' :
+                  match[2] !== undefined ? '\\(' + match[2] + '\\)' : match[0]);
+    cursor = tokens.lastIndex;
   }
-
-  var text = mdText;
-
-  // 1. Stash existing \(...\) and \[...\] (already-LaTeX, protect from double-processing)
-  text = text.replace(/(\\\([\s\S]*?\\\))|(\\\[[\s\S]*?\\\])/g, function (m) {
-    return stash(m);
-  });
-
-  // 2. Stash $$...$$ (must run before $ → to avoid consuming individual $ chars of $$)
-  text = text.replace(/\$\$([\s\S]*?)\$\$/g, function (_, f) {
-    return stash("\\[" + f + "\\]");
-  });
-
-  // 3. Stash $...$ (inline math — non-greedy to pair nearest closing $)
-  text = text.replace(/\$([\s\S]+?)\$/g, function (_, f) {
-    return stash("\\(" + f + "\\)");
-  });
-
-  return { text: text, formulas: formulas };
+  return { text: text + mdText.slice(cursor), formulas, prefix };
 }
 
-/** Restore stashed formulas in the HTML output after marked.parse(). */
-function _restoreFormulas(html, formulas) {
-  for (var i = 0; i < formulas.length; i++) {
-    html = html.split(_FORMULA_PLACEHOLDER_PREFIX + i + _FORMULA_PLACEHOLDER_SUFFIX).join(_escapeHtmlText(formulas[i]));
-  }
-  return html;
+/** Replace once, without rescanning the whole document for each formula. */
+function _restoreFormulas(html, formulas, prefix) {
+  if (!formulas.length) return html;
+  return html.replace(new RegExp(prefix + '(\\d+)\uE001', 'g'),
+    (raw, index) => index < formulas.length ? _escapeHtmlText(formulas[index]) : raw);
 }
 
 var _figureBlobUrls = new Map();
@@ -98,7 +91,7 @@ function _renderMarkdown(mdText, figures, options) {
   if (!mdText) return "";
   var stashed = _stashFormulas(mdText);
   var rawHtml = marked.parse(stashed.text, { breaks: true });
-  var restored = _restoreFormulas(rawHtml, stashed.formulas);
+  var restored = _restoreFormulas(rawHtml, stashed.formulas, stashed.prefix);
   var html = DOMPurify.sanitize(restored, { USE_PROFILES: { html: true } });
   var wrapper = document.createElement('div'); wrapper.innerHTML = html;
   var accepted = new Map();

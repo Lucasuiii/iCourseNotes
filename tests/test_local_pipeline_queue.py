@@ -75,6 +75,33 @@ class PipelinedQueueTests(unittest.TestCase):
         events = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return json.loads((queue/'queue-status.json').read_text()), events
 
+    @unittest.skipUnless(os.name == 'posix', 'Inherited POSIX signal disposition')
+    def test_background_worker_can_receive_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, queue = self.build(tmp, 1)
+            # Simulate an app launcher that ignores Ctrl-C. Only the separate
+            # child interpreter changes disposition. The worker signals itself.
+            launcher = (
+                'import runpy,signal,sys; signal.signal(signal.SIGINT,signal.SIG_IGN); '
+                'runpy.run_path(sys.argv[1], run_name="__main__")'
+            )
+            (root/'l0/app_run_once.py').write_text("""
+import json, signal
+from pathlib import Path
+try:
+    signal.raise_signal(signal.SIGINT)
+    status = 'completed'
+except KeyboardInterrupt:
+    status = 'paused'
+Path(__file__).with_name('execution-status.json').write_text(json.dumps({'status':status}))
+""")
+            subprocess.run([sys.executable, '-c', launcher, str(queue/'app_queue.py')],
+                           env=dict(os.environ, ICOURSE_QUEUE_POLL='0.05'), check=True,
+                           capture_output=True, timeout=10)
+            state = json.loads((queue/'queue-status.json').read_text())
+            self.assertEqual(state['lectures']['l0']['status'], 'paused')
+            self.assertEqual(state['status'], 'paused')
+
     def test_next_lecture_overlaps_after_acquisition_with_at_most_two_running(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, queue = self.build(tmp, 3)

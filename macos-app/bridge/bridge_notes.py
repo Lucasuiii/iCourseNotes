@@ -432,6 +432,20 @@ def local_note(b: Workspace, control):
     return payload
 
 
+def published_asr(b: Workspace, course_id: str, sub_id: str) -> str:
+    """Local ASR is optional and can change independently of the synced note."""
+    paths = b.OUTPUTS.glob(f'local-latest-{course_id}-{sub_id}-*/asr-transcript.md')
+    for path in sorted(paths, reverse=True):
+        if not b.matches_repository(b.WORK / path.parent.name):
+            continue
+        try:
+            return path.read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            # Never substitute another run for an unreadable current transcript.
+            return ''
+    return ''
+
+
 def cmd_note(b: Workspace, args):
     def enhanced(note):
         return note_with_local_edition(note, local_note_editions(b))
@@ -455,7 +469,5 @@ def cmd_note(b: Workspace, args):
     except FileNotFoundError:
         raise b.Refused('本地缓存中没有这堂笔记，请先同步') from None
     note = note_with_local_edition(payload, local_note_editions(b))
-    asr = sorted(b.OUTPUTS.glob('local-latest-' + note['course_id'] + '-' + args.sub_id + '-*/asr-transcript.md'))
-    asr = [p for p in asr if b.matches_repository(b.WORK / p.parent.name)]
-    note['asr_transcript'] = asr[-1].read_text() if asr else ''
+    note['asr_transcript'] = published_asr(b, note['course_id'], args.sub_id)
     b.out({'ok': True, 'note': with_local_title(note, local_titles(b))})

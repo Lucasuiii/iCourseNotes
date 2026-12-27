@@ -20,9 +20,6 @@ final class SQWebTests: XCTestCase {
         let web = fm.temporaryDirectory.appending(path: UUID().uuidString)
         try fm.copyItem(at: root.deletingLastPathComponent().appending(path: "frontend/reader"), to: web)
         defer { try? fm.removeItem(at: web) }
-        for name in ["chat.js", "chat.html"] {
-            try fm.copyItem(at: root.appending(path: "web/" + name), to: web.appending(path: name))
-        }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let sink = Sink()

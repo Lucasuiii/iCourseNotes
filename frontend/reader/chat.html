@@ -18,15 +18,22 @@
   --chip:#f5f5f7;--chip-h:#e9e9ee;--border:rgba(0,0,0,.09);
   --code:#f6f7f9;--accent:#0066cc;--fav:#d97706;--err-bg:rgba(220,38,38,.08);--err-fg:#b91c1c;
 }
+:root[data-theme="light"]{color-scheme:light}
 @media (prefers-color-scheme:dark){
-  :root{
+  :root:not([data-theme="light"]){
     --fg:#e6e1d6;--muted:#98989d;--bubble:#302e29;
     --chip:#28282b;--chip-h:#343438;--border:rgba(255,255,255,.12);
     --code:#242426;--accent:#5aa9ff;--fav:#f59e0b;--err-bg:rgba(239,68,68,.15);--err-fg:#fca5a5;
   }
 }
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --fg:#e6e1d6;--muted:#98989d;--bubble:#302e29;
+  --chip:#28282b;--chip-h:#343438;--border:rgba(255,255,255,.12);
+  --code:#242426;--accent:#5aa9ff;--fav:#f59e0b;--err-bg:rgba(239,68,68,.15);--err-fg:#fca5a5;
+}
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:14px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:14px/1.62 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
 #wrap{max-width:780px;margin:0 auto;padding:18px 20px 36px;min-height:100vh;display:flex;flex-direction:column}
 #empty{margin:auto;text-align:center;color:var(--muted);padding:48px 16px;user-select:none}
 #empty svg{display:block;margin:0 auto 14px}
@@ -38,7 +45,7 @@ html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:14px/1.
 .bubble{max-width:82%;padding:9px 13px;border-radius:18px;background:var(--bubble);white-space:pre-wrap;word-break:break-word;user-select:text;font-size:14px;line-height:1.55}
 .chips{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
 .chips.user{justify-content:flex-end;max-width:86%}
-.chip{display:inline-flex;align-items:center;gap:4px;max-width:240px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--chip);color:var(--fg);font:11.5px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer;transition:background .12s,border-color .12s}
+.chip{display:inline-flex;align-items:center;gap:4px;max-width:240px;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--chip);color:var(--fg);font:11.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;cursor:pointer;transition:background .12s,border-color .12s}
 .chip:hover{background:var(--chip-h);border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}
 .chip svg{width:11px;height:11px;flex:none;opacity:.65}
 .chip-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -61,7 +68,7 @@ details.tools summary:hover{color:var(--fg)}
 .answer ul,.answer ol{padding-left:20px}
 .answer li{margin:2px 0}
 .answer blockquote{padding:2px 0 2px 11px;border-left:2.5px solid var(--border);color:var(--muted)}
-.answer code{font:12.5px/1.5 "SF Mono",ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
+.answer code{font:12.5px/1.5 "SF Mono","Cascadia Mono",ui-monospace,Menlo,Consolas,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
 .answer pre{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:10px 12px;overflow-x:auto}
 .answer pre code{background:none;padding:0;border-radius:0;font-size:12.5px;display:block}
 .table-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:8px}

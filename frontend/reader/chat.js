@@ -20,16 +20,17 @@
   };
   // DOMPurify accepts local fragments. Only adapt actual Markdown link
   // destinations in this chat page, never code samples or visible prose.
+  const noteLink = /^note:(?:[\w.-]+|(?:data|local):\d+)$/;
   window.marked?.use({
     walkTokens(token) {
-      if (token.type === 'link' && /^note:[\w.-]+$/.test(token.href)) token.href = '#' + token.href;
+      if (token.type === 'link' && noteLink.test(token.href)) token.href = '#' + token.href;
     }
   });
   const safeLink = (raw) => {
     if (typeof raw !== 'string') return '';
     const s = raw.trim();
     if (!s || s.length > 2048 || /[\u0000-\u001f\u007f]/.test(s)) return '';
-    if (/^#note:[\w.-]+$/.test(s)) return s.slice(1);
+    if (s.startsWith('#') && noteLink.test(s.slice(1))) return s.slice(1);
     try { const u = new URL(s); return u.protocol === 'https:' && u.hostname && !u.username && !u.password ? u.href : ''; } catch { return ''; }
   };
   const renderSafeMD = (el, text) => {
@@ -189,6 +190,10 @@
     if (k.rs !== rState) { p.bRetry.hidden = !isLast; p.bRetry.disabled = isLast && isBusy; k.rs = rState; }
     const m = String(t.model ?? '');
     if (k.m !== m) { p.model.textContent = m; p.model.hidden = !m; k.m = m; }
+  };
+  window.setTheme = (mode) => {
+    if (mode === 'dark' || mode === 'light') document.documentElement.dataset.theme = mode;
+    else delete document.documentElement.dataset.theme;
   };
   window.update = (turns, busy) => {
     const list = typeof turns === 'string' ? JSON.parse(turns) : turns;

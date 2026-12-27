@@ -62,16 +62,32 @@ try {
   child = spawn(appExe, ['--workspace', ws], {
     stdio: 'inherit',
     env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: userDataDir, NO_PROXY: '127.0.0.1,localhost,::1',
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}` },
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}` },
   });
   child.once('error', (e) => { spawnErr = e; });
   exited = new Promise((r) => child.once('exit', (code, signal) => r({ code, signal })));
-  const cdpEnd = Date.now() + 30000;
+  // WebView2 can take time to initialise a new profile. Separate listener
+  // readiness from protocol negotiation and keep both on the loopback host.
+  const cdpEnd = Date.now() + 60000;
+  const host = `127.0.0.1:${cdpPort}`;
   while (true) {
     if (spawnErr) throw spawnErr;
     if (child.exitCode !== null) throw new Error(`app exited early: ${child.exitCode}`);
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`); break; }
-    catch { if (Date.now() > cdpEnd) throw new Error('WebView2 CDP timeout'); await sleep(300); }
+    try {
+      const response = await fetch(`http://${host}/json/version`, { signal: AbortSignal.timeout(2000), redirect: 'error' });
+      if (!response.ok) throw new Error(`CDP discovery HTTP ${response.status}`);
+      const { webSocketDebuggerUrl } = await response.json();
+      const endpoint = new URL(webSocketDebuggerUrl);
+      if (endpoint.protocol !== 'ws:' || endpoint.host !== host) throw new Error('Unexpected WebView2 endpoint');
+      browser = await chromium.connectOverCDP(endpoint.href, { timeout: 8000 });
+      break;
+    } catch (error) {
+      if (Date.now() > cdpEnd) {
+        const profile = fs.existsSync(path.join(userDataDir, 'EBWebView'));
+        throw new Error(`WebView2 CDP timeout (profile created: ${profile})`, { cause: error });
+      }
+      await sleep(300);
+    }
   }
   const ctx = browser.contexts()[0];
   const page = ctx.pages().find((p) => /tauri\.localhost/i.test(p.url())) ?? ctx.pages()[0] ?? await ctx.waitForEvent('page', { timeout: 15000 });
@@ -89,7 +105,14 @@ try {
   if (err || !tools.includes('查阅笔记') || !reason.includes('SMOKE-REASON-1') || !reason.includes('SMOKE-REASON-2')) throw new Error(`transcript failed: ${err} | ${tools} | ${reason}`);
   if (chatCalls !== 2 || !sawNote || bad.length) throw new Error(`loopback mismatch: calls=${chatCalls} sawNote=${sawNote} bad=${bad}`);
 
-  await page.getByRole('button', { name: '关闭', exact: true }).click().catch(() => {});
+  // Exercise the shared chat selection bridge with a real rendered answer.
+  await frame.locator('.answer').evaluate(el => {
+    const selection = el.ownerDocument.getSelection();
+    selection.selectAllChildren(el.querySelector('p') ?? el);
+  });
+  await frame.locator('#followup').click();
+  await page.locator('.sq-source-jump').filter({ hasText: 'SMOKE-ANSWER-OK' }).waitFor();
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
   const result = await Promise.race([exited, sleep(10000)]);
   if (result?.code !== 0) throw new Error('Application failed to exit cleanly');
   console.log('QUESTION_SMOKE_OK', JSON.stringify({ chatCalls, sawNote }));

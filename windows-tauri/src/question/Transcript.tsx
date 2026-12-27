@@ -27,8 +27,7 @@ interface ChatWindow extends Window {
 }
 
 interface RenderSnapshot {
-  ids: string[];
-  json: string[];
+  turns: Turn[];
   busy: boolean;
 }
 
@@ -121,36 +120,15 @@ export function Transcript({ turns, busy, dark, onAction }: TranscriptProps) {
     const win = getWin();
     if (!win || typeof win.update !== 'function') return;
 
-    const isBusy = Boolean(busy);
-    const ids = turns.map((t) => t.id);
-    const json = turns.map((t) => JSON.stringify(t));
     const prev = lastRef.current;
-
-    if (prev && turns.length > 0 && prev.json.length === turns.length) {
-      const tailIdx = turns.length - 1;
-      let prefixMatch = prev.ids[tailIdx] === ids[tailIdx];
-      for (let i = 0; prefixMatch && i < tailIdx; i += 1) {
-        if (prev.json[i] !== json[i]) prefixMatch = false;
-      }
-      if (prefixMatch) {
-        if (prev.busy === isBusy && prev.json[tailIdx] === json[tailIdx]) return;
-        lastRef.current = { ids, json, busy: isBusy };
-        win.update(json[tailIdx], isBusy);
-        return;
-      }
-    }
-
-    if (
-      prev &&
-      prev.busy === isBusy &&
-      prev.json.length === json.length &&
-      prev.json.every((entry, i) => entry === json[i])
-    ) {
-      return;
-    }
-
-    lastRef.current = { ids, json, busy: isBusy };
-    win.update(`[${json.join(',')}]`, isBusy);
+    const tail = turns.length - 1;
+    // The session replaces edited turns immutably. Never serialize the whole
+    // conversation for each streaming delta.
+    const samePrefix = prev && tail >= 0 && prev.turns.length === turns.length &&
+      prev.turns[tail].id === turns[tail].id && prev.turns.every((t, i) => i === tail || t === turns[i]);
+    if (samePrefix && prev.busy === busy && prev.turns[tail] === turns[tail]) return;
+    lastRef.current = { turns, busy };
+    win.update(JSON.stringify(samePrefix ? turns[tail] : turns), busy);
   }, [readySeq, turns, busy]);
 
   return (

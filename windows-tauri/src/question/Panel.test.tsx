@@ -105,6 +105,15 @@ describe('Panel', () => {
     return { container, root, props };
   }
 
+  it('does not silently send to a different provider after a service disappears', () => {
+    localStorage.setItem('icoursenotes.question.modelId', 'removed-service');
+    const session = makeSession({}, { draft: '测试' });
+    const { container } = renderPanel({ session });
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!.click());
+    expect(session.send).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"][aria-label="模型与设置"]')).not.toBeNull();
+  });
+
   it('validates external HTTPS links strictly', () => {
     expect(validateExternalHttpsUrl('https://example.com/docs?a=1#b')).toBe('https://example.com/docs?a=1#b');
     expect(validateExternalHttpsUrl('http://example.com')).toBeNull();

@@ -1,4 +1,5 @@
 """Workspace-scoped side-question RPC service with isolated worker processes."""
+
 from __future__ import annotations
 
 import hmac
@@ -10,6 +11,7 @@ import re
 import secrets
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -37,14 +39,17 @@ class _WindowsJob:
 
         self._job = win32job
         self._lock = threading.Lock()
-        self._handle: Any | None = win32job.CreateJobObject(None, '')
+        self._handle: Any | None = win32job.CreateJobObject(None, None)
         try:
             info = win32job.QueryInformationJobObject(
-                self._handle, win32job.JobObjectExtendedLimitInformation,
+                self._handle,
+                win32job.JobObjectExtendedLimitInformation,
             )
             info['BasicLimitInformation']['LimitFlags'] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             win32job.SetInformationJobObject(
-                self._handle, win32job.JobObjectExtendedLimitInformation, info,
+                self._handle,
+                win32job.JobObjectExtendedLimitInformation,
+                info,
             )
         except Exception:
             self.close()
@@ -62,12 +67,11 @@ class _WindowsJob:
             handle, self._handle = self._handle, None
         if handle is None:
             return
-        for fn in ((lambda: self._job.TerminateJobObject(handle, 1)) if terminate else None, handle.Close):
-            if fn is not None:
-                try:
-                    fn()
-                except Exception:
-                    pass
+        try:
+            if terminate:
+                self._job.TerminateJobObject(handle, 1)
+        finally:
+            handle.Close()
 
     def terminate(self) -> None:
         self._release(terminate=True)
@@ -103,7 +107,11 @@ def _validate_threads(raw: Any) -> list[dict[str, Any]]:
 
 def _require_request_id(params: dict[str, Any]) -> str:
     request_id = params.get('requestId')
-    if not isinstance(request_id, str) or not (1 <= len(request_id) <= MAX_REQUEST_ID_LEN) or not _REQUEST_ID_RE.fullmatch(request_id):
+    if (
+        not isinstance(request_id, str)
+        or not (1 <= len(request_id) <= MAX_REQUEST_ID_LEN)
+        or not _REQUEST_ID_RE.fullmatch(request_id)
+    ):
         raise RpcError(INVALID_PARAMS, 'requestId 无效。')
     return request_id
 
@@ -142,13 +150,15 @@ def _normalize_models(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(mid, str) or not mid or not isinstance(kind, str) or not isinstance(model, str):
             continue
         label, efforts = entry.get('label'), entry.get('efforts')
-        result.append({
-            'id': mid,
-            'label': label if isinstance(label, str) and label else (model or mid),
-            'kind': kind,
-            'model': model,
-            'efforts': [e for e in efforts if isinstance(e, str)] if isinstance(efforts, list) else [],
-        })
+        result.append(
+            {
+                'id': mid,
+                'label': label if isinstance(label, str) and label else (model or mid),
+                'kind': kind,
+                'model': model,
+                'efforts': [e for e in efforts if isinstance(e, str)] if isinstance(efforts, list) else [],
+            }
+        )
     return result
 
 
@@ -180,7 +190,9 @@ def _signal_proc(proc: Any, *, force: bool) -> None:
         pass
 
 
-def _dispose_handles(proc: Any | None, job: Any | None, *, graceful: bool = False, close_streams: bool = False) -> None:
+def _dispose_handles(
+    proc: Any | None, job: Any | None, *, graceful: bool = False, close_streams: bool = False
+) -> None:
     if job is not None:
         try:
             job.terminate()
@@ -294,13 +306,20 @@ class QuestionService:
     def _get_vault(self) -> Any:
         if self._vault is None:
             from windows_app.question_vault import QuestionVault
+
             self._vault = QuestionVault(self.workspace)
         return self._vault
 
     def _require_workspace(self, params: dict[str, Any]) -> None:
         token = params.get('workspace')
-        if not isinstance(token, str) or not token or not hmac.compare_digest(token.encode('utf-8'), self._workspace_token.encode('utf-8')):
-            raise RpcError(INVALID_PARAMS, '工作区令牌无效，请重新加载对话。', {'error_type': 'InvalidWorkspaceToken'})
+        if (
+            not isinstance(token, str)
+            or not token
+            or not hmac.compare_digest(token.encode('utf-8'), self._workspace_token.encode('utf-8'))
+        ):
+            raise RpcError(
+                INVALID_PARAMS, '工作区令牌无效，请重新加载对话。', {'error_type': 'InvalidWorkspaceToken'}
+            )
 
     def _handle_load(self, _params: dict[str, Any]) -> dict[str, Any]:
         with self._vault_lock:
@@ -310,7 +329,9 @@ class QuestionService:
                     raise ValueError('vault.load must return a list')
             except Exception:
                 self._vault_loaded = False
-                raise RpcError(APP_ERROR, '无法解密对话记录，原文件已保留。', {'error_type': 'QuestionVaultError'}) from None
+                raise RpcError(
+                    APP_ERROR, '无法解密对话记录，原文件已保留。', {'error_type': 'QuestionVaultError'}
+                ) from None
             self._vault_loaded = True
             return {'workspace': self._workspace_token, 'threads': loaded}
 
@@ -319,11 +340,17 @@ class QuestionService:
         threads = _validate_threads(params.get('threads'))
         with self._vault_lock:
             if not self._vault_loaded:
-                raise RpcError(APP_ERROR, '对话尚未成功加载，已拒绝保存以避免覆盖原文件。', {'error_type': 'QuestionVaultLocked'})
+                raise RpcError(
+                    APP_ERROR,
+                    '对话尚未成功加载，已拒绝保存以避免覆盖原文件。',
+                    {'error_type': 'QuestionVaultLocked'},
+                )
             try:
                 self._get_vault().save(threads)
             except Exception:
-                raise RpcError(APP_ERROR, '对话未能保存，请检查磁盘和系统凭据。', {'error_type': 'QuestionVaultError'}) from None
+                raise RpcError(
+                    APP_ERROR, '对话未能保存，请检查磁盘和系统凭据。', {'error_type': 'QuestionVaultError'}
+                ) from None
         return {}
 
     def _handle_models(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -332,25 +359,52 @@ class QuestionService:
             fn = self._models_fn
             if fn is None:
                 from windows_app.question_worker import models as worker_models
+
                 fn = worker_models
             return {'models': _normalize_models(fn(self.workspace))}
         except Exception:
-            raise RpcError(APP_ERROR, '无法读取可用模型列表，请检查本地配置。', {'error_type': 'QuestionModelsError'}) from None
+            raise RpcError(
+                APP_ERROR, '无法读取可用模型列表，请检查本地配置。', {'error_type': 'QuestionModelsError'}
+            ) from None
 
     def _prune_runs_locked(self, now: float) -> None:
-        for rid in [r for r, run in self._runs.items() if run.done and run.finished_at is not None and now - run.finished_at >= FINISHED_RUN_TTL_SECONDS]:
+        for rid in [
+            r
+            for r, run in self._runs.items()
+            if run.done and run.finished_at is not None and now - run.finished_at >= FINISHED_RUN_TTL_SECONDS
+        ]:
             del self._runs[rid]
         finished = sorted((run.finished_at or 0.0, rid) for rid, run in self._runs.items() if run.done)
-        for _, rid in finished[:max(0, len(finished) - MAX_FINISHED_RUNS)]:
+        for _, rid in finished[: max(0, len(finished) - MAX_FINISHED_RUNS)]:
             self._runs.pop(rid, None)
 
-    def _spawn_worker(self) -> tuple[Any | None, Any]:
+    def _spawn_worker(self, scratch: str) -> tuple[Any | None, Any]:
         job = self._job_factory() if self._job_factory is not None else None
-        cmd = self._command if self._command is not None else [str(worker_executable()), '-m', 'windows_app.question_worker']
-        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}
-        kwargs: dict[str, Any] = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.DEVNULL, 'cwd': str(self._cwd), 'env': env}
+        cmd = (
+            self._command
+            if self._command is not None
+            else [str(worker_executable()), '-m', 'windows_app.question_worker']
+        )
+        env = {
+            **os.environ,
+            'TEMP': scratch,
+            'TMP': scratch,
+            'TMPDIR': scratch,
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'PYTHONUTF8': '1',
+            'PYTHONIOENCODING': 'utf-8',
+        }
+        kwargs: dict[str, Any] = {
+            'stdin': subprocess.PIPE,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.DEVNULL,
+            'cwd': str(self._cwd),
+            'env': env,
+        }
         if os.name == 'nt':
-            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(
+                subprocess, 'CREATE_NEW_PROCESS_GROUP', 0
+            )
         else:
             kwargs['start_new_session'] = True
         proc = None
@@ -380,9 +434,11 @@ class QuestionService:
             run = _QuestionRun(request_id)
             self._runs[request_id] = run
 
-        job = proc = None
+        job = proc = scratch = None
         try:
-            job, proc = self._spawn_worker()
+            # CLI figure files need an owner that survives forced worker termination.
+            scratch = tempfile.TemporaryDirectory(prefix='icn-question-', ignore_cleanup_errors=True)
+            job, proc = self._spawn_worker(scratch.name)
             with self._runs_lock, run.lock:
                 closed, stopped = self._closed, run.stopped or run.done
                 if closed or stopped:
@@ -393,9 +449,19 @@ class QuestionService:
                 else:
                     run.proc, run.job = proc, job
                     seconds = int(round(self._timeout_seconds))
-                    timer = threading.Timer(self._timeout_seconds, self._finalize_run, args=(run,), kwargs={'reason': 'timeout', 'error_text': f'提问超时（{seconds} 秒），请稍后重试。'})
+                    timer = threading.Timer(
+                        self._timeout_seconds,
+                        self._finalize_run,
+                        args=(run,),
+                        kwargs={'reason': 'timeout', 'error_text': f'提问超时（{seconds} 秒），请稍后重试。'},
+                    )
                     timer.daemon = True
-                    thread_obj = threading.Thread(target=self._reader_loop, args=(run, proc, payload), name=f'icn-question-{request_id[:24]}', daemon=True)
+                    thread_obj = threading.Thread(
+                        target=self._reader_loop,
+                        args=(run, proc, payload, scratch),
+                        name=f'icn-question-{request_id[:24]}',
+                        daemon=True,
+                    )
                     timer.start()  # Start under run.lock so close() never joins an unstarted thread.
                     try:
                         thread_obj.start()
@@ -406,6 +472,7 @@ class QuestionService:
                     run.timer, run.thread = timer, thread_obj
             if closed or stopped:
                 _dispose_handles(proc, job, close_streams=True)
+                scratch.cleanup()
                 if closed:
                     raise RpcError(APP_ERROR, '提问服务正在关闭。', {'error_type': 'QuestionClosed'})
             return {}
@@ -420,6 +487,8 @@ class QuestionService:
                 run.finished_at = run.finished_at or time.monotonic()
                 run.proc = run.job = None
             _dispose_handles(proc, job, close_streams=True)
+            if scratch:
+                scratch.cleanup()
             raise RpcError(APP_ERROR, '无法启动提问进程。', {'error_type': 'QuestionLaunchError'}) from None
 
     def _handle_poll(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -470,7 +539,9 @@ class QuestionService:
         if proc is not None or job is not None:
             _dispose_handles(proc, job, graceful=(reason == 'stop'), close_streams=False)
 
-    def _reader_loop(self, run: _QuestionRun, proc: Any, payload: bytes) -> None:
+    def _reader_loop(
+        self, run: _QuestionRun, proc: Any, payload: bytes, scratch: tempfile.TemporaryDirectory
+    ) -> None:
         stdin, stdout = getattr(proc, 'stdin', None), getattr(proc, 'stdout', None)
         try:
             if stdin is not None:
@@ -482,8 +553,12 @@ class QuestionService:
                 finally:
                     _close_quietly(stdin)
             if stdout is not None:
-                while (raw := stdout.readline()):
-                    line = raw.decode('utf-8', errors='replace').strip() if isinstance(raw, (bytes, bytearray)) else str(raw).strip()
+                while raw := stdout.readline():
+                    line = (
+                        raw.decode('utf-8', errors='replace').strip()
+                        if isinstance(raw, (bytes, bytearray))
+                        else str(raw).strip()
+                    )
                     if not line:
                         continue
                     try:
@@ -510,5 +585,10 @@ class QuestionService:
             except Exception:
                 pass
             rc = getattr(proc, 'returncode', None)
-            msg = '提问进程异常结束，请检查模型配置后重试。' if rc not in (0, None) else '服务未返回回答，请稍后重试。'
+            msg = (
+                '提问进程异常结束，请检查模型配置后重试。'
+                if rc not in (0, None)
+                else '服务未返回回答，请稍后重试。'
+            )
             self._finalize_run(run, reason='exit', error_text=msg)
+            scratch.cleanup()

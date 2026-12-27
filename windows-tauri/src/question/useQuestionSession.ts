@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { errorMessage, rpc } from '../lib/ipc';
+import { errorMessage, isTauriRuntime, rpc } from '../lib/ipc';
 import type { NoteMeta } from '../lib/types';
 import type { Model, Session, Source, Thread, Turn } from './types';
 
@@ -124,7 +124,7 @@ class QuestionController {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private modelsSeq = 0;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
-  private saveInFlight = false;
+  private saving?: Promise<void>;
   private queuedSave: { ws: string; snapshot: Thread[] } | null = null;
 
   constructor(private notify: (next: SessionState) => void) {}
@@ -252,24 +252,27 @@ class QuestionController {
 
   private enqueueSave(ws: string, snapshot: Thread[]): void {
     this.queuedSave = { ws, snapshot };
-    if (this.saveInFlight) return;
-    const pump = () => {
-      if (this.saveInFlight || !this.queuedSave) return;
-      const next = this.queuedSave;
+    if (!this.saving) this.saving = this.drainSaves();
+  }
+
+  private async drainSaves(): Promise<void> {
+    while (this.queuedSave) {
+      const { ws, snapshot } = this.queuedSave;
       this.queuedSave = null;
-      this.saveInFlight = true;
-      rpc.call('question.save', { workspace: next.ws, threads: next.snapshot })
-        .catch((err) => {
-          if (this.mounted && this.workspace === next.ws) {
-            this.set({ notice: errorMessage(err) || '对话未能保存，请检查磁盘。' });
-          }
-        })
-        .finally(() => {
-          this.saveInFlight = false;
-          pump();
-        });
-    };
-    pump();
+      try {
+        await rpc.call('question.save', { workspace: ws, threads: snapshot });
+      } catch (err) {
+        if (this.mounted && this.workspace === ws) {
+          this.set({ notice: errorMessage(err) || '对话未能保存，请检查磁盘。' });
+        }
+      }
+    }
+    this.saving = undefined;
+  }
+
+  async flush(): Promise<void> {
+    if (this.saveTimer !== null) this.persist(false);
+    await this.saving;
   }
 
   private persist(debounce: boolean): void {
@@ -541,7 +544,11 @@ class QuestionController {
             if (res?.done) this.finish('生成中断，请检查本机服务后重试');
             else schedulePoll();
           })
-          .catch(() => { if (!stale()) this.finish('生成中断，请检查本机服务后重试'); });
+          .catch(() => {
+            if (stale()) return;
+            this.finish('生成中断，请检查本机服务后重试');
+            void rpc.call('question.stop', { workspace: ws, requestId }).catch(() => {});
+          });
       }, POLL_INTERVAL_MS);
     };
 
@@ -571,6 +578,15 @@ export function useQuestionSession(noteID: string, notes: NoteMeta[], enabled: b
 
   useEffect(() => { ctrl.mount(); return () => ctrl.unmount(); }, [ctrl]);
   useEffect(() => { ctrl.sync(noteID, titles, enabled); }, [ctrl, noteID, titles, enabled]);
+
+  useEffect(() => {
+    if (!state.ready || !isTauriRuntime()) return;
+    // WebView destruction does not run React cleanups. Drain the last draft before closing.
+    const listener = import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
+      getCurrentWindow().onCloseRequested(() => ctrl.flush())
+    );
+    return () => { void listener.then(unlisten => unlisten()); };
+  }, [ctrl, state.ready]);
 
   const threads = useMemo(() => recordsOf(state.current, state.others), [state.current, state.others]);
   return {

@@ -4,6 +4,7 @@ Reads one stdin JSON line ({workspacePath, thread, modelId, effort}), resolves
 model config locally without leaking secrets, runs ``src.ai.side_question.answer``
 over a cached ``QuestionRepository``, and streams redacted NDJSON on stdout.
 """
+
 from __future__ import annotations
 
 from contextlib import redirect_stdout
@@ -24,8 +25,16 @@ DEEPSEEK_EFFORTS: tuple[str, ...] = ('off', 'low', 'high', 'max')
 _CLI_KINDS = ('claude', 'codex')
 _MAX_REQUEST_CHARS = 8 * 1024 * 1024
 _SECRET_KEYS = (
-    'DB_ENCRYPTION_KEY', 'UISPSW', 'UIS_OTP_SECRET', 'GH_TOKEN', 'DEEPSEEK_API_KEY',
-    'GEMINI_API_KEY', 'DASHSCOPE_API_KEY', 'DOUBAO_ASR_API_KEY', 'TAVILY_API_KEY', 'SMTP_PASSWORD',
+    'DB_ENCRYPTION_KEY',
+    'UISPSW',
+    'UIS_OTP_SECRET',
+    'GH_TOKEN',
+    'DEEPSEEK_API_KEY',
+    'GEMINI_API_KEY',
+    'DASHSCOPE_API_KEY',
+    'DOUBAO_ASR_API_KEY',
+    'TAVILY_API_KEY',
+    'SMTP_PASSWORD',
 )
 _SECRET_RE = (re.compile(r'Bearer\s+[A-Za-z0-9._~+/=-]{6,}', re.I), re.compile(r'\bsk-[A-Za-z0-9_-]{8,}\b'))
 _REDACTED = '[已脱敏]'
@@ -120,19 +129,38 @@ def _validate_service(raw: Any) -> tuple[str, str, dict[str, Any]] | None:
         return None
     kind = 'agy' if raw_kind == 'antigravity' else raw_kind
     if raw_kind in LOCAL_KINDS:
-        cfg = {'kind': kind, 'model': svc['model'], 'base': '', 'key': '', 'effort': None if kind == 'agy' else svc.get('effort')}
+        cfg = {
+            'kind': kind,
+            'model': svc['model'],
+            'base': '',
+            'key': '',
+            'effort': None if kind == 'agy' else svc.get('effort'),
+        }
     else:
-        cfg = {'kind': kind, 'model': svc['model'], 'base': svc['base'].strip(), 'key': svc['key'].strip(), 'maxTokens': svc['maxTokens']}
+        cfg = {
+            'kind': kind,
+            'model': svc['model'],
+            'base': svc['base'].strip(),
+            'key': svc['key'].strip(),
+            'maxTokens': svc['maxTokens'],
+        }
         cfg.update({k: svc[k] for k in ('effort', 'completionTokens', 'jsonMode') if k in svc})
     return svc_id, str(raw.get('name') or '').strip(), cfg
 
 
 def _entry(eid: str, label: str, kind: str, model: str, efforts: list[str], secrets: list[str]) -> dict[str, Any]:
-    return {'id': eid, 'label': _redact(label, secrets, mask=True), 'kind': kind, 'model': model, 'efforts': efforts}
+    return {
+        'id': eid,
+        'label': _redact(label, secrets, mask=True),
+        'kind': kind,
+        'model': model,
+        'efforts': efforts,
+    }
 
 
 def _configured_models(data: dict[str, Any], secrets: list[str]) -> list[dict[str, Any]]:
     from src.ai import cli_provider
+
     ai = data.get('ai') if isinstance(data.get('ai'), dict) else {}
     primary = str(ai.get('primary') or '').strip()
     services = sorted(
@@ -147,13 +175,18 @@ def _configured_models(data: dict[str, Any], secrets: list[str]) -> list[dict[st
         seen.add(eid)
         _, name, cfg = validated
         kind, model = cfg['kind'], cfg['model']
-        efforts = list(DEEPSEEK_EFFORTS) if kind == 'deepseek' else (list(cli_provider.EFFORTS[kind]) if kind in _CLI_KINDS else [])
+        efforts = (
+            list(DEEPSEEK_EFFORTS)
+            if kind == 'deepseek'
+            else (list(cli_provider.EFFORTS[kind]) if kind in _CLI_KINDS else [])
+        )
         out.append(_entry(eid, f'{name} · {model}' if name else model, kind, model, efforts, secrets))
     return out
 
 
 def _agy_models(secrets: list[str]) -> list[dict[str, Any]]:
     from src.ai import agy_provider
+
     if not agy_provider.find_agy_executable():
         return []
     try:
@@ -161,12 +194,16 @@ def _agy_models(secrets: list[str]) -> list[dict[str, Any]]:
     except Exception:
         rows = {}
     rows = rows if isinstance(rows, dict) and rows else dict(agy_provider.AGY_MODELS)
-    return [_entry(f'agy:{m}', str(l or m).strip() or m, 'agy', m, [], secrets)
-            for mid, l in rows.items() if (m := str(mid or '').strip()) and agy_provider.CLI_MODEL_ID.fullmatch(m)]
+    return [
+        _entry(f'agy:{m}', str(l or m).strip() or m, 'agy', m, [], secrets)
+        for mid, l in rows.items()
+        if (m := str(mid or '').strip()) and agy_provider.CLI_MODEL_ID.fullmatch(m)
+    ]
 
 
 def _cli_models(kind: str, secrets: list[str]) -> list[dict[str, Any]]:
     from src.ai import cli_provider
+
     try:
         cli_provider.executable(kind)
     except Exception:
@@ -179,12 +216,27 @@ def _cli_models(kind: str, secrets: list[str]) -> list[dict[str, Any]]:
     except Exception:
         models_map, efforts_map = None, {}
     entries = [
-        _entry(f'{kind}:{m}', str(l or m).strip() or m, kind, m,
-               [e for e in supported if isinstance(efforts_map.get(mid), list) and e in efforts_map[mid]], secrets)
+        _entry(
+            f'{kind}:{m}',
+            str(l or m).strip() or m,
+            kind,
+            m,
+            [e for e in supported if isinstance(efforts_map.get(mid), list) and e in efforts_map[mid]],
+            secrets,
+        )
         for mid, l in (models_map or {}).items()
         if isinstance(models_map, dict) and (m := str(mid or '').strip()) and cli_provider.MODEL.fullmatch(m)
     ]
-    return entries or [_entry(f'{kind}:default', 'Claude Code · 默认' if kind == 'claude' else 'Codex CLI · 默认', kind, 'default', supported, secrets)]
+    return entries or [
+        _entry(
+            f'{kind}:default',
+            'Claude Code · 默认' if kind == 'claude' else 'Codex CLI · 默认',
+            kind,
+            'default',
+            supported,
+            secrets,
+        )
+    ]
 
 
 def models(workspace: Path | str) -> list[dict[str, Any]]:
@@ -192,7 +244,12 @@ def models(workspace: Path | str) -> list[dict[str, Any]]:
     _ensure_local_bin_on_path()
     data = _load_settings_data(Path(workspace).expanduser().resolve())
     secrets = _collect_secrets(data)
-    return [*_configured_models(data, secrets), *_agy_models(secrets), *_cli_models('codex', secrets), *_cli_models('claude', secrets)]
+    return [
+        *_configured_models(data, secrets),
+        *_agy_models(secrets),
+        *_cli_models('codex', secrets),
+        *_cli_models('claude', secrets),
+    ]
 
 
 def resolve_config(settings_data: dict[str, Any], model_id: str, effort: str | None = None) -> dict[str, Any]:
@@ -205,8 +262,14 @@ def resolve_config(settings_data: dict[str, Any], model_id: str, effort: str | N
     if ident.startswith('service:'):
         target = ident[8:]
         ai = settings_data.get('ai') if isinstance(settings_data, dict) else None
-        raw = next((s for s in (ai.get('services') if isinstance(ai, dict) else ()) or ()
-                    if isinstance(s, dict) and str(s.get('id') or '').strip() == target), None)
+        raw = next(
+            (
+                s
+                for s in (ai.get('services') if isinstance(ai, dict) else ()) or ()
+                if isinstance(s, dict) and str(s.get('id') or '').strip() == target
+            ),
+            None,
+        )
         validated = _validate_service(raw)
         if not validated:
             raise ValueError('unknown service')
@@ -223,8 +286,21 @@ def resolve_config(settings_data: dict[str, Any], model_id: str, effort: str | N
     prefix, sep, model = ident.partition(':')
     if not sep or not model or prefix not in ('agy', *_CLI_KINDS) or (prefix == 'agy' and req_effort is not None):
         raise ValueError('invalid modelId or effort')
-    validate_model_options({'kind': 'antigravity' if prefix == 'agy' else prefix, 'model': model, 'maxTokens': 16384, 'effort': None if prefix == 'agy' else req_effort})
-    return {'kind': prefix, 'model': model, 'effort': None if prefix == 'agy' else req_effort, 'base': '', 'key': ''}
+    validate_model_options(
+        {
+            'kind': 'antigravity' if prefix == 'agy' else prefix,
+            'model': model,
+            'maxTokens': 16384,
+            'effort': None if prefix == 'agy' else req_effort,
+        }
+    )
+    return {
+        'kind': prefix,
+        'model': model,
+        'effort': None if prefix == 'agy' else req_effort,
+        'base': '',
+        'key': '',
+    }
 
 
 class QuestionRepository(NotesRepository):
@@ -251,7 +327,12 @@ def _parse_request(raw: str) -> tuple[Path, dict[str, Any], str, str | None]:
     if not isinstance(ws_raw, str) or not ws_raw.strip() or not isinstance(thread, dict):
         raise ValueError('invalid request')
     workspace = Path(ws_raw).expanduser().resolve()
-    if not workspace.is_dir() or not isinstance(model_id, str) or not model_id.strip() or (effort is not None and not isinstance(effort, str)):
+    if (
+        not workspace.is_dir()
+        or not isinstance(model_id, str)
+        or not model_id.strip()
+        or (effort is not None and not isinstance(effort, str))
+    ):
         raise ValueError('invalid request')
     copy = dict(thread)
     if isinstance(copy.get('contextID'), str) and copy['contextID'].strip():
@@ -263,6 +344,7 @@ def _classify_error(exc: BaseException, kind: str | None) -> str:
     from src.ai.agy_provider import AgyProviderError
     from src.ai.side_context import ContextFull
     from src.ai.side_question import LoginRequired
+
     if isinstance(exc, ContextFull):
         return '所选内容超过当前可用上下文，请减少引用或附加笔记后再试。'
     if isinstance(exc, LoginRequired):
@@ -273,7 +355,11 @@ def _classify_error(exc: BaseException, kind: str | None) -> str:
             return _LOGIN_ERRORS['agy']
         if '上限' in msg or '额度' in msg:
             return 'Antigravity 用量已达上限，请等待额度恢复后重试。'
-        return 'Antigravity 请求超时，请稍后重试。' if '超时' in msg else 'Antigravity 调用失败，请检查登录状态与可用额度后重试。'
+        return (
+            'Antigravity 请求超时，请稍后重试。'
+            if '超时' in msg
+            else 'Antigravity 调用失败，请检查登录状态与可用额度后重试。'
+        )
     if isinstance(exc, (ValueError, ClientError)):
         return '无效的提问请求或模型配置，请检查后重试。'
     return '未能完成提问，请检查笔记、模型、登录状态和额度。'

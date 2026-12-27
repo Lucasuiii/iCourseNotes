@@ -146,7 +146,8 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
   }, [notes]);
 
   const model = useMemo(
-    () => (session.models.length ? session.models.find((m) => m.id === modelId) ?? session.models[0] : null),
+    // Never reroute a conversation if the explicitly selected service disappears.
+    () => modelId ? session.models.find((m) => m.id === modelId) : session.models[0],
     [session.models, modelId]
   );
   const eff = model && effort && model.efforts.includes(effort) ? effort : '';

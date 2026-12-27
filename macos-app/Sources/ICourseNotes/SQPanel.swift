@@ -215,8 +215,11 @@ struct SQPanel: View {
                     }
                 }
             }
-            Toggle("允许联网搜索（Codex）", isOn: $session.current.web)
-                .disabled(provider != "codex" && !(provider == "configured" && profile?.api?.kind == "codex"))
+            Toggle("允许联网搜索", isOn: $session.current.web)
+            if session.current.web {
+                Text("仅搜索本轮问题中的关键词。优先用已配置的 Tavily，否则使用本机 Codex，会消耗相应额度。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("历史问答会随请求发送。更改权限只影响后续查阅。").font(.caption).foregroundStyle(.secondary)
         }.padding().frame(width: 330).disabled(session.busy).onDisappear { filter = ""; session.persist() }
     }

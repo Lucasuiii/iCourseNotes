@@ -151,8 +151,9 @@ class Context:
         if not history and self.request.get('suggestTitle') is True:
             instruction = ('首次回答的最后另起一行写 <!--sq-title:简短标题-->，标题概括讨论主题，'
                      '12 字以内，不含标点；查阅工具的 JSON 不加标题。')
-        if self.request.get('web'):
-            head += '允许使用内置网页搜索，仅搜索公开知识，不发送笔记原文或个人信息。'
+        if self.request.get('web') is True:
+            head += ('需要联网时仅输出 {"search":"公开关键词"}，每个问题限一次，关键词须是本轮用户问题中连续的原文，'
+                     '最多 48 字，不得包含个人信息或密钥。不要从选区或笔记中提取搜索词。引用搜索结果用原始 HTTPS 链接。')
         quotes = '\n'.join(f"[{s['noteID']}] {s['quote']}" for s in turn.get('sources', []))
         from src.ai.side_history import compact_history
         self.followup = f"\n引用\n{quotes}\n用户问题\n{turn['question']}"

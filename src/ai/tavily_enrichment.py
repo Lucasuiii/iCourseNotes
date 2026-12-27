@@ -19,6 +19,10 @@ MAX_SEARCHES = 2
 MAX_RESULTS = 2
 
 
+def is_public_query(query: str) -> bool:
+    return bool(_QUERY_RE.fullmatch(query) and not _PRIVATE_RE.search(query))
+
+
 def find_public_gaps(summary: str) -> list[tuple[str, str]]:
     """Extract only explicit public-knowledge search terms from a draft."""
     gaps = []
@@ -26,8 +30,7 @@ def find_public_gaps(summary: str) -> list[tuple[str, str]]:
     for match in _GAP_RE.finditer(summary):
         query = " ".join(match.group(1).split())
         if (
-            not _QUERY_RE.fullmatch(query)
-            or _PRIVATE_RE.search(query)
+            not is_public_query(query)
             or query.casefold() in seen
         ):
             continue
@@ -38,7 +41,7 @@ def find_public_gaps(summary: str) -> list[tuple[str, str]]:
     return gaps
 
 
-def _search(query: str, api_key: str) -> list[dict[str, str]]:
+def search_tavily(query: str, api_key: str) -> list[dict[str, str]]:
     response = requests.post(
         "https://api.tavily.com/search",
         headers={"Authorization": f"Bearer {api_key}"},
@@ -52,7 +55,7 @@ def _search(query: str, api_key: str) -> list[dict[str, str]]:
             "include_raw_content": False,
             "include_images": False,
         },
-        timeout=20,
+        timeout=20, allow_redirects=False,
     )
     response.raise_for_status()
     results = []
@@ -106,7 +109,7 @@ def enrich_summary(summary: str, *, api_key: str, client, model: str) -> str:
         return summary
     for marker, query in find_public_gaps(summary):
         try:
-            sources = _search(query, api_key)
+            sources = search_tavily(query, api_key)
             if not sources:
                 continue
             explained = _explain(query, sources, client, model)

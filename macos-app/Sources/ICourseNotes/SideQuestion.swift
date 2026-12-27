@@ -31,6 +31,7 @@ struct SQTurn: Codable, Equatable, Identifiable {
     var elapsedMS: Int?
     var contextNotes: [String]?
     var reused: Bool?
+    var webSources: [String]?
     var cachedTokens: Int?
 }
 struct SQThread: Codable, Identifiable {
@@ -82,10 +83,25 @@ final class SQSession {
     @ObservationIgnored private var previousAnswer: SQTurn?
     @ObservationIgnored private var generation: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
-    @ObservationIgnored private var idleAgent = SQAgentSlot()
+    @ObservationIgnored private var agents: [(id: UUID, slot: SQAgentSlot)] = []
+    @ObservationIgnored private let pressure = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.warning, .critical], queue: .main)
+
+    init() {
+        pressure.setEventHandler { [weak self] in
+            Task { @MainActor in self?.agents.removeAll() }
+        }
+        pressure.resume()
+    }
+
     func agentSlot(enabled: Bool, retry: Bool) -> SQAgentSlot? {
-        if retry || !enabled { idleAgent = SQAgentSlot() }
-        return enabled ? idleAgent : nil
+        let previous = agents.first { $0.id == current.id }?.slot
+        agents.removeAll { $0.id == current.id }
+        guard enabled else { return nil }
+        let slot = retry ? SQAgentSlot() : previous ?? SQAgentSlot()
+        agents.append((current.id, slot))
+        if agents.count > 3 { agents.removeFirst() }
+        return slot
     }
 
     @ObservationIgnored private var started: ContinuousClock.Instant?
@@ -94,7 +110,7 @@ final class SQSession {
     func reset() {
         stop()
         persist()
-        idleAgent = SQAgentSlot()
+        agents.removeAll()
         vault = nil
         showHistory = false
         ready = false
@@ -175,7 +191,6 @@ final class SQSession {
             others.append(current)
         }
         others.removeAll { $0.id == thread.id }
-        idleAgent = SQAgentSlot()
         current = thread
         lastWindow = nil
         usage = 0
@@ -194,6 +209,7 @@ final class SQSession {
     }
     func archive(_ id: UUID, _ archived: Bool) {
         guard !busy else { return }
+        agents.removeAll { $0.id == id }
         if current.id == id {
             current.archived = true
             others.append(current)
@@ -205,6 +221,7 @@ final class SQSession {
     }
     func delete(_ id: UUID) {
         guard !busy else { return }
+        agents.removeAll { $0.id == id }
         if current.id == id { replaceActive() }
         else { others.removeAll { $0.id == id }; persist() }
     }
@@ -241,7 +258,7 @@ final class SQSession {
 
     func stop() {
         guard busy else { return }
-        idleAgent = SQAgentSlot()
+        agents.removeAll { $0.id == current.id }
         generation?.cancel()
         finish(error: "已停止生成")
     }
@@ -313,6 +330,7 @@ final class SQSession {
             input.contextNotes = nil
             input.reused = nil
             input.cachedTokens = nil
+            input.webSources = nil
             return input
         }
         request.draft = ""
@@ -352,6 +370,10 @@ final class SQSession {
                         }
                     case "context":
                         turn.contextNotes = (turn.contextNotes ?? []) + [event.text]
+                    case "webSource":
+                        if let url = URL(string: event.text), url.scheme == "https", url.host != nil, url.user == nil {
+                            turn.webSources = (turn.webSources ?? []) + [event.text]
+                        }
                     case "reference":
                         if let ref = SQSource.reference(event.text, titles: titles),
                            !turn.references.contains(where: { $0.noteID == ref.noteID && $0.heading == ref.heading }) {

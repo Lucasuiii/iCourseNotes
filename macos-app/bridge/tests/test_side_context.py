@@ -203,7 +203,7 @@ class AgentReuseTests(unittest.TestCase):
         from unittest.mock import Mock, patch
         from src.ai import cli_provider
         config = dict(kind='agy', model='fixture')
-        for change in ['model', 'scope', 'noteID', 'transcript', 'id', 'extras', 'answer', 'body', 'size', 'exit']:
+        for change in ['model', 'scope', 'noteID', 'transcript', 'id', 'extras', 'answer', 'body', 'size', 'exit', 'web']:
             with self.subTest(change=change), patch.object(cli_provider, 'stop') as stop:
                 req = dict(_req('library', transcript=True), id='chat')
                 live = sq.LiveAgent()
@@ -214,7 +214,7 @@ class AgentReuseTests(unittest.TestCase):
                 live.last = 'a'
                 req['turns'][0].update(id='b' if change == 'answer' else 'a', answer='old')
                 req['turns'].append(dict(id='c', question='new'))
-                changes = dict(scope='selection', noteID='l2', transcript=False, id='other', extras=['l2'])
+                changes = dict(scope='selection', noteID='l2', transcript=False, web=True, id='other', extras=['l2'])
                 if change in changes:
                     req[change] = changes[change]
                 if change == 'size':
@@ -225,16 +225,17 @@ class AgentReuseTests(unittest.TestCase):
                 self.assertEqual(live.begin(cfg, ctx, prompt, 10000), prompt)
                 stop.assert_called_once()
 
-    def test_tool_results_are_incremental_and_not_kept_in_agent(self):
+    def test_lookup_reused_until_read_body_changes(self):
         import json
         from unittest.mock import Mock, patch
         from src.ai import cli_provider
         import side_question as sq
         req = dict(_req("course"), id="session")
         req['turns'][0]['id'] = 'turn'
-        results = ['{"read":"l2","kind":"summary"}', 'answer']
+        results = ['{"read":"l2","kind":"summary"}', 'answer', 'next']
         proc = Mock(stdout=iter(json.dumps(dict(event="result", result=dict(status="SUCCESS", response=r)))
                                 for r in results))
+        proc.poll.return_value = None
         live = sq.LiveAgent()
         with patch.object(sq, "launch", return_value=(proc, "initial")), patch.object(sq, "emit"), \
                 patch.object(cli_provider, "stop") as stop:
@@ -242,8 +243,81 @@ class AgentReuseTests(unittest.TestCase):
             payload = json.loads(proc.stdin.write.call_args.args[0])['message']['content']
             self.assertIn("PeerBody", payload)
             self.assertNotIn("AlphaBody", payload)
+            req['turns'][0]['answer'] = 'answer'
+            req['turns'].append(dict(id='two', question='again', sources=[], answer='next'))
+            config = dict(kind="agy", model="fixture")
+            sq.answer(FakeRepo(), req, config, live)
+            stop.assert_not_called()
+            self.assertNotIn("PeerBody", str(proc.stdin.write.call_args))
+            req['turns'].append(dict(id='three', question='again', sources=[]))
+            repo = FakeRepo()
+            row = list(repo.data['local:2'])
+            row[4] = '# PeerHead\nupdated'
+            repo.data['local:2'] = tuple(row)
+            ctx = Context(repo, req)
+            prompt = ctx.prompt()
+            self.assertEqual(live.begin(config, ctx, prompt, 10000), prompt)
             stop.assert_called_once_with(proc)
-            self.assertIsNone(live.proc)
+            live.close()
+
+    def test_search_is_brokered_once_for_every_provider(self):
+        from unittest.mock import patch
+        import side_question as sq
+        for provider in ('agy', 'claude', 'codex', 'deepseek'):
+            req = dict(_req(question='搜索 Python asyncio'), web=True)
+            query = '{"search":"Python asyncio"}'
+            with self.subTest(provider=provider), patch.object(sq, 'emit') as emit, \
+                    patch.object(sq, 'generate', side_effect=[query, query, 'answer']) as generate, \
+                    patch.object(sq, 'search_web', return_value=('result', ['https://example.org/'])) as search:
+                sq.answer(FakeRepo(), req, dict(kind=provider, model='fixture'))
+                search.assert_called_once_with('Python asyncio')
+                self.assertIn("result", generate.call_args_list[1].args[1])
+                emit.assert_any_call('webSource', 'https://example.org/')
+                emit.assert_any_call('answer', 'answer')
+
+    def test_codex_search_requires_a_completed_search_and_a_source(self):
+        import json
+        import side_question as sq
+        from unittest.mock import Mock, patch
+        from src.ai import cli_provider
+        def completed(**item):
+            return json.dumps(dict(type='item.completed', item=item)).encode()
+        answer = completed(type='agent_message', text='[docs](https://example.org/doc)')
+        proc = Mock(returncode=0)
+        proc.communicate.side_effect = [(answer, None),
+                                        (completed(type='web_search') + b'\n' + answer, None)]
+        with patch.dict(sq.os.environ, TAVILY_API_KEY=''), patch.object(sq, 'emit') as emit, \
+                patch.object(cli_provider, 'launch', return_value=proc) as launch, patch.object(cli_provider, 'stop'):
+            self.assertIn('未取得', sq.lookup_web('Python', 'Python 合成问题'))
+            sq.lookup_web('Python', 'Python 合成问题')
+            emit.assert_called_with('webSource', 'https://example.org/doc')
+            args = launch.call_args.args[1]
+            self.assertEqual(args[args.index('--web-search') + 1], 'live')
+            self.assertNotIn('合成问题', proc.communicate.call_args.args[0].decode())
+
+    def test_denied_search_does_not_send_note_or_credentials(self):
+        from unittest.mock import patch
+        import side_question as sq
+        for enabled, term, question in [
+            (False, 'Python', 'Python'), (True, 'AlphaBody', 'Python'),
+            (True, 'Python', 'Python@example.org'), (True, '12345', '学号12345'),
+            (True, 'secret', 'secret'), (True, 'Python', 'https://Python.org'),
+            (True, 'AlphaBody', '引用有答案吗')]:
+            req = dict(_req(question=question, sources=[dict(noteID='d1', quote='AlphaBody')]), web=enabled)
+            with patch.object(sq, 'emit'), patch.object(sq, 'search_web') as search, \
+                    patch.object(sq, 'generate', side_effect=['{"search":"' + term + '"}', 'answer']):
+                sq.answer(FakeRepo(), req, dict(kind='codex', model='fixture'))
+                search.assert_not_called()
+
+    def test_search_failure_does_not_switch_services_or_disclose_error(self):
+        from unittest.mock import patch
+        import side_question as sq
+        with patch.dict(sq.os.environ, TAVILY_API_KEY='fixture'), patch.object(sq, 'emit') as emit, \
+                patch('src.ai.tavily_enrichment.search_tavily', side_effect=OSError('fixture')), \
+                patch.object(sq, 'launch') as launch:
+            self.assertNotIn('fixture', sq.lookup_web('Python', 'Python'))
+            self.assertNotIn('fixture', str(emit.call_args_list))
+            launch.assert_not_called()
 
     def test_cache_usage_is_reported_only_when_measured(self):
         from side_question import event
@@ -330,7 +404,7 @@ class SideTurnTests(unittest.TestCase):
         process.wait.return_value = 0
         with patch.object(side_question, 'launch', return_value=(process, 'test')), \
                 patch.object(cli_provider, 'stop'), patch.object(side_question, 'emit') as emit:
-            self.assertEqual(side_question.generate(dict(kind='claude', model='default'), 'test', False, None), 'ok')
+            self.assertEqual(side_question.generate(dict(kind='claude', model='default'), 'test', None), 'ok')
         emit.assert_called_once_with('summary', 'abcdef')
 
     def test_api_reasoning_is_opt_in_and_bounded(self):
@@ -348,7 +422,7 @@ class SideTurnTests(unittest.TestCase):
             with patch.object(desktop_api, 'request', return_value=result), patch.object(side_question, 'emit') as emit:
                 default = desktop_api.Client(service).create(model='test', messages=[])
                 self.assertFalse(hasattr(default.choices[0].message, 'reasoning_content'))
-                self.assertEqual(side_question.generate(service, 'test', False, None), 'ok')
+                self.assertEqual(side_question.generate(service, 'test', None), 'ok')
                 emit.assert_called_once_with('summary', 'a' * 8000)
 
     def test_tool_scope_checked_before_any_read_and_not_forwarded(self):
@@ -407,7 +481,7 @@ class BoardTests(unittest.TestCase):
                  '{"read":"g3","kind":"figures","index":1}', 'done']
         with patch.object(side_question, 'generate', side_effect=calls) as model, patch.object(side_question, 'emit'):
             side_question.answer(repo, _req('note', figures=True, transcript=True), {'kind': 'agy'})
-        self.assertEqual([bool(c.args[3]) for c in model.call_args_list], [False, True, False, False])
+        self.assertEqual([bool(c.args[2]) for c in model.call_args_list], [False, True, False, False])
         repo.get_note_figure.assert_called_once_with(note_id='data:1', figure_id='#1')
 
     def test_codex_attachment_preserves_chat_options(self):
@@ -415,12 +489,12 @@ class BoardTests(unittest.TestCase):
         from unittest.mock import patch
         from src.ai import cli_provider
         with patch.object(cli_provider, 'launch', side_effect=InterruptedError) as launch, self.assertRaises(InterruptedError):
-            side_question.generate({'kind': 'codex', 'model': 'default'}, 'test', True,
+            side_question.generate({'kind': 'codex', 'model': 'default'}, 'test',
                                    {'data': 'YQ==', 'mime': 'image/jpeg'})
         args = launch.call_args.args[1]
         self.assertIn('--no-read-memories', args)
         self.assertNotIn('--model', args)
-        self.assertEqual(args[args.index('--web-search') + 1], 'live')
+        self.assertEqual(args[args.index('--web-search') + 1], 'disabled')
         self.assertIn('--image', args)
 
     def test_agy_requires_confirmed_read_before_showing_answer(self):
@@ -436,7 +510,7 @@ class BoardTests(unittest.TestCase):
                 patch.object(side_question.subprocess, 'Popen', return_value=process) as launch, \
                 patch.object(cli_provider, 'stop'), patch.object(side_question, 'emit') as emit, \
                 self.assertRaises(ValueError):
-            side_question.generate({'kind': 'agy', 'model': 'fixture'}, 'test', False,
+            side_question.generate({'kind': 'agy', 'model': 'fixture'}, 'test',
                                    {'data': 'YQ==', 'mime': 'image/jpeg'})
         emit.assert_not_called()
         args = launch.call_args.args[0]

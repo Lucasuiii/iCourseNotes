@@ -186,11 +186,23 @@
     const err = t.error ? String(t.error) : '';
     if (k.e !== err) { p.err.textContent = err; p.err.hidden = !err; k.e = err; }
     const refs = Array.isArray(t.references) ? t.references : [];
-    const rKey = JSON.stringify(refs);
+    const urls = Array.isArray(t.webSources) ? t.webSources : [];
+    const rKey = JSON.stringify([refs, urls]);
     if (k.r !== rKey) {
-      p.refs.hidden = refs.length === 0;
-      if (refs.length) { const l = document.createElement('span'); l.className = 'refs-l'; l.textContent = '参考'; p.refs.replaceChildren(l, ...refs.map(mkChip)); }
-      else p.refs.replaceChildren();
+      const chips = refs.map(mkChip);
+      for (const raw of urls) {
+        let url;
+        try { url = new URL(raw); } catch { continue; }
+        if (url.protocol !== 'https:' || url.username || url.password) continue;
+        const b = document.createElement('button');
+        b.className = 'chip'; b.dataset.link = url.href; b.title = url.href;
+        b.textContent = url.hostname;
+        chips.push(b);
+      }
+      p.refs.hidden = !chips.length;
+      const label = document.createElement('span');
+      label.className = 'refs-l'; label.textContent = '参考';
+      p.refs.replaceChildren(...(chips.length ? [label, ...chips] : []));
       k.r = rKey;
     }
     const fav = Boolean(t.favorite);

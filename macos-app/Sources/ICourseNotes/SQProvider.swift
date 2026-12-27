@@ -14,20 +14,20 @@ final class SQAgentSlot: Sendable {
         deinit { terminate() }
     }
 
-    private let idle = OSAllocatedUnfairLock<(PipePair, ContinuousClock.Instant)?>(initialState: nil)
+    private let idle = OSAllocatedUnfairLock<PipePair?>(initialState: nil)
 
     func take(environment: [String: String]) -> PipePair? {
         let saved = idle.withLock { state in
             defer { state = nil }
             return state
         }
-        guard let (pair, time) = saved, time.duration(to: .now) < .seconds(240),
+        guard let pair = saved,
               pair.process.isRunning, pair.process.environment == environment else { return nil }
         return pair
     }
 
     func store(_ pair: PipePair) {
-        idle.withLock { $0 = (pair, .now) }
+        idle.withLock { $0 = pair }
     }
 }
 
@@ -71,6 +71,9 @@ struct SQProvider: SQStreaming {
                 do {
                     var env = ProcessInfo.processInfo.environment.filter {
                         ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR"].contains($0.key)
+                    }
+                    if thread.web {
+                        env["TAVILY_API_KEY"] = ProcessInfo.processInfo.environment["TAVILY_API_KEY"]
                     }
                     env["PATH"] = bridge.executablePath
                     env["PYTHONDONTWRITEBYTECODE"] = "1"

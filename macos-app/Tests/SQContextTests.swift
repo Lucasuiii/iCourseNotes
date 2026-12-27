@@ -13,6 +13,32 @@ final class SQContextTests: XCTestCase {
         XCTAssertEqual(allowed, ["DB_ENCRYPTION_KEY": "synthetic"])
     }
 
+    @MainActor
+    func testChatSlotsFollowRecentThreadsAndForgetArchivedAgents() throws {
+        let session = SQSession()
+        func open(_ name: String) throws -> (UUID, SQAgentSlot) {
+            session.create(name)
+            session.current.draft = name
+            return (session.current.id, try XCTUnwrap(session.agentSlot(enabled: true, retry: false)))
+        }
+        let (a, first) = try open("A")
+        let (b, second) = try open("B")
+        _ = try open("C")
+        session.select(a)
+        XCTAssertTrue(session.agentSlot(enabled: true, retry: false) === first)
+        _ = try open("D")
+        session.select(b)
+        XCTAssertEqual(session.current.id, b)
+        XCTAssertFalse(session.agentSlot(enabled: true, retry: false) === second)
+        session.select(a)
+        XCTAssertTrue(session.agentSlot(enabled: true, retry: false) === first)
+        session.archive(a, true)
+        session.archive(a, false)
+        session.select(a)
+        XCTAssertEqual(session.current.id, a)
+        XCTAssertFalse(session.agentSlot(enabled: true, retry: false) === first)
+    }
+
     func testLivePipeHasOneOwnerAndResetsOnRetry() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

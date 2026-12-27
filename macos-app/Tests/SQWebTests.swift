@@ -227,6 +227,13 @@ final class SQWebTests: XCTestCase {
         let ref = try XCTUnwrap(SQSource.reference(String(try XCTUnwrap(links.first).dropFirst(5)), titles: ["d2":"课堂"]))
         XCTAssertEqual(ref.heading, "条件概率")
         XCTAssertNil(SQSource.reference("d9#条件概率", titles: ["d2":"课堂"]))
+        let count = try await view.evaluateJavaScript(#"""
+        window.update([{id:'web', answer:'ok', webSources:['https://example.org/doc','javascript:alert(1)','https://user@example.org/']}],false);
+        document.querySelector('.refs [data-link]').click();
+        document.querySelectorAll('.refs [data-link]').length
+        """#)
+        XCTAssertEqual(count as? Int, 1)
+        XCTAssertEqual(sink.events.last?["value"] as? String, "https://example.org/doc")
         try await load("reader.html", "!!window.ICSApp")
         _ = try await view.evaluateJavaScript(#"""
         ICSApp.load({summary:'## 第一章\n\n'+ '前文。\n\n'.repeat(50)+'### 2. 条件概率\n\n'+ '正文。\n\n'.repeat(30),title:'课堂'},

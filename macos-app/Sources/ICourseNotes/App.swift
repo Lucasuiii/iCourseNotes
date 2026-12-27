@@ -225,34 +225,18 @@ struct RootView: View {
                     .help("查看以前的识别队列")
                 }
             }
-            if reading && notesToolbar.questions.open && model.selectedNote != nil {
-                #if compiler(>=6.2)
-                if #available(macOS 26.0, *) {
-                    ToolbarItem(placement: .primaryAction) { questionTitle }
-                        .sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .primaryAction) { questionTitle }
-                }
-                #else
-                ToolbarItem(placement: .primaryAction) { questionTitle }
-                #endif
-            }
             ToolbarItemGroup(placement: .primaryAction) {
-                if model.bridge != nil, model.section == .notes {
-                    if notesToolbar.questions.open, let row = model.selectedNote {
-                        questionControls(row)
-                    }
+                if reading {
                     if notesToolbar.summaryOpen {
                         Button("返回正文", systemImage: "doc.text") { notesToolbar.onToggleSummary?() }
                             .help("返回正文")
-                    } else {
-                        Button { notesToolbar.questions.open.toggle() } label: {
-                            Label(notesToolbar.questions.open ? "关闭随读提问" : "随读提问",
-                                  systemImage: notesToolbar.questions.open ? "questionmark.bubble.fill" : "questionmark.bubble")
+                    } else if !notesToolbar.questions.open {
+                        Button { notesToolbar.questions.open = true } label: {
+                            Label("随读提问", systemImage: "questionmark.bubble")
                         }
                         .keyboardShortcut("j", modifiers: [.command, .option])
                         .disabled(model.selectedNote == nil)
-                        .help(notesToolbar.questions.open ? "关闭随读提问（⌘⌥J）" : "随读提问（⌘⌥J）")
+                        .help("随读提问（⌘⌥J）")
                     }
                     Menu {
                         Button("当前笔记导出…", systemImage: "square.and.arrow.up") { model.showCurrentExport = true }
@@ -298,6 +282,18 @@ struct RootView: View {
                 .menuIndicator(.hidden).help("外观")
                 .accessibilityValue("\(appearance.title)，\(model.accent.title)")
             }
+            if reading, notesToolbar.questions.open, let row = model.selectedNote {
+                #if compiler(>=6.2)
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .primaryAction) { questionHeader(row) }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .primaryAction) { questionHeader(row) }
+                }
+                #else
+                ToolbarItem(placement: .primaryAction) { questionHeader(row) }
+                #endif
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if model.bridge != nil {
@@ -329,32 +325,37 @@ struct RootView: View {
         }
     }
 
-    private var questionTitle: some View {
+    private func questionHeader(_ row: NoteRow) -> some View {
         let chat = notesToolbar.questions
         let title = chat.current.turns.isEmpty ? "随读提问" : chat.current.title
-        // Reserve the trailing five compact toolbar buttons and their margins.
-        let width = max(80, notesToolbar.questionPanelWidth - 196)
-        return HStack(spacing: 0) {
-            Menu {
-                Button("关闭随读提问", systemImage: "xmark") { chat.open = false }
-            } label: {
-                Text(title).font(.headline).lineLimit(1)
+        return HStack(spacing: 6) {
+            Divider().frame(height: 40)
+            HStack(spacing: 6) {
+                Image(systemName: "plus.bubble")
+                Text(title).lineLimit(1).help(title)
+                Spacer(minLength: 0)
+                Button { chat.open = false } label: {
+                    Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary)
+                        .frame(width: 22, height: 24).contentShape(Rectangle())
+                }.help("关闭随读提问")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize(horizontal: false, vertical: true)
-            .help(title + " · 关闭随读提问")
+            .padding(.leading, 10).padding(.trailing, 3)
+            .frame(maxWidth: 238, minHeight: 28)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+            Button { chat.create(row.id) } label: {
+                Image(systemName: "plus").frame(width: 26, height: 28).contentShape(Rectangle())
+            }.disabled(chat.busy || !chat.ready).help("为当前笔记新建对话")
+            Spacer(minLength: 0)
+            Button { chat.showHistory = true } label: {
+                Image(systemName: "clock.arrow.circlepath").frame(width: 26, height: 28).contentShape(Rectangle())
+            }.disabled(chat.busy || !chat.ready).help("对话历史与收藏")
+            Button { chat.open = false } label: {
+                Image(systemName: "sidebar.trailing").frame(width: 28, height: 28)
+                    .background(.primary.opacity(0.055), in: Circle())
+            }.keyboardShortcut("j", modifiers: [.command, .option]).help("收起随读提问（⌘⌥J）")
         }
-        .frame(width: width, alignment: .leading)
-    }
-
-    @ViewBuilder private func questionControls(_ row: NoteRow) -> some View {
-        let chat = notesToolbar.questions
-        Button { chat.create(row.id) } label: { Label("新建对话", systemImage: "plus") }
-            .disabled(chat.busy || !chat.ready)
-            .help("为当前笔记新建对话")
-        Button { chat.showHistory = true } label: { Label("对话历史与收藏", systemImage: "clock.arrow.circlepath") }
-            .disabled(chat.busy || !chat.ready)
-            .help("对话历史与收藏")
+        .buttonStyle(.plain)
+        .frame(width: max(260, notesToolbar.questionPanelWidth - 7))
     }
 
     @ViewBuilder private var appearanceOptions: some View {

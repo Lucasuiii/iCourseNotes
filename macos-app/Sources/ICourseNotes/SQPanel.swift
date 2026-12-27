@@ -70,15 +70,11 @@ struct SQPanel: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Button { context.toggle() } label: {
-                HStack {
-                    Image(systemName: "doc.text")
-                    Text(titles[session.current.contextNote] ?? "笔记不可用").lineLimit(1)
-                    Spacer()
-                    if session.usage > 0 { Text("上次 \(session.usage.formatted()) 字").monospacedDigit() }
-                    Image(systemName: "slider.horizontal.3")
-                }.font(.caption).foregroundStyle(.secondary)
-            }.help("上下文与工具权限 · 上次发送的文本字数").popover(isPresented: $context) { contextOptions }
+            if session.current.scope == "selection" || row.id != session.current.contextNote || !session.current.extras.isEmpty {
+                Button { context = true } label: {
+                    Label(contextLabel, systemImage: "doc.text").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             if !session.current.sources.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -100,19 +96,31 @@ struct SQPanel: View {
             TextField("针对笔记提问…", text: $session.current.draft, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(2...7).focused($focused)
                 .onSubmit { send() }
-            HStack {
+            HStack(spacing: 9) {
+                Button { context.toggle() } label: {
+                    Image(systemName: "plus").font(.system(size: 16))
+                        .frame(width: 24, height: 26).contentShape(Rectangle())
+                }
+                .help("参考其他笔记与工具权限")
+                .accessibilityLabel("上下文与工具权限")
+                .popover(isPresented: $context) { contextOptions }
+                Spacer(minLength: 0)
+                if session.usage > 0 {
+                    Text("\(session.usage.formatted(.number.notation(.compactName))) 字")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize()
+                        .help("上次发送 \(session.usage.formatted()) 字")
+                }
                 Button { settings.toggle() } label: {
                     HStack(spacing: 5) {
                         Text(displayName).lineLimit(1)
                         Image(systemName: "chevron.down").font(.caption2)
                     }.foregroundStyle(.secondary)
                 }.popover(isPresented: $settings) { modelOptions }
-                Spacer()
                 Button {
                     if session.busy { session.stop() } else { send() }
                 } label: {
                     Image(systemName: session.busy ? "stop.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 26)).foregroundStyle(Color.accentColor)
+                        .font(.system(size: 28)).foregroundStyle(.primary)
                 }
                 .help(session.busy ? "停止生成" : "发送 ⌘↩")
                 .keyboardShortcut(.return, modifiers: .command)
@@ -120,8 +128,12 @@ struct SQPanel: View {
             }
         }
         .buttonStyle(.plain).padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
+        .background {
+            RoundedRectangle(cornerRadius: 20)
+                .fill(Color(nsColor: .textBackgroundColor).opacity(0.74))
+                .shadow(color: .black.opacity(0.055), radius: 7, y: 2)
+        }
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.09)))
     }
 
     private func loadProfiles() async {
@@ -161,8 +173,16 @@ struct SQPanel: View {
         }.padding().frame(width: 350)
     }
 
+    private var contextLabel: String {
+        if session.current.scope == "selection" { return "仅引用与对话" }
+        let name = titles[session.current.contextNote] ?? "笔记不可用"
+        let count = session.current.extras.count
+        return count == 0 ? name : "\(name) + \(count) 篇"
+    }
+
     private var contextOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Label(contextLabel, systemImage: "doc.text").font(.headline).lineLimit(2)
             if row.id != session.current.contextNote {
                 Button("切换到当前阅读的笔记") {
                     session.current.contextID = row.id

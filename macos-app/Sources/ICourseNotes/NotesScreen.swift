@@ -3,6 +3,7 @@ import SwiftUI
 struct NotesScreen: View {
     @AppStorage("questionWidth") private var questionWidth = 390.0
     @State private var dragWidth: Double?
+    @State private var initialPanelWidth: CGFloat?
     @State private var profile: GitHubProfile?
 
     @Environment(AppModel.self) private var model
@@ -143,7 +144,7 @@ struct NotesScreen: View {
                 onOpenRelatedTarget: handleOpenRelatedTarget,
                 onReloadNote: reloadNote
             )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: toolbarBridge.questions.open ? 420 : 0, maxWidth: .infinity, maxHeight: .infinity)
             if toolbarBridge.questions.open, let bridge = model.bridge, let row = model.selectedNote {
                 questionSidebar(bridge, row)
             }
@@ -342,8 +343,16 @@ struct NotesScreen: View {
                         if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                     }
                     .gesture(DragGesture(coordinateSpace: .global)
-                        .onChanged { dragWidth = min(720, max(300, questionWidth - $0.translation.width)) }
-                        .onEnded { _ in questionWidth = dragWidth ?? questionWidth; dragWidth = nil })
+                        .onChanged { drag in
+                            let start = initialPanelWidth ?? toolbarBridge.questionPanelWidth
+                            initialPanelWidth = start
+                            dragWidth = min(720, max(300, start - drag.translation.width))
+                        }
+                        .onEnded { _ in
+                            questionWidth = dragWidth ?? questionWidth
+                            initialPanelWidth = nil
+                            dragWidth = nil
+                        })
             }
             SQPanel(session: chat, bridge: bridge, row: row, reader: toolbarBridge.readerSession) { source in
                 let firstLine = source.quote.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""

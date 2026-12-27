@@ -317,6 +317,43 @@ class ContextPermissionTests(unittest.TestCase):
         lib_ctx = side_context.Context(repo, _thread('library', 'data:101'))
         self.assertIn('OTHER_COURSE_SECRET', lib_ctx.read({'read': 'data:202', 'kind': 'summary', 'offset': 0})[1])
 
+    def test_side_history_and_board_reading_integration(self):
+        p1, p2, p3 = _patch_repo_backend()
+        with tempfile.TemporaryDirectory() as tmp, p1, p2, p3:
+            ws = Path(tmp)
+            _write_settings(ws)
+            repo = qw.QuestionRepository(ws)
+            thread = _thread('course', 'data:101', figures=True, question='再解释一下图一')
+            thread['turns'] = [
+                {
+                    'id': 't1', 'question': '第一问', 'answer': '第一答',
+                    'sources': [{'noteID': 'data:202', 'quote': 'OLD_NOTE_QUOTE'}],
+                },
+                {
+                    'id': 't2', 'question': '失败问', 'answer': 'FAILED_ANSWER',
+                    'error': 'boom', 'sources': [],
+                },
+                {
+                    'id': 't3', 'question': '再解释一下图一', 'answer': '',
+                    'sources': [{'noteID': '', 'replyID': 't1', 'quote': 'REPLY_FOLLOWUP_QUOTE'}],
+                },
+            ]
+            ctx = side_context.Context(repo, thread)
+            prompt = ctx.prompt()
+            self.assertIn('第一问', prompt)
+            self.assertIn('REPLY_FOLLOWUP_QUOTE', prompt)
+            self.assertNotIn('OLD_NOTE_QUOTE', prompt)
+            self.assertNotIn('FAILED_ANSWER', prompt)
+
+            label, text, rid = ctx.read({'read': 'data:101', 'kind': 'figures', 'offset': 0})
+            self.assertEqual(rid, 'data:101')
+            self.assertIn('板书', label)
+            self.assertIn('图1 ALPHA_FIG_SECRET', text)
+            board = repo.get_note_figure(note_id=ctx.notes[rid]['note_id'], figure_id='#1')
+            self.assertEqual(board['mime'], 'image/png')
+            self.assertIsInstance(board['data'], str)
+            base64.b64decode(board['data'], validate=True)
+
     def test_permissions_with_synthetic_backend(self):
         p1, p2, p3 = _patch_repo_backend()
         with tempfile.TemporaryDirectory() as tmp, p1, p2, p3:
@@ -416,6 +453,253 @@ class WorkerProtocolTests(unittest.TestCase):
             )
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(json.loads(ok.stdout.splitlines()[-1]), {'kind': 'answer', 'text': 'agy:gemini-4-neon-medium'})
+
+
+class _FakeLiveAgent:
+    def __init__(self, persistent=False):
+        self.persistent = persistent
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
+class TavilyAndLiveAgentTests(unittest.TestCase):
+    def test_tavily_opt_in_settings_env_and_redaction(self):
+        env_key = 'tvly-env-secret-123456'
+        cfg_key = 'tvly-cfg-secret-654321'
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            _write_settings(
+                ws,
+                ai={'primary': 'ds', 'services': [{'id': 'ds', 'name': f'DS {env_key}', 'kind': 'deepseek', 'base': 'https://api.deepseek.com/v1', 'key': _FAKE_API_KEY, 'model': 'deepseek-chat', 'maxTokens': 4096}]},
+                values={'TAVILY_API_KEY': cfg_key},
+            )
+            seen = []
+
+            def fake_answer(repo, thread, config):
+                seen.append((config['kind'], os.environ.get('TAVILY_API_KEY')))
+                print(json.dumps({'kind': 'answer', 'text': f'{cfg_key} {env_key}'}, ensure_ascii=False))
+
+            with patch.dict(os.environ, {'TAVILY_API_KEY': env_key}, clear=False), \
+                 patch.object(side_question, 'answer', side_effect=fake_answer), \
+                 patch.object(agy_provider, 'find_agy_executable', return_value=None), \
+                 patch.object(cli_provider, 'executable', side_effect=RuntimeError('missing')):
+                self.assertNotIn(env_key, json.dumps(qw.models(ws), ensure_ascii=False))
+                for model_id, web in (
+                    ('service:ds', False),
+                    ('service:ds', True),
+                    ('agy:gemini-4-neon-medium', True),
+                    ('codex:default', True),
+                    ('claude:default', True),
+                ):
+                    thread = _thread('selection', 'data:101')
+                    thread['web'] = web
+                    req = json.dumps({'workspacePath': str(ws), 'thread': thread, 'modelId': model_id, 'effort': None})
+                    out = io.StringIO()
+                    with patch.object(sys, 'stdout', out):
+                        qw.run_request(req)
+                    self.assertNotIn(cfg_key, out.getvalue())
+                    self.assertNotIn(env_key, out.getvalue())
+                self.assertEqual(os.environ.get('TAVILY_API_KEY'), env_key)
+
+            self.assertEqual(seen, [
+                ('deepseek', None),
+                ('deepseek', cfg_key),
+                ('agy', cfg_key),
+                ('codex', cfg_key),
+                ('claude', cfg_key),
+            ])
+
+            # Env fallback when settings lacks TAVILY_API_KEY.
+            ws2 = Path(tmp) / 'ws2'
+            ws2.mkdir()
+            _write_settings(ws2)
+            fallback_seen = []
+
+            def fake_env_answer(repo, thread, config):
+                fallback_seen.append(os.environ.get('TAVILY_API_KEY'))
+                print(json.dumps({'kind': 'answer', 'text': 'ok'}))
+
+            thread = _thread('selection', 'data:101')
+            thread['web'] = True
+            req = json.dumps({'workspacePath': str(ws2), 'thread': thread, 'modelId': 'agy:gemini-4-neon-medium', 'effort': None})
+            with patch.dict(os.environ, {'TAVILY_API_KEY': env_key}, clear=False), \
+                 patch.object(side_question, 'answer', side_effect=fake_env_answer), \
+                 patch.object(sys, 'stdout', io.StringIO()):
+                qw.run_request(req)
+                self.assertEqual(os.environ.get('TAVILY_API_KEY'), env_key)
+            self.assertEqual(fallback_seen, [env_key])
+
+    def test_live_agent_repeated_lines_fresh_repo_and_tavily_restore(self):
+        env_key = 'tvly-live-secret-999999'
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            _write_settings(ws)
+            agents, repos, lives, tavily_seen = [], [], [], []
+
+            def make_live(persistent=False):
+                agent = _FakeLiveAgent(persistent=persistent)
+                agents.append(agent)
+                return agent
+
+            def fake_answer(repo, thread, config, live=None):
+                repos.append(repo)
+                lives.append(live)
+                tavily_seen.append(os.environ.get('TAVILY_API_KEY'))
+                print(json.dumps({'kind': 'answer', 'text': thread['turns'][-1]['question']}))
+
+            t1 = _thread('selection', 'data:101', question='q1')
+            t2 = _thread('selection', 'data:101', question='q2')
+            t2['web'] = True
+            stream_in = ''.join(
+                json.dumps({'workspacePath': str(ws), 'thread': t, 'modelId': m, 'effort': None}) + '\n'
+                for t, m in ((t1, 'agy:gemini-4-neon-medium'), (t2, 'codex:default'))
+            )
+            out = io.StringIO()
+            with patch.dict(os.environ, {'TAVILY_API_KEY': env_key}, clear=False), \
+                 patch.object(side_question, 'LiveAgent', side_effect=make_live, create=True), \
+                 patch.object(side_question, 'answer', side_effect=fake_answer), \
+                 patch.object(sys, 'stdin', io.StringIO(stream_in)), \
+                 patch.object(sys, 'stdout', out):
+                rc = qw.main(['--live-agent'])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(agents), 1)
+            self.assertTrue(agents[0].persistent)
+            self.assertEqual(agents[0].closed, 1)
+            self.assertEqual(len(repos), 2)
+            self.assertIsNot(repos[0], repos[1])
+            self.assertIs(lives[0], agents[0])
+            self.assertIs(lives[1], agents[0])
+            self.assertEqual(tavily_seen, [None, env_key])
+            events = [json.loads(line) for line in out.getvalue().splitlines()]
+            self.assertEqual(events, [{'kind': 'answer', 'text': 'q1'}, {'kind': 'answer', 'text': 'q2'}])
+
+    def test_live_agent_rejects_binding_mismatch_and_disallowed_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws1, ws2 = Path(tmp) / 'ws1', Path(tmp) / 'ws2'
+            ws1.mkdir()
+            ws2.mkdir()
+            _write_settings(ws1, ai={'services': [
+                {'id': 'local-agy', 'name': 'AGY', 'kind': 'antigravity', 'base': '', 'key': '', 'model': 'gemini-4-neon-medium'},
+                {'id': 'local-codex', 'name': 'Codex', 'kind': 'codex', 'base': '', 'key': '', 'model': 'default'},
+            ]})
+            _write_settings(ws2)
+
+            # Disallowed models in personal workspace.
+            for bad_model in ('service:local-agy', 'service:local-codex', 'claude:default'):
+                agents = []
+                req = json.dumps({'workspacePath': str(ws1), 'thread': _thread('selection'), 'modelId': bad_model, 'effort': None}) + '\n'
+                out = io.StringIO()
+                with patch.object(side_question, 'LiveAgent', side_effect=lambda persistent=False: (a := _FakeLiveAgent(persistent), agents.append(a))[0], create=True), \
+                     patch.object(side_question, 'answer', side_effect=AssertionError('must not run')), \
+                     patch.object(sys, 'stdin', io.StringIO(req)), \
+                     patch.object(sys, 'stdout', out):
+                    self.assertEqual(qw.main(['--live-agent']), 1)
+                self.assertEqual(json.loads(out.getvalue())['kind'], 'error')
+                self.assertEqual(agents[0].closed, 1)
+
+            # Project workspace rejected (both explicit and implicit via DB_ENCRYPTION_KEY).
+            proj_ws = Path(tmp) / 'proj'
+            proj_ws.mkdir()
+            _write_settings(proj_ws, values={'DB_ENCRYPTION_KEY': _FAKE_DB_KEY})
+            req = json.dumps({'workspacePath': str(proj_ws), 'thread': _thread('selection'), 'modelId': 'agy:gemini-4-neon-medium', 'effort': None}) + '\n'
+            out = io.StringIO()
+            with patch.object(side_question, 'LiveAgent', side_effect=_FakeLiveAgent, create=True), \
+                 patch.object(side_question, 'answer', side_effect=AssertionError('must not run')), \
+                 patch.object(sys, 'stdin', io.StringIO(req)), \
+                 patch.object(sys, 'stdout', out):
+                self.assertEqual(qw.main(['--live-agent']), 1)
+            self.assertEqual(json.loads(out.getvalue())['kind'], 'error')
+
+            # Workspace mismatch and thread ID mismatch after binding.
+            t_other = _thread('selection', question='q2')
+            t_other['id'] = 'thread-2'
+            for bad_ws, bad_thread in ((ws2, _thread('selection', question='q2')), (ws1, t_other)):
+                agents = []
+                calls = []
+                inp = (
+                    json.dumps({'workspacePath': str(ws1), 'thread': _thread('selection', question='q1'), 'modelId': 'agy:gemini-4-neon-medium', 'effort': None}) + '\n'
+                    + json.dumps({'workspacePath': str(bad_ws), 'thread': bad_thread, 'modelId': 'agy:gemini-4-neon-medium', 'effort': None}) + '\n'
+                )
+                out = io.StringIO()
+
+                def fake_ok(repo, thread, config, live=None):
+                    calls.append(thread['turns'][-1]['question'])
+                    print(json.dumps({'kind': 'answer', 'text': 'first'}))
+
+                with patch.object(side_question, 'LiveAgent', side_effect=lambda persistent=False: (a := _FakeLiveAgent(persistent), agents.append(a))[0], create=True), \
+                     patch.object(side_question, 'answer', side_effect=fake_ok), \
+                     patch.object(sys, 'stdin', io.StringIO(inp)), \
+                     patch.object(sys, 'stdout', out):
+                    self.assertEqual(qw.main(['--live-agent']), 1)
+                self.assertEqual(calls, ['q1'])
+                self.assertEqual(agents[0].closed, 1)
+                self.assertEqual([json.loads(l)['kind'] for l in out.getvalue().splitlines()], ['answer', 'error'])
+
+    def test_live_agent_terminal_guarantees_and_bad_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            _write_settings(ws)
+            req = json.dumps({'workspacePath': str(ws), 'thread': _thread('selection'), 'modelId': 'agy:gemini-4-neon-medium', 'effort': None}) + '\n'
+
+            for fake_fn, expected_rc, expected_kinds in (
+                (lambda repo, thread, config, live=None: None, 1, ['error']),
+                (lambda repo, thread, config, live=None: print(json.dumps({'kind': 'error', 'text': 'raw'})), 1, ['error']),
+                (lambda repo, thread, config, live=None: (print(json.dumps({'kind': 'answer', 'text': 'ok'})), (_ for _ in ()).throw(RuntimeError('after'))), 1, ['answer']),
+            ):
+                agents = []
+                out = io.StringIO()
+                with patch.object(side_question, 'LiveAgent', side_effect=lambda persistent=False: (a := _FakeLiveAgent(persistent), agents.append(a))[0], create=True), \
+                     patch.object(side_question, 'answer', side_effect=fake_fn), \
+                     patch.object(sys, 'stdin', io.StringIO(req)), \
+                     patch.object(sys, 'stdout', out):
+                    self.assertEqual(qw.main(['--live-agent']), expected_rc)
+                self.assertEqual([json.loads(l)['kind'] for l in out.getvalue().splitlines()], expected_kinds)
+                self.assertEqual(agents[0].closed, 1)
+
+            out = io.StringIO()
+            with patch.object(sys, 'stdout', out):
+                self.assertEqual(qw.main(['--unknown']), 1)
+            self.assertEqual(json.loads(out.getvalue())['kind'], 'error')
+
+    def test_module_cli_live_agent_subprocess(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / 'ws'
+            ws.mkdir()
+            shim = Path(tmp) / 'shim'
+            shim.mkdir()
+            (shim / 'sitecustomize.py').write_text(
+                'import json\n'
+                'from src.ai import side_question\n'
+                'class _Live:\n'
+                '    def __init__(self, persistent=False): self.persistent = persistent; self.n = 0\n'
+                '    def close(self): pass\n'
+                'def _ans(repo, thread, config, live=None):\n'
+                '    live.n += 1\n'
+                '    print(json.dumps({"kind": "answer", "text": f"{live.persistent}:{live.n}:{id(repo)}:{thread[\'turns\'][-1][\'question\']}"}), flush=True)\n'
+                'side_question.LiveAgent = _Live\n'
+                'side_question.answer = _ans\n',
+                encoding='utf-8',
+            )
+            inp = ''.join(
+                json.dumps({'workspacePath': str(ws), 'thread': _thread('selection', question=q), 'modelId': 'agy:gemini-4-neon-medium', 'effort': None}) + '\n'
+                for q in ('first', 'second')
+            )
+            proc = subprocess.run(
+                [sys.executable, '-m', 'windows_app.question_worker', '--live-agent'],
+                input=inp, text=True, encoding='utf-8', capture_output=True,
+                env=dict(os.environ, PYTHONPATH=f'{shim}{os.pathsep}{repo_root}'), cwd=str(repo_root), timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            events = [json.loads(line) for line in proc.stdout.splitlines()]
+            self.assertEqual([e['kind'] for e in events], ['answer', 'answer'])
+            p1, n1, r1, q1 = events[0]['text'].split(':')
+            p2, n2, r2, q2 = events[1]['text'].split(':')
+            self.assertEqual((p1, n1, q1, p2, n2, q2), ('True', '1', 'first', 'True', '2', 'second'))
+            self.assertNotEqual(r1, r2)
 
 
 if __name__ == '__main__':

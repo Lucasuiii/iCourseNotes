@@ -10,8 +10,9 @@ import threading
 import time
 import unittest
 
-from windows_app.questions import QUESTION_TIMEOUT_SECONDS, QuestionService
+from windows_app.questions import MAX_AGENT_SLOTS, QUESTION_TIMEOUT_SECONDS, QuestionService
 from windows_app.rpc_errors import APP_ERROR, INVALID_PARAMS, RpcError
+from windows_app.settings import Settings
 
 
 def _sample_thread(tid: str = 't1', note_id: str = 'n1', updated: int = 1735281707123) -> dict:
@@ -194,6 +195,7 @@ class QuestionServiceTests(unittest.TestCase):
             ('question.start', {'requestId': 'r1', 'thread': _sample_thread(), 'modelId': 'm1', 'effort': None}),
             ('question.poll', {'requestId': 'r1'}),
             ('question.stop', {'requestId': 'r1'}),
+            ('question.release', {'threadId': 't1'}),
         ):
             for bad_token in (None, '', 'wrong-token', 123, str(self.ws)):
                 params = dict(extra)
@@ -671,6 +673,317 @@ class QuestionServiceTests(unittest.TestCase):
         finally:
             if child_handle2 is not None:
                 child_handle2.Close()
+
+    def _live_worker_script(self) -> str:
+        return (
+            'import json, os, sys\n'
+            'live = "--live-agent" in sys.argv[1:]\n'
+            'scratch = os.environ.get("TMPDIR") or os.environ.get("TEMP") or ""\n'
+            'turn = 0\n'
+            'for line in sys.stdin:\n'
+            '    line = line.strip()\n'
+            '    if not line:\n'
+            '        continue\n'
+            '    req = json.loads(line)\n'
+            '    turn += 1\n'
+            '    q = req["thread"]["turns"][-1]["question"]\n'
+            '    if q == "emit-error":\n'
+            '        print(json.dumps({"kind": "error", "text": "boom"}), flush=True)\n'
+            '        if not live:\n'
+            '            break\n'
+            '        continue\n'
+            '    info = {"pid": os.getpid(), "live": live, "turn": turn, "scratch": scratch, "tid": req["thread"]["id"]}\n'
+            '    print(json.dumps({"kind": "partial", "text": "p"}), flush=True)\n'
+            '    print(json.dumps({"kind": "answer", "text": json.dumps(info)}), flush=True)\n'
+            '    if not live:\n'
+            '        break\n'
+        )
+
+    @staticmethod
+    def _thread_q(tid: str, question: str) -> dict:
+        thr = _sample_thread(tid)
+        thr['turns'][0]['question'] = question
+        return thr
+
+    def test_release_and_retry_param_validation(self) -> None:
+        svc = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()])
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        for bad_tid in (None, '', '   ', 123, 'x' * 129):
+            params = {'workspace': tok}
+            if bad_tid is not None:
+                params['threadId'] = bad_tid
+            with self.assertRaises(RpcError) as ctx:
+                h['question.release'](params)
+            self.assertEqual(ctx.exception.code, INVALID_PARAMS)
+
+        for bad_retry in ('true', 1, None, []):
+            with self.assertRaises(RpcError) as ctx:
+                h['question.start']({
+                    'workspace': tok,
+                    'requestId': 'bad-retry',
+                    'thread': _sample_thread('t1'),
+                    'modelId': 'agy:default',
+                    'effort': None,
+                    'retry': bad_retry,
+                })
+            self.assertEqual(ctx.exception.code, INVALID_PARAMS)
+
+        # Idempotent on unknown threadId.
+        self.assertEqual(h['question.release']({'workspace': tok, 'threadId': 'missing'}), {})
+
+    def test_live_agent_reuse_for_personal_direct_agy_and_codex_with_per_slot_scratch(self) -> None:
+        svc = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()])
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        h['question.start']({'workspace': tok, 'requestId': 'a1', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        ev_a1 = _poll_until_done(h, tok, 'a1')
+        info_a1 = json.loads(ev_a1[-1]['text'])
+        self.assertTrue(info_a1['live'])
+        self.assertEqual(info_a1['turn'], 1)
+        self.assertTrue(Path(info_a1['scratch']).is_dir())
+
+        h['question.start']({'workspace': tok, 'requestId': 'a2', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        ev_a2 = _poll_until_done(h, tok, 'a2')
+        info_a2 = json.loads(ev_a2[-1]['text'])
+        self.assertEqual(info_a2['pid'], info_a1['pid'])
+        self.assertEqual(info_a2['turn'], 2)
+        self.assertEqual(info_a2['scratch'], info_a1['scratch'])
+
+        # Separate thread using codex gets its own reusable worker and scratch directory.
+        h['question.start']({'workspace': tok, 'requestId': 'b1', 'thread': _sample_thread('B'), 'modelId': 'codex:default', 'effort': 'low'})
+        info_b1 = json.loads(_poll_until_done(h, tok, 'b1')[-1]['text'])
+        self.assertTrue(info_b1['live'])
+        self.assertNotEqual(info_b1['pid'], info_a1['pid'])
+        self.assertNotEqual(info_b1['scratch'], info_a1['scratch'])
+
+        h['question.start']({'workspace': tok, 'requestId': 'b2', 'thread': _sample_thread('B'), 'modelId': 'codex:default', 'effort': 'low'})
+        info_b2 = json.loads(_poll_until_done(h, tok, 'b2')[-1]['text'])
+        self.assertEqual(info_b2['pid'], info_b1['pid'])
+        self.assertEqual(info_b2['turn'], 2)
+
+        # close() disposes idle pooled workers and removes per-slot scratch dirs.
+        svc.close()
+        self.assertFalse(Path(info_a1['scratch']).exists())
+        self.assertFalse(Path(info_b1['scratch']).exists())
+
+    def test_lru_cap_three_evicts_least_recently_used(self) -> None:
+        self.assertEqual(MAX_AGENT_SLOTS, 3)
+        svc = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()])
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        infos = {}
+        for tid in ('A', 'B', 'C'):
+            h['question.start']({'workspace': tok, 'requestId': f'{tid}-1', 'thread': _sample_thread(tid), 'modelId': 'agy:default', 'effort': None})
+            infos[tid] = json.loads(_poll_until_done(h, tok, f'{tid}-1')[-1]['text'])
+
+        # Touch A so LRU order becomes B (oldest), C, A (newest).
+        h['question.start']({'workspace': tok, 'requestId': 'A-2', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        a2 = json.loads(_poll_until_done(h, tok, 'A-2')[-1]['text'])
+        self.assertEqual(a2['pid'], infos['A']['pid'])
+
+        # Starting D must evict B and clean up B's scratch dir.
+        h['question.start']({'workspace': tok, 'requestId': 'D-1', 'thread': _sample_thread('D'), 'modelId': 'codex:default', 'effort': None})
+        d1 = json.loads(_poll_until_done(h, tok, 'D-1')[-1]['text'])
+        self.assertTrue(d1['live'])
+        self.assertFalse(Path(infos['B']['scratch']).exists())
+
+        # C and A are still warm.
+        h['question.start']({'workspace': tok, 'requestId': 'C-2', 'thread': _sample_thread('C'), 'modelId': 'agy:default', 'effort': None})
+        h['question.start']({'workspace': tok, 'requestId': 'A-3', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        self.assertEqual(json.loads(_poll_until_done(h, tok, 'C-2')[-1]['text'])['pid'], infos['C']['pid'])
+        self.assertEqual(json.loads(_poll_until_done(h, tok, 'A-3')[-1]['text'])['pid'], infos['A']['pid'])
+
+        # Asking B again spawns a brand new worker.
+        h['question.start']({'workspace': tok, 'requestId': 'B-2', 'thread': _sample_thread('B'), 'modelId': 'agy:default', 'effort': None})
+        b2 = json.loads(_poll_until_done(h, tok, 'B-2')[-1]['text'])
+        self.assertEqual(b2['turn'], 1)
+        self.assertNotEqual(b2['pid'], infos['B']['pid'])
+
+    def test_retry_release_and_noneligible_evict_previous_slot(self) -> None:
+        svc = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()])
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        # Start A -> retry=True invalidates previous slot and spawns a fresh one.
+        h['question.start']({'workspace': tok, 'requestId': 'r1', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        i1 = json.loads(_poll_until_done(h, tok, 'r1')[-1]['text'])
+        h['question.start']({'workspace': tok, 'requestId': 'r2', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None, 'retry': True})
+        i2 = json.loads(_poll_until_done(h, tok, 'r2')[-1]['text'])
+        self.assertTrue(i2['live'])
+        self.assertEqual(i2['turn'], 1)
+        self.assertNotEqual(i2['pid'], i1['pid'])
+        self.assertFalse(Path(i1['scratch']).exists())
+
+        # Non-eligible models run one-shot and evict the previous slot.
+        for idx, model_id in enumerate(('service:agy-custom', 'claude:default', 'openai:gpt-x', 'agy:')):
+            h['question.start']({'workspace': tok, 'requestId': f'warm-{idx}', 'thread': _sample_thread('A'), 'modelId': 'codex:default', 'effort': None})
+            warm = json.loads(_poll_until_done(h, tok, f'warm-{idx}')[-1]['text'])
+            self.assertTrue(warm['live'])
+            h['question.start']({'workspace': tok, 'requestId': f'ne-{idx}', 'thread': _sample_thread('A'), 'modelId': model_id, 'effort': None})
+            ne = json.loads(_poll_until_done(h, tok, f'ne-{idx}')[-1]['text'])
+            self.assertFalse(ne['live'])
+            self.assertFalse(Path(warm['scratch']).exists())
+
+        # question.release evicts and cleans scratch.
+        h['question.start']({'workspace': tok, 'requestId': 'rel-1', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        rel1 = json.loads(_poll_until_done(h, tok, 'rel-1')[-1]['text'])
+        self.assertEqual(h['question.release']({'workspace': tok, 'threadId': 'A'}), {})
+        self.assertFalse(Path(rel1['scratch']).exists())
+        h['question.start']({'workspace': tok, 'requestId': 'rel-2', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        rel2 = json.loads(_poll_until_done(h, tok, 'rel-2')[-1]['text'])
+        self.assertEqual(rel2['turn'], 1)
+        self.assertNotEqual(rel2['pid'], rel1['pid'])
+
+    def test_managed_and_project_modes_disable_reuse_and_evict(self) -> None:
+        svc = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()])
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        # Personal mode initially reuses.
+        h['question.start']({'workspace': tok, 'requestId': 'p1', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        p1 = json.loads(_poll_until_done(h, tok, 'p1')[-1]['text'])
+        self.assertTrue(p1['live'])
+
+        # Switching to explicit project mode disables reuse and evicts prior slot.
+        Settings(self.ws).save({'workspace_mode': 'project'})
+        h['question.start']({'workspace': tok, 'requestId': 'p2', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        p2 = json.loads(_poll_until_done(h, tok, 'p2')[-1]['text'])
+        self.assertFalse(p2['live'])
+        self.assertFalse(Path(p1['scratch']).exists())
+
+        # Managed workspace with DB_ENCRYPTION_KEY disables reuse.
+        managed_ws = Path(self._tmp.name) / 'managed'
+        managed_ws.mkdir()
+        Settings(managed_ws).save({'DB_ENCRYPTION_KEY': 'k' * 32})
+        svc_m = QuestionService(managed_ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()])
+        self.addCleanup(svc_m.close)
+        hm = svc_m.handlers()
+        tok_m = hm['question.load']({})['workspace']
+        hm['question.start']({'workspace': tok_m, 'requestId': 'm1', 'thread': _sample_thread('A'), 'modelId': 'codex:default', 'effort': None})
+        m1 = json.loads(_poll_until_done(hm, tok_m, 'm1')[-1]['text'])
+        self.assertFalse(m1['live'])
+
+    def test_error_and_stop_and_release_during_active_run_dispose_slot(self) -> None:
+        log: list[str] = []
+        created_jobs: list[_FakeJob] = []
+
+        def make_job():
+            j = _FakeJob(log)
+            created_jobs.append(j)
+            return j
+
+        # Subprocess test for error terminal and stop disposal.
+        svc = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', self._live_worker_script()], job_factory=make_job)
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        h['question.start']({'workspace': tok, 'requestId': 'e1', 'thread': self._thread_q('A', 'ok'), 'modelId': 'agy:default', 'effort': None})
+        e1 = json.loads(_poll_until_done(h, tok, 'e1')[-1]['text'])
+        self.assertTrue(e1['live'])
+
+        # Error terminal disposes job/process and scratch; next turn spawns a new worker.
+        h['question.start']({'workspace': tok, 'requestId': 'e2', 'thread': self._thread_q('A', 'emit-error'), 'modelId': 'agy:default', 'effort': None})
+        ev_err = _poll_until_done(h, tok, 'e2')
+        self.assertEqual(ev_err[-1], {'kind': 'error', 'text': 'boom'})
+        self.assertIn('job.terminate', log)
+        self.assertFalse(Path(e1['scratch']).exists())
+
+        h['question.start']({'workspace': tok, 'requestId': 'e3', 'thread': self._thread_q('A', 'ok'), 'modelId': 'agy:default', 'effort': None})
+        e3 = json.loads(_poll_until_done(h, tok, 'e3')[-1]['text'])
+        self.assertEqual(e3['turn'], 1)
+        self.assertNotEqual(e3['pid'], e1['pid'])
+
+        # Explicit stop on a live run disposes job/scratch; late stop on finished id does not kill retained slot.
+        hang_and_echo = (
+            'import json, os, sys, time\n'
+            'for line in sys.stdin:\n'
+            '    req = json.loads(line)\n'
+            '    q = req["thread"]["turns"][-1]["question"]\n'
+            '    if q == "hang":\n'
+            '        print(json.dumps({"kind": "partial", "text": "waiting"}), flush=True)\n'
+            '        time.sleep(60)\n'
+            '    print(json.dumps({"kind": "answer", "text": str(os.getpid())}), flush=True)\n'
+        )
+        stop_log: list[str] = []
+        svc2 = QuestionService(self.ws, vault=_FakeVault(), command=[sys.executable, '-c', hang_and_echo], job_factory=lambda: _FakeJob(stop_log))
+        self.addCleanup(svc2.close)
+        h2 = svc2.handlers()
+        tok2 = h2['question.load']({})['workspace']
+
+        h2['question.start']({'workspace': tok2, 'requestId': 's1', 'thread': self._thread_q('A', 'ok'), 'modelId': 'agy:default', 'effort': None})
+        pid1 = _poll_until_done(h2, tok2, 's1')[-1]['text']
+        # Late stop on already-completed request must not dispose the retained idle slot.
+        h2['question.stop']({'workspace': tok2, 'requestId': 's1'})
+        self.assertNotIn('job.terminate', stop_log)
+
+        h2['question.start']({'workspace': tok2, 'requestId': 's2', 'thread': self._thread_q('A', 'hang'), 'modelId': 'agy:default', 'effort': None})
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            res = h2['question.poll']({'workspace': tok2, 'requestId': 's2'})
+            if res['events']:
+                break
+            time.sleep(0.01)
+        h2['question.stop']({'workspace': tok2, 'requestId': 's2'})
+        self.assertIn('job.terminate', stop_log)
+
+        h2['question.start']({'workspace': tok2, 'requestId': 's3', 'thread': self._thread_q('A', 'ok'), 'modelId': 'agy:default', 'effort': None})
+        pid3 = _poll_until_done(h2, tok2, 's3')[-1]['text']
+        self.assertNotEqual(pid3, pid1)
+
+    def test_release_while_active_prevents_retention_and_disposes_after_answer(self) -> None:
+        release_turn = threading.Event()
+        started_turn = threading.Event()
+        log: list[str] = []
+
+        class _GatedStdout:
+            def __init__(self) -> None:
+                self.closed = False
+                self._sent = False
+
+            def readline(self) -> bytes:
+                if self._sent:
+                    return b''
+                started_turn.set()
+                release_turn.wait(timeout=5.0)
+                self._sent = True
+                return b'{"kind":"answer","text":"done"}\n'
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _GatedProc(_FakeProc):
+            def __init__(self) -> None:
+                super().__init__(log, [])
+                self.stdout = _GatedStdout()
+
+        svc = QuestionService(
+            self.ws,
+            vault=_FakeVault(),
+            popen=lambda cmd, **kwargs: _GatedProc(),
+            job_factory=lambda: _FakeJob(log),
+        )
+        self.addCleanup(svc.close)
+        h = svc.handlers()
+        tok = h['question.load']({})['workspace']
+
+        h['question.start']({'workspace': tok, 'requestId': 'inflight-1', 'thread': _sample_thread('A'), 'modelId': 'agy:default', 'effort': None})
+        self.assertTrue(started_turn.wait(timeout=2.0))
+        # Release during active run must not kill it immediately, but must prevent retaining it after answer.
+        self.assertEqual(h['question.release']({'workspace': tok, 'threadId': 'A'}), {})
+        self.assertNotIn('job.terminate', log)
+        release_turn.set()
+        self.assertEqual(_poll_until_done(h, tok, 'inflight-1'), [{'kind': 'answer', 'text': 'done'}])
+        self.assertIn('job.terminate', log)
 
 
 if __name__ == '__main__':

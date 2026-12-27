@@ -1,15 +1,17 @@
 """Windows side-question worker and model catalog.
 
-Reads one stdin JSON line ({workspacePath, thread, modelId, effort}), resolves
-model config locally without leaking secrets, runs ``src.ai.side_question.answer``
-over a cached ``QuestionRepository``, and streams redacted NDJSON on stdout.
+Reads one stdin JSON line (or repeated lines with ``--live-agent``) of
+``{workspacePath, thread, modelId, effort}``, resolves model config locally
+without leaking secrets, runs ``src.ai.side_question.answer`` over a fresh
+``QuestionRepository`` per request, and streams redacted NDJSON on stdout.
 """
 
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -19,10 +21,12 @@ from typing import Any, Iterable
 from src.ai.desktop_api import LOCAL_KINDS, endpoint, validate_model_options
 from windows_app.ai_services import resolve_service
 from windows_app.mcp_server import NotesRepository, Refused
-from windows_app.settings import ClientError, Settings, _ensure_local_bin_on_path
+from windows_app.settings import ClientError, Settings, _ensure_local_bin_on_path, resolve_workspace_mode
 
 DEEPSEEK_EFFORTS: tuple[str, ...] = ('off', 'low', 'high', 'max')
 _CLI_KINDS = ('claude', 'codex')
+_LIVE_KINDS = ('agy', 'codex')
+_UNSET = object()
 _MAX_REQUEST_CHARS = 8 * 1024 * 1024
 _SECRET_KEYS = (
     'DB_ENCRYPTION_KEY',
@@ -45,14 +49,14 @@ _LOGIN_ERRORS = {
 }
 
 
-def _collect_secrets(data: dict[str, Any] | None) -> list[str]:
-    if not isinstance(data, dict):
-        return []
-    vals = [data.get('local_key')]
-    if isinstance(data.get('values'), dict):
-        vals.extend(data['values'].get(k) for k in _SECRET_KEYS)
-    if isinstance(data.get('ai'), dict):
-        vals.extend(s.get('key') for s in (data['ai'].get('services') or ()) if isinstance(s, dict))
+def _collect_secrets(data: dict[str, Any] | None, *, env_tavily: str | None = None) -> list[str]:
+    vals: list[Any] = [env_tavily]
+    if isinstance(data, dict):
+        vals.append(data.get('local_key'))
+        if isinstance(data.get('values'), dict):
+            vals.extend(data['values'].get(k) for k in _SECRET_KEYS)
+        if isinstance(data.get('ai'), dict):
+            vals.extend(s.get('key') for s in (data['ai'].get('services') or ()) if isinstance(s, dict))
     return sorted({v for v in vals if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
 
 
@@ -70,8 +74,10 @@ def _redact(text: Any, secrets: Iterable[str] = (), *, mask: bool = False) -> st
 class _RedactingStream:
     """Line-buffered stdout wrapper keeping output strictly redacted NDJSON."""
 
-    def __init__(self, target: Any, secrets: Iterable[str], error_target: Any):
+    def __init__(self, target: Any, secrets: Iterable[str], error_target: Any, *, single_terminal: bool = False):
         self._target, self._error, self._secrets, self._buf = target, error_target, list(secrets), ''
+        self._single_terminal = single_terminal
+        self.terminal: str | None = None
 
     def _emit_line(self, line: str) -> None:
         if not line:
@@ -81,8 +87,14 @@ class _RedactingStream:
         except ValueError:
             obj = None
         if isinstance(obj, dict) and isinstance(obj.get('kind'), str) and isinstance(obj.get('text'), str):
-            obj['text'] = _redact(obj['text'], self._secrets, mask=obj['kind'] == 'error')
+            kind = obj['kind']
+            if kind in ('answer', 'error'):
+                if self._single_terminal and self.terminal is not None:
+                    return
+                self.terminal = kind
+            obj['text'] = _redact(obj['text'], self._secrets, mask=kind == 'error')
             self._target.write(json.dumps(obj, ensure_ascii=False) + '\n')
+            self._target.flush()
         else:
             self._error.write(_redact(line, self._secrets, mask=True) + '\n')
             self._error.flush()
@@ -243,7 +255,7 @@ def models(workspace: Path | str) -> list[dict[str, Any]]:
     """Return available side-question models without exposing credentials."""
     _ensure_local_bin_on_path()
     data = _load_settings_data(Path(workspace).expanduser().resolve())
-    secrets = _collect_secrets(data)
+    secrets = _collect_secrets(data, env_tavily=os.environ.get('TAVILY_API_KEY'))
     return [
         *_configured_models(data, secrets),
         *_agy_models(secrets),
@@ -365,43 +377,155 @@ def _classify_error(exc: BaseException, kind: str | None) -> str:
     return '未能完成提问，请检查笔记、模型、登录状态和额度。'
 
 
-def run_request(raw: str, *, state: dict[str, Any] | None = None) -> None:
+@contextmanager
+def _tavily_env(data: dict[str, Any], thread: dict[str, Any], base_tavily: str | None):
+    values = data.get('values') if isinstance(data.get('values'), dict) else {}
+    raw_settings = values.get('TAVILY_API_KEY')
+    settings_key = raw_settings.strip() if isinstance(raw_settings, str) else ''
+    env_key = base_tavily.strip() if isinstance(base_tavily, str) else ''
+    active_key = (settings_key or env_key) if thread.get('web') is True else ''
+    previous = os.environ.get('TAVILY_API_KEY')
+    if active_key:
+        os.environ['TAVILY_API_KEY'] = active_key
+    else:
+        os.environ.pop('TAVILY_API_KEY', None)
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop('TAVILY_API_KEY', None)
+        else:
+            os.environ['TAVILY_API_KEY'] = previous
+
+
+def _check_live_request(
+    workspace: Path,
+    thread: dict[str, Any],
+    model_id: str,
+    config: dict[str, Any],
+    data: dict[str, Any],
+    state: dict[str, Any],
+) -> None:
+    thread_id = thread.get('id')
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        raise ValueError('missing thread id')
+    prefix, sep, _ = model_id.partition(':')
+    if not sep or prefix not in _LIVE_KINDS or config.get('kind') not in _LIVE_KINDS:
+        raise ValueError('live agent allows only direct agy or codex')
+    if resolve_workspace_mode(data) != 'personal':
+        raise ValueError('live agent allows only personal workspace')
+    binding = (workspace, thread_id)
+    if state.get('binding') is None:
+        state['binding'] = binding
+    elif state['binding'] != binding:
+        raise ValueError('live agent binding mismatch')
+
+
+def _emit_error(exc: BaseException, state: dict[str, Any]) -> None:
+    if state.get('terminal') is not None:
+        return
+    clean = _redact(_classify_error(exc, state.get('kind')), state.get('secrets', ()), mask=True)
+    state['terminal'] = 'error'
+    sys.stdout.write(json.dumps({'kind': 'error', 'text': clean}, ensure_ascii=False) + '\n')
+    sys.stdout.flush()
+
+
+def run_request(raw: str, *, state: dict[str, Any] | None = None, live: Any = None) -> None:
     """Execute one stdin JSON line and stream redacted NDJSON to stdout."""
     ctx = state if state is not None else {}
-    ctx.setdefault('secrets', [])
-    ctx.setdefault('kind', None)
+    base_tavily = os.environ.get('TAVILY_API_KEY') if 'base_tavily' not in ctx else ctx['base_tavily']
+    ctx['secrets'] = _collect_secrets({}, env_tavily=base_tavily)
+    ctx['kind'] = None
+    ctx['terminal'] = None
     _ensure_local_bin_on_path()
     with redirect_stdout(sys.stderr):
         workspace, thread, model_id, effort = _parse_request(raw)
         data = _load_settings_data(workspace)
-        ctx['secrets'] = secrets = _collect_secrets(data)
+        ctx['secrets'] = secrets = _collect_secrets(data, env_tavily=base_tavily)
         config = resolve_config(data, model_id, effort)
         ctx['kind'] = config['kind']
+        if live is not None:
+            _check_live_request(workspace, thread, model_id, config, data, ctx)
         repo = QuestionRepository(workspace)
         from src.ai import side_question
-    stream = _RedactingStream(sys.stdout, secrets, sys.stderr)
-    with redirect_stdout(stream):
-        side_question.answer(repo, thread, config)
-    stream.flush()
+    stream = _RedactingStream(sys.stdout, secrets, sys.stderr, single_terminal=live is not None)
+    try:
+        with _tavily_env(data, thread, base_tavily), redirect_stdout(stream):
+            if live is None:
+                side_question.answer(repo, thread, config)
+            else:
+                side_question.answer(repo, thread, config, live=live)
+        stream.flush()
+    finally:
+        ctx['terminal'] = stream.terminal
 
 
-def main() -> int:
+def run_live(*, base_tavily: Any = _UNSET) -> int:
+    """Serve repeated JSON lines over a bound persistent LiveAgent."""
+    tavily = os.environ.get('TAVILY_API_KEY') if base_tavily is _UNSET else base_tavily
+    state: dict[str, Any] = {
+        'secrets': _collect_secrets({}, env_tavily=tavily),
+        'kind': None,
+        'terminal': None,
+        'base_tavily': tavily,
+        'binding': None,
+    }
+    try:
+        from src.ai import side_question
+
+        live = side_question.LiveAgent(persistent=True)
+    except Exception as exc:
+        _emit_error(exc, state)
+        return 1
+    try:
+        while True:
+            raw = sys.stdin.readline(_MAX_REQUEST_CHARS + 1)
+            if not raw:
+                return 0
+            try:
+                run_request(raw, state=state, live=live)
+            except Exception as exc:
+                _emit_error(exc, state)
+                return 1
+            if state.get('terminal') == 'error':
+                return 1
+            if state.get('terminal') != 'answer':
+                _emit_error(RuntimeError('missing terminal event'), state)
+                return 1
+    finally:
+        live.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = [] if argv is None else list(argv)
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if callable(reconfigure := getattr(stream, 'reconfigure', None)):
             try:
                 reconfigure(encoding='utf-8')
             except (OSError, ValueError):
                 pass
-    state: dict[str, Any] = {'secrets': [], 'kind': None}
-    try:
-        run_request(sys.stdin.readline(_MAX_REQUEST_CHARS + 1), state=state)
-        return 0
-    except Exception as exc:
-        clean = _redact(_classify_error(exc, state['kind']), state['secrets'], mask=True)
-        sys.stdout.write(json.dumps({'kind': 'error', 'text': clean}, ensure_ascii=False) + '\n')
-        sys.stdout.flush()
+    base_tavily = os.environ.get('TAVILY_API_KEY')
+    if not args:
+        state: dict[str, Any] = {
+            'secrets': _collect_secrets({}, env_tavily=base_tavily),
+            'kind': None,
+            'terminal': None,
+            'base_tavily': base_tavily,
+        }
+        try:
+            run_request(sys.stdin.readline(_MAX_REQUEST_CHARS + 1), state=state)
+            return 0
+        except Exception as exc:
+            _emit_error(exc, state)
+            return 1
+    if args != ['--live-agent']:
+        _emit_error(
+            ValueError('invalid arguments'),
+            {'secrets': _collect_secrets({}, env_tavily=base_tavily), 'kind': None, 'terminal': None},
+        )
         return 1
+    return run_live(base_tavily=base_tavily)
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

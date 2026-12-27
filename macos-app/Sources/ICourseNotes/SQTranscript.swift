@@ -35,6 +35,7 @@ struct SQTranscript: NSViewRepresentable {
         private var lastBusy = false
         init(_ parent: SQTranscript) { self.parent = parent }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            lastTurns = nil
             ready = true
             render(webView)
         }
@@ -43,8 +44,19 @@ struct SQTranscript: NSViewRepresentable {
             decisionHandler(!ready && action.request.url?.isFileURL == true ? .allow : .cancel)
         }
         func render(_ view: WKWebView) {
-            guard ready, parent.busy != lastBusy || parent.turns != lastTurns,
-                  let data = try? JSONEncoder().encode(parent.turns) else { return }
+            guard ready else { return }
+            let turns = parent.turns
+            let data: Data
+            if let old = lastTurns, let tail = turns.last, old.count == turns.count,
+               old.last?.id == tail.id, old.dropLast().elementsEqual(turns.dropLast()) {
+                guard parent.busy != lastBusy || old.last != tail,
+                      let encoded = try? JSONEncoder().encode(tail) else { return }
+                data = encoded
+            } else {
+                guard lastTurns != turns || parent.busy != lastBusy,
+                      let encoded = try? JSONEncoder().encode(turns) else { return }
+                data = encoded
+            }
             lastTurns = parent.turns
             lastBusy = parent.busy
             view.callAsyncJavaScript("window.update(turns, busy)",

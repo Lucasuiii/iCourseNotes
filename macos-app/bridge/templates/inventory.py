@@ -33,6 +33,7 @@ try:
   else:revision,catalog=load_scan_catalog(baseline, Path(os.environ['ICOURSE_STATE'])/'scan-baseline')
   meta=catalog.subscriptions
   raw=meta.get('subscribed_course_ids',meta.get('course_ids',os.environ.get('COURSE_IDS','')))
+  pending=set(json.loads((ROOT/'local-pending.json').read_text()))
   selected=json.loads((ROOT/'source.json').read_text()).get('scan_courses')
   ids=parse_course_ids(selected if selected is not None else raw)
   assert ids and all(x.isdigit() for x in ids),'No subscribed course selection'
@@ -57,11 +58,7 @@ try:
      selected=lecture_is_selected(cid,row,config.COURSE_SESSION_RULES,config.COURSE_SESSION_OVERRIDE_DATES,exclusions=config.COURSE_SESSION_EXCLUSIONS)
      r={'course_id':cid,'course_title':detail['title'],'sub_id':sid,'title':row['sub_title'],'date':row['date'],'available':available,'historical_exists':bool(old),'has_summary':bool(old and old.has_summary),'deleted':bool(old and old.deleted),'session_selected':selected}
      r['local_not_needed']=local_decisions.get(cid+'/'+sid,{}).get('status')=='not_needed'
-     r['local_pending']=False
-     for status_path in ROOT.parent.glob('local-latest-'+cid+'-'+sid+'-*/execution-status.json'):
-      local=json.loads(status_path.read_text())
-      if local.get('status') in ('running','awaiting_content_review','awaiting_review','awaiting_publication','publishing','published','no_content'):
-       r['local_pending']=True
+     r['local_pending']=cid+'/'+sid in pending
      rows.append(r)
      if available and selected and not r['deleted'] and not r['has_summary'] and not r['local_not_needed'] and not r['local_pending']:new.append(r)
     courses.append({'course_id':cid,'course_title':detail['title'],'lectures':rows})

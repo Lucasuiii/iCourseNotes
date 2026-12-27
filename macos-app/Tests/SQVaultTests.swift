@@ -70,4 +70,47 @@ final class SQVaultTests: XCTestCase {
         try FileManager.default.removeItem(at: url); let afterFile = try await SQVault(file: url, key: key).load()
         XCTAssertTrue(afterFile.isEmpty)
     }
+
+    func testStaleWriterDoesNotReplaceOtherWindowOrDamagedFile() async throws {
+        let first = SQVault(file: url, key: key)
+        let second = SQVault(file: url, key: key)
+        let (initial, _) = fixture()
+        try await first.save([initial])
+        _ = try await second.load()
+        try await first.save([])
+        let latest = try Data(contentsOf: url)
+        do {
+            try await second.save([initial])
+            XCTFail("A stale window saved over the newer conversation history")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: url), latest)
+        let damaged = Data(latest.dropLast(2))
+        try damaged.write(to: url)
+        do {
+            try await first.save([initial])
+            XCTFail("An unlocked vault overwrote a damaged file")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+    }
+
+    func testOnlyOneWindowCanCreateHistoryFromSameEmptyRevision() async throws {
+        let a = SQVault(file: url, key: key)
+        let b = SQVault(file: url, key: key)
+        _ = try await a.load()
+        _ = try await b.load()
+        let winners = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for store in [a, b] {
+                group.addTask {
+                    do { try await store.save([SQThread(noteID: "d1")]); return true }
+                    catch { return false }
+                }
+            }
+            var count = 0
+            for await success in group where success { count += 1 }
+            return count
+        }
+        XCTAssertEqual(winners, 1)
+        let restored = try await a.load()
+        XCTAssertEqual(restored.count, 1)
+    }
 }

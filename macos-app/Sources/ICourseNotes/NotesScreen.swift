@@ -141,7 +141,9 @@ struct NotesScreen: View {
                 onNavigate: navigate,
                 onSyncToolbarBridge: syncToolbarBridge,
                 onLookupRelated: handleLookupRelated,
-                onOpenRelatedTarget: handleOpenRelatedTarget,
+                onOpenRelatedTarget: { id, heading, anchor, position in
+                    handleOpenRelatedTarget(noteId: id, heading: heading, anchor: anchor, returnPosition: position)
+                },
                 onReloadNote: reloadNote
             )
             .frame(minWidth: toolbarBridge.questions.open ? 420 : 0, maxWidth: .infinity, maxHeight: .infinity)
@@ -358,7 +360,8 @@ struct NotesScreen: View {
                 let firstLine = source.quote.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
                 let query = String(firstLine.replacingOccurrences(of: "$", with: "").prefix(240))
                 handleOpenRelatedTarget(noteId: source.noteID, heading: source.heading,
-                                        anchor: query.isEmpty ? nil : query, returnPosition: nil)
+                                        anchor: query.isEmpty ? nil : query, returnPosition: nil,
+                                        questionAnchor: source.anchor)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
                 if width > 0 { toolbarBridge.questionPanelWidth = width }
@@ -446,7 +449,8 @@ struct NotesScreen: View {
         }
     }
 
-    private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?, returnPosition: ReaderPosition?) {
+    private func handleOpenRelatedTarget(noteId: String, heading: String?, anchor: String?,
+                                         returnPosition: ReaderPosition?, questionAnchor: String? = nil) {
         let localID = NoteRow.readerID(noteId)
         guard let target = model.noteRows.first(where: { $0.id == localID })
             ?? (localID.hasPrefix("l") && !localID.contains(":") ? model.noteRows.first(where: { $0.id == "d" + localID.dropFirst() }) : nil) else {
@@ -460,7 +464,7 @@ struct NotesScreen: View {
         summaryViewOpen = false
         syncToolbarBridge()
         if !target.termLabel.isEmpty { chosenTerm = target.termLabel }
-        readerRequest = ReaderRequest(noteID: target.id, query: anchor, heading: heading)
+        readerRequest = ReaderRequest(noteID: target.id, query: anchor, heading: heading, questionAnchor: questionAnchor)
         model.selectedNote = target
     }
 

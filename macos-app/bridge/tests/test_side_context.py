@@ -189,6 +189,71 @@ class SideTurnTests(unittest.TestCase):
         self.assertNotIn('control-name', ctx.prompt())
 
 
+class BoardTests(unittest.TestCase):
+    def test_one_attachment_per_authorized_lookup(self):
+        import side_question
+        from unittest.mock import Mock, patch
+        from types import SimpleNamespace
+        repo = FakeRepo()
+        repo.bridge = SimpleNamespace(Refused=PermissionError)
+        repo.get_note_figure = Mock(return_value={'data': 'YQ==', 'mime': 'image/jpeg'})
+        calls = ['{"read":"d1","kind":"figures","index":1}',
+                 '{"read":"d1","kind":"transcript"}',
+                 '{"read":"g3","kind":"figures","index":1}', 'done']
+        with patch.object(side_question, 'generate', side_effect=calls) as model, patch.object(side_question, 'emit'):
+            side_question.answer(repo, _req('note', figures=True, transcript=True), {'kind': 'agy'})
+        self.assertEqual([bool(c.args[3]) for c in model.call_args_list], [False, True, False, False])
+        repo.get_note_figure.assert_called_once_with(note_id='data:1', figure_id='#1')
+
+    def test_codex_attachment_preserves_chat_options(self):
+        import side_question
+        from unittest.mock import patch
+        from src.ai import cli_provider
+        with patch.object(cli_provider, 'launch', side_effect=InterruptedError) as launch, self.assertRaises(InterruptedError):
+            side_question.generate({'kind': 'codex', 'model': 'default'}, 'test', True,
+                                   {'data': 'YQ==', 'mime': 'image/jpeg'})
+        args = launch.call_args.args[1]
+        self.assertIn('--no-read-memories', args)
+        self.assertNotIn('--model', args)
+        self.assertEqual(args[args.index('--web-search') + 1], 'live')
+        self.assertIn('--image', args)
+
+    def test_agy_requires_confirmed_read_before_showing_answer(self):
+        import json
+        import side_question
+        from unittest.mock import Mock, patch
+        from src.ai import agy_provider, cli_provider
+        process = Mock(stdout=[
+            b'{"step_update":{"step_type":"agent_response","text_delta":"guess"}}',
+            b'{"event":"result","result":{"status":"SUCCESS","response":"guess"}}'])
+        process.wait.return_value = 0
+        with patch.object(agy_provider, 'find_agy_executable', return_value='agy'), \
+                patch.object(side_question.subprocess, 'Popen', return_value=process) as launch, \
+                patch.object(cli_provider, 'stop'), patch.object(side_question, 'emit') as emit, \
+                self.assertRaises(ValueError):
+            side_question.generate({'kind': 'agy', 'model': 'fixture'}, 'test', False,
+                                   {'data': 'YQ==', 'mime': 'image/jpeg'})
+        emit.assert_not_called()
+        args = launch.call_args.args[0]
+        self.assertIn('--no-server', args)
+        settings = json.loads(args[args.index('--settings') + 1])
+        self.assertFalse(settings['allowNonWorkspaceAccess'])
+        for tool in ('command', 'write_file', 'mcp', 'search_web', 'web_search'):
+            self.assertIn(tool + '(*)', settings['permissions']['deny'])
+
+    def test_claude_inline_image_keeps_tools_disabled(self):
+        import json
+        import side_question
+        from unittest.mock import patch
+        from src.ai import cli_provider
+        image = {'mime': 'image/jpeg', 'data': 'YQ=='}
+        with patch.object(cli_provider, 'launch') as launch:
+            _, payload = side_question.launch('claude', 'default', None, 'test', False, '.', image, None)
+        args = launch.call_args.args[1]
+        self.assertIn('--strict-mcp-config', args)
+        self.assertEqual(args[args.index('--tools') + 1], '')
+        content = json.loads(payload)['message']['content']
+        self.assertEqual(content[1]['source']['data'], image['data'])
 class TestLongContext(unittest.TestCase):
     def test_codex_defaults_switching_and_bad_metadata(self):
         from unittest.mock import patch

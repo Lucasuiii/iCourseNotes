@@ -219,7 +219,8 @@ window.ICS.annotationAnchors = (() => {
     });
   }
 
-  function findHighlightMatch(blocksMeta, ann) {
+  function findHighlightMatch(blocksMeta, ann, strict = false) {
+    let ambiguous = false;
     const quote = ann.quote || '';
     if (!quote) return null;
     let best = null;
@@ -245,13 +246,17 @@ window.ICS.annotationAnchors = (() => {
           if (suf === ann.suffix) score += 20;
           else if (suf.slice(0, 8) === ann.suffix.slice(0, 8)) score += 8;
         }
+        if (strict && bm.index === ann.blockIndex) score++;
+        if (score === bestScore && best?.bm !== bm) ambiguous = true;
         if (score > bestScore) {
+          ambiguous = false;
           bestScore = score;
           best = { bm, start: idx, end: idx + quote.length, fuzzy: false };
         }
         from = idx + 1;
       }
     }
+    if (strict) return ambiguous ? null : best;
     if (best) return best;
 
     // Tier 2: Whitespace-normalized or prefix+suffix fuzzy match within same heading
@@ -278,6 +283,35 @@ window.ICS.annotationAnchors = (() => {
       }
     }
     return null;
+  }
+
+  function quoteBlocks(kind) {
+    const selector = kind === 'formula' ? '.katex-display' : 'p, li';
+    const blocks = Array.from(document.getElementById('prose').querySelectorAll(selector));
+    return kind === 'formula' ? blocks : blocks.filter(isAnnotatableBlock);
+  }
+
+  function questionAnchor(anchor) {
+    const { kind, heading, quote, prefix, suffix, formula_tex } = anchor;
+    return { kind, heading, quote, prefix, suffix, formula_tex, blockIndex: quoteBlocks(kind).indexOf(anchor.block) };
+  }
+
+  function locateQuestion(anchor) {
+    if (!anchor?.quote) return null;
+    const blocks = quoteBlocks(anchor.kind);
+    if (anchor.kind === 'formula') {
+      const tex = S.normFormula(anchor.formula_tex || anchor.quote);
+      const matches = blocks.filter(el => S.normFormula(S.texOf(el)) === tex &&
+        (!anchor.heading || enclosingHeading(el) === anchor.heading));
+      if (matches.length === 1) return matches[0];
+      return matches.includes(blocks[anchor.blockIndex]) ? blocks[anchor.blockIndex] : null;
+    }
+    const candidates = [];
+    blocks.forEach((el, index) => {
+      const map = buildCanonicalMap(el);
+      if (map.fullText.includes(anchor.quote)) candidates.push({ el, index, map, heading: enclosingHeading(el) });
+    });
+    return findHighlightMatch(candidates, anchor, true)?.bm.el || null;
   }
 
   function applyHighlightRange(block, start, end, ann, activePopoverId) {
@@ -572,6 +606,8 @@ window.ICS.annotationAnchors = (() => {
     enclosingHeading,
     buildCanonicalMap,
     extractSelectionAnchor,
+    questionAnchor,
+    locateQuestion,
     clearReaderSelection,
     clearPaintedAnnotations,
     paintLectureAnnotations,

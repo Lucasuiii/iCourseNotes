@@ -1,5 +1,7 @@
 """One cancellable question over stdin. Only the broker sees the repository and credentials."""
 from contextlib import redirect_stdout
+import base64
+from pathlib import Path
 import json
 import os
 import re
@@ -52,14 +54,18 @@ def event(provider, obj):
     return '', ''
 
 
-def launch(provider, model, effort, prompt, web, folder):
+def launch(provider, model, effort, prompt, web, folder, image, attachment):
     from src.ai import cli_provider as cli, agy_provider as agy
     if not cli.MODEL.fullmatch(model):
         raise ValueError('model')
     if provider == 'agy':
+        deny = [*agy._BASE_DENY_TOOLS, 'search_web', 'web_search']
+        if attachment:
+            prompt += f'\n仅允许用 read_file 查看本次附图 {attachment.name}，请先读取此图。'
+        else:
+            deny.append('read_file')
         settings = dict(allowNonWorkspaceAccess=False, useG1Credits=False,
-                        permissions=dict(deny=[x + '(*)' for x in
-                                              (*agy._BASE_DENY_TOOLS, 'read_file', 'search_web', 'web_search')]))
+                        permissions=dict(deny=[x + '(*)' for x in deny]))
         args = [agy.find_agy_executable(), '--no-server', '--sandbox', '--disable-slash-commands',
                 '--model', model, '--settings', json.dumps(settings), '--print-timeout', '300s',
                 '--input-format', 'stream-json', '--output-format', 'stream-json']
@@ -73,6 +79,9 @@ def launch(provider, model, effort, prompt, web, folder):
             args = [*cli.CLAUDE, '--include-partial-messages']
             if effort:
                 args.extend(['--effort', effort])
+            if image:
+                prompt = [dict(type='text', text=prompt), dict(type='image', source=dict(
+                    type='base64', media_type=image['mime'], data=image['data']))]
             payload = json.dumps(dict(type='user', message=dict(role='user', content=prompt)), ensure_ascii=False) + '\n'
         elif provider == 'codex':
             args = ['exec', '--json', '--ephemeral', '--ignore-user-config', '--no-read-memories',
@@ -87,47 +96,55 @@ def launch(provider, model, effort, prompt, web, folder):
         if model != 'default':
             args.extend(['--model', model])
         if provider == 'codex':
+            if attachment:
+                args.extend(['--image', str(attachment)])
             args.append('-')
         proc = cli.launch(provider, args, folder)
     return proc, payload
 
 
 def generate(config, prompt, web, image):
-    from src.ai import cli_provider, desktop_api
+    from src.ai import cli_provider, desktop_api, agy_provider
     provider, model = config['kind'], config['model']
-    if image or provider not in ('agy', 'codex', 'claude'):
+    if image and image['mime'] not in ('image/jpeg', 'image/png', 'image/gif', 'image/webp'):
+        raise ValueError('unsupported image')
+    if provider not in ('agy', 'codex', 'claude'):
         content = [dict(type='text', text=prompt)]
         if image:
             url = 'data:' + image['mime'] + ';base64,' + image['data']
             content.append(dict(type='image_url', image_url=dict(url=url)))
-        service = dict(config, kind='antigravity' if provider == 'agy' else provider)
-        if provider == 'agy':
-            from agy_worker import require_model
-            from src.ai import agy_provider
-            require_model(agy_provider, model)
         # The shared vision client prints diagnostics. Keep stdout exclusively for NDJSON.
         with redirect_stdout(sys.stderr):
-            result = desktop_api.Client(service).create(
+            result = desktop_api.Client(config).create(
                 model=model, messages=[dict(role='user', content=content)], timeout=240)
         return result.choices[0].message.content
     with tempfile.TemporaryDirectory(prefix='icn-ask-') as folder:
-        proc, payload = launch(provider, model, config.get('effort'), prompt, web, folder)
+        attachment = None
+        if image and provider != 'claude':
+            attachment = Path(folder).resolve() / ('board.' + image['mime'].split('/')[1])
+            attachment.write_bytes(base64.b64decode(image['data'], validate=True))
+        verify_read = provider == 'agy' and attachment is not None
+        proc, payload = launch(provider, model, config.get('effort'), prompt, web, folder, image, attachment)
         try:
             proc.stdin.write(payload.encode())
             proc.stdin.close()
             partial, final, last = '', '', 0
             for line in proc.stdout:
-                kind, value = event(provider, json.loads(line))
+                obj = json.loads(line)
+                if verify_read and obj.get('step_update', {}).get('step_type') == 'tool':
+                    _, reads = agy_provider._parse_stream_events(line, attachment.parent, {attachment: attachment.name})
+                    verify_read = not reads
+                kind, value = event(provider, obj)
                 if kind == 'delta':
                     partial += value
-                    if not partial.lstrip().startswith(('{', '```json')) and time.monotonic() - last > 0.1:
+                    if not verify_read and partial.strip() and not partial.lstrip().startswith(('{', '```json')) and time.monotonic() - last > 0.1:
                         emit('partial', partial.partition('\n<!--sq-title:')[0])
                         last = time.monotonic()
                 elif kind == 'tool':
                     emit(kind, value)
                 elif kind == 'final':
                     final = value
-            if proc.wait() or not final.strip():
+            if proc.wait() or verify_read or not final.strip():
                 raise ValueError('incomplete')
             return final
         finally:
@@ -159,6 +176,7 @@ def answer(repo, thread, config):
         if attempt == 3 or len(prompt) >= budget - 128:
             prompt += '\n查询次数已用完，请直接回答。'
         result = generate(config, prompt, web, image)
+        image = None
         try:
             call = json.loads(result.strip().removeprefix('```json').removesuffix('```'))
         except ValueError:
@@ -174,8 +192,11 @@ def answer(repo, thread, config):
             break
         try:
             label, text, rid = context.read(call)
-            if call['kind'] == 'figures' and type(call.get('index')) is int:
-                image = repo.get_note_figure(note_id=context.notes[rid]['note_id'], figure_id=str(call['index']))
+            if call['kind'] == 'figures' and 'index' in call:
+                if type(call['index']) is not int or call['index'] < 1:
+                    raise ValueError('index')
+                label += f" · 图{call['index']}"
+                image = repo.get_note_figure(note_id=context.notes[rid]['note_id'], figure_id=f"#{call['index']}")
             emit('tool', label)
             # A lookup may start partway through a note. Only infer a heading
             # from the result when there is a single unambiguous section.

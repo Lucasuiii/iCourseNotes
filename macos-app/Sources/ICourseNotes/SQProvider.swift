@@ -5,12 +5,19 @@ struct SQEvent: Decodable {
     let text: String
 }
 
-struct SQProvider: Sendable {
+protocol SQStreaming: Sendable {
+    var label: String { get }
+    func stream(_ thread: SQThread) -> AsyncThrowingStream<SQEvent, Error>
+}
+
+struct SQProvider: SQStreaming {
     let bridge: Bridge
     let kind: String
     let model: String
     let effort: String?
     let profile: HandoutProfile?
+
+    var label: String { profile?.name ?? (model == "default" ? kind : model) }
 
     private struct Request: Encodable {
         let thread: SQThread

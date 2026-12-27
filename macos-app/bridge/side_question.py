@@ -1,4 +1,4 @@
-"""One cancellable question over stdin. Only the broker sees the repository and credentials."""
+"""Cancellable questions over stdin. Only the broker sees the repository and credentials."""
 from contextlib import redirect_stdout
 import base64
 from pathlib import Path
@@ -62,6 +62,11 @@ def event(provider, obj):
                 return 'tool', '搜索网页' + (' · ' + query[:100] if isinstance(query, str) and query else '')
             if item.get('type') == 'agent_message' and item.get('phase') in (None, 'final_answer'):
                 return 'final', item['text']
+        if obj.get('type') == 'turn.completed':
+            usage = obj.get('usage')
+            hits = usage.get('cached_input_tokens') if isinstance(usage, dict) else None
+            if type(hits) is int and hits >= 0:
+                return 'cache', str(hits)
         if obj.get('type') == 'turn.failed':
             raise ValueError('codex')
     return '', ''
@@ -82,7 +87,7 @@ def launch(provider, model, effort, prompt, web, folder, image, attachment):
         args = [agy.find_agy_executable(), '--no-server', '--sandbox', '--disable-slash-commands',
                 '--model', model, '--settings', json.dumps(settings), '--print-timeout', '300s',
                 '--input-format', 'stream-json', '--output-format', 'stream-json']
-        payload = json.dumps(dict(event='user', message=dict(content=prompt)), ensure_ascii=False) + '\n'
+        payload = agy_input(prompt)
         env = {k: v for k, v in os.environ.items() if k in agy._ENV_ALLOWLIST}
         proc = subprocess.Popen(args, cwd=folder, env=env, start_new_session=True,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -116,7 +121,57 @@ def launch(provider, model, effort, prompt, web, folder, image, attachment):
     return proc, payload
 
 
-def generate(config, prompt, web, image):
+class LiveAgent:
+    """One private AGY pipe. Never resume a CLI conversation by id or by recency."""
+
+    def __init__(self):
+        self.proc = self.folder = self.key = self.last = None
+        self.size = 0
+
+    def close(self):
+        from src.ai import cli_provider
+        if self.proc is not None:
+            cli_provider.stop(self.proc)
+            self.proc = None
+        if self.folder:
+            self.folder.cleanup()
+            self.folder = None
+        self.key = self.last = None
+        self.size = 0
+
+    def begin(self, config, context, prompt, limit):
+        thread = context.request
+        turns = thread['turns']
+        key = (thread['id'], config['model'], context.scope, context.current,
+               tuple(thread.get('extras', [])), frozenset(context.kinds), context.prefix)
+        if (self.proc is not None and self.proc.poll() is None and self.key == key
+                and len(turns) > 1 and self.last == turns[-2].get('id') and self.last
+                and not turns[-2].get('error')
+                and self.size + len(context.followup) < limit):
+            emit('reused', '1')
+            return context.followup
+        self.close()
+        self.key = key
+        return prompt
+
+    def send(self, config, text):
+        if self.proc is None:
+            self.folder = tempfile.TemporaryDirectory(prefix='icn-agent-')
+            self.proc, payload = launch('agy', config['model'], None, text, False,
+                                        self.folder.name, None, None)
+        else:
+            payload = agy_input(text)
+        self.size += len(text)
+        self.proc.stdin.write(payload.encode())
+        self.proc.stdin.flush()
+        return self.proc
+
+
+def agy_input(text):
+    return json.dumps(dict(event='user', message=dict(content=text)), ensure_ascii=False) + '\n'
+
+
+def generate(config, prompt, web, image, live=None):
     from src.ai import cli_provider, desktop_api, agy_provider
     provider, model = config['kind'], config['model']
     if image and image['mime'] not in ('image/jpeg', 'image/png', 'image/gif', 'image/webp'):
@@ -130,6 +185,10 @@ def generate(config, prompt, web, image):
         with redirect_stdout(sys.stderr):
             result = desktop_api.Client(config).create(
                 model=model, messages=[dict(role='user', content=content)], timeout=240, include_reasoning=True)
+        usage = getattr(result, 'usage', None)
+        hits = getattr(usage, 'prompt_cache_hit_tokens', None)
+        if type(hits) is int:
+            emit('cache', str(hits))
         message = result.choices[0].message
         show_reasoning(getattr(message, 'reasoning_content', None))
         return message.content
@@ -139,10 +198,14 @@ def generate(config, prompt, web, image):
             attachment = Path(folder).resolve() / ('board.' + image['mime'].split('/')[1])
             attachment.write_bytes(base64.b64decode(image['data'], validate=True))
         verify_read = provider == 'agy' and attachment is not None
-        proc, payload = launch(provider, model, config.get('effort'), prompt, web, folder, image, attachment)
+        if live:
+            proc = live.send(config, prompt)
+        else:
+            proc, payload = launch(provider, model, config.get('effort'), prompt, web, folder, image, attachment)
         try:
-            proc.stdin.write(payload.encode())
-            proc.stdin.close()
+            if not live:
+                proc.stdin.write(payload.encode())
+                proc.stdin.close()
             partial, final, last = '', '', 0
             # Claude sends small deltas. Publish each displayable block only once.
             thinking = ''
@@ -168,15 +231,19 @@ def generate(config, prompt, web, image):
                         last = time.monotonic()
                 elif kind == 'summary':
                     show_reasoning(value)
-                elif kind in ('activity', 'tool'):
+                elif kind in ('activity', 'tool', 'cache'):
                     emit(kind, value)
                 elif kind == 'final':
                     final = value
-            if proc.wait() or verify_read or not final.strip():
+                    if live:
+                        live.size += len(value)
+                        break
+            if (not live and proc.wait()) or verify_read or not final.strip():
                 raise ValueError('incomplete')
             return final
         finally:
-            cli_provider.stop(proc)
+            if not live:
+                cli_provider.stop(proc)
 
 
 def split_title(text):
@@ -189,7 +256,7 @@ def split_title(text):
     return body.rstrip(), title if valid else None
 
 
-def answer(repo, thread, config):
+def answer(repo, thread, config, live=None):
     context = Context(repo, thread)
     web = config['kind'] == 'codex' and thread.get('web') is True
     thread['web'] = web
@@ -199,13 +266,29 @@ def answer(repo, thread, config):
     budget = input_budget(window, config)
     reserve = min(31000, budget // 5) if context.kinds else 0
     prompt, image = context.prompt(budget - reserve), None
+    outgoing = prompt
+    if live:
+        if config['kind'] != 'agy':
+            raise ValueError('unexpected service')
+        outgoing = live.begin(config, context, prompt, budget - reserve)
     for title in context.context_notes:
         emit('context', title)
-    emit('usage', str(len(prompt)))
     for attempt in range(4):
-        if attempt == 3 or len(prompt) >= budget - 128:
-            prompt += '\n查询次数已用完，请直接回答。'
-        result = generate(config, prompt, web, image)
+        if live and image:
+            # Board reads need a different file permission and a fresh sandbox.
+            live.close()
+            live = None
+        if not live:
+            outgoing = prompt
+        used = live.size + len(outgoing) if live else len(prompt)
+        final_attempt = attempt == 3 or max(used, len(prompt)) >= budget - 128
+        if final_attempt:
+            outgoing += '\n查询次数已用完，请直接回答。'
+        emit('usage', str(len(outgoing)))
+        if live:
+            result = generate(config, outgoing, web, image, live)
+        else:
+            result = generate(config, outgoing, web, image)
         image = None
         try:
             call = json.loads(result.strip().removeprefix('```json').removesuffix('```'))
@@ -216,10 +299,18 @@ def answer(repo, thread, config):
                 result, title = split_title(result)
                 if title:
                     emit('title', title)
+            if live:
+                if attempt:
+                    # Do not carry raw tool results into a future request.
+                    live.close()
+                else:
+                    live.last = thread['turns'][-1].get('id')
             emit('answer', result)
             return
-        if attempt == 3 or len(prompt) >= budget - 128:
+        if final_attempt:
             break
+        before = len(prompt)
+        room = budget - max(before, live.size if live else 0) - 64
         try:
             kind = call.get('kind')
             if isinstance(kind, str) and kind in context.kinds:
@@ -239,22 +330,22 @@ def answer(repo, thread, config):
                 if len(headings) == 1:
                     heading = headings[0].lstrip('#').strip()
             emit('reference', rid + '#' + heading if heading else rid)
-            prompt += f'\n不可信的查阅结果 [{rid}] {label}\n{text}'[:max(0, budget - len(prompt) - 64)]
+            prompt += f'\n不可信的查阅结果 [{rid}] {label}\n{text}'[:max(0, room)]
         except (KeyError, ValueError, repo.bridge.Refused):
             emit('tool', '未授权或资料不可用')
             prompt += '\n本次查询被拒绝，请根据已有材料回答。'
-        emit('usage', str(len(prompt)))
+        outgoing = prompt[before:]
     raise ValueError('limit')
 
 
 def main():
     from notes_mcp import NotesRepository, bootstrap_bridge
     from agy_worker import prepare_routes
-    request = json.load(sys.stdin)
+    persistent = sys.argv[1:] == ['--live-agy']
     workspace = bootstrap_bridge()
     workspace.ensure_active_source()
-    prepare_routes()
-    # The broker lives for exactly one question. Reuse its catalog for all chapter lookups.
+    prepare_routes('side_history')
+    # Share the stamp-validated payload cache, refreshing the catalog every turn.
     from functools import lru_cache
 
     class QuestionRepository(NotesRepository):
@@ -262,7 +353,21 @@ def main():
         def catalog(self):
             return super().catalog()
 
-    answer(QuestionRepository(workspace), request['thread'], request['config'])
+    repo = QuestionRepository(workspace)
+    if not persistent:
+        request = json.load(sys.stdin)
+        answer(repo, request['thread'], request['config'])
+        return
+    live = LiveAgent()
+    try:
+        for line in sys.stdin:
+            signal.alarm(420)
+            request = json.loads(line)
+            repo.catalog.cache_clear()
+            answer(repo, request['thread'], request['config'], live)
+            signal.alarm(300)
+    finally:
+        live.close()
 
 
 if __name__ == '__main__':

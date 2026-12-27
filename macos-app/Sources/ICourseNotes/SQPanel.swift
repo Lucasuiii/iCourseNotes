@@ -251,7 +251,8 @@ struct SQPanel: View {
         let effort = provider == "codex" ? codexEffort : claudeEffort
         let client = SQProvider(bridge: bridge, kind: provider, model: modelName,
                                 effort: provider == "agy" ? nil : effort,
-                                profile: provider == "configured" ? profile : nil)
+                                profile: provider == "configured" ? profile : nil,
+                                slot: session.agentSlot(enabled: provider == "agy" && bridge.personal, retry: retry))
         session.send(client, titles: titles, retry: retry)
     }
 

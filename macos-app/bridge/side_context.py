@@ -147,31 +147,25 @@ class Context:
         if self.kinds:
             head += ('需要查阅时仅输出一个 JSON 对象，例 {"read":"d123","kind":"summary","offset":0}。'
                      '允许的 kind 为 ' + ', '.join(sorted(self.kinds)) + '。figures 可加 index 指定一张板书。')
+        instruction = ''
         if not history and self.request.get('suggestTitle') is True:
-            head += ('首次回答的最后另起一行写 <!--sq-title:简短标题-->，标题概括讨论主题，'
+            instruction = ('首次回答的最后另起一行写 <!--sq-title:简短标题-->，标题概括讨论主题，'
                      '12 字以内，不含标点；查阅工具的 JSON 不加标题。')
         if self.request.get('web'):
             head += '允许使用内置网页搜索，仅搜索公开知识，不发送笔记原文或个人信息。'
         quotes = '\n'.join(f"[{s['noteID']}] {s['quote']}" for s in turn.get('sources', []))
-        fixed = len(head) + len(quotes) + len(turn['question']) + 32
+        from src.ai.side_history import compact_history
+        self.followup = f"\n引用\n{quotes}\n用户问题\n{turn['question']}"
+        fixed = len(head) + len(instruction) + len(self.followup) + len('\n历史\n')
         if fixed > limit:
             raise ContextFull
-        remaining_history = min(limit // 8, limit - fixed) if self.notes else limit - fixed
-        parts = []
-        for t in reversed(history):
-            if t.get('error'):
-                continue
-            prefix = f"问 {t['question']}\n答 "
-            room = remaining_history - len(prefix)
-            if room <= 0:
-                break
-            part = prefix + t['answer'][-room:]
-            parts.append(part)
-            remaining_history -= len(part) + 1
-        past = '\n'.join(reversed(parts))
-        tail = f"\n历史\n{past}\n引用\n{quotes}\n用户问题\n{turn['question']}"
+        allowance = min(limit // 8, limit - fixed) if self.notes else limit - fixed
+        past = compact_history(history, allowance)
+        tail = f"\n历史\n{past}{instruction}{self.followup}"
         chunks = []
-        remaining = limit - len(head) - len(tail)
+        # Leave a small stable margin so the first few follow-ups do not move
+        # a long note's continuation cursor on every turn.
+        remaining = limit - len(head) - max(len(tail), min(2048, limit // 20))
 
         def add(text):
             nonlocal remaining
@@ -198,7 +192,8 @@ class Context:
                     break
                 if rid not in excluded:
                     add(f"\n[{rid}] {row['course_title']} · {row['title']}")
-        return head + ''.join(chunks) + tail
+        self.prefix = head + ''.join(chunks)
+        return self.prefix + tail
 
     def read(self, call):
         rid, kind, offset = call['read'], call['kind'], call.get('offset', 0)

@@ -111,6 +111,151 @@ class TestSideContext(unittest.TestCase):
         self.assertTrue(0 < len(chunk) <= 10000)
 
 
+    def test_stable_note_prefix_before_and_after_first_title_instruction(self):
+        marker = "<!--sq-title:"
+        first_req = dict(_req("note", extras=["l2"], question="Q1"), suggestTitle=True)
+        plain_req = dict(_req("note", extras=["l2"], question="Q1"), suggestTitle=False)
+        followup_req = dict(_req("note", extras=["l2"], question="Q2"), suggestTitle=True)
+        followup_req["turns"][:0] = [dict(question="Q1", answer="A1")]
+
+        first = Context(FakeRepo(), first_req).prompt()
+        plain = Context(FakeRepo(), plain_req).prompt()
+        followup = Context(FakeRepo(), followup_req).prompt()
+
+        self.assertIn(marker, first)
+        self.assertNotIn(marker, plain)
+        self.assertNotIn(marker, followup)
+
+        note_end = first.index("PeerBody") + len("PeerBody")
+        self.assertIn("AlphaBody", first[:note_end])
+        self.assertGreater(first.index(marker), note_end)
+        self.assertEqual(first[:note_end], plain[:note_end])
+        self.assertEqual(first[:note_end], followup[:note_end])
+        self.assertIn("Q1\n答 A1", followup)
+        self.assertTrue(followup.endswith("Q2"))
+
+
+    def test_long_note_keeps_its_cursor_during_small_followups(self):
+        request = dict(_req('note'), suggestTitle=True)
+        ctx = Context(FakeRepo('课' * 60000), request)
+        ctx.prompt()
+        request['turns'][0]['answer'] = 'A1'
+        request['turns'].append(dict(question='Q2'))
+        follow = Context(FakeRepo('课' * 60000), request)
+        follow.prompt()
+        self.assertEqual(ctx.prefix, follow.prefix)
+
+    def test_memory_pressure_early_retention(self):
+        req = _req("note", extras=["l2"], question="LAST_Q")
+        req["turns"][:0] = [
+            dict(question="early", answer="EARLY_ANS"),
+            dict(question="middle", answer="M" * 160000),
+            dict(question="failed", answer="FAILED_SECRET", error="cancelled"),
+            dict(question="recent", answer="RECENT_ANS"),
+        ]
+        base = Context(FakeRepo(), _req("note", extras=["l2"], question="LAST_Q")).prompt(128000)
+        prompt = Context(FakeRepo(), req).prompt(128000)
+
+        self.assertLessEqual(len(prompt), 128000)
+        note_end = base.index("PeerBody") + len("PeerBody")
+        self.assertEqual(prompt[:note_end], base[:note_end])
+        self.assertIn("early\n答 EARLY_ANS", prompt)
+        self.assertIn("recent\n答 RECENT_ANS", prompt)
+        self.assertLess(note_end, prompt.index("early\n答 EARLY_ANS"))
+        self.assertLess(prompt.index("early\n答 EARLY_ANS"), prompt.index("recent\n答 RECENT_ANS"))
+        self.assertNotIn("M" * 160000, prompt)
+        self.assertNotIn("FAILED_SECRET", prompt)
+        self.assertTrue(prompt.endswith("LAST_Q"))
+
+
+class AgentReuseTests(unittest.TestCase):
+    def test_live_agent_reuses_only_same_context_and_latest_turn(self):
+        import json
+        from unittest.mock import Mock, patch
+        import side_question as sq
+        from src.ai import cli_provider
+        config = dict(kind='agy', model='fixture')
+        req = dict(_req("note", transcript=True), id="chat", suggestTitle=True)
+        req['turns'][0]['id'] = 'first'
+        live = sq.LiveAgent()
+        result = json.dumps(dict(event='result', result=dict(status='SUCCESS', response='ok')))
+        process = Mock(stdout=iter([result, result]))
+        process.poll.return_value = None
+        with patch.object(sq, 'launch', return_value=(process, 'initial')) as launch, \
+                patch.object(sq, 'emit') as emit, patch.object(cli_provider, 'stop'):
+            try:
+                sq.answer(FakeRepo(), req, config, live)
+                req['turns'][0]['answer'] = 'ok'
+                req['turns'].append(dict(id='second', question='follow-up', sources=[dict(noteID='d1',quote='focus')]))
+                sq.answer(FakeRepo(), req, config, live)
+                launch.assert_called_once()
+                emit.assert_any_call('reused', '1')
+                payload = json.loads(process.stdin.write.call_args.args[0])['message']['content']
+                self.assertIn('follow-up', payload)
+                self.assertIn('focus', payload)
+                self.assertNotIn('AlphaBody', payload)
+                self.assertNotIn('Q1', payload)
+            finally:
+                live.close()
+
+    def test_rebuild_guards(self):
+        import side_question as sq
+        from unittest.mock import Mock, patch
+        from src.ai import cli_provider
+        config = dict(kind='agy', model='fixture')
+        for change in ['model', 'scope', 'noteID', 'transcript', 'id', 'extras', 'answer', 'body', 'size', 'exit']:
+            with self.subTest(change=change), patch.object(cli_provider, 'stop') as stop:
+                req = dict(_req('library', transcript=True), id='chat')
+                live = sq.LiveAgent()
+                ctx = Context(FakeRepo(), req)
+                live.begin(config, ctx, ctx.prompt(), 10000)
+                live.proc = Mock()
+                live.proc.poll.return_value = 1 if change == 'exit' else None
+                live.last = 'a'
+                req['turns'][0].update(id='b' if change == 'answer' else 'a', answer='old')
+                req['turns'].append(dict(id='c', question='new'))
+                changes = dict(scope='selection', noteID='l2', transcript=False, id='other', extras=['l2'])
+                if change in changes:
+                    req[change] = changes[change]
+                if change == 'size':
+                    live.size = 10000
+                ctx = Context(FakeRepo('changed' if change == 'body' else None), req)
+                prompt = ctx.prompt()
+                cfg = dict(config, model='alt') if change == 'model' else config
+                self.assertEqual(live.begin(cfg, ctx, prompt, 10000), prompt)
+                stop.assert_called_once()
+
+    def test_tool_results_are_incremental_and_not_kept_in_agent(self):
+        import json
+        from unittest.mock import Mock, patch
+        from src.ai import cli_provider
+        import side_question as sq
+        req = dict(_req("course"), id="session")
+        req['turns'][0]['id'] = 'turn'
+        results = ['{"read":"l2","kind":"summary"}', 'answer']
+        proc = Mock(stdout=iter(json.dumps(dict(event="result", result=dict(status="SUCCESS", response=r)))
+                                for r in results))
+        live = sq.LiveAgent()
+        with patch.object(sq, "launch", return_value=(proc, "initial")), patch.object(sq, "emit"), \
+                patch.object(cli_provider, "stop") as stop:
+            sq.answer(FakeRepo(), req, dict(kind="agy", model="fixture"), live)
+            payload = json.loads(proc.stdin.write.call_args.args[0])['message']['content']
+            self.assertIn("PeerBody", payload)
+            self.assertNotIn("AlphaBody", payload)
+            stop.assert_called_once_with(proc)
+            self.assertIsNone(live.proc)
+
+    def test_cache_usage_is_reported_only_when_measured(self):
+        from side_question import event
+        self.assertEqual(event('codex', dict(type='turn.completed', usage={'cached_input_tokens': 99})), ('cache', '99'))
+        self.assertEqual(event('codex', dict(type='turn.completed', usage={})), ('', ''))
+        from src.ai.desktop_api import _cache_usage
+        self.assertEqual(_cache_usage('openai', {'prompt_tokens_details': {'cached_tokens': 9}}), (9, None))
+        self.assertEqual(_cache_usage('deepseek', {'prompt_cache_hit_tokens': 0, 'prompt_cache_miss_tokens': 5}), (0, 5))
+        self.assertEqual(_cache_usage('anthropic', {'cache_read_input_tokens': 42}), (42, None))
+        self.assertEqual(_cache_usage('deepseek', {'prompt_cache_hit_tokens': True}), (None, None))
+
+
 class LongContextTests(unittest.TestCase):
     def test_long_note_keeps_selected_extras_and_continuation_offsets(self):
         import re

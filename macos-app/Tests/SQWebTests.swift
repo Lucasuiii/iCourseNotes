@@ -176,6 +176,11 @@ final class SQWebTests: XCTestCase {
             !window.BAD;
           window.update([{id:'time',answer:'ok',elapsedMS:2600}],false);
           const timed = document.querySelector('details.tools');
+          if (timed.hidden || timed.querySelector('summary').textContent !== '用时 3 秒') return false;
+          window.update({id:'time',answer:'ok',elapsedMS:2600,reused:true,contextNotes:['讲义']},false);
+          if (!timed.textContent.includes('已复用上下文') || !timed.textContent.includes('沿用笔记 · 讲义')) return false;
+          window.update({id:'time',answer:'ok',elapsedMS:2600,cachedTokens:123},false);
+          if (!timed.textContent.includes('缓存命中 123') || timed.textContent.includes('沿用笔记')) return false;
           return visible && !timed.hidden && timed.querySelector('summary').textContent === '用时 3 秒'
             && timed.querySelector('.reasoning').hidden;
         })()

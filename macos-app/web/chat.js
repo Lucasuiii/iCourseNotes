@@ -152,19 +152,21 @@
     const active = isLast && isBusy;
     const activity = active ? t.activity : null;
     const elapsedMS = !active && Number.isInteger(t.elapsedMS) ? t.elapsedMS : null;
-    const tKey = JSON.stringify([tools, contextNotes, reasoning, elapsedMS, activity, active]);
+    const tKey = JSON.stringify([tools, contextNotes, reasoning, elapsedMS, activity, active, t.reused, t.cachedTokens]);
     if (k.t !== tKey) {
       const targetBefore = active ? p.ans : p.err;
       if (p.tools.nextSibling !== targetBefore) rec.el.insertBefore(p.tools, targetBefore);
       p.tools.hidden = !tools.length && !contextNotes.length && !reasoning && elapsedMS === null;
       const elapsed = elapsedMS === null ? '' : elapsedMS < 1000 ? '用时不足 1 秒' :
         '用时 ' + Math.round(elapsedMS / 1000) + ' 秒';
-      const notes = contextNotes.length && '已读取 ' + contextNotes.length + ' 篇笔记';
+      const notes = t.reused ? '已复用上下文' : contextNotes.length && '已读取 ' + contextNotes.length + ' 篇笔记';
       const calls = tools.length && tools.length + ' 次工具调用';
       p.tSum.textContent = activity || (active && tools[tools.length - 1]) ||
         [elapsed, notes, calls, reasoning && '模型推理'].filter(Boolean).join(' · ');
       p.tSum.title = p.tSum.textContent;
-      const rows = [...contextNotes.map(title => '载入笔记 · ' + title), ...tools];
+      const rows = [...contextNotes.map(title => (t.reused ? '沿用笔记 · ' : '载入笔记 · ') + title), ...tools];
+      if (t.reused) rows.unshift('延续当前会话，追问时未重发整篇笔记');
+      if (Number.isInteger(t.cachedTokens)) rows.push('服务端缓存命中 ' + t.cachedTokens.toLocaleString() + ' tokens');
       if (!rows.length && !reasoning && elapsed) rows.push('未记录额外工具调用');
       p.tList.hidden = !rows.length;
       p.tList.replaceChildren(...rows.map(x => { const li = document.createElement('li'); li.textContent = x; return li; }));

@@ -30,6 +30,8 @@ struct SQTurn: Codable, Equatable, Identifiable {
     var origin: String?
     var elapsedMS: Int?
     var contextNotes: [String]?
+    var reused: Bool?
+    var cachedTokens: Int?
 }
 struct SQThread: Codable, Identifiable {
     var id = UUID()
@@ -80,12 +82,19 @@ final class SQSession {
     @ObservationIgnored private var previousAnswer: SQTurn?
     @ObservationIgnored private var generation: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var idleAgent = SQAgentSlot()
+    func agentSlot(enabled: Bool, retry: Bool) -> SQAgentSlot? {
+        if retry || !enabled { idleAgent = SQAgentSlot() }
+        return enabled ? idleAgent : nil
+    }
+
     @ObservationIgnored private var started: ContinuousClock.Instant?
     @ObservationIgnored private var target = ""
 
     func reset() {
         stop()
         persist()
+        idleAgent = SQAgentSlot()
         vault = nil
         showHistory = false
         ready = false
@@ -166,6 +175,7 @@ final class SQSession {
             others.append(current)
         }
         others.removeAll { $0.id == thread.id }
+        idleAgent = SQAgentSlot()
         current = thread
         lastWindow = nil
         usage = 0
@@ -231,6 +241,7 @@ final class SQSession {
 
     func stop() {
         guard busy else { return }
+        idleAgent = SQAgentSlot()
         generation?.cancel()
         finish(error: "已停止生成")
     }
@@ -300,6 +311,8 @@ final class SQSession {
             input.activity = nil
             input.elapsedMS = nil
             input.contextNotes = nil
+            input.reused = nil
+            input.cachedTokens = nil
             return input
         }
         request.draft = ""
@@ -332,6 +345,11 @@ final class SQSession {
                     case "tool":
                         turn.activity = nil
                         turn.tools.append(event.text)
+                    case "reused": turn.reused = true
+                    case "cache":
+                        if let hits = Int(event.text), (0...100_000_000).contains(hits) {
+                            turn.cachedTokens = (turn.cachedTokens ?? 0) + hits
+                        }
                     case "context":
                         turn.contextNotes = (turn.contextNotes ?? []) + [event.text]
                     case "reference":

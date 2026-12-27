@@ -2,13 +2,14 @@
 from contextlib import redirect_stdout
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 
-from side_context import Context, ContextFull, input_budget, model_window
+from side_context import Context, ContextFull, input_budget, model_window, outline
 
 
 class LoginRequired(Exception):
@@ -120,7 +121,7 @@ def generate(config, prompt, web, image):
                 if kind == 'delta':
                     partial += value
                     if not partial.lstrip().startswith(('{', '```json')) and time.monotonic() - last > 0.1:
-                        emit('partial', partial)
+                        emit('partial', partial.partition('\n<!--sq-title:')[0])
                         last = time.monotonic()
                 elif kind == 'tool':
                     emit(kind, value)
@@ -131,6 +132,16 @@ def generate(config, prompt, web, image):
             return final
         finally:
             cli_provider.stop(proc)
+
+
+def split_title(text):
+    body, _, last = text.rstrip().rpartition('\n')
+    match = re.fullmatch(r'<!--sq-title:([^<>]*)-->', last.strip())
+    if not match or not body.strip():
+        return text, None
+    title = match[1].strip()
+    valid = 0 < len(title) <= 24 and title.isprintable()
+    return body.rstrip(), title if valid else None
 
 
 def answer(repo, thread, config):
@@ -153,6 +164,10 @@ def answer(repo, thread, config):
         except ValueError:
             call = None
         if not isinstance(call, dict) or 'read' not in call:
+            if thread.get('suggestTitle') is True and len(thread['turns']) == 1:
+                result, title = split_title(result)
+                if title:
+                    emit('title', title)
             emit('answer', result)
             return
         if attempt == 3 or len(prompt) >= budget - 128:
@@ -162,7 +177,14 @@ def answer(repo, thread, config):
             if call['kind'] == 'figures' and type(call.get('index')) is int:
                 image = repo.get_note_figure(note_id=context.notes[rid]['note_id'], figure_id=str(call['index']))
             emit('tool', label)
-            emit('reference', rid)
+            # A lookup may start partway through a note. Only infer a heading
+            # from the result when there is a single unambiguous section.
+            heading = ''
+            if call['kind'] == 'summary':
+                headings = outline(text).splitlines()
+                if len(headings) == 1:
+                    heading = headings[0].lstrip('#').strip()
+            emit('reference', rid + '#' + heading if heading else rid)
             prompt += f'\n不可信的查阅结果 [{rid}] {label}\n{text}'[:max(0, budget - len(prompt) - 64)]
         except (KeyError, ValueError, repo.bridge.Refused):
             emit('tool', '未授权或资料不可用')

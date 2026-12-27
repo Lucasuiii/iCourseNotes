@@ -59,6 +59,7 @@
     b.type = 'button';
     b.className = 'chip';
     b.dataset.source = String(s.id ?? '');
+    if (!s.quote && s.noteID) b.dataset.reference = 'note:' + s.noteID;
     const tip = [s.title, s.heading, s.quote].filter(Boolean).join(' — ').slice(0, 220) || s.noteID || '';
     if (tip) b.title = tip;
     b.innerHTML = ICONS.note + '<span class="chip-t"></span>';
@@ -102,21 +103,33 @@
   };
   const scrollToEnd = () => { const s = document.scrollingElement; if (s) s.scrollTop = s.scrollHeight; };
   window.addEventListener('scroll', () => { const s = document.scrollingElement; if (s) stickBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 64; }, { passive: true });
+  function linkTarget(link) {
+    const url = link.dataset.link;
+    if (!url.startsWith('note:')) return url;
+    const label = link.textContent.trim();
+    return !label || /^(出处|来源|参考|原文|笔记|参考笔记|\d+)$/.test(label) ? url : url + '#' + label;
+  }
   listEl.addEventListener('click', (e) => {
     const turn = e.target.closest('.turn');
     if (!turn) return;
     const tid = turn.dataset.turnId;
     const link = e.target.closest('[data-link]');
-    if (link) { e.preventDefault(); post('link', tid, link.dataset.link); return; }
+    if (link) { e.preventDefault(); post('link', tid, linkTarget(link)); return; }
     const src = e.target.closest('[data-source]');
-    if (src) { post('source', tid, src.dataset.source); return; }
+    if (src) {
+      const cited = src.dataset.reference && [...turn.querySelectorAll('.answer [data-link]')]
+        .find(a => a.dataset.link === src.dataset.reference && linkTarget(a) !== a.dataset.link);
+      if (cited) post('link', tid, linkTarget(cited));
+      else post('source', tid, src.dataset.source);
+      return;
+    }
     const act = e.target.closest('[data-action]');
     if (act && !act.disabled) post(act.dataset.action, tid, '');
   });
   listEl.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const link = e.target.closest('[data-link]');
-    if (link) { e.preventDefault(); const t = link.closest('.turn'); if (t) post('link', t.dataset.turnId, link.dataset.link); }
+    if (link) { e.preventDefault(); const t = link.closest('.turn'); if (t) post('link', t.dataset.turnId, linkTarget(link)); }
   });
   window.update = (turns, busy) => {
     let list;

@@ -126,5 +126,34 @@ final class SQWebTests: XCTestCase {
         """#) as? [Int]
         XCTAssertEqual(counts, [1,1,1,1,1,1,0])
         XCTAssertEqual(sink.events.last?["action"] as? String, "copy")
+        _ = try await view.evaluateJavaScript(#"""
+        window.update([{id:'cite',answer:'[条件概率](note:d2)',references:[{id:'rid',noteID:'d2',title:'课堂'}]}],false);
+        document.querySelector('.answer [data-link]').click();
+        document.querySelector('.refs [data-source]').click();
+        true
+        """#)
+        let links = sink.events.suffix(2).compactMap { $0["value"] as? String }
+        XCTAssertEqual(links, ["note:d2#条件概率", "note:d2#条件概率"])
+        let ref = try XCTUnwrap(SQSource.reference(String(try XCTUnwrap(links.first).dropFirst(5)), titles: ["d2":"课堂"]))
+        XCTAssertEqual(ref.heading, "条件概率")
+        XCTAssertNil(SQSource.reference("d9#条件概率", titles: ["d2":"课堂"]))
+        try await load("reader.html", "!!window.ICSApp")
+        _ = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## 第一章\n\n'+ '前文。\n\n'.repeat(50)+'### 2. 条件概率\n\n'+ '正文。\n\n'.repeat(30),title:'课堂'},
+          {readerID:'d2',allAnnotations:[],sideQuestion:true,request:{heading:'条件概率'}});
+        true
+        """#)
+        try await Task.sleep(for: .milliseconds(230))
+        let hit = try await view.evaluateJavaScript("document.querySelector('h3.search-hit')?.textContent || ''") as? String
+        XCTAssertTrue(hit?.contains("条件概率") == true)
+        let moved = try await view.evaluateJavaScript("scrollY > 100") as? Bool
+        XCTAssertEqual(moved, true)
+        let ambiguous = try await view.evaluateJavaScript(#"""
+        ICSApp.load({summary:'## 同名\n\nA\n\n## 同名\n\nB',title:'课堂'},
+          {readerID:'d3',allAnnotations:[],sideQuestion:true,request:{heading:'同名'}});
+        !!document.querySelector('.search-hit')
+        """#) as? Bool
+        XCTAssertEqual(ambiguous, false)
+        try await load("chat.html", "!!window.update")
     }
 }

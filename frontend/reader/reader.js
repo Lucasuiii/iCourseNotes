@@ -1102,6 +1102,16 @@
 
     function interruptRestoration() { restoration = null; searchVisit = false; }
 
+    function findSection(heading) {
+      const normalize = s => s.normalize('NFKC').replace(/[\s*$]/g, '').toLowerCase();
+      const title = normalize(heading);
+      if (!title) return null;
+      const exact = readerHeads.filter(h => normalize(h.heading) === title);
+      const hits = exact.length || title.length < 2 ? exact :
+        readerHeads.filter(h => normalize(h.heading).includes(title));
+      return hits.length === 1 ? { node: hits[0].node, exact: true } : null;
+    }
+
     function openLocation(request) {
       if (!note || opts.print) return;
       savePosition();
@@ -1109,8 +1119,9 @@
       if (request && request.annotationId && window.ICSAnnotations && window.ICSAnnotations.focusAnnotation(request)) {
         return;
       }
-      searchVisit = !!(request && request.query);
-      var match = searchVisit ? findBlock(request) : null;
+      var sectionOnly = opts.sideQuestion && request && request.heading && !request.query && !request.position;
+      searchVisit = !!(request && request.query) || !!sectionOnly;
+      var match = sectionOnly ? findSection(request.heading) : searchVisit ? findBlock(request) : null;
       var hit = match ? match.node : null;
       var position = request && request.position;
       var oldHit = content.querySelector('.search-hit');
@@ -1122,7 +1133,7 @@
           window.ICSAnnotations.showToast('未找到精确段落，已定位到对应章节');
         }
       } else if (searchVisit && window.ICSAnnotations && window.ICSAnnotations.showToast) {
-        window.ICSAnnotations.showToast('未能在当前正文中定位该段落');
+        window.ICSAnnotations.showToast(sectionOnly ? '无法唯一定位该小标题' : '未能在当前正文中定位该段落');
         searchVisit = false;
         if (!position) { restoration = null; return; }
       }

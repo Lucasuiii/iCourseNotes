@@ -161,7 +161,7 @@ class SideTurnTests(unittest.TestCase):
         self.assertIn('PeerBody', last_prompt)
         self.assertNotIn('OTHER_BODY_SECRET', last_prompt)
         self.assertNotIn('TX_SECRET', last_prompt)
-        emit.assert_any_call('reference', 'l2')
+        emit.assert_any_call('reference', 'l2#PeerHead')
         emit.assert_called_with('answer', calls[-1])
 
     def test_no_background_tool_loop(self):
@@ -240,3 +240,26 @@ class TestLongContext(unittest.TestCase):
         self.assertNotIn("SECRET", prompt)
         self.assertEqual(repo.lists, 0)
         self.assertFalse(repo.calls)
+
+
+class TitleTests(unittest.TestCase):
+    def test_first_turn_title_without_second_request(self):
+        from unittest.mock import patch
+        import side_question
+        req = dict(_req('selection'), suggestTitle=True)
+        with patch.object(side_question, 'generate', return_value='Answer\n<!--sq-title:独立与不相关-->') as model, \
+                patch.object(side_question, 'emit') as emit:
+            side_question.answer(FakeRepo(), req, {'kind': 'agy'})
+        model.assert_called_once()
+        self.assertIn('<!--sq-title:', model.call_args.args[1])
+        emit.assert_any_call('title', '独立与不相关')
+        emit.assert_called_with('answer', 'Answer')
+
+    def test_no_title_for_examples_or_followups(self):
+        from side_question import split_title
+        for text in ['Answer', 'Example:\n<!--sq-title:Fake-->\nActual ending.',
+                     'Example:\n```md\n<!--sq-title:Fake-->\n```']:
+            self.assertEqual(split_title(text), (text, None))
+        req = dict(_req('selection'), suggestTitle=True)
+        req['turns'].append(dict(question='again', answer=''))
+        self.assertNotIn('<!--sq-title:', Context(FakeRepo(), req).prompt())

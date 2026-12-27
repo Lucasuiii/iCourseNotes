@@ -7,6 +7,13 @@ struct SQSource: Codable, Hashable, Identifiable {
     var quote: String
     var heading: String = ""
     var anchor: String? = nil
+
+    static func reference(_ target: String, titles: [String: String]) -> SQSource? {
+        let parts = target.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let first = parts.first, let title = titles[String(first)] else { return nil }
+        let heading = parts.count == 2 ? String(parts[1].prefix(500)).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return SQSource(noteID: String(first), title: title, quote: "", heading: heading)
+    }
 }
 struct SQTurn: Codable, Equatable, Identifiable {
     var id = UUID()
@@ -38,6 +45,7 @@ struct SQThread: Codable, Identifiable {
     var annotations = false
     var figures = false
     var web = false
+    var suggestTitle: Bool? // Only set on the request copy.
 
     var hasContent: Bool {
         !turns.isEmpty || !sources.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -49,6 +57,7 @@ struct SQThread: Codable, Identifiable {
 @MainActor @Observable
 final class SQSession {
     var open = false
+    var showHistory = false
     var headings: [SQHeading] = []
     var section = ""
     var current = SQThread(noteID: "")
@@ -72,6 +81,7 @@ final class SQSession {
         stop()
         persist()
         vault = nil
+        showHistory = false
         ready = false
         target = ""
         pending = []
@@ -228,8 +238,9 @@ final class SQSession {
         notice = ""
         if retry { current.turns.removeLast() }
         else { current.draft = ""; current.sources = [] }
-        if current.turns.isEmpty && current.title == "新对话" {
-            current.title = String(question.prefix(24))
+        let suggest = !retry && current.turns.isEmpty && current.title == "新对话"
+        if suggest {
+            current.title = String(question.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(24))
         }
         let label = provider.profile?.name ?? (provider.model == "default" ? provider.kind : provider.model)
         var turn = SQTurn(question: question, sources: sources, model: label)
@@ -241,24 +252,31 @@ final class SQSession {
         usage = 0
         persist()
         var request = current
+        request.suggestTitle = suggest
         request.noteID = request.contextNote
         request.turns = Array(request.turns.suffix(65))
         request.draft = ""
         request.sources = []
         generation = Task {
+            var suggestion: String?
             var complete = false
             do {
                 for try await event in provider.stream(request) {
                     guard !Task.isCancelled else { return }
                     switch event.kind {
+                    case "title":
+                        if suggest && !event.text.isEmpty && event.text.count <= 24 { suggestion = event.text }
                     case "window": lastWindow = Int(event.text)
                     case "usage": usage = Int(event.text) ?? 0
                     case "partial": turn.answer = event.text
-                    case "answer": turn.answer = event.text; complete = true
+                    case "answer":
+                        if let suggestion, current.title == request.title { current.title = suggestion }
+                        turn.answer = event.text; complete = true
                     case "tool": turn.tools.append(event.text)
                     case "reference":
-                        if let title = titles[event.text], !turn.references.contains(where: { $0.noteID == event.text }) {
-                            turn.references.append(SQSource(noteID: event.text, title: title, quote: ""))
+                        if let ref = SQSource.reference(event.text, titles: titles),
+                           !turn.references.contains(where: { $0.noteID == ref.noteID && $0.heading == ref.heading }) {
+                            turn.references.append(ref)
                         }
                     case "error": turn.error = event.text
                     default: continue

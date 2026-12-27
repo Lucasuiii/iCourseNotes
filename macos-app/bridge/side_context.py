@@ -154,7 +154,8 @@ class Context:
         if self.request.get('web') is True:
             head += ('需要联网时仅输出 {"search":"公开关键词"}，每个问题限一次，关键词须是本轮用户问题中连续的原文，'
                      '最多 48 字，不得包含个人信息或密钥。不要从选区或笔记中提取搜索词。引用搜索结果用原始 HTTPS 链接。')
-        quotes = '\n'.join(f"[{s['noteID']}] {s['quote']}" for s in turn.get('sources', []))
+        quotes = '\n'.join((f"[AI 回答节选] {s['quote']}" if s.get('replyID') else f"[{s['noteID']}] {s['quote']}")
+                           for s in turn.get('sources', []))
         from src.ai.side_history import compact_history
         self.followup = f"\n引用\n{quotes}\n用户问题\n{turn['question']}"
         fixed = len(head) + len(instruction) + len(self.followup) + len('\n历史\n')

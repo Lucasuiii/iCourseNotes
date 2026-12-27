@@ -52,9 +52,11 @@ class CodexThread:
             raise ValueError('unverified Codex isolation')
         self.thread = thread['id']
 
-    def events(self, prompt, effort):
-        response = self._request('turn/start', threadId=self.thread, effort=effort,
-                                 input=[dict(type='text', text=prompt)])
+    def events(self, prompt, effort, image=None):
+        inputs = [dict(type='text', text=prompt)]
+        if image:
+            inputs.append(dict(type='image', url='data:' + image['mime'] + ';base64,' + image['data']))
+        response = self._request('turn/start', threadId=self.thread, effort=effort, input=inputs)
         turn_id = response['turn']['id']
         answer = ''
         hits = None

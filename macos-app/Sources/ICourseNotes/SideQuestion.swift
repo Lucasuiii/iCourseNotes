@@ -7,6 +7,8 @@ struct SQSource: Codable, Hashable, Identifiable {
     var quote: String
     var heading: String = ""
     var anchor: String? = nil
+    var replyID: UUID?
+    var replyBlock: Int?
 
     static func reference(_ target: String, titles: [String: String]) -> SQSource? {
         let parts = target.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -172,9 +174,18 @@ final class SQSession {
         pending = []
     }
 
+    func followUp(_ id: UUID, text: String, block: Int) {
+        let quote = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ready, !quote.isEmpty, let turn = current.turns.first(where: { $0.id == id }),
+              !turn.answer.isEmpty, !(busy && current.turns.last?.id == id) else { return }
+        attach(SQSource(noteID: "", title: "AI 回答", quote: quote, replyID: id, replyBlock: block))
+        focus += 1
+    }
+
     private func attach(_ source: SQSource) {
         guard !current.sources.contains(where: {
-            $0.noteID == source.noteID && $0.heading == source.heading && $0.quote == source.quote && $0.anchor == source.anchor
+            $0.replyID == source.replyID && $0.replyBlock == source.replyBlock
+                && $0.noteID == source.noteID && $0.heading == source.heading && $0.quote == source.quote && $0.anchor == source.anchor
         }) else { return }
         current.sources.append(source)
         persist()

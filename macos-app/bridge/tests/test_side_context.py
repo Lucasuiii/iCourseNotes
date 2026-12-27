@@ -319,6 +319,40 @@ class AgentReuseTests(unittest.TestCase):
             self.assertNotIn('fixture', str(emit.call_args_list))
             launch.assert_not_called()
 
+    def test_followup_replay_keeps_answer_excerpt_without_old_note_attachments(self):
+        req = _req('selection', sources=[dict(noteID='', replyID='r', quote='example math'),
+                                         dict(noteID='d1', quote='private note')])
+        ctx = Context(None, req)
+        self.assertIn('[AI 回答节选] example math', ctx.prompt())
+        req['turns'].append(dict(question='again', sources=[]))
+        replay = Context(None, req).prompt()
+        self.assertIn('[AI 回答节选] example math', replay)
+        self.assertNotIn('private note', replay)
+
+    def test_board_reader_does_not_get_thread_history_or_replace_live_agent(self):
+        from unittest.mock import Mock, patch
+        import side_question as sq
+        req = dict(_req("note", figures=True), id='session')
+        req['turns'][0]['id'] = 'first'
+        repo = FakeRepo()
+        image = dict(data='YQ==', mime='image/png')
+        repo.get_note_figure = Mock(return_value=image)
+        live = sq.LiveAgent()
+        events = ['{"read":"d1","kind":"figures","index":1}', 'blue diagram', 'done']
+        with patch.object(sq, 'emit'), patch.object(sq, 'generate', side_effect=events) as generate:
+            sq.answer(repo, req, dict(kind='agy', model='fixture'), live)
+        _, reader, final = generate.call_args_list
+        self.assertNotIn('AlphaBody', reader.args[1])
+        self.assertEqual(reader.args[2], image)
+        self.assertFalse(reader.kwargs['stream'])
+        self.assertIn('blue diagram', final.args[1])
+        self.assertIsNone(final.args[2])
+        self.assertIs(final.args[3], live)
+        self.assertEqual(live.last, 'first')
+        self.assertTrue(live.unchanged(Context(repo, req)))
+        image['data'] = 'Yg=='
+        self.assertFalse(live.unchanged(Context(repo, req)))
+
     def test_cache_usage_is_reported_only_when_measured(self):
         from side_question import event
         self.assertEqual(event('codex', dict(type='turn.completed', usage={'cached_input_tokens': 99})), ('cache', '99'))

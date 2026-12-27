@@ -3,7 +3,17 @@
 
 def compact_history(history, budget):
     """Keep full recent turns, then extract earlier questions and answer excerpts."""
-    pairs = [(t['question'], t['answer']) for t in history if not t.get('error')]
+    pairs = []
+    for turn in history:
+        if turn.get('error'):
+            continue
+        # Preserve what “this paragraph” referred to after a cold start.
+        # Never reattach old note selections under a potentially narrower scope.
+        quotes = [s['quote'] for s in turn.get('sources', []) if s.get('replyID')]
+        question = turn['question']
+        if quotes:
+            question += '\n[AI 回答节选] ' + '\n'.join(quotes)[:1200]
+        pairs.append((question, turn['answer']))
     if not pairs or budget < 20:
         return ''
 

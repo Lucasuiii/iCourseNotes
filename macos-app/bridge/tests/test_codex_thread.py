@@ -46,8 +46,11 @@ class CodexThreadTests(unittest.TestCase):
             notification('turn/completed', turn=dict(id='u1', status='completed')))
         rpc = CodexThread(proc)
         rpc.start(dict(model='default'), '/tmp')
-        self.assertEqual(list(rpc.events('ping', 'medium')), [
+        self.assertEqual(list(rpc.events('ping', 'medium', dict(mime='image/png', data='YQ=='))), [
             ('delta', 'hello'), ('summary', 'summary'), ('cache', '31'), ('final', 'hello')])
+
+        inputs = json.loads(proc.stdin.write.call_args.args[0])['params']['input']
+        self.assertEqual(inputs[-1], dict(type='image', url='data:image/png;base64,YQ=='))
 
     def test_fallback_only_before_submission(self):
         config = dict(kind='codex', model='default')

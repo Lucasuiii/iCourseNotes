@@ -225,7 +225,7 @@ struct RootView: View {
                 }
                 if model.bridge != nil, model.section == .notes {
                     if notesToolbar.questions.open, let row = model.selectedNote {
-                        questionMenu(row)
+                        questionControls(row)
                     }
                     Menu {
                         if notesToolbar.canReturnToReading {
@@ -315,20 +315,21 @@ struct RootView: View {
         }
     }
 
-    private func questionMenu(_ row: NoteRow) -> some View {
+    @ViewBuilder private func questionControls(_ row: NoteRow) -> some View {
         let chat = notesToolbar.questions
         let title = chat.current.turns.isEmpty ? "随读提问" : chat.current.title
-        return Menu {
-            Group {
-                Button("新建对话", systemImage: "square.and.pencil") { chat.create(row.id) }
-                Button("对话历史与收藏", systemImage: "clock.arrow.circlepath") { chat.showHistory = true }
-            }.disabled(chat.busy || !chat.ready)
-            Divider()
+        Menu {
             Button("关闭随读提问", systemImage: "xmark") { chat.open = false }
         } label: {
             Text(title.count > 12 ? String(title.prefix(11)) + "…" : title).lineLimit(1)
         }
-        .help(title + " · 对话历史与新建")
+        .help(title + " · 关闭随读提问")
+        Button { chat.create(row.id) } label: { Label("新建对话", systemImage: "plus") }
+            .disabled(chat.busy || !chat.ready)
+            .help("为当前笔记新建对话")
+        Button { chat.showHistory = true } label: { Label("对话历史与收藏", systemImage: "clock.arrow.circlepath") }
+            .disabled(chat.busy || !chat.ready)
+            .help("对话历史与收藏")
     }
 
     @ViewBuilder private var appearanceOptions: some View {

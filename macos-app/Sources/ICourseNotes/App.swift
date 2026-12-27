@@ -244,12 +244,8 @@ struct RootView: View {
                                     notesToolbar.onToggleToc?()
                                 }
                             }
-                            Button("标记汇总", systemImage: "highlighter") { notesToolbar.onToggleSummary?() }
                         }
                         Divider()
-                        Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
-                            notesToolbar.onToggleAnnotationsVisible?()
-                        }
                         Toggle("隐藏讲义补充", isOn: $hideHandouts)
                         if notesToolbar.canUndoHandout {
                             Button("撤销润色…") { notesToolbar.undoSignal += 1 }
@@ -261,8 +257,15 @@ struct RootView: View {
                             .disabled(!notesToolbar.canExportCurrent || model.exporting != nil)
                         Button("批量导出…") { model.showBatchExport = true }
                             .disabled(model.exporting != nil)
-                    } label: { Label("导出", systemImage: "square.and.arrow.up") }
-                    .menuIndicator(.hidden).help("导出 PDF 或 Markdown")
+                        Divider()
+                        Button(notesToolbar.summaryOpen ? "返回正文" : "标记汇总", systemImage: notesToolbar.summaryOpen ? "doc.text" : "highlighter") {
+                            notesToolbar.onToggleSummary?()
+                        }
+                        Button(notesToolbar.annotationsHidden ? "显示个人批注（M）" : "暂时隐藏个人批注（M）") {
+                            notesToolbar.onToggleAnnotationsVisible?()
+                        }
+                    } label: { Label("分享", systemImage: "square.and.arrow.up") }
+                    .menuIndicator(.hidden).help("分享 · 导出与批注")
                 }
                 Menu {
                     if reading {

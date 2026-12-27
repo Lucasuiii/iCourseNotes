@@ -39,7 +39,8 @@ class _WindowsJob:
 
         self._job = win32job
         self._lock = threading.Lock()
-        self._handle: Any | None = win32job.CreateJobObject(None, None)
+        # pywin32 expects a string for the job name, including for an unnamed job.
+        self._handle: Any | None = win32job.CreateJobObject(None, '')
         try:
             info = win32job.QueryInformationJobObject(
                 self._handle,

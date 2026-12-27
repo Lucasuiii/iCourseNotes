@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NoteMeta } from '../lib/types';
 import type { Heading, Model, PanelProps, Session, Source, Thread, Turn } from './types';
 
-let transcriptProps: { turns: Turn[]; busy: boolean; dark: boolean; onAction: (a: string, id: string, v: string) => void } | null = null;
+let transcriptProps: { turns: Turn[]; busy: boolean; dark: boolean; reveal?: Source | null; onAction: (a: string, id: string, v: string) => void } | null = null;
 let historyProps: { session: Session; notes: NoteMeta[]; onClose: () => void; onJump: (s: Source) => void } | null = null;
 const openExternalUrl = vi.fn().mockResolvedValue(undefined);
 
@@ -197,8 +197,15 @@ describe('Panel', () => {
     act(() => Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent?.includes('切换到当前阅读的笔记'))!.click());
     expect(session.patch).toHaveBeenCalledWith({ contextID: 'n1', extras: ['data:12'] });
 
-    const webLabel = Array.from(dialog.querySelectorAll('label')).find((l) => l.textContent?.includes('联网搜索'))!;
-    expect(webLabel.querySelector('input')!.disabled).toBe(true);
+    const webLabel = Array.from(dialog.querySelectorAll('label')).find((l) => l.textContent?.includes('允许联网搜索'))!;
+    expect(webLabel.textContent).not.toContain('Codex');
+    expect(webLabel.querySelector('input')!.disabled).toBe(false);
+    expect(dialog.textContent).not.toContain('Tavily');
+    act(() => webLabel.querySelector('input')!.click());
+    expect(session.patch).toHaveBeenCalledWith({ web: true });
+
+    act(() => root.render(<Panel {...props} session={{ ...session, current: { ...session.current, web: true } }} noteID="n1" />));
+    expect(container.textContent).toContain('仅搜索本轮问题中的关键词。优先用已配置的 Tavily，否则使用本机 Codex，会消耗相应额度。');
 
     const transcriptLabel = Array.from(dialog.querySelectorAll('label')).find((l) => l.textContent?.includes('允许查阅转写'))!;
     act(() => transcriptLabel.querySelector('input')!.click());
@@ -299,5 +306,60 @@ describe('Panel', () => {
     expect(historyProps?.onJump).toBe(onJump);
     act(() => historyProps!.onClose());
     expect(container.querySelector('[data-testid="mock-transcript"]')).not.toBeNull();
+  });
+
+  it('handles follow-up attachment, guards, composer focus, and reveal-in-transcript', () => {
+    const t1 = makeTurn({ id: 't1', answer: '第一段\n\n第二段' });
+    const t2 = makeTurn({ id: 't2', answer: '生成中…' });
+    const replySrc: Source = { id: 'fs-1', noteID: '', title: 'AI 回答', quote: '第二段', heading: '', replyID: 't1', replyBlock: 1 };
+    const staleSrc: Source = { id: 'fs-2', noteID: '', title: 'AI 回答', quote: '已删除段落', heading: '', replyID: 'gone', replyBlock: 0 };
+    const onJump = vi.fn();
+    const session = makeSession({ busy: true }, { turns: [t1, t2], sources: [replySrc, staleSrc] });
+    const { container } = renderPanel({ session, onJump });
+    const textarea = container.querySelector('textarea')!;
+    textarea.blur();
+
+    // Rejects malformed payload, blank quote, non-integer block, and busy tail turn.
+    act(() => {
+      transcriptProps!.onAction('followUp', 't1', 'not-json');
+      transcriptProps!.onAction('followUp', 't1', JSON.stringify({ quote: '   ', block: 0 }));
+      transcriptProps!.onAction('followUp', 't1', JSON.stringify({ quote: 'ok', block: 1.5 }));
+      transcriptProps!.onAction('followUp', 't2', JSON.stringify({ quote: '生成中', block: 0 }));
+    });
+    expect(session.attach).not.toHaveBeenCalled();
+
+    // Valid follow-up on completed earlier turn attaches with empty noteID & title 'AI 回答' and focuses composer.
+    act(() => transcriptProps!.onAction('followUp', 't1', JSON.stringify({ quote: ' 第二段 ', block: 1 })));
+    expect(session.attach).toHaveBeenCalledWith(expect.objectContaining({
+      noteID: '',
+      title: 'AI 回答',
+      quote: '第二段',
+      heading: '',
+      replyID: 't1',
+      replyBlock: 1,
+    }));
+    expect(document.activeElement).toBe(textarea);
+
+    // Follow-up chip renders quote icon and triggers reveal (fresh id on repeat click) without jumping.
+    const chips = container.querySelectorAll<HTMLButtonElement>('.sq-source-jump');
+    expect(chips[0].querySelector('.sq-source-icon')).not.toBeNull();
+    act(() => chips[0].click());
+    const firstReveal = transcriptProps!.reveal;
+    expect(firstReveal).toMatchObject({ replyID: 't1', replyBlock: 1 });
+    expect(onJump).not.toHaveBeenCalled();
+    act(() => chips[0].click());
+    expect(transcriptProps!.reveal?.id).not.toBe(firstReveal?.id);
+
+    // Clicking a follow-up chip whose reply turn was replaced shows notice without jumping.
+    act(() => chips[1].click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('原回答已重新生成，引用文本仍保留。');
+    expect(onJump).not.toHaveBeenCalled();
+
+    // Source action inside a sent turn bubble also routes follow-up sources through reveal.
+    const withTurnSrc = makeSession({}, { turns: [t1, { ...t2, sources: [replySrc] }] });
+    renderPanel({ session: withTurnSrc, onJump });
+    act(() => transcriptProps!.onAction('source', 't2', 'fs-1'));
+    expect(transcriptProps!.reveal).toMatchObject({ replyID: 't1', replyBlock: 1 });
+    expect(onJump).not.toHaveBeenCalled();
   });
 });

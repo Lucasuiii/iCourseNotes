@@ -102,12 +102,14 @@ class QuestionVaultTests(unittest.TestCase):
                 scope='note',
                 figures=True,
             )
+            thread['nativeSession'] = 'synthetic-session-checkpoint'
             blank = _make_thread('t-drop', draft='  \n  ')
             vault = QuestionVault(ws)
             vault.save([blank, thread])
 
             blob = vault.path.read_bytes()
             self.assertTrue(blob.startswith(MAGIC))
+            self.assertNotIn(b'synthetic-session-checkpoint', blob)
             self.assertNotIn('什么是特征值'.encode('utf-8'), blob)
             self.assertNotIn('合成回答内容'.encode('utf-8'), blob)
             self.assertNotIn('特征值讨论'.encode('utf-8'), blob)

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Turn } from './types';
+import type { Source, Turn } from './types';
 
 export interface TranscriptProps {
   turns: Turn[];
   busy: boolean;
   dark: boolean;
+  reveal?: Source | null;
   onAction: (action: string, id: string, value: string) => void;
 }
 
@@ -17,6 +18,7 @@ interface ChatMessage {
 interface ChatWindow extends Window {
   update?: (turns: string | Turn[] | Turn, busy: boolean) => void;
   setTheme?: (mode: 'light' | 'dark') => void;
+  revealReply?: (id: string, block: number) => void;
   webkit?: {
     messageHandlers?: {
       chat?: {
@@ -31,9 +33,9 @@ interface RenderSnapshot {
   busy: boolean;
 }
 
-const ALLOWED_ACTIONS = new Set(['copy', 'favorite', 'save', 'retry', 'link', 'source']);
+const ALLOWED_ACTIONS = new Set(['copy', 'favorite', 'save', 'retry', 'link', 'source', 'followUp']);
 
-export function Transcript({ turns, busy, dark, onAction }: TranscriptProps) {
+export function Transcript({ turns, busy, dark, reveal, onAction }: TranscriptProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [readySeq, setReadySeq] = useState(0);
   const onActionRef = useRef(onAction);
@@ -42,6 +44,7 @@ export function Transcript({ turns, busy, dark, onAction }: TranscriptProps) {
   darkRef.current = dark;
   const mountedRef = useRef(true);
   const lastRef = useRef<RenderSnapshot | null>(null);
+  const lastRevealRef = useRef<string | null>(null);
   const postMessageRef = useRef<((raw: ChatMessage) => void) | null>(null);
 
   if (!postMessageRef.current) {
@@ -130,6 +133,14 @@ export function Transcript({ turns, busy, dark, onAction }: TranscriptProps) {
     lastRef.current = { turns, busy };
     win.update(JSON.stringify(samePrefix ? turns[tail] : turns), busy);
   }, [readySeq, turns, busy]);
+
+  useEffect(() => {
+    if (readySeq === 0 || !reveal?.replyID || lastRevealRef.current === reveal.id) return;
+    const win = getWin();
+    if (!win || typeof win.revealReply !== 'function') return;
+    lastRevealRef.current = reveal.id;
+    win.revealReply(reveal.replyID, reveal.replyBlock ?? -1);
+  }, [readySeq, reveal]);
 
   return (
     <iframe

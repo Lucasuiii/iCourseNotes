@@ -29,7 +29,7 @@ DEFAULT_SCOPE = 'library'
 _LOCK_TIMEOUT_SECONDS = 5.0
 
 _STR_FIELDS = ('noteID', 'title', 'draft', 'scope')
-_OPT_STR_FIELDS = ('contextID',)
+_OPT_STR_FIELDS = ('contextID', 'nativeSession')
 _LIST_FIELDS = ('sources', 'turns', 'extras')
 _BOOL_FIELDS = ('archived', 'explicitlyCreated', 'transcript', 'annotations', 'figures', 'web')
 

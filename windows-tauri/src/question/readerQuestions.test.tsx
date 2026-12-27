@@ -82,6 +82,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 interface MockChatWindow {
   update: ReturnType<typeof vi.fn>;
   setTheme: ReturnType<typeof vi.fn>;
+  revealReply: ReturnType<typeof vi.fn>;
   document: { documentElement: { dataset: Record<string, string> } };
   webkit?: {
     messageHandlers?: {
@@ -115,6 +116,7 @@ function createMockChatWindow(): MockChatWindow {
   return {
     update: vi.fn(),
     setTheme: vi.fn(),
+    revealReply: vi.fn(),
     document: { documentElement: { dataset: {} } },
   };
 }
@@ -812,5 +814,57 @@ describe('useReaderQuestions integration', () => {
       heading: '核心定义',
       questionAnchor: undefined,
     });
+  });
+
+  it('supports follow-up attachment, composer focus, reveal-in-transcript, and forwards turn metadata', async () => {
+    loadedThreads = [
+      makeThread({
+        turns: [
+          makeTurn({
+            id: 'turn-meta',
+            answer: '第一段\n\n伸缩倍数就是特征值。',
+            elapsedMS: 1800,
+            contextNotes: ['线性代数 · 特征值'],
+            reused: true,
+            webSources: ['https://example.org/eig'],
+            cachedTokens: 2048,
+          }),
+        ],
+      }),
+    ];
+
+    const { attachIframe, postFromIframe } = mount();
+    act(() => { latestToggle(); });
+    await act(async () => { await flush(); });
+    const win = attachIframe();
+
+    const loadedTurn = lastTurnFromIframe(win)!;
+    expect(loadedTurn).toMatchObject({
+      id: 'turn-meta',
+      elapsedMS: 1800,
+      contextNotes: ['线性代数 · 特征值'],
+      reused: true,
+      webSources: ['https://example.org/eig'],
+      cachedTokens: 2048,
+    });
+
+    // Follow-up from transcript attaches source and focuses composer.
+    postFromIframe(win, { action: 'followUp', id: 'turn-meta', value: JSON.stringify({ quote: '伸缩倍数', block: 1 }) });
+    const textarea = container.querySelector('textarea.sq-input') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(textarea);
+    expect(container.querySelector('.sq-source-jump')?.textContent).toBe('伸缩倍数');
+
+    // Clicking follow-up chip reveals the reply block in transcript without jumping.
+    act(() => { click(container.querySelector('.sq-source-jump')!); });
+    expect(win.revealReply).toHaveBeenCalledWith('turn-meta', 1);
+    expect(jump).not.toHaveBeenCalled();
+
+    // Context popover exposes web search toggle + disclosure.
+    act(() => { click(container.querySelector('button[aria-label="上下文与工具权限"]')!); });
+    const webInput = Array.from(container.querySelectorAll('label'))
+      .find((l) => l.textContent?.includes('允许联网搜索'))?.querySelector('input') as HTMLInputElement;
+    expect(webInput.disabled).toBe(false);
+    act(() => { click(webInput); });
+    expect(container.textContent).toContain('优先用已配置的 Tavily，否则使用本机 Codex');
   });
 });

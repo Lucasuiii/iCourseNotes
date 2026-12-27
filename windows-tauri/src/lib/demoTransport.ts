@@ -85,6 +85,7 @@ export function demoDispatch(method: string, params: Record<string, unknown>): u
       questions.set(String(params.requestId), { noteID: thread.noteID, step: 0, lookup: thread.scope !== 'selection' });
       return {};
     }
+    case 'question.release': return {};
     case 'question.stop':
       questions.delete(String(params.requestId));
       return {};

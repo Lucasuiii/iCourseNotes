@@ -7,6 +7,8 @@ export interface Source {
   quote: string;
   heading: string;
   anchor?: string;
+  replyID?: string;
+  replyBlock?: number;
 }
 export interface Turn {
   id: string;
@@ -21,6 +23,11 @@ export interface Turn {
   favorite: boolean;
   error?: string;
   origin?: string;
+  elapsedMS?: number;
+  contextNotes?: string[];
+  reused?: boolean;
+  webSources?: string[];
+  cachedTokens?: number;
 }
 export interface Thread {
   id: string;
@@ -32,6 +39,7 @@ export interface Thread {
   sources: Source[];
   turns: Turn[];
   contextID?: string;
+  nativeSession?: string;
   scope: string;
   extras: string[];
   transcript: boolean;

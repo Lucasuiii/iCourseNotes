@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowUp, ChevronDown, ChevronRight, FileText, History as HistoryIcon,
-  MessageSquarePlus, Plus, RefreshCw, Square, X,
+  MessageSquarePlus, MessageSquareQuote, Plus, RefreshCw, Square, X,
 } from 'lucide-react';
 import { native } from '../lib/ipc';
 import type { NoteMeta } from '../lib/types';
@@ -36,6 +36,10 @@ const writeStored = (k: string, v: string) => {
 };
 const noteLabel = (n: NoteMeta) => (n.course_title ? `${n.course_title} · ${n.title}` : n.title);
 const cpLen = (s: string) => Array.from(s).length;
+const newId = (prefix: string) =>
+  typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 function resolveNoteReference(raw: string, map: Map<string, NoteMeta>): Source | null {
   const target = raw.startsWith('note:') ? raw.slice(5) : raw;
@@ -133,6 +137,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
   const [modelId, setModelId] = useState(() => readStored(MODEL_KEY));
   const [effort, setEffort] = useState(() => readStored(EFFORT_KEY));
   const [notice, setNotice] = useState<{ text: string; kind: 'warn' | 'info' } | null>(null);
+  const [reveal, setReveal] = useState<Source | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
@@ -159,6 +164,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
   }, []);
 
   useEffect(() => () => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); }, []);
+  useEffect(() => { setReveal(null); }, [cur.id]);
   useEffect(() => { if (!showHistory && session.ready) inputRef.current?.focus(); }, [focus, showHistory, session.ready]);
   useEffect(() => {
     const el = inputRef.current;
@@ -202,11 +208,28 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
     if (e.metaKey || e.ctrlKey || !e.shiftKey) { e.preventDefault(); send(false); }
   };
 
+  const showSource = useCallback((source: Source) => {
+    if (!source.replyID) { onJump(source); return; }
+    if (!cur.turns.some((t) => t.id === source.replyID)) {
+      showNotice('原回答已重新生成，引用文本仍保留。', 'warn');
+      return;
+    }
+    setReveal({ ...source, id: newId('reveal') });
+  }, [cur.turns, onJump, showNotice]);
+
   const handleAction = useCallback((action: string, id: string, value: string) => {
     const idx = cur.turns.findIndex((t) => t.id === id);
     if (idx === -1) return;
     const turn = cur.turns[idx];
-    if (action === 'copy') {
+    if (action === 'followUp') {
+      if (!session.ready || !turn.answer || (session.busy && idx === cur.turns.length - 1)) return;
+      let parsed: { quote?: unknown; block?: unknown };
+      try { parsed = JSON.parse(value); } catch { return; }
+      const quote = typeof parsed?.quote === 'string' ? parsed.quote.trim() : '';
+      if (!quote || typeof parsed.block !== 'number' || !Number.isInteger(parsed.block)) return;
+      session.attach({ id: newId('followup'), noteID: '', title: 'AI 回答', quote, heading: '', replyID: id, replyBlock: parsed.block });
+      inputRef.current?.focus();
+    } else if (action === 'copy') {
       void copyText(turn.answer).then((ok) => showNotice(ok ? '已复制回答。' : '复制失败，请手动选中复制。', ok ? 'info' : 'warn'));
     } else if (action === 'favorite') {
       session.favorite(id);
@@ -214,7 +237,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
       if (idx === cur.turns.length - 1 && !session.busy) send(true);
     } else if (action === 'source') {
       const hit = [...turn.sources, ...turn.references].find((s) => s.id === value);
-      if (hit) onJump(hit);
+      if (hit) showSource(hit);
     } else if (action === 'link') {
       if (value.startsWith('note:')) {
         const ref = resolveNoteReference(value, noteMap);
@@ -227,7 +250,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
       if (!cpLen(turn.answer.trim()) || cpLen(turn.answer) > MAX_SAVE) showNotice('批注需要 1 至 8000 字的回答。', 'warn');
       else onSave(turn);
     }
-  }, [cur.turns, session, send, onJump, noteMap, onSave, showNotice]);
+  }, [cur.turns, session, send, showSource, onJump, noteMap, onSave, showNotice]);
 
   const ctxLabel = useMemo(() => {
     if (cur.scope === 'selection') return '仅引用与对话';
@@ -252,7 +275,6 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
   const hasPerms = cur.transcript || cur.figures || cur.annotations || cur.web || cur.extras.length > 0;
   const noticeText = session.notice || notice?.text || '';
   const noticeKind = session.notice ? 'warn' : notice?.kind ?? 'info';
-  const webAllowed = model?.kind === 'codex';
   const title = cur.title && cur.title !== '新对话' ? cur.title : '随读提问';
   const togglePop = (p: 'context' | 'settings') => setPopover((v) => (v === p ? 'none' : p));
 
@@ -285,7 +307,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
           </header>
 
           <div className="sq-body">
-            <div className="sq-fill"><Transcript turns={cur.turns} busy={session.busy} dark={dark} onAction={handleAction} /></div>
+            <div className="sq-fill"><Transcript turns={cur.turns} busy={session.busy} dark={dark} reveal={reveal} onAction={handleAction} /></div>
             {headings.length > 0 && (
               <OutlineRail items={headings} active={section} onSelect={(h) => {
                 const n = noteMap.get(noteID);
@@ -360,10 +382,13 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
                       )}
                     </>
                   )}
-                  <label className={`sq-switch-row${webAllowed ? '' : ' disabled'}`}>
-                    <span>允许联网搜索（Codex）</span>
-                    <input type="checkbox" className="switch" checked={cur.web} disabled={!webAllowed} onChange={(e) => session.patch({ web: e.target.checked })} />
+                  <label className="sq-switch-row">
+                    <span>允许联网搜索</span>
+                    <input type="checkbox" className="switch" checked={cur.web} onChange={(e) => session.patch({ web: e.target.checked })} />
                   </label>
+                  {cur.web && (
+                    <p className="field-hint sq-m0">仅搜索本轮问题中的关键词。优先用已配置的 Tavily，否则使用本机 Codex，会消耗相应额度。</p>
+                  )}
                   <p className="field-hint sq-m0">历史问答会随请求发送。更改权限只影响后续查阅。</p>
                 </fieldset>
               </div>
@@ -422,7 +447,10 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
                 <div className="sq-sources" aria-label="已附加引用">
                   {cur.sources.map((src) => (
                     <span key={src.id} className="sq-source-chip" title={[src.title, src.quote.slice(0, 300)].filter(Boolean).join('\n')}>
-                      <button type="button" className="sq-source-jump" onClick={() => onJump(src)}>{src.quote || src.title}</button>
+                      <button type="button" className="sq-source-jump" onClick={() => showSource(src)}>
+                        {src.replyID && <MessageSquareQuote size={12} className="sq-source-icon" aria-hidden="true" />}
+                        <span className="sq-ellipsis">{src.quote || src.title}</span>
+                      </button>
                       <button type="button" className="sq-source-remove" aria-label="移除引用" title="移除引用"
                         onClick={() => session.patch({ sources: cur.sources.filter((s) => s.id !== src.id) })}><X size={11} /></button>
                     </span>

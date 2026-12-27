@@ -5,7 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Transcript } from './Transcript';
-import type { Turn } from './types';
+import type { Source, Turn } from './types';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,6 +30,7 @@ function makeTurn(overrides: Partial<Turn> = {}): Turn {
 interface MockChatWindow {
   update: ReturnType<typeof vi.fn>;
   setTheme: ReturnType<typeof vi.fn>;
+  revealReply: ReturnType<typeof vi.fn>;
   document: { documentElement: { dataset: Record<string, string> } };
   webkit?: {
     messageHandlers?: {
@@ -44,6 +45,7 @@ function createMockWin(): MockChatWindow {
   return {
     update: vi.fn(),
     setTheme: vi.fn(),
+    revealReply: vi.fn(),
     document: { documentElement: { dataset: {} } },
   };
 }
@@ -103,7 +105,7 @@ describe('Transcript', () => {
     container = null;
   });
 
-  function mount(props: { turns: Turn[]; busy: boolean; dark: boolean; onAction: (a: string, id: string, v: string) => void }) {
+  function mount(props: { turns: Turn[]; busy: boolean; dark: boolean; reveal?: Source | null; onAction: (a: string, id: string, v: string) => void }) {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -227,13 +229,17 @@ describe('Transcript', () => {
     expect(secondCb).toHaveBeenCalledWith('favorite', 'turn-1', '');
     expect(firstCb).toHaveBeenCalledTimes(1);
 
+    const payload = JSON.stringify({ quote: '条件概率', block: 0 });
+    post({ action: 'followUp', id: 'turn-1', value: payload });
+    expect(secondCb).toHaveBeenCalledWith('followUp', 'turn-1', payload);
+
     // Ignored after unmount.
     act(() => {
       root!.unmount();
     });
     root = null;
     post({ action: 'copy', id: 'turn-1', value: '' });
-    expect(secondCb).toHaveBeenCalledTimes(1);
+    expect(secondCb).toHaveBeenCalledTimes(2);
   });
 
   it('integrates end-to-end with shared chat.js, DOMPurify sanitization, theme, and incremental updates', () => {
@@ -306,5 +312,63 @@ describe('Transcript', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('invokes revealReply once per reveal target id and defaults missing block to -1', () => {
+    const turns = [makeTurn({ id: 't1', answer: 'ready' })];
+    const r1: Source = { id: 'rev-1', noteID: '', title: 'AI 回答', quote: 'ready', heading: '', replyID: 't1', replyBlock: 2 };
+    const r2: Source = { id: 'rev-2', noteID: '', title: 'AI 回答', quote: 'ready', heading: '', replyID: 't1' };
+    const iframe = mount({ turns, busy: false, dark: false, reveal: r1, onAction: vi.fn() });
+    const win = createMockWin();
+    Object.defineProperty(iframe, 'contentWindow', { value: win, configurable: true });
+
+    act(() => { iframe.dispatchEvent(new Event('load')); });
+    expect(win.revealReply).toHaveBeenCalledTimes(1);
+    expect(win.revealReply).toHaveBeenCalledWith('t1', 2);
+
+    // Same reveal id does not re-trigger.
+    act(() => { root!.render(<Transcript turns={turns} busy={false} dark={false} reveal={r1} onAction={vi.fn()} />); });
+    expect(win.revealReply).toHaveBeenCalledTimes(1);
+
+    // New reveal id without replyBlock defaults to -1.
+    act(() => { root!.render(<Transcript turns={turns} busy={false} dark={false} reveal={r2} onAction={vi.fn()} />); });
+    expect(win.revealReply).toHaveBeenCalledTimes(2);
+    expect(win.revealReply).toHaveBeenLastCalledWith('t1', -1);
+  });
+
+  it('renders turn metadata, follow-up chips, safe webSources, and revealReply end-to-end with chat.js', () => {
+    const turns = [
+      makeTurn({
+        id: 't1',
+        answer: '第一段\n\n第二段',
+        sources: [{ id: 'fs1', noteID: '', title: 'AI 回答', quote: '原句', heading: '', replyID: 't0', replyBlock: 0 }],
+        elapsedMS: 2400,
+        contextNotes: ['线性代数 · 特征值'],
+        reused: true,
+        cachedTokens: 1500,
+        webSources: ['https://example.org/doc', 'http://insecure.example.com', 'https://user:pass@example.com'],
+      }),
+    ];
+    const r: Source = { id: 'rev-e2e', noteID: '', title: 'AI 回答', quote: '第二段', heading: '', replyID: 't1', replyBlock: 1 };
+    const iframe = mount({ turns, busy: false, dark: false, reveal: r, onAction: vi.fn() });
+    const { doc } = loadSharedChatInto(iframe);
+
+    const scrollSpy = vi.fn();
+    const animSpy = vi.fn();
+    const proto = (iframe.contentWindow as unknown as { Element: { prototype: { scrollIntoView?: () => void; animate?: () => void } } }).Element.prototype;
+    proto.scrollIntoView = scrollSpy;
+    proto.animate = animSpy;
+
+    act(() => { iframe.dispatchEvent(new Event('load')); });
+
+    expect(doc.querySelector('.chips.user .chip-t')?.textContent).toBe('追问 · 原句');
+    expect(doc.querySelector('details.tools summary')?.textContent).toContain('用时 2 秒');
+    expect(doc.querySelector('details.tools summary')?.textContent).toContain('已复用上下文');
+    expect(doc.querySelector('.tool-list')?.textContent).toContain('沿用笔记 · 线性代数 · 特征值');
+    expect(doc.querySelector('.tool-list')?.textContent).toContain('服务端缓存命中 1,500 tokens');
+    const webChips = Array.from(doc.querySelectorAll('.refs [data-link]')).map((el) => el.textContent);
+    expect(webChips).toEqual(['example.org']);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(animSpy).toHaveBeenCalledTimes(1);
   });
 });

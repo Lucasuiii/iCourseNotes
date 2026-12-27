@@ -10,6 +10,7 @@ const MAX_QUESTION_LEN = 4000;
 const MAX_REASONING_LEN = 8000;
 const MAX_TITLE_LEN = 24;
 const MAX_HISTORY_TURNS = 65;
+const MAX_CACHED_TOKENS = 100_000_000;
 
 type StreamEvent = { kind: string; text: string };
 interface LoadResult { workspace: string; threads: Thread[] }
@@ -47,11 +48,17 @@ const normalizeThread = (t: Thread): Thread => ({
   archived: Boolean(t.archived),
   draft: typeof t.draft === 'string' ? t.draft : '',
   sources: arr<Source>(t.sources),
-  turns: arr<Turn>(t.turns).map((turn) => ({
-    ...turn, sources: arr<Source>(turn.sources), tools: arr<string>(turn.tools),
-    references: arr<Source>(turn.references), favorite: Boolean(turn.favorite),
-  })),
+  turns: arr<Turn>(t.turns).map((turn) => {
+    const copy: Turn = {
+      ...turn, sources: arr<Source>(turn.sources), tools: arr<string>(turn.tools),
+      references: arr<Source>(turn.references), favorite: Boolean(turn.favorite),
+    };
+    if (copy.contextNotes !== undefined && !Array.isArray(copy.contextNotes)) delete copy.contextNotes;
+    if (copy.webSources !== undefined && !Array.isArray(copy.webSources)) delete copy.webSources;
+    return copy;
+  }),
   contextID: t.contextID ?? undefined,
+  nativeSession: typeof t.nativeSession === 'string' && t.nativeSession ? t.nativeSession : undefined,
   scope: typeof t.scope === 'string' && t.scope ? t.scope : 'library',
   extras: arr<string>(t.extras),
   transcript: Boolean(t.transcript),
@@ -67,13 +74,27 @@ const hasContent = (t: Thread): boolean =>
   t.scope !== 'library' || t.transcript || t.annotations || t.figures || t.web;
 const recordsOf = (current: Thread, others: Thread[]): Thread[] => (hasContent(current) ? [current, ...others] : others);
 const sameSource = (a: Source, b: Source): boolean =>
+  a.replyID === b.replyID && a.replyBlock === b.replyBlock &&
   a.noteID === b.noteID && a.heading === b.heading && a.quote === b.quote && a.anchor === b.anchor;
 const cloneTurn = (t: Turn): Turn => ({
-  ...t, sources: t.sources.map((s) => ({ ...s })), tools: [...t.tools], references: t.references.map((r) => ({ ...r })),
+  ...t,
+  sources: t.sources.map((s) => ({ ...s })),
+  tools: [...t.tools],
+  references: t.references.map((r) => ({ ...r })),
+  ...(t.contextNotes ? { contextNotes: [...t.contextNotes] } : {}),
+  ...(t.webSources ? { webSources: [...t.webSources] } : {}),
 });
 const cloneThread = (t: Thread): Thread => ({
   ...t, sources: t.sources.map((s) => ({ ...s })), extras: [...t.extras], turns: t.turns.map(cloneTurn),
 });
+const isHttpsUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+};
 const truncate = (s: string, max: number): string => {
   const chars = Array.from(s);
   return chars.length <= max ? s : chars.slice(0, max).join('');
@@ -119,6 +140,7 @@ class QuestionController {
   private loadSeq = 0;
   private pending: Source[] = [];
   private prevAnswer: Turn | null = null;
+  private startedAt: number | null = null;
   private genSeq = 0;
   private activeReq: string | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -177,6 +199,7 @@ class QuestionController {
       if (ws && this.state.ready) this.enqueueSave(ws, this.snapshot());
       this.state = { ...this.state, busy: false };
       this.prevAnswer = null;
+      this.startedAt = null;
     } else if (hadPendingSave && ws && this.state.ready) {
       this.enqueueSave(ws, this.snapshot());
     }
@@ -380,14 +403,24 @@ class QuestionController {
     else this.mutateOther(id, (t) => ({ ...t, title: trimmed }));
   };
 
+  private release(threadId: string): void {
+    const ws = this.workspace;
+    if (ws && threadId) {
+      void rpc.call('question.release', { workspace: ws, threadId }).catch(() => {});
+    }
+  }
+
   archive = (id: string, archived: boolean): void => {
     if (this.state.busy) return;
     if (id === this.state.current.id) {
       if (!archived) return;
+      this.release(id);
       const item: Thread = { ...this.state.current, archived: true };
       this.state = { ...this.state, others: [...this.state.others, item] };
       this.restore(item.noteID, false, false);
     } else {
+      if (!this.state.others.some((t) => t.id === id)) return;
+      if (archived) this.release(id);
       this.mutateOther(id, (t) => ({ ...t, archived }));
     }
   };
@@ -395,11 +428,13 @@ class QuestionController {
   remove = (id: string): void => {
     if (this.state.busy) return;
     if (id === this.state.current.id) {
+      this.release(id);
       this.restore(this.state.current.noteID, false, false);
       return;
     }
     const others = this.state.others.filter((t) => t.id !== id);
     if (others.length === this.state.others.length) return;
+    this.release(id);
     this.set({ others });
     this.persist(false);
   };
@@ -413,28 +448,38 @@ class QuestionController {
     this.updateCurrent({ turns });
   };
 
-  private finish(error?: string, overrideTitle?: string): void {
+  private finish(error?: string, overrideTitle?: string, checkpoint?: string): void {
     const cur = this.state.current;
     const turns = [...cur.turns];
     const last = turns.length - 1;
+    const elapsed = this.startedAt === null ? undefined : Math.max(0, Math.round(performance.now() - this.startedAt));
+    this.startedAt = null;
     let notice = this.state.notice;
+    let nativeSession = cur.nativeSession;
     if (last >= 0) {
       const tail: Turn = { ...turns[last] };
       delete tail.activity;
       if (this.prevAnswer && error) {
         turns[last] = cloneTurn(this.prevAnswer);
         notice = `${error}，已保留原回答。`;
-      } else if (error) {
-        turns[last] = { ...tail, error };
       } else {
-        turns[last] = tail;
-        if (this.prevAnswer?.favorite) turns.splice(last, 0, cloneTurn(this.prevAnswer));
+        if (elapsed !== undefined) tail.elapsedMS = elapsed;
+        if (error) {
+          turns[last] = { ...tail, error };
+        } else {
+          nativeSession = checkpoint;
+          turns[last] = tail;
+          if (this.prevAnswer?.favorite) turns.splice(last, 0, cloneTurn(this.prevAnswer));
+        }
       }
     }
     this.prevAnswer = null;
     this.activeReq = null;
     this.clearTimer('pollTimer');
-    this.set({ busy: false, notice, current: { ...cur, title: overrideTitle ?? cur.title, turns, updated: Date.now() } });
+    const nextCur: Thread = { ...cur, title: overrideTitle ?? cur.title, turns, updated: Date.now() };
+    if (nativeSession) nextCur.nativeSession = nativeSession;
+    else delete nextCur.nativeSession;
+    this.set({ busy: false, notice, current: nextCur });
     this.persist(false);
   }
 
@@ -471,21 +516,29 @@ class QuestionController {
       answer: '', tools: [], references: [], favorite: false, origin: contextNote(cur),
     };
     const index = baseTurns.length;
+    const prevNativeSession = retry ? undefined : cur.nativeSession;
     const nextCur: Thread = {
       ...cur, title: nextTitle, draft: retry ? cur.draft : '', sources: retry ? cur.sources : [],
       turns: [...baseTurns, working], updated: Date.now(),
     };
+    delete nextCur.nativeSession;
+    this.startedAt = performance.now();
     this.set({ busy: true, notice: '', current: nextCur, lastWindow: undefined, usage: 0 });
     this.persist(false);
 
-    // Web search is an independent Codex-only toggle; never send web: true for other models.
     const request = {
       ...cloneThread(nextCur), noteID: contextNote(nextCur), draft: '', sources: [],
-      web: model.kind === 'codex' && nextCur.web === true, suggestTitle: suggest,
+      ...(prevNativeSession ? { nativeSession: prevNativeSession } : {}),
+      web: nextCur.web === true, suggestTitle: suggest,
       turns: nextCur.turns.slice(-MAX_HISTORY_TURNS).map((t) => {
         const copy = cloneTurn(t);
         delete copy.reasoning;
         delete copy.activity;
+        delete copy.elapsedMS;
+        delete copy.contextNotes;
+        delete copy.reused;
+        delete copy.cachedTokens;
+        delete copy.webSources;
         return copy;
       }),
     };
@@ -495,6 +548,7 @@ class QuestionController {
     const seq = ++this.genSeq;
     this.activeReq = requestId;
     let suggestion: string | undefined;
+    let checkpoint: string | undefined;
     const stale = () => !this.mounted || this.genSeq !== seq || this.workspace !== ws || this.activeReq !== requestId;
     const syncWorking = (lastWindow: number | undefined, usage: number, answer?: string) => {
       const live = this.state.current;
@@ -516,7 +570,8 @@ class QuestionController {
             let dirty = false;
             let { lastWindow, usage } = this.state;
             for (const ev of arr<StreamEvent>(res?.events)) {
-              if (ev.kind === 'title' && suggest && ev.text && Array.from(ev.text).length <= MAX_TITLE_LEN) suggestion = ev.text;
+              if (ev.kind === 'checkpoint') checkpoint = ev.text;
+              else if (ev.kind === 'title' && suggest && ev.text && Array.from(ev.text).length <= MAX_TITLE_LEN) suggestion = ev.text;
               else if (ev.kind === 'window') lastWindow = parseIntStrict(ev.text) ?? lastWindow;
               else if (ev.kind === 'usage') usage = parseIntStrict(ev.text) ?? 0;
               else if (ev.kind === 'partial') { working.answer = ev.text; dirty = true; }
@@ -525,7 +580,22 @@ class QuestionController {
                 working.reasoning = truncate((working.reasoning !== undefined ? `${working.reasoning}\n\n` : '') + ev.text, MAX_REASONING_LEN);
                 dirty = true;
               } else if (ev.kind === 'tool') { delete working.activity; working.tools.push(ev.text); dirty = true; }
-              else if (ev.kind === 'reference') {
+              else if (ev.kind === 'reused') { working.reused = true; dirty = true; }
+              else if (ev.kind === 'cache') {
+                const hits = parseIntStrict(ev.text);
+                if (hits !== undefined && hits >= 0 && hits <= MAX_CACHED_TOKENS) {
+                  working.cachedTokens = (working.cachedTokens ?? 0) + hits;
+                  dirty = true;
+                }
+              } else if (ev.kind === 'context') {
+                working.contextNotes = [...(working.contextNotes ?? []), ev.text];
+                dirty = true;
+              } else if (ev.kind === 'webSource') {
+                if (isHttpsUrl(ev.text)) {
+                  working.webSources = [...(working.webSources ?? []), ev.text];
+                  dirty = true;
+                }
+              } else if (ev.kind === 'reference') {
                 const ref = parseRef(ev.text, this.titles);
                 if (ref && !working.references.some((r) => r.noteID === ref.noteID && r.heading === ref.heading)) {
                   working.references.push(ref);
@@ -535,7 +605,7 @@ class QuestionController {
               else if (ev.kind === 'answer') {
                 if (!ev.text.trim()) { this.finish('服务未返回回答'); return; }
                 syncWorking(lastWindow, usage, ev.text);
-                this.finish(undefined, suggestion && this.state.current.title === requestTitle ? suggestion : undefined);
+                this.finish(undefined, suggestion && this.state.current.title === requestTitle ? suggestion : undefined, checkpoint);
                 return;
               }
             }
@@ -552,7 +622,7 @@ class QuestionController {
       }, POLL_INTERVAL_MS);
     };
 
-    rpc.call('question.start', { workspace: ws, requestId, thread: request, modelId: model.id, effort }).then(
+    rpc.call('question.start', { workspace: ws, requestId, thread: request, modelId: model.id, effort, retry }).then(
       () => {
         if (stale()) void rpc.call('question.stop', { workspace: ws, requestId }).catch(() => {});
         else schedulePoll();

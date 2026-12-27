@@ -472,4 +472,27 @@ describe('History panel', () => {
     act(() => jumpBtn.click());
     expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ noteID: 'local:n1' }));
   });
+
+  it('skips follow-up sources with empty noteID when jumping from active or favorites tab', () => {
+    const followUp = makeSource({ id: 'fu-1', noteID: '', title: 'AI 回答', quote: '追问片段', heading: '', replyID: 'prev', replyBlock: 0 });
+    const ref = makeSource({ id: 'ref-1', noteID: 'local:n2', title: '第 03 讲 虚拟内存', quote: '', heading: '页表' });
+    const t = makeThread({
+      id: 't-fu',
+      noteID: 'local:n1',
+      title: '追问对话',
+      sources: [followUp],
+      turns: [makeTurn({ favorite: true, sources: [followUp], references: [ref] })],
+    });
+    const session = makeSession({ current: makeThread({ id: 'cur-fu' }), threads: [t] });
+    const { container: el, onJump } = mount(session);
+
+    // Active tab falls back to thread noteID instead of empty follow-up noteID.
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="跳转到笔记"]')!.click());
+    expect(onJump).toHaveBeenLastCalledWith(expect.objectContaining({ noteID: 'local:n1' }));
+
+    // Favorites tab falls back to reference instead of follow-up source.
+    act(() => el.querySelectorAll<HTMLButtonElement>('[role="tab"]')[2].click());
+    act(() => el.querySelector<HTMLButtonElement>('button[aria-label^="跳转到笔记"]')!.click());
+    expect(onJump).toHaveBeenLastCalledWith(ref);
+  });
 });

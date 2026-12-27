@@ -93,14 +93,15 @@ function highlight(text: string, query: string): ReactNode {
 function jumpSourceFor(t: Thread, notesById: Map<string, NoteMeta>, tab: HistoryTab): Source | null {
   if (tab === 'favorites') {
     const fav = [...t.turns].reverse().find((u) => u.favorite);
-    if (fav?.sources[0]) return fav.sources[0];
+    const favSrc = fav?.sources.find((s) => !s.replyID);
+    if (favSrc) return favSrc;
     if (fav?.references[0]) return fav.references[0];
   }
   const noteId = t.noteID || t.contextID || '';
-  const match = t.sources.find((s) => s.noteID === noteId);
+  const match = t.sources.find((s) => !s.replyID && s.noteID === noteId);
   if (match) return match;
   const note = notesById.get(noteId);
-  return note ? { id: `hist-${note.id}`, noteID: note.id, title: note.title, quote: '', heading: '' } : t.sources[0] ?? null;
+  return note ? { id: `hist-${note.id}`, noteID: note.id, title: note.title, quote: '', heading: '' } : t.sources.find((s) => !s.replyID) ?? null;
 }
 
 export function History({ session, notes, onClose, onJump }: Pick<PanelProps, 'session' | 'notes' | 'onClose' | 'onJump'>) {

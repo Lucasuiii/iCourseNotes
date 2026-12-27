@@ -64,7 +64,7 @@ export function useReaderQuestions({ notes, active, reader, dark, jump, notify }
       notify('批注需要 1 至 8000 字的回答。');
       return;
     }
-    const source = turn.sources[0];
+    const source = turn.sources.find(item => !item.replyID && item.noteID);
     const origin = source?.noteID ?? turn.origin ?? session.current.contextID ?? session.current.noteID;
     if (origin !== noteID) {
       if (source) onJump(source);

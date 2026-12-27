@@ -280,6 +280,10 @@ it('manages drafts and conversations lifecycle in threads (create, select, renam
   expect(hook.current.threads).toEqual([]);
   const saves = callsOf(spy, 'question.save');
   expect(saves[saves.length - 1]).toMatchObject({ workspace: 'ws-l', threads: [] });
+  expect(callsOf(spy, 'question.release')).toEqual([
+    { workspace: 'ws-l', threadId: draftId },
+    { workspace: 'ws-l', threadId: draftId },
+  ]);
   hook.unmount();
 });
 
@@ -933,7 +937,7 @@ it('holds sources queued before load finishes when noteID is initially empty unt
   hook.unmount();
 });
 
-it('keeps Codex web toggle independent and never sends web=true for non-Codex models', async () => {
+it('sends web toggle independently for all models', async () => {
   const spy = vi.spyOn(rpc, 'call').mockImplementation(async (method) => {
     if (method === 'question.load') return { workspace: 'ws-w', threads: [] };
     if (method === 'question.models') return { models: [modelA, modelB] };
@@ -957,7 +961,7 @@ it('keeps Codex web toggle independent and never sends web=true for non-Codex mo
   await tick(100);
   expect((callsOf(spy, 'question.start')[0].thread as Thread).web).toBe(true);
 
-  // Non-Codex model MUST NOT transmit web: true even though thread.web stays true for Codex
+  // Non-Codex model also transmits web: true when enabled
   act(() => {
     hook.current.patch({ draft: 'claude turn' });
   });
@@ -965,10 +969,10 @@ it('keeps Codex web toggle independent and never sends web=true for non-Codex mo
     hook.current.send(modelB, '');
   });
   await tick(100);
-  expect((callsOf(spy, 'question.start')[1].thread as Thread).web).toBe(false);
+  expect((callsOf(spy, 'question.start')[1].thread as Thread).web).toBe(true);
   expect(hook.current.current.web).toBe(true);
 
-  // Codex with web disabled sends web: false
+  // Web disabled sends web: false
   act(() => {
     hook.current.patch({ web: false, draft: 'codex web off' });
   });
@@ -1033,5 +1037,201 @@ it('blocks saves before load and preserves local state when backend reports a sa
     await flushMicrotasks();
   });
   expect(saveAttempt).toBe(2);
+  hook.unmount();
+});
+
+it('handles nativeSession checkpoints, retry flag, stream metadata, and strips output metadata on input', async () => {
+  let pollStep = 0;
+  const savedSnapshots: Thread[][] = [];
+  const spy = vi.spyOn(rpc, 'call').mockImplementation(async (method, params) => {
+    if (method === 'question.load') {
+      return {
+        workspace: 'ws-ns',
+        threads: [
+          makeThread({
+            id: 'th-ns',
+            nativeSession: 'ckpt-0',
+            turns: [
+              makeTurn({
+                id: 'old-t',
+                elapsedMS: 500,
+                contextNotes: ['旧笔记'],
+                reused: true,
+                cachedTokens: 42,
+                webSources: ['https://example.com/old'],
+              }),
+            ],
+          }),
+        ],
+      };
+    }
+    if (method === 'question.models') return { models: [modelA] };
+    if (method === 'question.save') {
+      savedSnapshots.push(params!.threads as Thread[]);
+      return {};
+    }
+    if (method === 'question.start') return {};
+    if (method === 'question.poll') {
+      pollStep++;
+      if (pollStep === 1) {
+        return {
+          events: [
+            { kind: 'reused', text: '1' },
+            { kind: 'cache', text: '100' },
+            { kind: 'cache', text: '50' },
+            { kind: 'cache', text: '-1' },
+            { kind: 'cache', text: '100000001' },
+            { kind: 'cache', text: 'bad' },
+            { kind: 'context', text: '第一讲' },
+            { kind: 'context', text: '第二讲' },
+            { kind: 'webSource', text: 'https://example.com/a' },
+            { kind: 'webSource', text: 'http://example.com/insecure' },
+            { kind: 'webSource', text: 'https://user@example.com/auth' },
+            { kind: 'webSource', text: 'not-a-url' },
+            { kind: 'checkpoint', text: 'ckpt-1' },
+          ],
+          done: false,
+        };
+      }
+      if (pollStep === 2) return { events: [{ kind: 'answer', text: '新回答' }], done: true };
+      if (pollStep === 3) {
+        return { events: [{ kind: 'checkpoint', text: 'ckpt-ignored' }, { kind: 'error', text: '失败' }], done: true };
+      }
+      return { events: [{ kind: 'answer', text: '重试回答' }], done: true };
+    }
+    return {};
+  });
+
+  const hook = mountSession({ enabled: true });
+  await act(async () => {
+    await flushMicrotasks();
+  });
+  expect(hook.current.current.nativeSession).toBe('ckpt-0');
+
+  // Normal follow-up sends previous checkpoint, clears current checkpoint before save, strips metadata
+  act(() => {
+    hook.current.patch({ draft: '追问' });
+  });
+  act(() => {
+    hook.current.send(modelA, 'low');
+  });
+  await act(async () => {
+    await flushMicrotasks();
+  });
+  const start0 = callsOf(spy, 'question.start')[0];
+  expect(start0.retry).toBe(false);
+  const req0 = start0.thread as Thread;
+  expect(req0.nativeSession).toBe('ckpt-0');
+  expect(savedSnapshots.at(-1)![0].nativeSession).toBeUndefined();
+  expect(req0.turns[0].elapsedMS).toBeUndefined();
+  expect(req0.turns[0].contextNotes).toBeUndefined();
+  expect(req0.turns[0].reused).toBeUndefined();
+  expect(req0.turns[0].cachedTokens).toBeUndefined();
+  expect(req0.turns[0].webSources).toBeUndefined();
+
+  await tick(100);
+  const mid = hook.current.current.turns[1];
+  expect(mid.reused).toBe(true);
+  expect(mid.cachedTokens).toBe(150);
+  expect(mid.contextNotes).toEqual(['第一讲', '第二讲']);
+  expect(mid.webSources).toEqual(['https://example.com/a']);
+  expect(hook.current.current.nativeSession).toBeUndefined();
+
+  await tick(100);
+  expect(hook.current.current.nativeSession).toBe('ckpt-1');
+  expect(hook.current.current.turns[1].elapsedMS).toBeGreaterThanOrEqual(200);
+
+  // Failed retry clears checkpoint before persistence, passes retry: true, omits nativeSession, discards new checkpoint
+  act(() => {
+    hook.current.send(modelA, 'low', true);
+  });
+  await act(async () => {
+    await flushMicrotasks();
+  });
+  const start1 = callsOf(spy, 'question.start')[1];
+  expect(start1.retry).toBe(true);
+  expect((start1.thread as Thread).nativeSession).toBeUndefined();
+  expect(savedSnapshots.at(-1)![0].nativeSession).toBeUndefined();
+  expect(hook.current.current.nativeSession).toBeUndefined();
+
+  await tick(100);
+  expect(hook.current.current.nativeSession).toBeUndefined();
+  expect(hook.current.current.turns[1].answer).toBe('新回答');
+  hook.unmount();
+});
+
+it('dedups reply sources by replyID and replyBlock and releases inactive threads on archive/remove', async () => {
+  const th1 = makeThread({ id: 'th-1', noteID: 'n1', draft: 'one', updated: 2000 });
+  const th2 = makeThread({ id: 'th-2', noteID: 'n2', draft: 'two', updated: 1000 });
+  const spy = vi.spyOn(rpc, 'call').mockImplementation(async (method) => {
+    if (method === 'question.load') return { workspace: 'ws-rel', threads: [th1, th2] };
+    if (method === 'question.models') return { models: [] };
+    return {};
+  });
+
+  const hook = mountSession({ noteID: 'n1', enabled: true });
+  await act(async () => {
+    await flushMicrotasks();
+  });
+
+  act(() => {
+    hook.current.attach(makeSource({ id: 'r1', noteID: '', title: 'AI 回答', heading: '', quote: '同句', replyID: 't1', replyBlock: 0 }));
+    hook.current.attach(makeSource({ id: 'r2', noteID: '', title: 'AI 回答', heading: '', quote: '同句', replyID: 't1', replyBlock: 0 }));
+    hook.current.attach(makeSource({ id: 'r3', noteID: '', title: 'AI 回答', heading: '', quote: '同句', replyID: 't1', replyBlock: 1 }));
+    hook.current.attach(makeSource({ id: 'r4', noteID: '', title: 'AI 回答', heading: '', quote: '同句', replyID: 't2', replyBlock: 0 }));
+  });
+  expect(hook.current.current.sources.map((s) => s.id)).toEqual(['r1', 'r3', 'r4']);
+
+  // Non-existent thread does not emit release
+  act(() => {
+    hook.current.archive('missing', true);
+    hook.current.remove('missing');
+  });
+  expect(callsOf(spy, 'question.release')).toEqual([]);
+
+  // Archive other emits release; unarchive does not; remove other emits release
+  act(() => {
+    hook.current.archive('th-2', true);
+    hook.current.archive('th-2', false);
+    hook.current.remove('th-2');
+  });
+  expect(callsOf(spy, 'question.release')).toEqual([
+    { workspace: 'ws-rel', threadId: 'th-2' },
+    { workspace: 'ws-rel', threadId: 'th-2' },
+  ]);
+  hook.unmount();
+});
+
+it('sanitizes invalid persisted nativeSession and turn metadata arrays on load', async () => {
+  vi.spyOn(rpc, 'call').mockImplementation(async (method) => {
+    if (method === 'question.load') {
+      return {
+        workspace: 'ws-norm',
+        threads: [
+          {
+            ...makeThread({ id: 'th-bad', draft: 'ok' }),
+            nativeSession: '',
+            turns: [
+              {
+                ...makeTurn(),
+                contextNotes: 'bad' as unknown as string[],
+                webSources: 123 as unknown as string[],
+              },
+            ],
+          },
+        ],
+      };
+    }
+    if (method === 'question.models') return { models: [] };
+    return {};
+  });
+
+  const hook = mountSession({ enabled: true });
+  await act(async () => {
+    await flushMicrotasks();
+  });
+  expect(hook.current.current.nativeSession).toBeUndefined();
+  expect(hook.current.current.turns[0].contextNotes).toBeUndefined();
+  expect(hook.current.current.turns[0].webSources).toBeUndefined();
   hook.unmount();
 });

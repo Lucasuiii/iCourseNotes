@@ -417,7 +417,11 @@ export default function App() {
       />
 
       <main className="app-body">
-        <div className={`section-layer ${section === 'notes' ? '' : 'hidden'}`} aria-hidden={section !== 'notes'}>
+        <div
+          className={`section-layer ${section === 'notes' ? '' : 'hidden'}`}
+          aria-hidden={section !== 'notes'}
+          style={{ '--course-list-width': `${sidebarOpen ? sidebarWidth : 0}px` } as React.CSSProperties}
+        >
           <NotesScreen
             notes={notes}
             selectedNoteId={selectedNoteId}

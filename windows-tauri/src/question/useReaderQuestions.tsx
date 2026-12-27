@@ -77,7 +77,7 @@ export function useReaderQuestions({ notes, active, reader, dark, jump, notify }
 
   const resize = (value: number) => setWidth(Math.min(620, Math.max(320, value)));
   const dock = open && active && (
-    <aside className="question-dock" style={{ width }} aria-label="随读提问">
+    <div className="question-dock" style={{ width }}>
       <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label="提问面板宽度"
         aria-valuenow={width} aria-valuemin={320} aria-valuemax={620} tabIndex={0}
         onPointerDown={e => {
@@ -93,7 +93,7 @@ export function useReaderQuestions({ notes, active, reader, dark, jump, notify }
       />
       <Panel {...{ session, notes, noteID, section, focus, dark, copy, setCopy, onJump, onSave }}
         headings={outline?.id === noteID ? outline.items : []} onClose={() => setOpen(false)} />
-    </aside>
+    </div>
   );
   return { bridge, dock, toggle: () => setOpen(value => !value) };
 }

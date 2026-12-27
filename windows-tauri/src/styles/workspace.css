@@ -640,13 +640,20 @@
 
 .question-dock {
   flex: none;
-  max-width: min(48%, 620px);
+  max-width: min(48%, 100% - var(--course-list-width, 0px) - 400px);
   min-width: min(320px, 100%);
   display: flex;
   position: relative;
 }
+.notes-layout:has(+ .question-dock) .review-banner,
+.notes-layout:has(+ .question-dock) .review-banner > .row {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  max-width: 100%;
+}
 .question-dock > .resize-handle { touch-action: none; }
 @media (max-width: 940px) {
+  .question-dock { max-width: 48%; }
   .section-layer:has(.question-dock) .notes-layout > .sidebar,
   .section-layer:has(.question-dock) .notes-layout > .resize-handle { display: none; }
 }

@@ -227,31 +227,18 @@ struct RootView: View {
                     if notesToolbar.questions.open, let row = model.selectedNote {
                         questionControls(row)
                     }
-                    Menu {
-                        if notesToolbar.canReturnToReading {
-                            Button("返回阅读位置", systemImage: "arrow.uturn.backward") { notesToolbar.onReturnToReading?() }
+                    if notesToolbar.summaryOpen {
+                        Button("返回正文", systemImage: "doc.text") { notesToolbar.onToggleSummary?() }
+                            .help("返回正文")
+                    } else {
+                        Button { notesToolbar.questions.open.toggle() } label: {
+                            Label(notesToolbar.questions.open ? "关闭随读提问" : "随读提问",
+                                  systemImage: notesToolbar.questions.open ? "questionmark.bubble.fill" : "questionmark.bubble")
                         }
-                        if notesToolbar.summaryOpen {
-                            Button("返回正文", systemImage: "doc.text") { notesToolbar.onToggleSummary?() }
-                        } else {
-                            Button(notesToolbar.questions.open ? "关闭随读提问" : "随读提问", systemImage: "bubble.left") {
-                                notesToolbar.questions.open.toggle()
-                            }
-                            .keyboardShortcut("j", modifiers: [.command, .option])
-                            .disabled(model.selectedNote == nil)
-                            if notesToolbar.showTocButton && !notesToolbar.questions.open {
-                                Button(notesToolbar.tocOpen ? "收起目录" : "展开目录", systemImage: "list.bullet.indent") {
-                                    notesToolbar.onToggleToc?()
-                                }
-                            }
-                        }
-                        Divider()
-                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
-                        if notesToolbar.canUndoHandout {
-                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
-                        }
-                    } label: { Label("阅读", systemImage: "book") }
-                    .menuIndicator(.hidden).help("阅读")
+                        .keyboardShortcut("j", modifiers: [.command, .option])
+                        .disabled(model.selectedNote == nil)
+                        .help(notesToolbar.questions.open ? "关闭随读提问（⌘⌥J）" : "随读提问（⌘⌥J）")
+                    }
                     Menu {
                         Button("当前笔记导出…", systemImage: "square.and.arrow.up") { model.showCurrentExport = true }
                             .disabled(!notesToolbar.canExportCurrent || model.exporting != nil)
@@ -269,6 +256,18 @@ struct RootView: View {
                 }
                 Menu {
                     if reading {
+                        if notesToolbar.canReturnToReading {
+                            Button("返回阅读位置", systemImage: "arrow.uturn.backward") { notesToolbar.onReturnToReading?() }
+                        }
+                        if notesToolbar.showTocButton && !notesToolbar.questions.open && !notesToolbar.summaryOpen {
+                            Button(notesToolbar.tocOpen ? "收起目录" : "展开目录", systemImage: "list.bullet.indent") {
+                                notesToolbar.onToggleToc?()
+                            }
+                        }
+                        Toggle("隐藏讲义补充", isOn: $hideHandouts)
+                        if notesToolbar.canUndoHandout {
+                            Button("撤销润色…") { notesToolbar.undoSignal += 1 }
+                        }
                         Menu("字号", systemImage: "textformat.size") {
                             Picker("字号", selection: $readerScale) {
                                 Text("小").tag(0.92)

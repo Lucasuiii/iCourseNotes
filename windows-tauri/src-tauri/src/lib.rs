@@ -205,9 +205,45 @@ async fn run_smoke_test(
     }))
 }
 
+// Run only on the CI fixture. Do not expose a debugging port or accept
+// scripts from the command line, the workspace or the webview.
+async fn question_smoke(win: tauri::WebviewWindow) -> i32 {
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout, Instant};
+
+    let mut stage = 10;
+    let end = Instant::now() + Duration::from_secs(75);
+    while Instant::now() < end {
+        sleep(Duration::from_millis(250)).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let probe = include_str!("../../packaging/question_ui.js");
+        if win
+            .eval_with_callback(probe, move |value| {
+                let _ = tx.try_send(value);
+            })
+            .is_err()
+        {
+            continue;
+        }
+        if let Ok(Some(value)) = timeout(Duration::from_secs(2), rx.recv()).await {
+            match value.parse::<i32>() {
+                Ok(0) => return 0,
+                Ok(step @ 11..=19) => stage = step,
+                _ => {}
+            }
+        }
+    }
+    stage
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (workspace, smoke_dir) = parse_cli_args();
+    let test_questions = std::env::args().any(|arg| arg == "--question-smoke")
+        && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var_os("RUNNER_TEMP").is_some_and(|temp| {
+            workspace.as_ref() == Some(&PathBuf::from(temp).join("smoke-workspace"))
+        });
     let bridge = Arc::new(PythonBridge::new(workspace));
     let bridge_for_setup = bridge.clone();
     let bridge_for_exit = bridge.clone();
@@ -218,7 +254,13 @@ pub fn run() {
         .manage(AppState { bridge, operations: Default::default() })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
-                if let Some(out_dir) = smoke_dir.clone() {
+                if test_questions {
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let stage = question_smoke(win).await;
+                        handle.exit(stage);
+                    });
+                } else if let Some(out_dir) = smoke_dir.clone() {
                     let _ = win.hide();
                     let handle = app.handle().clone();
                     let bridge_task = bridge_for_setup.clone();

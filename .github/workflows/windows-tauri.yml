@@ -121,9 +121,6 @@ jobs:
         working-directory: windows-tauri
         run: npm ci
 
-      - name: Install WebView2 test driver outside the application bundle
-        run: npm install --prefix "$env:RUNNER_TEMP" --no-save --ignore-scripts --no-audit playwright-core@1.56.1
-
       - name: Check and test Rust host
         working-directory: windows-tauri/src-tauri
         run: |

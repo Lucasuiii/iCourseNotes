@@ -1,8 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import { createRequire } from 'node:module';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -13,14 +11,7 @@ if (process.env.GITHUB_ACTIONS !== 'true' || !runnerTemp ||
     path.relative(runnerTemp, ws) !== 'smoke-workspace') {
   throw new Error('Only run against the synthetic installer workspace in CI');
 }
-const { chromium } = createRequire(path.join(runnerTemp, 'package.json'))('playwright-core');
-
 const LOOKUP_ID = 'local:2026122402', MODEL = 'smoke-model';
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const freePort = () => new Promise((res, rej) => {
-  const s = net.createServer().once('error', rej);
-  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close((e) => (e ? rej(e) : res(port))); });
-});
 const seedPy = [
   'import sys; from pathlib import Path',
   'from windows_app.settings import Settings; from windows_app.rpc_state import WorkspaceState',
@@ -57,74 +48,34 @@ const server = http.createServer((req, res) => {
 });
 
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'icn-sq-wv2-'));
-let child, browser, exited, spawnErr;
+let child, exited, deadline;
 try {
   await new Promise((res, rej) => server.once('error', rej).listen(0, '127.0.0.1', res));
-  const apiBase = `http://127.0.0.1:${server.address().port}/v1`, cdpPort = await freePort();
+  const apiBase = `http://127.0.0.1:${server.address().port}/v1`;
   execFileSync(bundlePy, ['-c', seedPy, ws, apiBase], {
     cwd: path.resolve(bundlePy, '..', '..'), stdio: 'inherit', timeout: 30000,
     env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
   });
-  child = spawn(appExe, ['--workspace', ws], {
+  child = spawn(appExe, ['--workspace', ws, '--question-smoke'], {
     stdio: 'inherit',
-    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: userDataDir, NO_PROXY: '127.0.0.1,localhost,::1',
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}` },
+    env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: userDataDir, NO_PROXY: '127.0.0.1,localhost,::1' },
   });
-  child.once('error', (e) => { spawnErr = e; });
-  exited = new Promise((r) => child.once('exit', (code, signal) => r({ code, signal })));
-  // WebView2 can take time to initialise a new profile. Separate listener
-  // readiness from protocol negotiation and keep both on the loopback host.
-  const cdpEnd = Date.now() + 60000;
-  const host = `127.0.0.1:${cdpPort}`;
-  while (true) {
-    if (spawnErr) throw spawnErr;
-    if (child.exitCode !== null) throw new Error(`app exited early: ${child.exitCode}`);
-    try {
-      const response = await fetch(`http://${host}/json/version`, { signal: AbortSignal.timeout(2000), redirect: 'error' });
-      if (!response.ok) throw new Error(`CDP discovery HTTP ${response.status}`);
-      const { webSocketDebuggerUrl } = await response.json();
-      const endpoint = new URL(webSocketDebuggerUrl);
-      if (endpoint.protocol !== 'ws:' || endpoint.host !== host) throw new Error('Unexpected WebView2 endpoint');
-      browser = await chromium.connectOverCDP(endpoint.href, { timeout: 8000 });
-      break;
-    } catch (error) {
-      if (Date.now() > cdpEnd) {
-        const profile = fs.existsSync(path.join(userDataDir, 'EBWebView'));
-        throw new Error(`WebView2 CDP timeout (profile created: ${profile})`, { cause: error });
-      }
-      await sleep(300);
-    }
-  }
-  const ctx = browser.contexts()[0];
-  const page = ctx.pages().find((p) => /tauri\.localhost/i.test(p.url())) ?? ctx.pages()[0] ?? await ctx.waitForEvent('page', { timeout: 15000 });
-  page.setDefaultTimeout(15000);
-  await page.getByRole('button', { name: '随读提问', exact: true }).click({ timeout: 30000 });
-  await page.getByRole('button', { name: '模型与设置', exact: true }).filter({ hasText: 'LocalSmoke' }).waitFor({ timeout: 20000 });
-  await page.getByRole('textbox', { name: '输入问题' }).fill('验证随读提问流程', { timeout: 20000 });
-  await page.getByRole('button', { name: '发送', exact: true }).click();
-  const frame = page.frameLocator('iframe.question-transcript');
-  await frame.locator('.answer').filter({ hasText: 'SMOKE-ANSWER-OK' }).waitFor({ timeout: 45000 });
-  await frame.locator('details.tools > summary').click();
-  await frame.locator('.reasoning').waitFor({ state: 'visible', timeout: 5000 });
-  const err = (await frame.locator('.error').textContent())?.trim() || '';
-  const tools = (await frame.locator('.tool-list').textContent()) || '', reason = (await frame.locator('.reasoning').textContent()) || '';
-  if (err || !tools.includes('查阅笔记') || !reason.includes('SMOKE-REASON-1') || !reason.includes('SMOKE-REASON-2')) throw new Error(`transcript failed: ${err} | ${tools} | ${reason}`);
+  exited = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', resolve);
+  });
+  const code = await Promise.race([exited, new Promise(resolve => {
+    deadline = setTimeout(() => resolve('timeout'), 105000);
+  })]);
+  const stages = { 10: 'page', 11: 'reader', 12: 'model', 13: 'input', 14: 'send',
+    15: 'answer', 16: 'details', 17: 'tools or reasoning', 18: 'selection', 19: 'follow-up' };
+  if (code !== 0) throw new Error(`WebView2 question check failed at ${stages[code] ?? code}, calls=${chatCalls}`);
   if (chatCalls !== 2 || !sawNote || bad.length) throw new Error(`loopback mismatch: calls=${chatCalls} sawNote=${sawNote} bad=${bad}`);
 
-  // Exercise the shared chat selection bridge with a real rendered answer.
-  await frame.locator('.answer').evaluate(el => {
-    const selection = el.ownerDocument.getSelection();
-    selection.selectAllChildren(el.querySelector('p') ?? el);
-  });
-  await frame.locator('#followup').click();
-  await page.locator('.sq-source-jump').filter({ hasText: 'SMOKE-ANSWER-OK' }).waitFor();
-  await page.getByRole('button', { name: '关闭', exact: true }).click();
-  const result = await Promise.race([exited, sleep(10000)]);
-  if (result?.code !== 0) throw new Error('Application failed to exit cleanly');
   console.log('QUESTION_SMOKE_OK', JSON.stringify({ chatCalls, sawNote }));
 } finally {
-  await browser?.close().catch(() => {});
-  if (child && !spawnErr && child.exitCode === null) {
+  clearTimeout(deadline);
+  if (child?.pid && child.exitCode === null) {
     if (process.platform === 'win32') try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
     else child.kill('SIGKILL');
     await exited;

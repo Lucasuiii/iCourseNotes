@@ -282,6 +282,16 @@ export function useReaderWorkspace(params: UseReaderWorkspaceParams) {
     handleSelectNote,
     handlePosition,
     handleLookupRelated,
+    jumpToSource(noteId: string, request: ReaderLocationRequest) {
+      if (!notesRef.current.some(note => note.id === noteId)) {
+        toast('原笔记已不在当前工作区', 'info');
+        return;
+      }
+      if (!returnTarget && selectedNoteIdRef.current) {
+        setReturnTarget({ noteId: selectedNoteIdRef.current, position: readerRef.current?.currentPosition() });
+      }
+      navigateToReaderLocation(noteId, request);
+    },
     handleOpenRelatedTarget,
     handleOpenAnnotationTarget,
     handleReturnPosition,

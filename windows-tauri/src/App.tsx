@@ -1,3 +1,4 @@
+import { useReaderQuestions } from './question/useReaderQuestions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApprovalModal,
@@ -362,6 +363,10 @@ export default function App() {
 
   const reviewCount = notes.filter((n) => isReviewableNote(n)).length;
   const unpushedCount = notes.filter((n) => n.source === 'local' && n.status === 'approved').length;
+  const questions = useReaderQuestions({
+    notes, active: activeNote, reader: readerRef, dark: resolvedTheme === 'dark',
+    jump: readerWorkspace.jumpToSource, notify: message => toast(message, 'info'),
+  });
   const primaryService = settings?.ai.services.find((s) => s.id === settings.ai.primary);
 
   return (
@@ -403,6 +408,8 @@ export default function App() {
           const hidden = readerRef.current?.toggleAnnotationsVisible() ?? false;
           setAnnotationsHidden(hidden);
         }}
+        questionsOpen={questions.bridge.open}
+        onToggleQuestions={activeNote ? questions.toggle : undefined}
         onOpenExport={() => setExportOpen(true)}
         prefs={prefs}
         resolvedTheme={resolvedTheme}
@@ -472,7 +479,9 @@ export default function App() {
             accent={prefs.accent}
             scale={prefs.scale}
             readerRef={readerRef}
+            questions={questions.bridge}
           />
+          {questions.dock}
         </div>
 
         {section === 'workbench' && (

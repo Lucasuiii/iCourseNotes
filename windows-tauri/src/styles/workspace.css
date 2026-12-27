@@ -1,5 +1,6 @@
 /* Notes Screen */
 .notes-layout {
+  min-width: 0;
   display: flex;
   width: 100%;
   height: 100%;
@@ -637,3 +638,24 @@
   border-bottom: none;
 }
 
+.question-dock {
+  flex: none;
+  max-width: min(48%, 620px);
+  min-width: min(320px, 100%);
+  display: flex;
+  position: relative;
+}
+.question-dock > .resize-handle { touch-action: none; }
+@media (max-width: 940px) {
+  .section-layer:has(.question-dock) .notes-layout > .sidebar,
+  .section-layer:has(.question-dock) .notes-layout > .resize-handle { display: none; }
+}
+@media (max-width: 640px) {
+  .question-dock {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 20;
+    max-width: 100%;
+    box-shadow: -6px 0 24px rgb(0 0 0 / 12%);
+  }
+}

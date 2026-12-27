@@ -70,6 +70,7 @@ export interface AnnotationPassage {
 }
 
 export interface ReaderLocationRequest {
+  questionAnchor?: string;
   annotationId?: string;
   heading?: string;
   query?: string;

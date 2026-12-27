@@ -146,20 +146,28 @@
     const srcs = Array.isArray(t.sources) ? t.sources : [];
     const sKey = JSON.stringify(srcs);
     if (k.s !== sKey) { p.uChips.replaceChildren(...srcs.map(mkChip)); p.uChips.hidden = srcs.length === 0; k.s = sKey; }
-    const tools = Array.isArray(t.tools) ? t.tools : [];
+    const tools = t.tools || [];
+    const contextNotes = t.contextNotes || [];
     const reasoning = t.reasoning || '';
     const active = isLast && isBusy;
     const activity = active ? t.activity : null;
-    const tKey = JSON.stringify([tools, reasoning, activity, active]);
+    const elapsedMS = !active && Number.isInteger(t.elapsedMS) ? t.elapsedMS : null;
+    const tKey = JSON.stringify([tools, contextNotes, reasoning, elapsedMS, activity, active]);
     if (k.t !== tKey) {
-      p.tools.hidden = !tools.length && !reasoning;
-      const latest = tools[tools.length - 1];
-      const label = tools.length > 1 ? tools.length + " 次工具调用" : latest;
-      p.tSum.textContent = activity || (active && latest) ||
-        [label, reasoning && '模型推理'].filter(Boolean).join(' · ');
+      const targetBefore = active ? p.ans : p.err;
+      if (p.tools.nextSibling !== targetBefore) rec.el.insertBefore(p.tools, targetBefore);
+      p.tools.hidden = !tools.length && !contextNotes.length && !reasoning && elapsedMS === null;
+      const elapsed = elapsedMS === null ? '' : elapsedMS < 1000 ? '用时不足 1 秒' :
+        '用时 ' + Math.round(elapsedMS / 1000) + ' 秒';
+      const notes = contextNotes.length && '已读取 ' + contextNotes.length + ' 篇笔记';
+      const calls = tools.length && tools.length + ' 次工具调用';
+      p.tSum.textContent = activity || (active && tools[tools.length - 1]) ||
+        [elapsed, notes, calls, reasoning && '模型推理'].filter(Boolean).join(' · ');
       p.tSum.title = p.tSum.textContent;
-      p.tList.hidden = !tools.length;
-      p.tList.replaceChildren(...tools.map(x => { const li = document.createElement('li'); li.textContent = String(x); return li; }));
+      const rows = [...contextNotes.map(title => '载入笔记 · ' + title), ...tools];
+      if (!rows.length && !reasoning && elapsed) rows.push('未记录额外工具调用');
+      p.tList.hidden = !rows.length;
+      p.tList.replaceChildren(...rows.map(x => { const li = document.createElement('li'); li.textContent = x; return li; }));
       p.reasoning.hidden = !reasoning;
       p.reasoning.textContent = reasoning;
       k.t = tKey;

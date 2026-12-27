@@ -19,9 +19,9 @@ final class SQVaultTests: XCTestCase {
     private func fixture() -> (SQThread, [String]) {
         let src = SQSource(noteID: "n-sec-1", title: "量子笔记", quote: "波函数坍缩", heading: "二章", anchor: "a-42")
         let ref = SQSource(noteID: "n-ref-2", title: "参考讲义", quote: "正则化推导", heading: "附录", anchor: "a-99")
-        let turn = SQTurn(question: "如何推导方程", sources: [src], model: "model-x", answer: "哈密顿算符", tools: ["search"], references: [ref], favorite: true, error: "无错误")
+        let turn = SQTurn(question: "如何推导方程", sources: [src], model: "model-x", answer: "哈密顿算符", tools: ["search"], references: [ref], favorite: true, error: "无错误", elapsedMS: 1234, contextNotes: ["补充讲义"])
         let thread = SQThread(noteID: "n-sec-1", title: "复习对话", updated: Date(timeIntervalSince1970: 1_700_000_000), archived: true, draft: "未发送草稿", sources: [src], turns: [turn], scope: "note", extras: ["ext-7"], transcript: true, annotations: true, figures: false, web: true)
-        return (thread, [src.noteID, src.title, src.quote, src.heading, "a-42", ref.noteID, ref.title, ref.quote, "a-99", turn.question, turn.model, turn.answer, "search", "无错误", thread.title, thread.draft, "ext-7"])
+        return (thread, [src.noteID, src.title, src.quote, src.heading, "a-42", ref.noteID, ref.title, ref.quote, "a-99", turn.question, turn.model, turn.answer, "补充讲义", "search", "无错误", thread.title, thread.draft, "ext-7"])
     }
 
     private func assertLoadFails(key: SymmetricKey, _ msg: String) async {
@@ -42,6 +42,7 @@ final class SQVaultTests: XCTestCase {
         XCTAssertEqual(act.scope, exp.scope); XCTAssertEqual(act.extras, exp.extras); XCTAssertEqual(act.transcript, exp.transcript)
         XCTAssertEqual(act.annotations, exp.annotations); XCTAssertEqual(act.figures, exp.figures); XCTAssertEqual(act.web, exp.web)
         XCTAssertEqual(act.turns.count, 1); let a = try XCTUnwrap(act.turns.first), e = exp.turns[0]
+        XCTAssertEqual(a.elapsedMS, e.elapsedMS); XCTAssertEqual(a.contextNotes, e.contextNotes)
         XCTAssertEqual(a.id, e.id); XCTAssertEqual(a.question, e.question); XCTAssertEqual(a.sources, e.sources)
         XCTAssertEqual(a.model, e.model); XCTAssertEqual(a.answer, e.answer); XCTAssertEqual(a.tools, e.tools)
         XCTAssertEqual(a.references, e.references); XCTAssertEqual(a.favorite, e.favorite); XCTAssertEqual(a.error, e.error)

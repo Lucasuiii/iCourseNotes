@@ -143,6 +143,44 @@ final class SQWebTests: XCTestCase {
         """#) as? Bool
         XCTAssertEqual(restored, true)
         try await load("chat.html", "!!window.update")
+        let completionMeta = try await view.evaluateJavaScript(#"""
+        (() => {
+          const hostile = '<img src=x onerror="window.BAD=1">讲义';
+          const old = {id:'old', question:'Old', answer:'Old answer'};
+          const cur = {
+            id:'cur',
+            question:'New',
+            answer:'段落\n\n',
+            contextNotes:[hostile],
+            elapsedMS:37000
+          };
+          window.BAD = 0;
+          window.update([old, cur], true);
+          cur.answer = '段落\n\n'.repeat(40) + '结尾';
+          window.update([old, cur], false);
+          const ds = [...document.querySelectorAll('details.tools')];
+          const ans = [...document.querySelectorAll('.answer')];
+          if (ds.length !== 2 || ans.length !== 2) return false;
+          const [oldD, curD] = ds;
+          const curAns = ans[1];
+          const sum = curD.querySelector('summary')?.textContent || '';
+          const oldText = oldD.parentElement?.textContent || oldD.textContent;
+          const visible = oldD.hidden &&
+            !/\d+\s*(?:s|ms|秒|分)/i.test(oldText) &&
+            !curD.hidden && !curD.open &&
+            curD.getClientRects().length > 0 &&
+            !!(curAns.compareDocumentPosition(curD) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+            sum.includes('37') &&
+            curD.textContent.includes(hostile) &&
+            !curD.querySelector('img,script') &&
+            !window.BAD;
+          window.update([{id:'time',answer:'ok',elapsedMS:2600}],false);
+          const timed = document.querySelector('details.tools');
+          return visible && !timed.hidden && timed.querySelector('summary').textContent === '用时 3 秒'
+            && timed.querySelector('.reasoning').hidden;
+        })()
+        """#) as? Bool
+        XCTAssertEqual(completionMeta, true)
         let activity = try await view.evaluateJavaScript(#"""
         (() => {
           const turn = {id:'activity',activity:'正在搜索网页'};

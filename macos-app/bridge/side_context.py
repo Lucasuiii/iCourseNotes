@@ -82,6 +82,7 @@ class Context:
         self.scope = request['scope']
         self.current = request['noteID']
         self.notes = {}
+        self.context_notes = []
         self.kinds = {k for k in KINDS if k == 'summary' or request.get(k) is True}
         if self.scope == 'selection':
             self.kinds.clear()
@@ -110,6 +111,7 @@ class Context:
         # Short notes keep their full text. Share what remains between longer
         # notes, then restore the reader's order (current note first).
         blocks = {}
+        partial = set()
         for rid in ids:
             if rid not in self.notes:
                 continue
@@ -123,12 +125,18 @@ class Context:
             share = budget // (len(blocks) - count)
             if len(body) > share:
                 # Cursor counts Python code points, exactly as read() slices.
+                partial.add(rid)
                 end = max(0, share - 32)
                 body = body[:end] + f'\n[正文未完，可从 offset={end} 续读]'
                 if len(body) > share:
                     raise ContextFull
             blocks[rid] = (header, body)
             budget -= len(body)
+        # Report only note bodies included in the prompt, not catalog/outline lookups.
+        self.context_notes = [
+            self.notes[rid]['title'][:160] + ('（节选）' if rid in partial else '')
+            for rid in blocks
+        ]
         return ''.join(header + body for header, body in blocks.values())
 
     def prompt(self, limit=48000):

@@ -199,6 +199,8 @@ def answer(repo, thread, config):
     budget = input_budget(window, config)
     reserve = min(31000, budget // 5) if context.kinds else 0
     prompt, image = context.prompt(budget - reserve), None
+    for title in context.context_notes:
+        emit('context', title)
     emit('usage', str(len(prompt)))
     for attempt in range(4):
         if attempt == 3 or len(prompt) >= budget - 128:

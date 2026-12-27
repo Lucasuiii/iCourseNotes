@@ -35,6 +35,18 @@ def _req(scope="library", extras=(), sources=(), question="Q1", transcript=False
     return {"noteID": "d1", "scope": scope, "extras": list(extras), "sources": list(sources), "turns": [turn], "transcript": transcript, "annotations": annotations, "figures": figures, "web": False}
 
 class TestSideContext(unittest.TestCase):
+    def test_activity_only_counts_explicit_context_once(self):
+        import side_question
+        from unittest.mock import patch
+        for request, titles in [(_req("selection"), []), (_req("library"), ["AlphaNote"]),
+                                (_req("course", extras=["d1", "l2", "l2", "missing"]), ["AlphaNote", "PeerNote"])]:
+            with patch.object(side_question, 'generate', return_value='ok'), patch.object(side_question, 'emit') as emit:
+                side_question.answer(FakeRepo(), request, {'kind': 'agy'})
+                self.assertEqual([c.args[1] for c in emit.call_args_list if c.args[0] == 'context'], titles)
+        ctx = Context(FakeRepo(summary="x" * 10000), _req("note"))
+        ctx.prompt(2000)
+        self.assertEqual(ctx.context_notes, ["AlphaNote（节选）"])
+
     def test_library_scope_bounds_and_ids(self):
         repo = FakeRepo()
         prompt = Context(repo, _req("library")).prompt()

@@ -63,6 +63,7 @@ final class SQRecoveryTests: XCTestCase {
         session.send(fresh, titles: [:])
         old.emit("answer", "迟到的结果")
         old.events.continuation.finish()
+        fresh.emit("context", "第二课")
         fresh.emit("activity", "正在查阅资料")
         try await wait { session.current.turns.last?.activity == "正在查阅资料" }
         fresh.emit("tool", "查阅笔记")
@@ -70,6 +71,8 @@ final class SQRecoveryTests: XCTestCase {
         fresh.emit("answer", "新回答")
         try await wait { !session.busy }
         XCTAssertNil(session.current.turns.last?.activity)
+        XCTAssertNotNil(session.current.turns.last?.elapsedMS)
+        XCTAssertEqual(session.current.turns.last?.contextNotes, ["第二课"])
         XCTAssertEqual(session.current.turns.last?.tools, ["查阅笔记"])
         XCTAssertEqual(session.current.turns.last?.reasoning, "新摘要")
         XCTAssertEqual(session.current.turns.map(\.answer), ["新回答"])

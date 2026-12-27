@@ -28,6 +28,8 @@ struct SQTurn: Codable, Equatable, Identifiable {
     var favorite = false
     var error: String?
     var origin: String?
+    var elapsedMS: Int?
+    var contextNotes: [String]?
 }
 struct SQThread: Codable, Identifiable {
     var id = UUID()
@@ -78,6 +80,7 @@ final class SQSession {
     @ObservationIgnored private var previousAnswer: SQTurn?
     @ObservationIgnored private var generation: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var started: ContinuousClock.Instant?
     @ObservationIgnored private var target = ""
 
     func reset() {
@@ -234,14 +237,22 @@ final class SQSession {
 
     private func finish(error: String?) {
         let last = current.turns.count - 1
+        let elapsed = started.map { start -> Int in
+            let parts = start.duration(to: .now).components
+            return Int(max(0, parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000))
+        }
+        started = nil
         current.turns[last].activity = nil
         if let previousAnswer, let error {
             current.turns[last] = previousAnswer
             notice = error + "，已保留原回答。"
-        } else if let error {
-            current.turns[last].error = error
-        } else if let previousAnswer, previousAnswer.favorite {
-            current.turns.insert(previousAnswer, at: last)
+        } else {
+            current.turns[last].elapsedMS = elapsed
+            if let error {
+                current.turns[last].error = error
+            } else if let previousAnswer, previousAnswer.favorite {
+                current.turns.insert(previousAnswer, at: last)
+            }
         }
         previousAnswer = nil
         generation = nil
@@ -276,6 +287,7 @@ final class SQSession {
         current.turns.append(turn)
         let index = current.turns.count - 1
         busy = true
+        started = ContinuousClock.now
         lastWindow = nil
         usage = 0
         persist()
@@ -286,6 +298,8 @@ final class SQSession {
             var input = turn
             input.reasoning = nil
             input.activity = nil
+            input.elapsedMS = nil
+            input.contextNotes = nil
             return input
         }
         request.draft = ""
@@ -318,6 +332,8 @@ final class SQSession {
                     case "tool":
                         turn.activity = nil
                         turn.tools.append(event.text)
+                    case "context":
+                        turn.contextNotes = (turn.contextNotes ?? []) + [event.text]
                     case "reference":
                         if let ref = SQSource.reference(event.text, titles: titles),
                            !turn.references.contains(where: { $0.noteID == ref.noteID && $0.heading == ref.heading }) {

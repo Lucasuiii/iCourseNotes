@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from side_context import Context, ContextFull, input_budget, model_window, outline
+from side_context import Context, ContextFull, KINDS, input_budget, model_window, outline
 
 
 class LoginRequired(Exception):
@@ -20,6 +20,11 @@ class LoginRequired(Exception):
 
 def emit(kind, text):
     print(json.dumps(dict(kind=kind, text=text), ensure_ascii=False), flush=True)
+
+
+def show_reasoning(value):
+    if isinstance(value, str) and value.strip():
+        emit('summary', value.strip()[:8000])
 
 
 def event(provider, obj):
@@ -34,6 +39,8 @@ def event(provider, obj):
             return 'final', result['response']
     elif provider == 'claude':
         delta = obj['event'].get('delta', {}) if obj.get('type') == 'stream_event' else {}
+        if delta.get('type') == 'thinking_delta' and isinstance(delta.get('thinking'), str):
+            return 'thinking_delta', delta['thinking']
         if delta.get('type') == 'text_delta':
             return 'delta', delta['text']
         if obj.get('type') == 'result':
@@ -44,9 +51,15 @@ def event(provider, obj):
             return 'final', obj['result']
     elif provider == 'codex':
         item = obj.get('item', {})
+        if obj.get('type') == 'item.started' and item.get('type') == 'web_search':
+            return 'activity', '正在搜索网页'
         if obj.get('type') == 'item.completed':
+            if item.get('type') == 'reasoning' and isinstance(item.get('text'), str):
+                return 'summary', item['text']
+
             if item.get('type') == 'web_search':
-                return 'tool', '搜索网页 · ' + str(item.get('query', ''))[:100]
+                query = item.get('query')
+                return 'tool', '搜索网页' + (' · ' + query[:100] if isinstance(query, str) and query else '')
             if item.get('type') == 'agent_message' and item.get('phase') in (None, 'final_answer'):
                 return 'final', item['text']
         if obj.get('type') == 'turn.failed':
@@ -116,8 +129,10 @@ def generate(config, prompt, web, image):
         # The shared vision client prints diagnostics. Keep stdout exclusively for NDJSON.
         with redirect_stdout(sys.stderr):
             result = desktop_api.Client(config).create(
-                model=model, messages=[dict(role='user', content=content)], timeout=240)
-        return result.choices[0].message.content
+                model=model, messages=[dict(role='user', content=content)], timeout=240, include_reasoning=True)
+        message = result.choices[0].message
+        show_reasoning(getattr(message, 'reasoning_content', None))
+        return message.content
     with tempfile.TemporaryDirectory(prefix='icn-ask-') as folder:
         attachment = None
         if image and provider != 'claude':
@@ -129,18 +144,31 @@ def generate(config, prompt, web, image):
             proc.stdin.write(payload.encode())
             proc.stdin.close()
             partial, final, last = '', '', 0
+            # Claude sends small deltas. Publish each displayable block only once.
+            thinking = ''
             for line in proc.stdout:
                 obj = json.loads(line)
                 if verify_read and obj.get('step_update', {}).get('step_type') == 'tool':
                     _, reads = agy_provider._parse_stream_events(line, attachment.parent, {attachment: attachment.name})
                     verify_read = not reads
+                    if reads:
+                        emit('tool', '已读取板书图像')
                 kind, value = event(provider, obj)
+                if kind == 'thinking_delta':
+                    thinking += value[:8000 - len(thinking)]
+                    continue
+                if thinking and (kind or (provider == 'claude' and obj.get('type') == 'stream_event'
+                                          and obj['event'].get('type') == 'content_block_stop')):
+                    show_reasoning(thinking)
+                    thinking = ''
                 if kind == 'delta':
                     partial += value
                     if not verify_read and partial.strip() and not partial.lstrip().startswith(('{', '```json')) and time.monotonic() - last > 0.1:
                         emit('partial', partial.partition('\n<!--sq-title:')[0])
                         last = time.monotonic()
-                elif kind == 'tool':
+                elif kind == 'summary':
+                    show_reasoning(value)
+                elif kind in ('activity', 'tool'):
                     emit(kind, value)
                 elif kind == 'final':
                     final = value
@@ -191,6 +219,9 @@ def answer(repo, thread, config):
         if attempt == 3 or len(prompt) >= budget - 128:
             break
         try:
+            kind = call.get('kind')
+            if isinstance(kind, str) and kind in context.kinds:
+                emit('activity', '正在查阅' + KINDS[kind])
             label, text, rid = context.read(call)
             if call['kind'] == 'figures' and 'index' in call:
                 if type(call['index']) is not int or call['index'] < 1:

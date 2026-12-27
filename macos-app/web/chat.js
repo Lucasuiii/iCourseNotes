@@ -94,7 +94,8 @@
     const tools = document.createElement('details'); tools.className = 'tools';
     const tSum = document.createElement('summary');
     const tList = document.createElement('ul'); tList.className = 'tool-list';
-    tools.append(tSum, tList);
+    const reasoning = document.createElement('div'); reasoning.className = 'reasoning';
+    tools.append(tSum, tList, reasoning);
     const ans = document.createElement('div'); ans.className = 'answer';
     const err = document.createElement('div'); err.className = 'error'; err.setAttribute('role', 'alert');
     const refs = document.createElement('div'); refs.className = 'refs';
@@ -106,7 +107,7 @@
     const model = document.createElement('span'); model.className = 'model';
     foot.append(bCopy, bFav, bSave, bRetry, model);
     el.append(uCol, tools, ans, err, refs, foot);
-    return { el, parts: { bubble, uChips, tools, tSum, tList, ans, err, refs, bFav, bRetry, model }, keys: {} };
+    return { el, parts: { bubble, uChips, tools, tSum, tList, reasoning, ans, err, refs, bFav, bRetry, model }, keys: {} };
   };
   const scrollToEnd = () => { const s = document.scrollingElement; if (s) s.scrollTop = s.scrollHeight; };
   window.addEventListener('scroll', () => { const s = document.scrollingElement; if (s) stickBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 64; }, { passive: true });
@@ -146,18 +147,28 @@
     const sKey = JSON.stringify(srcs);
     if (k.s !== sKey) { p.uChips.replaceChildren(...srcs.map(mkChip)); p.uChips.hidden = srcs.length === 0; k.s = sKey; }
     const tools = Array.isArray(t.tools) ? t.tools : [];
-    const tKey = JSON.stringify(tools);
+    const reasoning = t.reasoning || '';
+    const active = isLast && isBusy;
+    const activity = active ? t.activity : null;
+    const tKey = JSON.stringify([tools, reasoning, activity, active]);
     if (k.t !== tKey) {
-      p.tools.hidden = tools.length === 0;
-      p.tSum.textContent = `步骤记录 (${tools.length})`;
+      p.tools.hidden = !tools.length && !reasoning;
+      const latest = tools[tools.length - 1];
+      const label = tools.length > 1 ? tools.length + " 次工具调用" : latest;
+      p.tSum.textContent = activity || (active && latest) ||
+        [label, reasoning && '模型推理'].filter(Boolean).join(' · ');
+      p.tSum.title = p.tSum.textContent;
+      p.tList.hidden = !tools.length;
       p.tList.replaceChildren(...tools.map(x => { const li = document.createElement('li'); li.textContent = String(x); return li; }));
+      p.reasoning.hidden = !reasoning;
+      p.reasoning.textContent = reasoning;
       k.t = tKey;
     }
     const ans = String(t.answer ?? '');
-    const wait = isLast && isBusy && !ans;
-    const aKey = wait ? '\u0000WAIT' : ans;
+    const wait = active && !ans && (!activity || p.tools.hidden);
+    const aKey = wait ? '\u0000WAIT' + (activity || '') : ans;
     if (k.a !== aKey) {
-      if (wait) { const s = document.createElement('span'); s.className = 'thinking'; s.textContent = '正在思考'; p.ans.replaceChildren(s); }
+      if (wait) { const s = document.createElement('span'); s.className = 'thinking'; s.textContent = activity || '正在思考'; p.ans.replaceChildren(s); }
       else renderSafeMD(p.ans, ans);
       p.ans.hidden = !wait && !ans;
       k.a = aKey;

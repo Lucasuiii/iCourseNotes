@@ -143,6 +143,25 @@ final class SQWebTests: XCTestCase {
         """#) as? Bool
         XCTAssertEqual(restored, true)
         try await load("chat.html", "!!window.update")
+        let activity = try await view.evaluateJavaScript(#"""
+        (() => {
+          const turn = {id:'activity',activity:'正在搜索网页'};
+          window.update([turn],true);
+          const d = document.querySelector('details.tools');
+          const started = d.hidden && document.querySelector('.thinking').textContent === turn.activity;
+          turn.tools = ['读取笔记'];
+          window.update(turn,true);
+          if (d.hidden || d.querySelector('summary').textContent !== turn.activity) return false;
+          d.open = true;
+          turn.tools = ['搜索网页 · <script>bad()</script>', '查阅笔记'];
+          turn.reasoning = '对照 <img src=x onerror=bad()> 与定义';
+          window.update(turn,false);
+          return started && d.open && d.querySelectorAll('li').length === 2 &&
+            d.querySelector('.reasoning').textContent === turn.reasoning &&
+            !d.querySelector('img,script') && !d.querySelector('summary').textContent.includes('正在');
+        })()
+        """#) as? Bool
+        XCTAssertEqual(activity, true)
         let counts = try await view.evaluateJavaScript(#"""
         window.turn={id:'1',question:'Example',answer:'$x^2$\n\n|A|B|\n|-|-|\n|1|2|\n\n```js\nlet n=1\n```\n\n[来源](note:d1) [站点](https://example.org) <img src="https://invalid.invalid" onerror="window.BAD=1"><style>body{display:none}</style>',tools:['读取目录']};
         window.update([turn],true);

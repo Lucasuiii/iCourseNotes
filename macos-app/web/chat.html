@@ -42,12 +42,14 @@ html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:14px/1.
 .chip:hover{background:var(--chip-h);border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}
 .chip svg{width:11px;height:11px;flex:none;opacity:.65}
 .chip-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-details.tools{font-size:12px;color:var(--muted);margin:1px 0}
-details.tools summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:5px;padding:2px 4px;border-radius:6px;user-select:none}
+details.tools{min-width:0;font-size:12px;color:var(--muted);margin:1px 0}
+details.tools summary{cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:2px 4px;border-radius:6px;user-select:none}
 details.tools summary::-webkit-details-marker{display:none}
-details.tools summary::before{content:"";width:5px;height:5px;border-right:1.4px solid currentColor;border-bottom:1.4px solid currentColor;transform:rotate(-45deg);transition:transform .14s;margin-left:1px}
+details.tools summary::before{content:"";display:inline-block;margin:0 8px 2px 0;width:5px;height:5px;border-right:1.4px solid currentColor;border-bottom:1.4px solid currentColor;transform:rotate(-45deg);transition:transform .14s;margin-left:1px}
 details.tools[open] summary::before{transform:rotate(45deg)}
 details.tools summary:hover{color:var(--fg)}
+.reasoning{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;line-height:1.65;margin:6px 4px 4px 12px;border-left:1.5px solid var(--border);padding-left:10px}
+.reasoning::before{content:"模型推理";display:block;font-weight:500;margin-bottom:3px}
 .tool-list{margin:4px 0 2px 12px;padding:0 0 0 10px;list-style:none;border-left:1.5px solid var(--border);display:flex;flex-direction:column;gap:3px}
 .tool-list li{font-size:11.5px;line-height:1.45;word-break:break-word;user-select:text}
 .answer{min-width:0;user-select:text;word-break:break-word;line-height:1.65}

@@ -148,6 +148,52 @@ class SideTurnTests(unittest.TestCase):
         with self.assertRaises(LoginRequired):
             event('claude', {'type': 'result', 'is_error': True, 'result': 'Please run /login'})
 
+    def test_search_and_provider_summary_are_separate_from_answers(self):
+        from side_question import event
+        item = dict(type='web_search', query='example')
+        self.assertEqual(event('codex', dict(type='item.started', item=item)), ('activity', '正在搜索网页'))
+        self.assertEqual(event('codex', dict(type='item.completed', item=item)), ('tool', '搜索网页 · example'))
+        item = dict(type='reasoning', text='对照定义', encrypted_content='private', raw_content='private')
+        self.assertEqual(event('codex', dict(type='item.completed', item=item)), ('summary', '对照定义'))
+        del item['text']
+        self.assertEqual(event('codex', dict(type='item.completed', item=item)), ('', ''))
+
+    def test_claude_collects_displayable_blocks_without_signature(self):
+        import json
+        import side_question
+        from unittest.mock import Mock, patch
+        from src.ai import cli_provider
+        events = [dict(type='stream_event', event=dict(type='content_block_delta', delta=delta))
+                  for delta in [dict(type='thinking_delta', thinking='abc'),
+                                dict(type='thinking_delta', thinking='def'),
+                                dict(type='signature_delta', signature='private')]]
+        events.extend([dict(type='stream_event', event=dict(type='content_block_stop')),
+                       dict(type='result', subtype='success', result='ok')])
+        process = Mock(stdout=[json.dumps(e) for e in events])
+        process.wait.return_value = 0
+        with patch.object(side_question, 'launch', return_value=(process, 'test')), \
+                patch.object(cli_provider, 'stop'), patch.object(side_question, 'emit') as emit:
+            self.assertEqual(side_question.generate(dict(kind='claude', model='default'), 'test', False, None), 'ok')
+        emit.assert_called_once_with('summary', 'abcdef')
+
+    def test_api_reasoning_is_opt_in_and_bounded(self):
+        import side_question
+        from src.ai import desktop_api
+        from unittest.mock import patch
+        for kind, result in [
+            ('deepseek', dict(choices=[dict(finish_reason='stop', message=dict(
+                content='ok', reasoning_content='a' * 9000))])),
+            ('anthropic', dict(stop_reason='end_turn', content=[
+                dict(type='redacted_thinking', data='private'),
+                dict(type='thinking', thinking='a' * 9000), dict(type='text', text='ok')]))
+        ]:
+            service = dict(kind=kind, maxTokens=1000, model='test')
+            with patch.object(desktop_api, 'request', return_value=result), patch.object(side_question, 'emit') as emit:
+                default = desktop_api.Client(service).create(model='test', messages=[])
+                self.assertFalse(hasattr(default.choices[0].message, 'reasoning_content'))
+                self.assertEqual(side_question.generate(service, 'test', False, None), 'ok')
+                emit.assert_called_once_with('summary', 'a' * 8000)
+
     def test_tool_scope_checked_before_any_read_and_not_forwarded(self):
         from unittest.mock import patch
         import side_question
@@ -161,6 +207,8 @@ class SideTurnTests(unittest.TestCase):
         self.assertIn('PeerBody', last_prompt)
         self.assertNotIn('OTHER_BODY_SECRET', last_prompt)
         self.assertNotIn('TX_SECRET', last_prompt)
+        emit.assert_any_call('activity', '正在查阅笔记')
+        emit.assert_any_call('tool', '查阅笔记 · PeerNote')
         emit.assert_any_call('reference', 'l2#PeerHead')
         emit.assert_called_with('answer', calls[-1])
 

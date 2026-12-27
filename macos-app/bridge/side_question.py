@@ -122,10 +122,10 @@ def launch(provider, model, effort, prompt, web, folder, image, attachment):
 
 
 class LiveAgent:
-    """One private AGY pipe. Never resume a CLI conversation by id or by recency."""
+    """One private agent pipe. Never resume a CLI conversation by id or by recency."""
 
     def __init__(self):
-        self.proc = self.folder = self.key = self.last = None
+        self.proc = self.folder = self.key = self.last = self.codex = None
         self.size = 0
 
     def close(self):
@@ -136,13 +136,13 @@ class LiveAgent:
         if self.folder:
             self.folder.cleanup()
             self.folder = None
-        self.key = self.last = None
+        self.key = self.last = self.codex = None
         self.size = 0
 
     def begin(self, config, context, prompt, limit):
         thread = context.request
         turns = thread['turns']
-        key = (thread['id'], config['model'], context.scope, context.current,
+        key = (thread['id'], config['kind'], config['model'], config.get('effort'), context.scope, context.current,
                tuple(thread.get('extras', [])), frozenset(context.kinds), context.prefix)
         if (self.proc is not None and self.proc.poll() is None and self.key == key
                 and len(turns) > 1 and self.last == turns[-2].get('id') and self.last
@@ -152,6 +152,21 @@ class LiveAgent:
             return context.followup
         self.close()
         self.key = key
+        if config['kind'] == 'codex':
+            from src.ai import cli_provider
+            from codex_thread import ARGS, CodexThread
+            cli_provider.validate_effort('codex', config.get('effort'))
+            if not cli_provider.MODEL.fullmatch(config['model']):
+                raise ValueError('invalid Codex model')
+            self.folder = tempfile.TemporaryDirectory(prefix='icn-codex-')
+            try:
+                self.proc = cli_provider.launch('codex', ARGS, self.folder.name)
+                self.codex = CodexThread(self.proc)
+                self.codex.start(config, self.folder.name)
+            except (ValueError, KeyError, TypeError, OSError, AttributeError):
+                # Fallback only before any question has been submitted.
+                self.close()
+                return None
         return prompt
 
     def send(self, config, text):
@@ -169,6 +184,24 @@ class LiveAgent:
 
 def agy_input(text):
     return json.dumps(dict(event='user', message=dict(content=text)), ensure_ascii=False) + '\n'
+
+
+def cli_events(provider, proc, attachment, agy_provider):
+    verify_read = provider == 'agy' and attachment is not None
+    for line in proc.stdout:
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        if verify_read and obj.get('step_update', {}).get('step_type') == 'tool':
+            _, reads = agy_provider._parse_stream_events(line, attachment.parent, {attachment: attachment.name})
+            if reads:
+                verify_read = False
+                yield 'verified', ''
+        if (provider == 'claude' and obj.get('type') == 'stream_event'
+                and obj['event'].get('type') == 'content_block_stop'):
+            yield 'block_end', ''
+        else:
+            yield event(provider, obj)
 
 
 def generate(config, prompt, web, image, live=None):
@@ -198,7 +231,10 @@ def generate(config, prompt, web, image, live=None):
             attachment = Path(folder).resolve() / ('board.' + image['mime'].split('/')[1])
             attachment.write_bytes(base64.b64decode(image['data'], validate=True))
         verify_read = provider == 'agy' and attachment is not None
-        if live:
+        if live and live.codex:
+            live.size += len(prompt)
+            proc = live.proc
+        elif live:
             proc = live.send(config, prompt)
         else:
             proc, payload = launch(provider, model, config.get('effort'), prompt, web, folder, image, attachment)
@@ -209,19 +245,19 @@ def generate(config, prompt, web, image, live=None):
             partial, final, last = '', '', 0
             # Claude sends small deltas. Publish each displayable block only once.
             thinking = ''
-            for line in proc.stdout:
-                obj = json.loads(line)
-                if verify_read and obj.get('step_update', {}).get('step_type') == 'tool':
-                    _, reads = agy_provider._parse_stream_events(line, attachment.parent, {attachment: attachment.name})
-                    verify_read = not reads
-                    if reads:
-                        emit('tool', '已读取板书图像')
-                kind, value = event(provider, obj)
+            if live and live.codex:
+                events = live.codex.events(prompt, config.get('effort'))
+            else:
+                events = cli_events(provider, proc, attachment, agy_provider)
+            for kind, value in events:
+                if kind == 'verified':
+                    verify_read = False
+                    emit('tool', '已读取板书图像')
+                    continue
                 if kind == 'thinking_delta':
                     thinking += value[:8000 - len(thinking)]
                     continue
-                if thinking and (kind or (provider == 'claude' and obj.get('type') == 'stream_event'
-                                          and obj['event'].get('type') == 'content_block_stop')):
+                if thinking and kind:
                     show_reasoning(thinking)
                     thinking = ''
                 if kind == 'delta':
@@ -268,9 +304,13 @@ def answer(repo, thread, config, live=None):
     prompt, image = context.prompt(budget - reserve), None
     outgoing = prompt
     if live:
-        if config['kind'] != 'agy':
-            raise ValueError('unexpected service')
-        outgoing = live.begin(config, context, prompt, budget - reserve)
+        if web or config['kind'] not in ('agy', 'codex'):
+            live.close()
+            live = None
+        else:
+            outgoing = live.begin(config, context, prompt, budget - reserve)
+            if outgoing is None:
+                live = None
     for title in context.context_notes:
         emit('context', title)
     for attempt in range(4):
@@ -341,7 +381,7 @@ def answer(repo, thread, config, live=None):
 def main():
     from notes_mcp import NotesRepository, bootstrap_bridge
     from agy_worker import prepare_routes
-    persistent = sys.argv[1:] == ['--live-agy']
+    persistent = sys.argv[1:] == ['--live-agent']
     workspace = bootstrap_bridge()
     workspace.ensure_active_source()
     prepare_routes('side_history')

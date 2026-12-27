@@ -101,7 +101,7 @@ struct SQProvider: SQStreaming {
                         process.currentDirectoryURL = bridge.projectRoot
                         process.executableURL = bridge.python
                         let script = bridge.script.deletingLastPathComponent().appending(path: "side_question.py")
-                        process.arguments = [script.path] + (slot == nil ? [] : ["--live-agy"])
+                        process.arguments = [script.path] + (slot == nil ? [] : ["--live-agent"])
                         process.standardInput = pair.input
                         process.standardOutput = pair.output
                         process.standardError = FileHandle.nullDevice

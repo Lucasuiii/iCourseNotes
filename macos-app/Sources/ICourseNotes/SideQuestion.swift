@@ -55,6 +55,7 @@ final class SQSession {
     var threads: [SQThread] { [current] + others }
     @ObservationIgnored private var vault: SQVault?
     @ObservationIgnored private var pending: [SQSource] = []
+    @ObservationIgnored private var previousAnswer: SQTurn?
     @ObservationIgnored private var generation: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var target = ""
@@ -182,12 +183,21 @@ final class SQSession {
         guard ready, let vault else { return }
         current.updated = Date()
         saving?.cancel()
-        let snapshot = threads
+        var snapshot = threads
+        // Draft changes may save mid-stream. Never commit a provisional replacement.
+        if let previousAnswer {
+            snapshot[0].turns[snapshot[0].turns.count - 1] = previousAnswer
+        } else if busy {
+            snapshot[0].turns[snapshot[0].turns.count - 1].error = "生成中断"
+        }
         saving = Task {
             if debounce { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
             do { try await vault.save(snapshot) }
-            catch { if self.vault === vault { notice = "对话未能保存，请检查钥匙串和磁盘。" } }
+            catch {
+                guard self.vault === vault else { return }
+                notice = (error as? BridgeError)?.message ?? "对话未能保存，请检查钥匙串和磁盘。"
+            }
         }
     }
 
@@ -196,17 +206,31 @@ final class SQSession {
     func stop() {
         guard busy else { return }
         generation?.cancel()
+        finish(error: "已停止生成")
+    }
+
+    private func finish(error: String?) {
+        let last = current.turns.count - 1
+        if let previousAnswer, let error {
+            current.turns[last] = previousAnswer
+            notice = error + "，已保留原回答。"
+        } else if let error {
+            current.turns[last].error = error
+        } else if let previousAnswer, previousAnswer.favorite {
+            current.turns.insert(previousAnswer, at: last)
+        }
+        previousAnswer = nil
         generation = nil
         busy = false
-        current.turns[current.turns.count - 1].error = "已停止生成"
         persist()
     }
 
-    func send(_ provider: SQProvider, titles: [String: String], retry: Bool = false) {
+    func send(_ provider: any SQStreaming, titles: [String: String], retry: Bool = false) {
         guard ready && !busy else { return }
         var question = current.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         var sources = current.sources
-        if retry, let last = current.turns.last {
+        if retry {
+            guard let last = current.turns.last else { return }
             question = last.question
             sources = last.sources
         }
@@ -216,12 +240,12 @@ final class SQSession {
             return
         }
         notice = ""
-        if retry { current.turns.removeLast() }
+        if retry { previousAnswer = current.turns.removeLast() }
         else { current.draft = ""; current.sources = [] }
         if current.turns.isEmpty && current.title == "新对话" {
             current.title = String(question.prefix(24))
         }
-        let label = provider.profile?.name ?? (provider.model == "default" ? provider.kind : provider.model)
+        let label = provider.label
         var turn = SQTurn(question: question, sources: sources, model: label)
         turn.origin = current.contextNote
         current.turns.append(turn)
@@ -235,20 +259,27 @@ final class SQSession {
         request.draft = ""
         request.sources = []
         generation = Task {
-            var complete = false
+            guard !Task.isCancelled else { return }
             do {
                 for try await event in provider.stream(request) {
                     guard !Task.isCancelled else { return }
                     switch event.kind {
                     case "usage": usage = Int(event.text) ?? 0
                     case "partial": turn.answer = event.text
-                    case "answer": turn.answer = event.text; complete = true
+                    case "answer":
+                        guard !event.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            finish(error: "服务未返回回答")
+                            return
+                        }
+                        current.turns[index].answer = event.text
+                        finish(error: nil)
+                        return
                     case "tool": turn.tools.append(event.text)
                     case "reference":
                         if let title = titles[event.text], !turn.references.contains(where: { $0.noteID == event.text }) {
                             turn.references.append(SQSource(noteID: event.text, title: title, quote: ""))
                         }
-                    case "error": turn.error = event.text
+                    case "error": finish(error: event.text); return
                     default: continue
                     }
                     turn.favorite = current.turns[index].favorite
@@ -256,10 +287,7 @@ final class SQSession {
                 }
             } catch { /* Diagnose incomplete streams below, without disclosing process output. */ }
             guard !Task.isCancelled else { return }
-            if !complete && turn.error == nil { current.turns[index].error = "生成中断，请检查本机服务后重试。" }
-            busy = false
-            generation = nil
-            persist()
+            finish(error: "生成中断，请检查本机服务后重试")
         }
     }
 }

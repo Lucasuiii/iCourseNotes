@@ -423,6 +423,24 @@ def source_identity(b: Workspace):
     return source, sha
 
 
+def pending_lectures(b: Workspace):
+    """Snapshot only this workspace's pending lectures before checking playback.
+    Queue startup still checks live controls before accepting any selection.
+    """
+    pending = set()
+    for path in b.WORK.glob('local-latest-[0-9]*-[0-9]*-*/execution-status.json'):
+        if not b.matches_repository(path.parent):
+            continue
+        _, _, cid, sid, _ = path.parent.name.split('-', 4)
+        # An unreadable local status blocks only its own lecture, never the entire scan.
+        state = b.read_json(path)
+        if not isinstance(state, dict) or state.get('status') in (
+                'running', 'awaiting_content_review', 'awaiting_review', 'awaiting_publication',
+                'publishing', 'published', 'no_content'):
+            pending.add(f'{cid}/{sid}')
+    return sorted(pending)
+
+
 def cmd_scan(b: Workspace, args):
     saved = local_courses(b)
     temporary = getattr(args, 'course_ids', None)
@@ -435,6 +453,7 @@ def cmd_scan(b: Workspace, args):
     control.mkdir(mode=0o700)
     (control / 'repo').symlink_to(source, target_is_directory=True)
     b.write_json(control / 'source.json', {'path': str(source), 'sha': sha, 'repository': b.CLOUD_REPOSITORY, 'saved_courses': saved, 'scan_courses': selected, 'temporary_courses': temporary is not None})
+    b.write_json(control / 'local-pending.json', pending_lectures(b))
     shutil.copyfile(b.TEMPLATES / 'inventory.py', control / 'inventory.py')
     try:
         p = subprocess.run([str(b.PY), str(control / 'inventory.py')], cwd=b.BASE,

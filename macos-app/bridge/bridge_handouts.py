@@ -224,10 +224,7 @@ def generate(b, note, plan):
 
 def read_base(b, args):
     if args.control:
-        path = Path(args.control).resolve()
-        path.relative_to(b.WORK.resolve())
-        b.require_repository(path)
-        return bridge_notes.local_note(b, path)
+        return bridge_notes.local_note(b, args.control)
     if args.sub_id.startswith('archive-'):
         import local_library
         return local_library.note(b.library_store(), args.sub_id)

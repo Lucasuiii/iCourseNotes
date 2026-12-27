@@ -7,6 +7,13 @@ struct SQSource: Codable, Hashable, Identifiable {
     var quote: String
     var heading: String = ""
     var anchor: String? = nil
+
+    static func reference(_ target: String, titles: [String: String]) -> SQSource? {
+        let parts = target.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let first = parts.first, let title = titles[String(first)] else { return nil }
+        let heading = parts.count == 2 ? String(parts[1].prefix(500)).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return SQSource(noteID: String(first), title: title, quote: "", heading: heading)
+    }
 }
 struct SQTurn: Codable, Equatable, Identifiable {
     var id = UUID()
@@ -26,7 +33,7 @@ struct SQThread: Codable, Identifiable {
     var title = "新对话"
     var updated = Date()
     var archived = false
-    var explicitlyCreated = false
+    var explicitlyCreated = false // Kept for vault readers that require this field.
     var draft = ""
     var sources: [SQSource] = []
     var turns: [SQTurn] = []
@@ -38,21 +45,32 @@ struct SQThread: Codable, Identifiable {
     var annotations = false
     var figures = false
     var web = false
+    var suggestTitle: Bool? // Only set on the request copy.
+
+    var hasContent: Bool {
+        !turns.isEmpty || !sources.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || title != "新对话" || !extras.isEmpty || contextNote != noteID
+            || scope != "library" || transcript || annotations || figures || web
+    }
 }
 
 @MainActor @Observable
 final class SQSession {
     var open = false
+    var showHistory = false
     var headings: [SQHeading] = []
     var section = ""
     var current = SQThread(noteID: "")
     private(set) var others: [SQThread] = []
     private(set) var ready = false
     private(set) var busy = false
+    private(set) var lastWindow: Int?
     private(set) var usage = 0
     var notice = ""
     var focus = 0
-    var threads: [SQThread] { [current] + others }
+    private var records: [SQThread] { current.hasContent ? [current] + others : others }
+    var threads: [SQThread] { records.filter { !$0.turns.isEmpty } }
+    var savedDrafts: [SQThread] { others.filter { $0.turns.isEmpty } }
     @ObservationIgnored private var vault: SQVault?
     @ObservationIgnored private var pending: [SQSource] = []
     @ObservationIgnored private var generation: Task<Void, Never>?
@@ -63,11 +81,13 @@ final class SQSession {
         stop()
         persist()
         vault = nil
+        showHistory = false
         ready = false
         target = ""
         pending = []
         others = []
         current = SQThread(noteID: "")
+        lastWindow = nil
         usage = 0
         notice = ""
         headings = []
@@ -86,7 +106,7 @@ final class SQSession {
         do {
             let saved = try await store.load()
             guard vault === store else { return }
-            others = saved
+            others = saved.filter(\.hasContent)
             ready = true
             restore(target)
         } catch {
@@ -134,20 +154,20 @@ final class SQSession {
         activate(recent ?? SQThread(noteID: note))
     }
 
-    private func activate(_ thread: SQThread, keep: Bool = true) {
+    private func activate(_ thread: SQThread) {
         guard !busy else { return }
-        if keep && current.id != thread.id && !current.noteID.isEmpty &&
-            (current.explicitlyCreated || !current.turns.isEmpty || !current.sources.isEmpty || !current.draft.isEmpty || current.title != "新对话") {
+        if current.id != thread.id && !current.noteID.isEmpty && current.hasContent {
             others.append(current)
         }
         others.removeAll { $0.id == thread.id }
         current = thread
+        lastWindow = nil
         usage = 0
         drain()
         persist()
     }
 
-    func create(_ note: String) { activate(SQThread(noteID: note, explicitlyCreated: true)) }
+    func create(_ note: String) { activate(SQThread(noteID: note)) }
     func select(_ id: UUID) {
         if let thread = others.first(where: { $0.id == id && !$0.archived }) { activate(thread) }
     }
@@ -182,7 +202,7 @@ final class SQSession {
         guard ready, let vault else { return }
         current.updated = Date()
         saving?.cancel()
-        let snapshot = threads
+        let snapshot = records
         saving = Task {
             if debounce { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
@@ -211,15 +231,16 @@ final class SQSession {
             sources = last.sources
         }
         guard !question.isEmpty else { return }
-        guard question.unicodeScalars.count <= 4000, sources.reduce(0, { $0 + $1.quote.unicodeScalars.count + 64 }) <= 10000 else {
-            notice = "请将问题缩短到 4000 字以内，引用总长限制为约 1 万字。"
+        guard question.unicodeScalars.count <= 4000 else {
+            notice = "请将问题缩短到 4000 字以内。"
             return
         }
         notice = ""
         if retry { current.turns.removeLast() }
         else { current.draft = ""; current.sources = [] }
-        if current.turns.isEmpty && current.title == "新对话" {
-            current.title = String(question.prefix(24))
+        let suggest = !retry && current.turns.isEmpty && current.title == "新对话"
+        if suggest {
+            current.title = String(question.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(24))
         }
         let label = provider.profile?.name ?? (provider.model == "default" ? provider.kind : provider.model)
         var turn = SQTurn(question: question, sources: sources, model: label)
@@ -227,26 +248,35 @@ final class SQSession {
         current.turns.append(turn)
         let index = current.turns.count - 1
         busy = true
+        lastWindow = nil
         usage = 0
         persist()
         var request = current
+        request.suggestTitle = suggest
         request.noteID = request.contextNote
-        request.turns = Array(request.turns.suffix(9))
+        request.turns = Array(request.turns.suffix(65))
         request.draft = ""
         request.sources = []
         generation = Task {
+            var suggestion: String?
             var complete = false
             do {
                 for try await event in provider.stream(request) {
                     guard !Task.isCancelled else { return }
                     switch event.kind {
+                    case "title":
+                        if suggest && !event.text.isEmpty && event.text.count <= 24 { suggestion = event.text }
+                    case "window": lastWindow = Int(event.text)
                     case "usage": usage = Int(event.text) ?? 0
                     case "partial": turn.answer = event.text
-                    case "answer": turn.answer = event.text; complete = true
+                    case "answer":
+                        if let suggestion, current.title == request.title { current.title = suggestion }
+                        turn.answer = event.text; complete = true
                     case "tool": turn.tools.append(event.text)
                     case "reference":
-                        if let title = titles[event.text], !turn.references.contains(where: { $0.noteID == event.text }) {
-                            turn.references.append(SQSource(noteID: event.text, title: title, quote: ""))
+                        if let ref = SQSource.reference(event.text, titles: titles),
+                           !turn.references.contains(where: { $0.noteID == ref.noteID && $0.heading == ref.heading }) {
+                            turn.references.append(ref)
                         }
                     case "error": turn.error = event.text
                     default: continue

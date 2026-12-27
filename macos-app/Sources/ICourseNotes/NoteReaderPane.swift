@@ -221,7 +221,7 @@ struct NoteReaderPane: View {
             }
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
-        .background(.bar)
+        .background(AppTheme.paperBackground)
         .overlay(alignment: .bottom) { Divider() }
     }
 }

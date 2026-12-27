@@ -161,7 +161,7 @@ class SideTurnTests(unittest.TestCase):
         self.assertIn('PeerBody', last_prompt)
         self.assertNotIn('OTHER_BODY_SECRET', last_prompt)
         self.assertNotIn('TX_SECRET', last_prompt)
-        emit.assert_any_call('reference', 'l2')
+        emit.assert_any_call('reference', 'l2#PeerHead')
         emit.assert_called_with('answer', calls[-1])
 
     def test_no_background_tool_loop(self):
@@ -187,3 +187,79 @@ class SideTurnTests(unittest.TestCase):
         ctx = Context(repo, _req())
         self.assertIn('PeerBody', ctx.read({'read': 'l2', 'kind': 'summary'})[1])
         self.assertNotIn('control-name', ctx.prompt())
+
+
+class TestLongContext(unittest.TestCase):
+    def test_codex_defaults_switching_and_bad_metadata(self):
+        from unittest.mock import patch
+        import json
+        from side_context import model_window
+        rows = [dict(slug='large', context_window=500000, priority=2, visibility='list'),
+                dict(slug='base', context_window=272000, max_context_window=872000, priority=1, visibility='list'),
+                dict(slug='bad', context_window=True)]
+        with patch.object(Path, 'read_text', return_value=json.dumps(dict(models=rows))):
+            for model, size in [('default', 272000), ('large', 500000), ('bad', None), ('missing', None)]:
+                self.assertEqual(model_window(dict(kind='codex', model=model)), size)
+
+    def test_api_window_and_long_note(self):
+        from unittest.mock import patch
+        import side_question
+        from src.ai import desktop_api
+        config = dict(kind='deepseek', base='https://api.deepseek.com/v1', model='deepseek-flash')
+        rows = [dict(id='other', context_window=4096), dict(id=config['model'], context_window=1048576)]
+        with patch.object(desktop_api, 'request', return_value=dict(data=rows)), \
+                patch.object(side_question, 'generate', return_value='answer') as model, \
+                patch.object(side_question, 'emit') as emit:
+            side_question.answer(FakeRepo('课' * 900000 + 'END_MARK'), _req('note'), config)
+            emit.assert_any_call('window', '1048576')
+            self.assertIn('END_MARK', model.call_args.args[1])
+        with patch.object(desktop_api, 'request', side_effect=RuntimeError):
+            self.assertEqual(side_question.model_window(config), 1000000)
+            self.assertIsNone(side_question.model_window(dict(config, kind='openai', base='https://example.org')))
+
+    def test_long_reference_is_complete_or_refused_before_generation(self):
+        from side_context import ContextFull
+        quote = '讲义' * 9000 + 'END'
+        request = _req('selection', sources=[dict(noteID='d1', quote=quote)])
+        ctx = Context(FakeRepo(), request)
+        self.assertIn(quote, ctx.prompt())
+        with self.assertRaises(ContextFull):
+            ctx.prompt(8192)
+
+    def test_recent_answers_and_selection_privacy(self):
+        repo = FakeRepo()
+        req = _req("selection")
+        req["turns"][:0] = [
+            dict(question="older", answer="X" * 160000),
+            dict(question="recent", answer="Y" * 9000 + "END"),
+            dict(question="failed", answer="SECRET", error="cancelled"),
+        ]
+        prompt = Context(repo, req).prompt(128000)
+        self.assertLessEqual(len(prompt), 128000)
+        self.assertIn("recent\n答 " + "Y" * 9000 + "END", prompt)
+        self.assertNotIn("SECRET", prompt)
+        self.assertEqual(repo.lists, 0)
+        self.assertFalse(repo.calls)
+
+
+class TitleTests(unittest.TestCase):
+    def test_first_turn_title_without_second_request(self):
+        from unittest.mock import patch
+        import side_question
+        req = dict(_req('selection'), suggestTitle=True)
+        with patch.object(side_question, 'generate', return_value='Answer\n<!--sq-title:独立与不相关-->') as model, \
+                patch.object(side_question, 'emit') as emit:
+            side_question.answer(FakeRepo(), req, {'kind': 'agy'})
+        model.assert_called_once()
+        self.assertIn('<!--sq-title:', model.call_args.args[1])
+        emit.assert_any_call('title', '独立与不相关')
+        emit.assert_called_with('answer', 'Answer')
+
+    def test_no_title_for_examples_or_followups(self):
+        from side_question import split_title
+        for text in ['Answer', 'Example:\n<!--sq-title:Fake-->\nActual ending.',
+                     'Example:\n```md\n<!--sq-title:Fake-->\n```']:
+            self.assertEqual(split_title(text), (text, None))
+        req = dict(_req('selection'), suggestTitle=True)
+        req['turns'].append(dict(question='again', answer=''))
+        self.assertNotIn('<!--sq-title:', Context(FakeRepo(), req).prompt())

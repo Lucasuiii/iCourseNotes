@@ -315,8 +315,7 @@ def cmd_notes_search_corpus(b: Workspace, args):
 
 
 def local_note(b: Workspace, control):
-    control = Path(control).resolve()
-    control.relative_to(b.WORK.resolve())
+    control = b.lecture_control(control)
     sel = b.read_json(control / 'selection.json')
     cid, sid = sel['course_id'], sel['sub_id']
     output = b.OUTPUTS / control.name

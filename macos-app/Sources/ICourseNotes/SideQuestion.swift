@@ -124,7 +124,7 @@ final class SQSession {
 
     private func attach(_ source: SQSource) {
         guard !current.sources.contains(where: {
-            $0.noteID == source.noteID && $0.heading == source.heading && $0.quote == source.quote
+            $0.noteID == source.noteID && $0.heading == source.heading && $0.quote == source.quote && $0.anchor == source.anchor
         }) else { return }
         current.sources.append(source)
         persist()

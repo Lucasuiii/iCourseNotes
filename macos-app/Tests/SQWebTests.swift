@@ -71,8 +71,36 @@ final class SQWebTests: XCTestCase {
         let asked = sink.events.last { $0["type"] as? String == "questionQuote" }
         XCTAssertEqual(asked?["copied"] as? Bool, false)
         XCTAssertTrue((asked?["quote"] as? String)?.contains("$x^2$") == true)
+        let askAnchor = try XCTUnwrap(asked?["anchor"] as? String)
+        let copyAnchor = try XCTUnwrap(quotes.first?["anchor"] as? String)
+        XCTAssertEqual(askAnchor, copyAnchor)
+        let location = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(askAnchor.utf8)) as? [String: Any])
+        XCTAssertNil(location["id"])
+        XCTAssertEqual(location["blockIndex"] as? Int, 0)
         let draft = try await view.evaluateJavaScript("ICSApp.draftAnswer('d1','Synthetic answer',null); document.querySelector('#ics-modal-input').value")
         XCTAssertEqual(draft as? String, "Synthetic answer")
+        let repeated = try await view.evaluateJavaScript(#"""
+        document.querySelector('.ics-ann-dialog').close();
+        ICSApp.load({summary:'## Heading\n\nFirst target term earlier\n\nSecond target term later',title:'Fixture'},
+          {readerID:'d2',allAnnotations:[],sideQuestion:true,relatedLookup:true});
+        ICSApp.openLocation({query:'target term',heading:'Heading',questionAnchor:JSON.stringify(
+          {kind:'highlight',quote:'target term',heading:'Heading',prefix:'Second ',suffix:' later',note_id:'d2'})});
+        document.querySelector('.search-hit')?.textContent || ''
+        """#) as? String
+        XCTAssertEqual(repeated, "Second target term later")
+        let restored = try await view.evaluateJavaScript(#"""
+        const fixture = {title:"Repeated",summary:"## Formula\n\nLet $x^2$ be given.\n\nLet $x^2$ be given."};
+        const options = {readerID:"g2",sideQuestion:true,allAnnotations:[],relatedLookup:true};
+        ICSApp.load(fixture,options);
+        const selected = document.querySelectorAll('#prose p')[1];
+        const range = document.createRange(); range.selectNodeContents(selected);
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+        const quote = ICSAnnotations.questionAnchor(ICS.annotationAnchors.extractSelectionAnchor(options));
+        ICSApp.load({title:"Elsewhere",summary:"## Other\n\nOther lesson"},{...options,readerID:"d9"});
+        ICSApp.load(fixture,{...options,request:{query:'Let x^2 be given.',questionAnchor:JSON.stringify(quote)}});
+        document.querySelectorAll('#prose p')[1].classList.contains('search-hit')
+        """#) as? Bool
+        XCTAssertEqual(restored, true)
         try await load("chat.html", "!!window.update")
         let counts = try await view.evaluateJavaScript(#"""
         window.turn={id:'1',question:'Example',answer:'$x^2$\n\n|A|B|\n|-|-|\n|1|2|\n\n```js\nlet n=1\n```\n\n[来源](note:d1) [站点](https://example.org) <img src="https://invalid.invalid" onerror="window.BAD=1"><style>body{display:none}</style>',tools:['读取目录']};

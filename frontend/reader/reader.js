@@ -1090,6 +1090,13 @@
     }
 
     function findBlock(request) {
+      if (opts.sideQuestion && request.questionAnchor) {
+        try {
+          var anchor = JSON.parse(request.questionAnchor);
+          var hit = window.ICS.annotationAnchors.locateQuestion(anchor);
+          if (hit) return { node: hit, exact: true };
+        } catch (_) { /* Older or incomplete references still have the search excerpt. */ }
+      }
       return window.ICS.retrieval.locate(content.querySelector('#prose'), request);
     }
 

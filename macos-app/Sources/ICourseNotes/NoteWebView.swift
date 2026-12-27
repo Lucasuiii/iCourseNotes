@@ -55,6 +55,7 @@ struct ReaderRequest: Encodable {
     var heading: String? = nil
     var annotationId: String? = nil
     var position: ReaderPosition? = nil
+    var questionAnchor: String? = nil
 }
 
 /// Keep the live location for one view replacement, without overwriting saved search history.

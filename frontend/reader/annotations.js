@@ -192,7 +192,7 @@
 
   window.ICSAnnotations = {
     describe: S.describe,
-    questionAnchor: anchor => store.makePayload(anchor),
+    questionAnchor: A.questionAnchor,
     draftAnswer: function (readerID, text, anchor, top) {
       if (!store.currentOpts.sideQuestion || readerID !== store.currentOpts.readerID || store.summaryOpen) return false;
       if (!anchor) {

@@ -15,7 +15,7 @@ if (process.env.GITHUB_ACTIONS !== 'true' || !runnerTemp ||
 }
 const { chromium } = createRequire(path.join(runnerTemp, 'package.json'))('playwright-core');
 
-const NOTE_ID = 'local:2026122401', MODEL = 'smoke-model';
+const LOOKUP_ID = 'local:2026122402', MODEL = 'smoke-model';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const freePort = () => new Promise((res, rej) => {
   const s = net.createServer().once('error', rej);
@@ -40,9 +40,15 @@ const server = http.createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
       if (req.headers.authorization !== 'Bearer sk-smoke-local') bad.push('auth');
       const first = ++chatCalls === 1;
-      if (!first && Buffer.concat(chunks).toString('utf8').includes('ALPHA-BODY-MARKER-1102')) sawNote = true;
+      // The second lecture starts outside the prompt. Only an authorized lookup
+      // may add its body, and neither lecture's transcript or annotations.
+      const prompt = Buffer.concat(chunks).toString('utf8');
+      const hasPeer = prompt.includes('SPECTRAL-BODY-MARKER-5520');
+      if (first && (!prompt.includes('ALPHA-BODY-MARKER-1102') || hasPeer)) bad.push('initial scope');
+      if (/TRANSCRIPT-ONLY-TOKEN|BETA-TRANSCRIPT|ANNOTATION-ONLY-TOKEN|SMOKE-REASON/.test(prompt)) bad.push('private context');
+      if (!first && hasPeer) sawNote = true;
       const message = first
-        ? { role: 'assistant', reasoning_content: 'SMOKE-REASON-1', content: JSON.stringify({ read: NOTE_ID, kind: 'summary', offset: 0 }) }
+        ? { role: 'assistant', reasoning_content: 'SMOKE-REASON-1', content: JSON.stringify({ read: LOOKUP_ID, kind: 'summary', offset: 0 }) }
         : { role: 'assistant', reasoning_content: 'SMOKE-REASON-2', content: 'SMOKE-ANSWER-OK 已完成随读验证。\n<!--sq-title:烟雾验证-->' };
       return res.end(JSON.stringify({ choices: [{ index: 0, message, finish_reason: 'stop' }], usage: { prompt_tokens: 64, completion_tokens: 16 } }));
     }

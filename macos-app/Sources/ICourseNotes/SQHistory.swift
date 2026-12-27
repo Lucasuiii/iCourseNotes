@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SQHistory: View {
     let threads: [SQThread]
+    let drafts: [SQThread]
     let active: UUID
     let titles: [String: String]
     let select: (UUID) -> Void
@@ -31,6 +32,9 @@ struct SQHistory: View {
     }
     var body: some View {
         let items = filtered
+        let unsent = drafts.filter {
+            tab != .favorites && $0.archived == (tab == .archived) && (q.isEmpty || matches($0, q))
+        }.sorted { $0.updated > $1.updated }
         let pinned = items.first(where: { $0.id == active })
         let rest = items.filter { $0.id != active }
         VStack(spacing: 0) {
@@ -54,7 +58,7 @@ struct SQHistory: View {
             Picker("筛选", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
-            if items.isEmpty {
+            if items.isEmpty && unsent.isEmpty {
                 emptyView.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
@@ -63,6 +67,9 @@ struct SQHistory: View {
                         Section(q.isEmpty ? (pinned == nil ? tab.rawValue : "其他对话") : "搜索结果（\(rest.count)）") {
                             ForEach(rest) { row($0, isCurrent: false) }
                         }
+                    }
+                    if !unsent.isEmpty {
+                        Section("草稿") { ForEach(unsent) { row($0, isCurrent: false) } }
                     }
                 }.listStyle(.inset)
             }
@@ -88,7 +95,7 @@ struct SQHistory: View {
             Button { select(t.id); dismiss() } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(t.title).font(.headline).lineLimit(1)
+                        Text(t.turns.isEmpty && t.title == "新对话" ? "未发送" : t.title).font(.headline).lineLimit(1)
                         if isCurrent { badge("当前", .accentColor) }
                         if t.archived { badge("已归档", .secondary) }
                         Spacer(minLength: 4)
@@ -96,7 +103,7 @@ struct SQHistory: View {
                         Text(t.updated.formatted(.relative(presentation: .named))).font(.caption2).foregroundStyle(.tertiary)
                     }
                     Text(preview(t)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    HStack(spacing: 8) { Label(note, systemImage: "doc.text").lineLimit(1); Text("\(t.turns.count) 轮") }.font(.caption).foregroundStyle(.tertiary)
+                    HStack(spacing: 8) { Label(note, systemImage: "doc.text").lineLimit(1); if !t.turns.isEmpty { Text("\(t.turns.count) 轮") } }.font(.caption).foregroundStyle(.tertiary)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(t.archived)
             HStack(spacing: 2) { actions(t, iconOnly: true) }.buttonStyle(.borderless)
@@ -136,8 +143,8 @@ struct SQHistory: View {
     }
     private func preview(_ t: SQThread) -> String {
         let hit = q.isEmpty ? nil : t.turns.last(where: { $0.answer.localizedCaseInsensitiveContains(q) || $0.question.localizedCaseInsensitiveContains(q) })
-        let raw = hit.map { $0.answer.localizedCaseInsensitiveContains(q) ? $0.answer : $0.question } ?? t.turns.last.map { $0.answer.isEmpty ? $0.question : $0.answer } ?? t.draft
+        let raw = hit.map { $0.answer.localizedCaseInsensitiveContains(q) ? $0.answer : $0.question } ?? t.turns.last.map { $0.answer.isEmpty ? $0.question : $0.answer } ?? (t.draft.isEmpty ? t.sources.first?.quote ?? "" : t.draft)
         let s = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? "暂无消息" : s
+        return s.isEmpty ? (t.turns.isEmpty ? "已设置上下文" : "暂无消息") : s
     }
 }

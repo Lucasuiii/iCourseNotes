@@ -26,7 +26,7 @@ struct SQThread: Codable, Identifiable {
     var title = "新对话"
     var updated = Date()
     var archived = false
-    var explicitlyCreated = false
+    var explicitlyCreated = false // Kept for vault readers that require this field.
     var draft = ""
     var sources: [SQSource] = []
     var turns: [SQTurn] = []
@@ -38,6 +38,12 @@ struct SQThread: Codable, Identifiable {
     var annotations = false
     var figures = false
     var web = false
+
+    var hasContent: Bool {
+        !turns.isEmpty || !sources.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || title != "新对话" || !extras.isEmpty || contextNote != noteID
+            || scope != "library" || transcript || annotations || figures || web
+    }
 }
 
 @MainActor @Observable
@@ -53,7 +59,9 @@ final class SQSession {
     private(set) var usage = 0
     var notice = ""
     var focus = 0
-    var threads: [SQThread] { [current] + others }
+    private var records: [SQThread] { current.hasContent ? [current] + others : others }
+    var threads: [SQThread] { records.filter { !$0.turns.isEmpty } }
+    var savedDrafts: [SQThread] { others.filter { $0.turns.isEmpty } }
     @ObservationIgnored private var vault: SQVault?
     @ObservationIgnored private var pending: [SQSource] = []
     @ObservationIgnored private var generation: Task<Void, Never>?
@@ -88,7 +96,7 @@ final class SQSession {
         do {
             let saved = try await store.load()
             guard vault === store else { return }
-            others = saved
+            others = saved.filter(\.hasContent)
             ready = true
             restore(target)
         } catch {
@@ -136,10 +144,9 @@ final class SQSession {
         activate(recent ?? SQThread(noteID: note))
     }
 
-    private func activate(_ thread: SQThread, keep: Bool = true) {
+    private func activate(_ thread: SQThread) {
         guard !busy else { return }
-        if keep && current.id != thread.id && !current.noteID.isEmpty &&
-            (current.explicitlyCreated || !current.turns.isEmpty || !current.sources.isEmpty || !current.draft.isEmpty || current.title != "新对话") {
+        if current.id != thread.id && !current.noteID.isEmpty && current.hasContent {
             others.append(current)
         }
         others.removeAll { $0.id == thread.id }
@@ -150,7 +157,7 @@ final class SQSession {
         persist()
     }
 
-    func create(_ note: String) { activate(SQThread(noteID: note, explicitlyCreated: true)) }
+    func create(_ note: String) { activate(SQThread(noteID: note)) }
     func select(_ id: UUID) {
         if let thread = others.first(where: { $0.id == id && !$0.archived }) { activate(thread) }
     }
@@ -185,7 +192,7 @@ final class SQSession {
         guard ready, let vault else { return }
         current.updated = Date()
         saving?.cancel()
-        let snapshot = threads
+        let snapshot = records
         saving = Task {
             if debounce { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }

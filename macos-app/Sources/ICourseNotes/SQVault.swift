@@ -49,6 +49,7 @@ actor SQVault {
 
     func save(_ threads: [SQThread]) throws {
         if !unlocked { _ = try load() }
+        if threads.isEmpty && !FileManager.default.fileExists(atPath: file.path) { return }
         var directory = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])

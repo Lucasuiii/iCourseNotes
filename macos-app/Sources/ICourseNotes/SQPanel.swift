@@ -48,7 +48,7 @@ struct SQPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(session.current.title).font(.headline).lineLimit(1)
+                Text(session.current.turns.isEmpty ? "随读提问" : session.current.title).font(.headline).lineLimit(1)
                 Spacer()
                 Button { session.create(row.id) } label: { Image(systemName: "square.and.pencil") }
                     .help("为当前笔记新建对话").disabled(session.busy || !session.ready)
@@ -65,7 +65,7 @@ struct SQPanel: View {
         }
         .background(AppTheme.paperBackground)
         .sheet(isPresented: $history) {
-            SQHistory(threads: session.threads, active: session.current.id, titles: titles,
+            SQHistory(threads: session.threads, drafts: session.savedDrafts, active: session.current.id, titles: titles,
                       select: session.select, rename: session.rename, archive: session.archive, delete: session.delete)
         }
         .onChange(of: session.focus) { focused = true }

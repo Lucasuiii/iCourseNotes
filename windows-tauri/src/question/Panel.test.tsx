@@ -95,7 +95,7 @@ describe('Panel', () => {
   function renderPanel(over: Partial<PanelProps> = {}) {
     const props: PanelProps = {
       session: makeSession(), notes: NOTES, noteID: 'n1', headings: [], section: '', focus: 0,
-      dark: false, copy: true, setCopy: vi.fn(), onClose: vi.fn(), onJump: vi.fn(), onSave: vi.fn(), ...over,
+      dark: false, copy: true, setCopy: vi.fn(), onClose: vi.fn(), onJump: vi.fn(), onHeading: vi.fn(), onSave: vi.fn(), ...over,
     };
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -283,11 +283,20 @@ describe('Panel', () => {
     expect(onSave2).not.toHaveBeenCalled();
   });
 
+  it('translates off and none effort labels in model settings', () => {
+    const models: Model[] = [{ id: 'm-off', label: 'Off/None Model', kind: 'codex', model: 'codex-test', efforts: ['off', 'none', 'minimal', 'low'] }];
+    const { container } = renderPanel({ session: makeSession({ models }) });
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="模型与设置"]')!.click());
+    const labels = Array.from(container.querySelectorAll('[aria-label="推理强度"] button[role="radio"]')).map((b) => b.textContent);
+    expect(labels).toEqual(['默认', '关闭', '无', '极简', '低']);
+  });
+
   it('supports attached source jump/remove, outline rail hover/focus, and history toggle', () => {
     const src: Source = { id: 'src-1', noteID: 'n1', title: '线性代数 · 矩阵分解', quote: 'A = LU', heading: 'LU 分解' };
     const onJump = vi.fn();
+    const onHeading = vi.fn();
     const session = makeSession({}, { sources: [src] });
-    const { container } = renderPanel({ session, onJump, headings: HEADINGS, section: 'h2' });
+    const { container } = renderPanel({ session, onJump, onHeading, headings: HEADINGS, section: 'h2' });
 
     act(() => container.querySelector<HTMLButtonElement>('.sq-source-jump')!.click());
     expect(onJump).toHaveBeenCalledWith(src);
@@ -298,14 +307,30 @@ describe('Panel', () => {
     expect(activeTick.getAttribute('aria-current')).toBe('true');
     act(() => activeTick.focus());
     expect(container.querySelector('.sq-outline-preview-title')?.textContent).toBe('特征值定义');
+    onJump.mockClear();
     act(() => activeTick.click());
-    expect(onJump).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'h2', noteID: 'n1', heading: '特征值定义' }));
+    expect(onHeading).toHaveBeenCalledWith(HEADINGS[1], 1);
+    expect(onJump).not.toHaveBeenCalled();
 
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="对话历史"]')!.click());
     expect(container.querySelector('[data-testid="mock-history"]')).not.toBeNull();
     expect(historyProps?.onJump).toBe(onJump);
     act(() => historyProps!.onClose());
     expect(container.querySelector('[data-testid="mock-transcript"]')).not.toBeNull();
+  });
+
+  it('passes the clicked duplicate outline heading with its index', () => {
+    const dupHeadings: Heading[] = [
+      { id: 'h-a', title: '例题', level: 2, preview: '第一道例题' },
+      { id: 'h-b', title: '例题', level: 2, preview: '第二道例题' },
+    ];
+    const onHeading = vi.fn();
+    const onJump = vi.fn();
+    const { container } = renderPanel({ headings: dupHeadings, onHeading, onJump });
+    const ticks = container.querySelectorAll<HTMLButtonElement>('button.sq-outline-tick');
+    act(() => ticks[1].click());
+    expect(onHeading).toHaveBeenCalledWith(dupHeadings[1], 1);
+    expect(onJump).not.toHaveBeenCalled();
   });
 
   it('handles follow-up attachment, guards, composer focus, and reveal-in-transcript', () => {
@@ -357,9 +382,15 @@ describe('Panel', () => {
 
     // Source action inside a sent turn bubble also routes follow-up sources through reveal.
     const withTurnSrc = makeSession({}, { turns: [t1, { ...t2, sources: [replySrc] }] });
-    renderPanel({ session: withTurnSrc, onJump });
+    const res = renderPanel({ session: withTurnSrc, onJump });
     act(() => transcriptProps!.onAction('source', 't2', 'fs-1'));
     expect(transcriptProps!.reveal).toMatchObject({ replyID: 't1', replyBlock: 1 });
     expect(onJump).not.toHaveBeenCalled();
+
+    // Opening History clears reveal so returning does not re-flash the old reply block.
+    act(() => res.container.querySelector<HTMLButtonElement>('button[aria-label="对话历史"]')!.click());
+    expect(res.container.querySelector('[data-testid="mock-history"]')).not.toBeNull();
+    act(() => historyProps!.onClose());
+    expect(transcriptProps!.reveal).toBeNull();
   });
 });

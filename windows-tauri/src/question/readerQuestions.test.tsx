@@ -164,6 +164,7 @@ describe('useReaderQuestions integration', () => {
   let jump: ReturnType<typeof vi.fn>;
   let notify: ReturnType<typeof vi.fn>;
   let draftAnswer: ReturnType<typeof vi.fn>;
+  let openLocation: ReturnType<typeof vi.fn>;
   let latestBridge!: QuestionBridge;
   let latestToggle!: () => void;
   let rpcSpy: { mockRestore(): void };
@@ -182,7 +183,7 @@ describe('useReaderQuestions integration', () => {
       toggleAnnotationsSummary: vi.fn(),
       closeAnnotationsSummary: vi.fn(),
       toggleAnnotationsVisible: vi.fn(() => false),
-      openLocation: vi.fn(),
+      openLocation,
       receiveRelatedResults: vi.fn(),
       respondRelatedLookup: vi.fn(),
       resetRetrievalIndex: vi.fn(),
@@ -248,6 +249,7 @@ describe('useReaderQuestions integration', () => {
     jump = vi.fn();
     notify = vi.fn();
     draftAnswer = vi.fn(() => true);
+    openLocation = vi.fn();
 
     loadedThreads = [];
     savedSnapshots = [];
@@ -498,6 +500,7 @@ describe('useReaderQuestions integration', () => {
         items: [
           { id: 'sec-0', title: '特征向量定义', level: 2, preview: '基本定义' },
           { id: 'sec-1', title: '特征多项式', level: 2, preview: '计算方法' },
+          { id: 'sec-2', title: '特征多项式', level: 2, preview: '第二处重复标题' },
         ],
       });
       latestBridge.receive({
@@ -507,19 +510,29 @@ describe('useReaderQuestions integration', () => {
       });
     });
 
-    const tick0 = container.querySelector('button[aria-label="特征向量定义"]') as HTMLButtonElement;
-    const tick1 = container.querySelector('button[aria-label="特征多项式"]') as HTMLButtonElement;
+    const ticks = container.querySelectorAll('button.sq-outline-tick') as NodeListOf<HTMLButtonElement>;
+    const tick0 = ticks[0];
+    const tick1 = ticks[1];
+    const tick2 = ticks[2];
     expect(tick0.getAttribute('aria-current')).toBeNull();
     expect(tick1.getAttribute('aria-current')).toBe('true');
 
     act(() => {
       click(tick0);
     });
-    expect(jump).toHaveBeenCalledWith('data:123', {
-      query: '',
-      heading: '特征向量定义',
-      questionAnchor: undefined,
+    expect(openLocation).toHaveBeenCalledWith({
+      position: { heading: '特征向量定义', index: 0, offset: 0, fraction: 0 },
     });
+    expect(jump).not.toHaveBeenCalled();
+
+    // Clicking duplicate heading title targets the second index directly, bypassing jump/return history.
+    act(() => {
+      click(tick2);
+    });
+    expect(openLocation).toHaveBeenLastCalledWith({
+      position: { heading: '特征多项式', index: 2, offset: 0, fraction: 0 },
+    });
+    expect(jump).not.toHaveBeenCalled();
 
     // Source chip jump strips $ and uses only the first non-empty line.
     const anchor = JSON.stringify({ block: 5 });

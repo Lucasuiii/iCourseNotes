@@ -42,8 +42,7 @@ function sharedReaderPlugin(): Plugin {
       });
     },
     closeBundle() {
-      // Copy shared reader assets into dist/reader for standalone static preview.
-      // Tauri bundles ../../frontend/reader directly via tauri.conf.json resources.
+      // Tauri and static previews both load the shared reader from dist/reader.
       const outReader = path.resolve(__dirname, 'dist/reader');
       if (fs.existsSync(readerRoot)) {
         fs.cpSync(readerRoot, outReader, { recursive: true, force: true });

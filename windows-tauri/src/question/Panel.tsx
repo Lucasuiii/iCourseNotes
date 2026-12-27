@@ -19,7 +19,7 @@ const SCOPES = [
   ['selection', '仅引用与对话'], ['note', '本篇与参考笔记'],
   ['course', '同课程'], ['library', '全库索引'],
 ] as const;
-const EFFORTS: Record<string, string> = { minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' };
+const EFFORTS: Record<string, string> = { off: '关闭', none: '无', minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' };
 const PROVIDERS: Record<string, string> = {
   agy: 'AGY', codex: 'Codex', claude: 'Claude', openai: 'OpenAI',
   anthropic: 'Anthropic', deepseek: 'DeepSeek', configured: '我的模型',
@@ -36,10 +36,6 @@ const writeStored = (k: string, v: string) => {
 };
 const noteLabel = (n: NoteMeta) => (n.course_title ? `${n.course_title} · ${n.title}` : n.title);
 const cpLen = (s: string) => Array.from(s).length;
-const newId = (prefix: string) =>
-  typeof globalThis.crypto?.randomUUID === 'function'
-    ? globalThis.crypto.randomUUID()
-    : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 function resolveNoteReference(raw: string, map: Map<string, NoteMeta>): Source | null {
   const target = raw.startsWith('note:') ? raw.slice(5) : raw;
@@ -82,7 +78,7 @@ async function copyText(text: string): Promise<boolean> {
   } catch { return false; }
 }
 
-function OutlineRail({ items, active, onSelect }: { items: Heading[]; active: string; onSelect(h: Heading): void }) {
+function OutlineRail({ items, active, onSelect }: { items: Heading[]; active: string; onSelect(h: Heading, index: number): void }) {
   const railRef = useRef<HTMLElement>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [previewY, setPreviewY] = useState(64);
@@ -111,7 +107,7 @@ function OutlineRail({ items, active, onSelect }: { items: Heading[]; active: st
               className={`sq-outline-tick${isCur ? ' is-active' : ''}${hoveredIdx === idx ? ' is-hovered' : ''}`}
               onMouseEnter={(e) => showAt(idx, e.currentTarget)} onFocus={(e) => showAt(idx, e.currentTarget)}
               onBlur={() => setHoveredIdx((v) => (v === idx ? null : v))}
-              onClick={() => { setHoveredIdx(null); onSelect(item); }}>
+              onClick={() => { setHoveredIdx(null); onSelect(item, idx); }}>
               <span className="sq-outline-bar" style={{ width: `${w}px` }} />
             </button>
           );
@@ -127,7 +123,7 @@ function OutlineRail({ items, active, onSelect }: { items: Heading[]; active: st
   );
 }
 
-export function Panel({ session, notes, noteID, headings, section, focus, dark, copy, setCopy, onClose, onJump, onSave }: PanelProps) {
+export function Panel({ session, notes, noteID, headings, section, focus, dark, copy, setCopy, onClose, onJump, onHeading, onSave }: PanelProps) {
   const cur = session.current;
   const ctxNote = cur.contextID ?? cur.noteID;
   const [showHistory, setShowHistory] = useState(false);
@@ -214,7 +210,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
       showNotice('原回答已重新生成，引用文本仍保留。', 'warn');
       return;
     }
-    setReveal({ ...source, id: newId('reveal') });
+    setReveal({ ...source, id: crypto.randomUUID() });
   }, [cur.turns, onJump, showNotice]);
 
   const handleAction = useCallback((action: string, id: string, value: string) => {
@@ -227,7 +223,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
       try { parsed = JSON.parse(value); } catch { return; }
       const quote = typeof parsed?.quote === 'string' ? parsed.quote.trim() : '';
       if (!quote || typeof parsed.block !== 'number' || !Number.isInteger(parsed.block)) return;
-      session.attach({ id: newId('followup'), noteID: '', title: 'AI 回答', quote, heading: '', replyID: id, replyBlock: parsed.block });
+      session.attach({ id: crypto.randomUUID(), noteID: '', title: 'AI 回答', quote, heading: '', replyID: id, replyBlock: parsed.block });
       inputRef.current?.focus();
     } else if (action === 'copy') {
       void copyText(turn.answer).then((ok) => showNotice(ok ? '已复制回答。' : '复制失败，请手动选中复制。', ok ? 'info' : 'warn'));
@@ -297,7 +293,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
                 <MessageSquarePlus size={15} />
               </button>
               <button type="button" className="icon-btn" aria-label="对话历史" aria-pressed={showHistory} title="对话历史"
-                onClick={() => { setPopover('none'); setShowHistory(true); }}>
+                onClick={() => { setPopover('none'); setReveal(null); setShowHistory(true); }}>
                 <HistoryIcon size={15} />
               </button>
               <button type="button" className="icon-btn" aria-label="关闭随读提问" title="关闭" onClick={onClose}>
@@ -309,10 +305,7 @@ export function Panel({ session, notes, noteID, headings, section, focus, dark, 
           <div className="sq-body">
             <div className="sq-fill"><Transcript turns={cur.turns} busy={session.busy} dark={dark} reveal={reveal} onAction={handleAction} /></div>
             {headings.length > 0 && (
-              <OutlineRail items={headings} active={section} onSelect={(h) => {
-                const n = noteMap.get(noteID);
-                onJump({ id: h.id, noteID, title: n ? noteLabel(n) : '', quote: '', heading: h.title });
-              }} />
+              <OutlineRail items={headings} active={section} onSelect={onHeading} />
             )}
           </div>
 

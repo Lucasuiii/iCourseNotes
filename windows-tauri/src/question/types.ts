@@ -90,5 +90,6 @@ export interface PanelProps {
   setCopy(value: boolean): void;
   onClose(): void;
   onJump(source: Source): void;
+  onHeading(heading: Heading, index: number): void;
   onSave(turn: Turn): void;
 }

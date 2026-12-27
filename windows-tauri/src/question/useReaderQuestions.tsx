@@ -59,6 +59,10 @@ export function useReaderQuestions({ notes, active, reader, dark, jump, notify }
     });
   }
 
+  function onHeading(heading: Heading, index: number) {
+    reader.current?.openLocation({ position: { heading: heading.title, index, offset: 0, fraction: 0 } });
+  }
+
   function onSave(turn: Turn) {
     if (!turn.answer || Array.from(turn.answer).length > 8000) {
       notify('批注需要 1 至 8000 字的回答。');
@@ -91,7 +95,7 @@ export function useReaderQuestions({ notes, active, reader, dark, jump, notify }
           if (e.key === 'ArrowRight') resize(width - 16);
         }}
       />
-      <Panel {...{ session, notes, noteID, section, focus, dark, copy, setCopy, onJump, onSave }}
+      <Panel {...{ session, notes, noteID, section, focus, dark, copy, setCopy, onJump, onHeading, onSave }}
         headings={outline?.id === noteID ? outline.items : []} onClose={() => setOpen(false)} />
     </div>
   );

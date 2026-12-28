@@ -4,9 +4,9 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from codex_thread import CodexThread
-import side_question
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from src.ai.codex_thread import CodexThread
+from src.ai import side_question
 
 
 def start_result():

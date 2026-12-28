@@ -4,7 +4,7 @@
 
 > **合规与使用声明**：本工具**仅供个人学习与复习使用**，仅限用于本人有权访问的课程。**严禁下载、留存、传播课程视频或课件，严禁大规模传播**，亦不得实施任何违反 iCourse 用户协议及学校规定的行为。
 
-[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 版 (v2.2.2)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.2) · [下载 Windows 版 (v2.0.1)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.1) · [macOS 说明](macos-app/README.md) · [Windows 说明](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
+[打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 版 (v2.2.2)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.2) · [下载 Windows 版 (v2.1.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.1.0) · [macOS 说明](macos-app/README.md) · [Windows 说明](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
 ---
 
@@ -35,13 +35,21 @@
 - **三端双向同步**：数据以 `ICSGCM01` 加密存储在 `data` 分支的 `annotations/annotations.enc`（macOS 个人工作区仅保存在本机），按记录 ID 合并，时间较新优先、同时间戳删除优先。网页端在设置中填入具备 Contents 读写权限的 GitHub PAT 即可同步，关闭标签页前记得点击「加密并同步批注」。
 - **附带批注导出**：导出 Markdown、单讲 PDF 或合并打印时，可勾选将个人批注附在每讲末尾，或从「批注汇总」按课程与状态筛选导出。
 
-### 2. 新版桌面客户端（macOS v2.2.2 / Windows v2.0.1）
+### 2. 新版桌面客户端（macOS v2.2.2 / Windows v2.1.0）
 
 新版桌面端采用统一的「**笔记 | 工作台**」双视图与侧边栏导航，集成识别队列、同步、课程资料、AI 服务、课程订阅、摘要风格与设置页面：
 
 | Windows 识别工作台（RTX 遥测与断点续跑） | macOS 工作台设置（个人 / 项目工作区切换） |
 | --- | --- |
 | ![新版 Windows 桌面端识别工作台](docs/windows-recognize-preview.png) | ![新版 macOS 工作台设置界面](docs/macos-settings-preview.png) |
+
+**随读提问**　选中笔记中的文字或公式，点「提问」。回答会显示在原文旁边，展开用时一栏可以查看查阅过的笔记、工具调用和模型提供的推理摘要。选中回答中的一段话，还能继续追问。下图使用合成笔记和示例对话。
+
+![Windows 随读提问，左侧为课程列表，中间为最大流最小割定理的笔记，右侧为带原文引用的回答](docs/windows-side-question-preview.png)
+
+**课程资料**　在工作台添加本地 PDF，选好课次和页码后生成讲义补充版。原始笔记保留不变。
+
+![Windows 课程资料页面，可添加参考 PDF、选择课次并设置讲义润色方式](docs/windows-materials-preview.png)
 
 | 端侧 | 本地加速引擎 | 核心能力与定位 |
 | --- | --- | --- |
@@ -68,17 +76,17 @@
 
 未关联远程仓库时，桌面端默认进入**个人工作区**（笔记加密保存在本机）。两平台对照如下：
 
-| 对比项 | macOS 客户端（v2.2.2） | Windows 客户端（v2.0.1） |
+| 对比项 | macOS 客户端（v2.2.2） | Windows 客户端（v2.1.0） |
 | --- | --- | --- |
 | **系统与架构** | Apple Silicon（macOS 14+） | Windows x64（阅读与同步无需独显；本地识别需 NVIDIA 显卡） |
-| **安装包获取** | [macOS Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.2)（`.dmg` / `.zip`） | [Windows Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.0.1)（`-setup.exe`） |
+| **安装包获取** | [macOS Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.2.2)（`.dmg` / `.zip`） | [Windows Release](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.1.0)（`-setup.exe`） |
 | **运行依赖** | **开箱内置** Python、MLX (`bf16`) 与 FFmpeg | 安装包内置 Python；CUDA、FFmpeg 与模型在**工作台「本地识别与诊断」页**按需准备 |
 | **凭据加密** | macOS 钥匙串（Keychain） | Windows DPAPI（支持多本机账号独立工作区） |
 | **版本升级** | 应用内支持 Ed25519 签名验证自动更新 | 从 1.x 升级前请先退出旧版并保留 `%LOCALAPPDATA%\iCourseNotes`，新版默认装于 `%LOCALAPPDATA%\iCourseNotes Desktop` |
 
 #### 第 1 步：安装并首次打开
 - **macOS**：打开 DMG 将 `iCourseNotes.app` 拖入「应用程序」（ZIP 版先解压再拖入）。应用使用临时签名（未公证），首次打开如遇系统拦截，请在「系统设置 → 隐私与安全性」中点击「仍要打开」。
-- **Windows**：双击 `-setup.exe` 安装（请核对官方发布页 `SHA-256`）。升级用户请先在旧版确认数据无误后再卸载 1.x，切勿两版同时打开同一工作区。
+- **Windows**：2.0.0 用户需手动下载安装包，2.0.1 起可在「版本与功能」中检查更新。双击 `-setup.exe` 安装（请核对官方发布页 `SHA-256`）。升级用户请先在旧版确认数据无误后再卸载 1.x，切勿两版同时打开同一工作区。
 
 #### 第 2 步：配置校园账号与选课
 进入「工作台 → 校园账号」（macOS 在「工作台 → 设置 → 校园账号」）填写学号与 UIS 密码（仅加密保存在本机钥匙串 / Windows DPAPI）。若开启了二次验证，登录时可直接输入 6 位动态码，或在下方填入绑定时的 **Base32 密钥**（也可通过右上角向导自动绑定）。随后在「课程订阅」中从个人课表勾选课程；日常临时查新可使用识别页的**「本学期选课」**（不改长期订阅）。

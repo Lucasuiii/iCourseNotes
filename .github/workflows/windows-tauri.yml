@@ -203,6 +203,10 @@ jobs:
             & $bundlePy "$env:GITHUB_WORKSPACE\windows-tauri\packaging\smoke_verify.py" --verify-pdfs $pdfOutDir
             if ($LASTEXITCODE) { throw "Exported PDF content verification failed" }
 
+            # Exercise the installed React / WebView2 / Tauri / Python path with a loopback provider.
+            node "$env:GITHUB_WORKSPACE\windows-tauri\packaging\question_smoke.mjs" $appExe $ws $bundlePy
+            if ($LASTEXITCODE) { throw "Installed question panel verification failed" }
+
             # 3. Verify zero stray bundled python processes after app exit.
             Start-Sleep -Seconds 1
             $stray = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) }

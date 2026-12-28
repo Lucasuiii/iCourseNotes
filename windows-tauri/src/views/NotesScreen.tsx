@@ -18,6 +18,7 @@ import {
   ReaderFrame,
   type AnnotationTargetPayload,
   type ReaderFrameHandle,
+  type QuestionBridge,
   type RelatedTargetPayload,
 } from '../components/ReaderFrame';
 import {
@@ -83,6 +84,7 @@ interface NotesScreenProps {
   surface: Surface;
   accent: Accent;
   scale: number;
+  questions?: QuestionBridge;
   readerRef: React.RefObject<ReaderFrameHandle | null>;
 }
 
@@ -611,6 +613,7 @@ export function NotesScreen(props: NotesScreenProps) {
 
         <ReaderFrame
           ref={readerRef}
+          questions={props.questions}
           note={activeNote}
           allAnnotations={annotations}
           theme={theme}

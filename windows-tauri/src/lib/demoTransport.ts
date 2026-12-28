@@ -20,6 +20,10 @@ import type { AnnotationItem, HardwareSample, NoteMeta, ReaderState, UiPreferenc
 const DEMO_LS_PREFS = 'ics.demo.prefs';
 const DEMO_LS_STATE = 'ics.demo.readerState';
 
+// Synthetic, in-memory responses only. Demo builds must never start local providers.
+const questions = new Map<string, { noteID: string; step: number; lookup: boolean }>();
+let threads: unknown[] = [];
+
 const demoState = {
   annotations: [...DEMO_ANNOTATIONS],
   queue: structuredClone(DEMO_QUEUE),
@@ -70,6 +74,35 @@ export function getDemoHardwareHistory(): HardwareSample[] {
 
 export function demoDispatch(method: string, params: Record<string, unknown>): unknown {
   switch (method) {
+    case 'question.load': return { workspace: 'demo', threads: structuredClone(threads) };
+    case 'question.save':
+      threads = structuredClone(params.threads as unknown[]);
+      return {};
+    case 'question.models':
+      return { models: [{ id: 'demo', label: '演示模型', kind: 'demo', model: 'demo', efforts: [] }] };
+    case 'question.start': {
+      const thread = params.thread as { noteID: string; scope: string };
+      questions.set(String(params.requestId), { noteID: thread.noteID, step: 0, lookup: thread.scope !== 'selection' });
+      return {};
+    }
+    case 'question.release': return {};
+    case 'question.stop':
+      questions.delete(String(params.requestId));
+      return {};
+    case 'question.poll': {
+      const id = String(params.requestId);
+      const run = questions.get(id);
+      if (!run) return { done: true, events: [] };
+      const step = run.step++;
+      if (step === 0 && run.lookup) return { events: [{ kind: 'activity', text: '正在查阅笔记' }], done: false };
+      if (step === 5 && run.lookup) return { events: [
+        { kind: 'tool', text: '查阅笔记 · 演示' }, { kind: 'reference', text: run.noteID },
+      ], done: false };
+      if (step === 6) return { events: [{ kind: 'summary', text: '演示推理摘要，未调用真实模型。' }], done: false };
+      if (step < 10) return { events: [], done: false };
+      questions.delete(id);
+      return { events: [{ kind: 'answer', text: '这是**随读提问**的本地演示回答。可试用复制、收藏和保存批注。' }], done: true };
+    }
     case 'rpc.ping':
       return { pong: true, mode: 'demo' };
     case 'status.get':

@@ -1,9 +1,14 @@
-import unittest
+import json
 from pathlib import Path
-import sys
+import subprocess
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from side_context import Context
+from src.ai import side_question
+from src.ai.side_context import Context, ContextFull, model_window
+from src.ai.side_question import LoginRequired, event, split_title
+
 
 def _notes():
     return {
@@ -13,7 +18,15 @@ def _notes():
         "archive:4": ("c2", "CS2", "ArchiveNote", "2026-01-04", "# ExtraHead\nEXTRA_BODY", "", "", "", ""),
     }
 
+
 class FakeRepo:
+    bridge = SimpleNamespace(Refused=PermissionError)
+
+    @staticmethod
+    def reader_id(row):
+        source, sid = row['note_id'].split(':', 1)
+        return {'data': 'd', 'local': 'l', 'archive': 'a', 'external': 'g'}[source] + str(row.get('sub_id') or sid)
+
     def __init__(self, summary=None):
         self.data, self.lists, self.calls = _notes(), 0, []
         if summary is not None:
@@ -30,14 +43,14 @@ class FakeRepo:
         v = self.data[note_id]
         return {"summary": v[4], "annotations": [{"quote": "AQ1", "note": v[7]}] if include_annotations and v[7] else [], "transcript": v[5] if include_transcript else "", "asr_transcript": v[6] if include_asr else "", "figures": [{"index": 1, "caption": v[8]}] if v[8] else []}
 
+
 def _req(scope="library", extras=(), sources=(), question="Q1", transcript=False, annotations=False, figures=False):
     turn = {"question": question, "sources": list(sources), "model": "m", "answer": ""}
     return {"noteID": "d1", "scope": scope, "extras": list(extras), "sources": list(sources), "turns": [turn], "transcript": transcript, "annotations": annotations, "figures": figures, "web": False}
 
+
 class TestSideContext(unittest.TestCase):
     def test_activity_only_counts_explicit_context_once(self):
-        import side_question
-        from unittest.mock import patch
         for request, titles in [(_req("selection"), []), (_req("library"), ["AlphaNote"]),
                                 (_req("course", extras=["d1", "l2", "l2", "missing"]), ["AlphaNote", "PeerNote"])]:
             with patch.object(side_question, 'generate', return_value='ok'), patch.object(side_question, 'emit') as emit:
@@ -172,7 +185,7 @@ class AgentReuseTests(unittest.TestCase):
     def test_live_agent_reuses_only_same_context_and_latest_turn(self):
         import json
         from unittest.mock import Mock, patch
-        import side_question as sq
+        from src.ai import side_question as sq
         from src.ai import cli_provider
         config = dict(kind='agy', model='fixture')
         req = dict(_req("note", transcript=True), id="chat", suggestTitle=True)
@@ -199,7 +212,7 @@ class AgentReuseTests(unittest.TestCase):
                 live.close()
 
     def test_rebuild_guards(self):
-        import side_question as sq
+        from src.ai import side_question as sq
         from unittest.mock import Mock, patch
         from src.ai import cli_provider
         config = dict(kind='agy', model='fixture')
@@ -229,7 +242,7 @@ class AgentReuseTests(unittest.TestCase):
         import json
         from unittest.mock import Mock, patch
         from src.ai import cli_provider
-        import side_question as sq
+        from src.ai import side_question as sq
         req = dict(_req("course"), id="session")
         req['turns'][0]['id'] = 'turn'
         results = ['{"read":"l2","kind":"summary"}', 'answer', 'next']
@@ -262,7 +275,7 @@ class AgentReuseTests(unittest.TestCase):
 
     def test_search_is_brokered_once_for_every_provider(self):
         from unittest.mock import patch
-        import side_question as sq
+        from src.ai import side_question as sq
         for provider in ('agy', 'claude', 'codex', 'deepseek'):
             req = dict(_req(question='搜索 Python asyncio'), web=True)
             query = '{"search":"Python asyncio"}'
@@ -277,7 +290,7 @@ class AgentReuseTests(unittest.TestCase):
 
     def test_codex_search_requires_a_completed_search_and_a_source(self):
         import json
-        import side_question as sq
+        from src.ai import side_question as sq
         from unittest.mock import Mock, patch
         from src.ai import cli_provider
         def completed(**item):
@@ -297,7 +310,7 @@ class AgentReuseTests(unittest.TestCase):
 
     def test_denied_search_does_not_send_note_or_credentials(self):
         from unittest.mock import patch
-        import side_question as sq
+        from src.ai import side_question as sq
         for enabled, term, question in [
             (False, 'Python', 'Python'), (True, 'AlphaBody', 'Python'),
             (True, 'Python', 'Python@example.org'), (True, '12345', '学号12345'),
@@ -311,7 +324,7 @@ class AgentReuseTests(unittest.TestCase):
 
     def test_search_failure_does_not_switch_services_or_disclose_error(self):
         from unittest.mock import patch
-        import side_question as sq
+        from src.ai import side_question as sq
         with patch.dict(sq.os.environ, TAVILY_API_KEY='fixture'), patch.object(sq, 'emit') as emit, \
                 patch('src.ai.tavily_enrichment.search_tavily', side_effect=OSError('fixture')), \
                 patch.object(sq, 'launch') as launch:
@@ -332,7 +345,7 @@ class AgentReuseTests(unittest.TestCase):
     def test_resume_checks_thread_model_permissions_and_content_before_launch(self):
         import json
         from unittest.mock import Mock, patch
-        import side_question as sq
+        from src.ai import side_question as sq
         from src.ai import cli_provider
         session = '11111111-2222-3333-4444-555555555555'
         cfg = dict(kind='agy', model='fixture')
@@ -380,7 +393,7 @@ class AgentReuseTests(unittest.TestCase):
     def test_agy_board_requires_verified_read_and_always_removes_file(self):
         import json
         from unittest.mock import Mock, patch
-        import side_question as sq
+        from src.ai import side_question as sq
         from src.ai import cli_provider
         for verified in (True, False):
             req = dict(_req('note', figures=True), id='session')
@@ -426,7 +439,7 @@ class AgentReuseTests(unittest.TestCase):
                     live.close()
 
     def test_cache_usage_is_reported_only_when_measured(self):
-        from side_question import event
+        from src.ai.side_question import event
         self.assertEqual(event('codex', dict(type='turn.completed', usage={'cached_input_tokens': 99})), ('cache', '99'))
         self.assertEqual(event('codex', dict(type='turn.completed', usage={})), ('', ''))
         from src.ai.desktop_api import _cache_usage
@@ -477,7 +490,6 @@ class LongContextTests(unittest.TestCase):
 
 class SideTurnTests(unittest.TestCase):
     def test_provider_events_exclude_thinking_and_terminal_errors(self):
-        from side_question import event, LoginRequired
         self.assertEqual(event('agy', {'step_update': {'step_type': 'thinking', 'text_delta': 'secret'}}), ('', ''))
         self.assertEqual(event('codex', {'type': 'item.completed', 'item': {
             'type': 'agent_message', 'phase': 'final_answer', 'text': 'ok'}}), ('final', 'ok'))
@@ -486,7 +498,6 @@ class SideTurnTests(unittest.TestCase):
             event('claude', {'type': 'result', 'is_error': True, 'result': 'Please run /login'})
 
     def test_search_and_provider_summary_are_separate_from_answers(self):
-        from side_question import event
         item = dict(type='web_search', query='example')
         self.assertEqual(event('codex', dict(type='item.started', item=item)), ('activity', '正在搜索网页'))
         self.assertEqual(event('codex', dict(type='item.completed', item=item)), ('tool', '搜索网页 · example'))
@@ -496,9 +507,6 @@ class SideTurnTests(unittest.TestCase):
         self.assertEqual(event('codex', dict(type='item.completed', item=item)), ('', ''))
 
     def test_claude_collects_displayable_blocks_without_signature(self):
-        import json
-        import side_question
-        from unittest.mock import Mock, patch
         from src.ai import cli_provider
         events = [dict(type='stream_event', event=dict(type='content_block_delta', delta=delta))
                   for delta in [dict(type='thinking_delta', thinking='abc'),
@@ -506,7 +514,7 @@ class SideTurnTests(unittest.TestCase):
                                 dict(type='signature_delta', signature='private')]]
         events.extend([dict(type='stream_event', event=dict(type='content_block_stop')),
                        dict(type='result', subtype='success', result='ok')])
-        process = Mock(stdout=[json.dumps(e) for e in events])
+        process = Mock(stdout=[b'\n', *(json.dumps(e).encode('utf-8') for e in events)])
         process.wait.return_value = 0
         with patch.object(side_question, 'launch', return_value=(process, 'test')), \
                 patch.object(cli_provider, 'stop'), patch.object(side_question, 'emit') as emit:
@@ -514,9 +522,7 @@ class SideTurnTests(unittest.TestCase):
         emit.assert_called_once_with('summary', 'abcdef')
 
     def test_api_reasoning_is_opt_in_and_bounded(self):
-        import side_question
         from src.ai import desktop_api
-        from unittest.mock import patch
         for kind, result in [
             ('deepseek', dict(choices=[dict(finish_reason='stop', message=dict(
                 content='ok', reasoning_content='a' * 9000))])),
@@ -532,8 +538,6 @@ class SideTurnTests(unittest.TestCase):
                 emit.assert_called_once_with('summary', 'a' * 8000)
 
     def test_tool_scope_checked_before_any_read_and_not_forwarded(self):
-        from unittest.mock import patch
-        import side_question
         repo = FakeRepo()
         repo.bridge = type('Fixture', (), {'Refused': LookupError})
         calls = ['{"read":"g3","kind":"summary"}', '{"read":"d1","kind":"transcript"}',
@@ -550,8 +554,6 @@ class SideTurnTests(unittest.TestCase):
         emit.assert_called_with('answer', calls[-1])
 
     def test_no_background_tool_loop(self):
-        from unittest.mock import patch
-        import side_question
         repo = FakeRepo()
         with patch.object(side_question, 'generate', return_value='{"read":"d1","kind":"summary"}') as model, \
                 patch.object(side_question, 'emit'), self.assertRaises(ValueError):
@@ -576,9 +578,6 @@ class SideTurnTests(unittest.TestCase):
 
 class BoardTests(unittest.TestCase):
     def test_one_attachment_per_authorized_lookup(self):
-        import side_question
-        from unittest.mock import Mock, patch
-        from types import SimpleNamespace
         repo = FakeRepo()
         repo.bridge = SimpleNamespace(Refused=PermissionError)
         repo.get_note_figure = Mock(return_value={'data': 'YQ==', 'mime': 'image/jpeg'})
@@ -591,8 +590,6 @@ class BoardTests(unittest.TestCase):
         repo.get_note_figure.assert_called_once_with(note_id='data:1', figure_id='#1')
 
     def test_codex_attachment_preserves_chat_options(self):
-        import side_question
-        from unittest.mock import patch
         from src.ai import cli_provider
         with patch.object(cli_provider, 'launch', side_effect=InterruptedError) as launch, self.assertRaises(InterruptedError):
             side_question.generate({'kind': 'codex', 'model': 'default'}, 'test',
@@ -604,9 +601,6 @@ class BoardTests(unittest.TestCase):
         self.assertIn('--image', args)
 
     def test_agy_requires_confirmed_read_before_showing_answer(self):
-        import json
-        import side_question
-        from unittest.mock import Mock, patch
         from src.ai import agy_provider, cli_provider
         process = Mock(stdout=[
             b'{"step_update":{"step_type":"agent_response","text_delta":"guess"}}',
@@ -627,9 +621,6 @@ class BoardTests(unittest.TestCase):
             self.assertIn(tool + '(*)', settings['permissions']['deny'])
 
     def test_claude_inline_image_keeps_tools_disabled(self):
-        import json
-        import side_question
-        from unittest.mock import patch
         from src.ai import cli_provider
         image = {'mime': 'image/jpeg', 'data': 'YQ=='}
         with patch.object(cli_provider, 'launch') as launch:
@@ -639,11 +630,42 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(args[args.index('--tools') + 1], '')
         content = json.loads(payload)['message']['content']
         self.assertEqual(content[1]['source']['data'], image['data'])
+
+
+class CrossPlatformTests(unittest.TestCase):
+    def test_agy_windows_spawn_and_case_insensitive_env(self):
+        from src.ai import agy_provider
+        env = {
+            'SystemRoot': r'C:\Windows',
+            'Path': r'C:\Windows\System32',
+            'UserProfile': r'C:\Users\demo',
+            'DB_ENCRYPTION_KEY': 'secret',
+            'OPENAI_API_KEY': 'secret',
+        }
+        with patch.object(agy_provider, 'find_agy_executable', return_value=r'C:\bin\agy.exe'), \
+                patch.object(agy_provider, '_is_windows', return_value=True), \
+                patch.object(subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch.object(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x00000200, create=True), \
+                patch.dict(side_question.os.environ, env, clear=True), \
+                patch.object(side_question.subprocess, 'Popen') as popen:
+            side_question.launch('agy', 'fixture', None, 'hi', False, '.', None, None)
+        kwargs = popen.call_args.kwargs
+        self.assertNotIn('start_new_session', kwargs)
+        self.assertEqual(kwargs['creationflags'], 0x08000200)
+        self.assertEqual(kwargs['env']['SystemRoot'], r'C:\Windows')
+        self.assertEqual(kwargs['env']['Path'], r'C:\Windows\System32')
+        self.assertEqual(kwargs['env']['UserProfile'], r'C:\Users\demo')
+        self.assertNotIn('DB_ENCRYPTION_KEY', kwargs['env'])
+        self.assertNotIn('OPENAI_API_KEY', kwargs['env'])
+
+    def test_agy_missing_executable_raises_cleanly(self):
+        from src.ai import agy_provider
+        with patch.object(agy_provider, 'find_agy_executable', return_value=None), \
+                self.assertRaises(agy_provider.AgyProviderError):
+            side_question.launch('agy', 'fixture', None, 'hi', False, '.', None, None)
+
 class TestLongContext(unittest.TestCase):
     def test_codex_defaults_switching_and_bad_metadata(self):
-        from unittest.mock import patch
-        import json
-        from side_context import model_window
         rows = [dict(slug='large', context_window=500000, priority=2, visibility='list'),
                 dict(slug='base', context_window=272000, max_context_window=872000, priority=1, visibility='list'),
                 dict(slug='bad', context_window=True)]
@@ -652,8 +674,6 @@ class TestLongContext(unittest.TestCase):
                 self.assertEqual(model_window(dict(kind='codex', model=model)), size)
 
     def test_api_window_and_long_note(self):
-        from unittest.mock import patch
-        import side_question
         from src.ai import desktop_api
         config = dict(kind='deepseek', base='https://api.deepseek.com/v1', model='deepseek-flash')
         rows = [dict(id='other', context_window=4096), dict(id=config['model'], context_window=1048576)]
@@ -668,7 +688,6 @@ class TestLongContext(unittest.TestCase):
             self.assertIsNone(side_question.model_window(dict(config, kind='openai', base='https://example.org')))
 
     def test_long_reference_is_complete_or_refused_before_generation(self):
-        from side_context import ContextFull
         quote = '讲义' * 9000 + 'END'
         request = _req('selection', sources=[dict(noteID='d1', quote=quote)])
         ctx = Context(FakeRepo(), request)
@@ -694,8 +713,6 @@ class TestLongContext(unittest.TestCase):
 
 class TitleTests(unittest.TestCase):
     def test_first_turn_title_without_second_request(self):
-        from unittest.mock import patch
-        import side_question
         req = dict(_req('selection'), suggestTitle=True)
         with patch.object(side_question, 'generate', return_value='Answer\n<!--sq-title:独立与不相关-->') as model, \
                 patch.object(side_question, 'emit') as emit:
@@ -706,7 +723,6 @@ class TitleTests(unittest.TestCase):
         emit.assert_called_with('answer', 'Answer')
 
     def test_no_title_for_examples_or_followups(self):
-        from side_question import split_title
         for text in ['Answer', 'Example:\n<!--sq-title:Fake-->\nActual ending.',
                      'Example:\n```md\n<!--sq-title:Fake-->\n```']:
             self.assertEqual(split_title(text), (text, None))

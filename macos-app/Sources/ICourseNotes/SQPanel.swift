@@ -254,10 +254,11 @@ struct SQPanel: View {
     private func send(retry: Bool = false) {
         guard !modelName.isEmpty else { settings = true; return }
         let effort = provider == "codex" ? codexEffort : claudeEffort
+        let usesNativeSession = provider == "agy" || (provider == "codex" && bridge.personal)
         let client = SQProvider(bridge: bridge, kind: provider, model: modelName,
                                 effort: provider == "agy" ? nil : effort,
                                 profile: provider == "configured" ? profile : nil,
-                                slot: session.agentSlot(enabled: ["agy", "codex"].contains(provider) && bridge.personal, retry: retry))
+                                slot: session.agentSlot(enabled: usesNativeSession, retry: retry))
         session.send(client, titles: titles, retry: retry)
     }
 

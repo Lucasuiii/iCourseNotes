@@ -120,7 +120,11 @@ def main() -> int:
 
     copy_tree(ROOT / 'assets' / 'models', out / 'assets' / 'models', ignore=('__pycache__', '*.pyc', '*.pyo'))
 
-    for source in [ROOT / 'LICENSE', ROOT / 'main.py', *ROOT.glob('requirements*.txt')]:
+    shutil.copy2(ROOT / 'LICENSE', out / 'LICENSE')
+    shutil.copytree(ROOT / 'LICENSES', out / 'LICENSES')
+    shutil.copy2(ROOT / 'docs' / 'upstream-permission.md', out / 'UPSTREAM.md')
+
+    for source in [ROOT / 'main.py', *ROOT.glob('requirements*.txt')]:
         if source.is_file():
             shutil.copy2(source, out / source.name)
 

@@ -2,7 +2,9 @@
 
 将复旦 iCourse 课堂录播整理为结构化中文复习笔记：自动生成带 **LaTeX 公式**、**课堂板书/课件原图**与**作业提醒**的课程讲义，支持 **Apple Silicon Mac / NVIDIA Windows 本地加速识别**、**GitHub Actions 云端自动巡检**与**网页端本地解密阅读**，亦可直接调用本机 **Antigravity (`agy`) / Claude Code / Codex** 免 LLM API 密钥成稿。
 
-> **合规与使用声明**：本工具**仅供个人学习与复习使用**，仅限用于本人有权访问的课程。**严禁下载、留存、传播课程视频或课件，严禁大规模传播**，亦不得实施任何违反 iCourse 用户协议及学校规定的行为。
+基于 [LeafCreeper/Fudan_iCourse_Subscriber](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) 独立维护。请阅读[上游来源与传播说明](docs/upstream-permission.md)和[GPL-3.0-only 许可证](LICENSE)。
+
+> **课程资料使用声明**：仅处理本人有权访问的课程，用于个人学习与复习。严禁下载、留存、传播课程视频或课件，严禁大规模传播课程资料。请遵守 iCourse 用户协议及学校规定。
 
 [打开网页阅读器](https://lucasuiii.github.io/iCourseNotes/) · [下载 macOS 版 (v2.3.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/macos-app-v2.3.0) · [下载 Windows 版 (v2.1.0)](https://github.com/Lucasuiii/iCourseNotes/releases/tag/windows-app-v2.1.0) · [macOS 说明](macos-app/README.md) · [Windows 说明](windows_app/README.md) · [个人部署指南](PERSONAL_DEPLOYMENT.md)
 
@@ -257,5 +259,6 @@ python -m unittest discover -s tests
 
 ## 上游来源与许可证
 
-- **上游项目**：本项目基于上游开源仓库独立维护，保留原作者及贡献者的来源署名与 Git 历史。[上游仓库](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) · [来源与传播说明](docs/upstream-permission.md)
-- **开源许可**：项目代码采用 MIT 许可证，随附第三方组件沿用各自许可。[MIT LICENSE](LICENSE)
+iCourseNotes 整体采用 [GNU 通用公共许可证第 3 版](LICENSE)（仅限第 3 版，`GPL-3.0-only`）。分发程序或其衍生作品时，请保留版权和许可声明。分发二进制版本时，请按许可证第 6 条提供对应源代码。
+
+此前按 MIT 许可发布的代码仍可依照[原 MIT 声明](LICENSES/MIT.txt)使用。第三方组件沿用各自的许可。软件许可不涵盖课程录播、课件、笔记或用户数据。

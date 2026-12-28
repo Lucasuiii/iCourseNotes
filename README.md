@@ -258,4 +258,4 @@ python -m unittest discover -s tests
 ## 上游来源与许可证
 
 - **上游项目**：本项目基于上游开源仓库独立维护，保留原作者及贡献者的来源署名与 Git 历史。[上游仓库](https://github.com/LeafCreeper/Fudan_iCourse_Subscriber) · [来源与传播说明](docs/upstream-permission.md)
-- **开源许可**：项目代码采用 MIT 许可证，随附第三方组件沿用各自许可。[MIT LICENSE](LICENSE)
+- **开源许可**：项目代码采用 GPL-3.0-only 许可证，随附第三方组件沿用各自许可。[GPL-3.0-only](LICENSE)

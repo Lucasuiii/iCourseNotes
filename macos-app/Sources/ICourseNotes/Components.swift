@@ -52,7 +52,7 @@ enum AppTheme {
 
     static let paperBackground = dynamic(
         light: (0xfb / 255, 0xf9 / 255, 0xf4 / 255, 1),
-        dark:  (0x1b / 255, 0x1a / 255, 0x18 / 255, 1)
+        dark:  (0x20 / 255, 0x1f / 255, 0x1d / 255, 1)
     )
     static let sidebarBackground = dynamic(
         light: (0xf3 / 255, 0xef / 255, 0xe7 / 255, 1),

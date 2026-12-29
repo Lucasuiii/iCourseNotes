@@ -30,10 +30,10 @@ enum ReaderPalette {
         return (base.withAlphaComponent(start).cgColor, base.withAlphaComponent(end).cgColor)
     }
 
-    static let paper = dynamic(light: rgb(251, 249, 244), dark: rgb(27, 26, 24))
+    static let paper = dynamic(light: rgb(251, 249, 244), dark: rgb(32, 31, 29))
     static let card = dynamic(light: rgb(243, 239, 229), dark: rgb(38, 36, 31))
-    static let text = dynamic(light: rgb(44, 42, 38), dark: rgb(230, 225, 214))
-    static let faint = dynamic(light: rgb(156, 150, 139), dark: rgb(125, 119, 108))
+    static let text = dynamic(light: rgb(44, 42, 38), dark: rgb(206, 200, 188))
+    static let faint = dynamic(light: rgb(156, 150, 139), dark: rgb(153, 146, 133))
     static let rule = dynamic(light: rgb(60, 50, 30, 0.10), dark: rgb(255, 245, 225, 0.09))
 }
 

@@ -108,7 +108,7 @@ interface ReaderWindow extends Window {
 }
 
 const SURFACE_BG: Record<Surface, { light: string; dark: string; cardLight: string; cardDark: string }> = {
-  paper: { light: '#fbf9f4', dark: '#1b1a18', cardLight: '#f3efe5', cardDark: '#26241f' },
+  paper: { light: '#fbf9f4', dark: '#201f1d', cardLight: '#f3efe5', cardDark: '#26241f' },
   clean: { light: '#fcfcfd', dark: '#16181c', cardLight: '#f2f4f7', cardDark: '#202329' },
   sage: { light: '#f6f8f4', dark: '#181c18', cardLight: '#ecf0e8', cardDark: '#222722' },
 };

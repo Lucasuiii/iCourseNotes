@@ -95,6 +95,26 @@ assert.equal(target.querySelector('img').getAttribute('loading'), 'lazy');
 assert.equal(target.querySelector('img').getAttribute('src'), 'blob:https://frontend.invalid/test-figure');
 assert.equal(target.querySelector('button').getAttribute('aria-label'), '查看大图：可见原图');
 assert.equal(target.querySelectorAll('a').length, 0);
+// Lazy slide classification must survive re-rendering in the same reader.
+{
+  const canvas = window.HTMLCanvasElement.prototype;
+  const originalContext = canvas.getContext;
+  const pixels = new Uint8ClampedArray(16 * 16 * 4);
+  canvas.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: pixels }) });
+  try {
+    for (const [whiteFraction, shouldDim] of [[0.85, true], [0.1, false]]) {
+      pixels.fill(0).fill(255, 0, Math.floor(whiteFraction * pixels.length));
+      target.innerHTML = window.ICS.render.renderMarkdown(figureMd, [figure]);
+      const img = target.querySelector('img');
+      window.ICS.render.activateKaTeX(target);
+      Object.defineProperty(img, 'naturalWidth', { value: 800 });
+      img.dispatchEvent(new window.Event('load'));
+      assert.equal(img.classList.contains('ics-bright-figure'), shouldDim);
+    }
+  } finally {
+    canvas.getContext = originalContext;
+  }
+}
 const bracketCaption = 'K&#91;x&#93; 与 C&#91;a,b&#93;';
 target.innerHTML = window.ICS.render.renderMarkdown(
   `![${bracketCaption}](#icourse-figure-${figureId})\n\n*课堂原图：${bracketCaption}*`, [figure]);

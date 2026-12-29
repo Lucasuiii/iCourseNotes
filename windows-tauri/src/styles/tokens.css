@@ -113,7 +113,7 @@
 /* Dark mode (Warm Charcoal baseline) */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-paper: #1b1a18;
+  --bg-paper: #201f1d;
   --bg-sidebar: #22201c;
   --bg-card: #25231e;
   --bg-elevated: #2a2822;

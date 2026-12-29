@@ -59,7 +59,52 @@ function _restoreFormulas(html, formulas, prefix) {
 var _figureBlobUrls = new Map();
 var _figureBoundElements = new WeakSet();
 var _figureDialog = null;
+const _originalFiguresKey = 'ics.reader.originalFigures';
+try {
+  document.documentElement.toggleAttribute('data-original-figures', localStorage.getItem(_originalFiguresKey) === '1');
+} catch (_) { /* Storage may be unavailable in an embedded reader. */ }
+
+// Sample only decoded classroom JPEGs. A small bright label on a dark slide
+// should not dim the whole image. CSS handles theme changes without resampling.
+function _classifyFigure(img) {
+  if (!img.naturalWidth) return;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 16;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(img, 0, 0, 16, 16);
+    const pixels = ctx.getImageData(0, 0, 16, 16).data;
+    let bright = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (.2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2] >= 200) bright++;
+    }
+    img.classList.toggle('ics-bright-figure', bright >= 128);
+  } catch (_) { /* Keep original brightness if canvas readback is blocked. */ }
+}
+
+function _figureDimmingControl() {
+  const root = document.documentElement;
+  const label = document.createElement('label');
+  label.className = 'summary-figure-dimming';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = !root.hasAttribute('data-original-figures');
+  input.addEventListener('change', () => {
+    root.toggleAttribute('data-original-figures', !input.checked);
+    try { localStorage.setItem(_originalFiguresKey, input.checked ? '0' : '1'); }
+    catch (_) { /* The current reader still honors the preference. */ }
+  });
+  label.append(input, '夜间图片降亮');
+  return label;
+}
+
 function _bindFigurePreview(element) {
+  for (const img of element.querySelectorAll('[data-classroom-preview] > img.summary-classroom-figure')) {
+    if (!img.src.startsWith('blob:')) continue;
+    if (img.complete) _classifyFigure(img);
+    else img.addEventListener('load', () => _classifyFigure(img), { once: true });
+  }
   if (_figureBoundElements.has(element)) return;
   _figureBoundElements.add(element);
   element.addEventListener('click', function (event) {
@@ -72,7 +117,8 @@ function _bindFigurePreview(element) {
     var close = document.createElement('button'); close.type = 'button'; close.textContent = '关闭';
     close.className = 'summary-figure-close'; close.addEventListener('click', () => dialog.close());
     var image = document.createElement('img'); image.src = source.src; image.alt = source.alt;
-    dialog.append(close, image); document.body.appendChild(dialog); _figureDialog = dialog;
+    if (source.classList.contains('ics-bright-figure')) image.classList.add('ics-bright-figure');
+    dialog.append(close, _figureDimmingControl(), image); document.body.appendChild(dialog); _figureDialog = dialog;
     dialog.addEventListener('close', function () { dialog.remove(); if (_figureDialog === dialog) _figureDialog = null; button.focus(); });
     dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
     dialog.showModal();

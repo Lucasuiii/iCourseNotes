@@ -126,7 +126,6 @@ struct RootView: View {
     @Binding var appearance: AppAppearance
     let switchWorkspace: (Bool) -> Void
     @State private var retainSettings = false
-    @State private var isFullScreen = false
     @AppStorage("notesSidebarVisible") private var notesSidebarVisible = true
     @AppStorage("readerScale") private var readerScale = 1.0
     @AppStorage("hideHandouts") private var hideHandouts = false
@@ -157,13 +156,15 @@ struct RootView: View {
         }
         .background {
             if reading { AppTheme.paperBackground.ignoresSafeArea(.container, edges: .top) }
-            ReadingWindowChrome(
+        }
+        .background(alignment: .bottomLeading) {
+            FullScreenChrome(
                 reading: reading,
                 showQuestionDivider: reading && notesToolbar.questions.open && model.selectedNote != nil,
                 questionPanelWidth: notesToolbar.questionPanelWidth,
-                appearance: appearance,
-                isFullScreen: $isFullScreen
+                appearance: appearance
             )
+            .frame(width: 0, height: 0)
         }
         .overlay(alignment: .trailing) {
             if reading && notesToolbar.questions.open && model.selectedNote != nil {
@@ -175,8 +176,7 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
-        .toolbarBackground(reading && isFullScreen ? AnyShapeStyle(AppTheme.paperBackground) : AnyShapeStyle(.bar), for: .windowToolbar)
-        .toolbarBackground(reading ? (isFullScreen ? .visible : .hidden) : .automatic, for: .windowToolbar)
+        .toolbarBackground(reading ? .hidden : .automatic, for: .windowToolbar)
         .sheet(isPresented: $model.showSetup) {
             AccountSettings(model: model, onboarding: true, retainDraft: .constant(false), switchWorkspace: { _ in })
                 .tint(AppTheme.accent(for: model.accent))
@@ -443,16 +443,15 @@ struct ProjectPicker: View {
     }
 }
 
-/// Syncs NSWindow and detached full-screen titlebar chrome with reading mode and question panel divider.
-private struct ReadingWindowChrome: NSViewRepresentable {
+/// Styles only the detached macOS full-screen titlebar window; never mutates the main window in windowed mode.
+private struct FullScreenChrome: NSViewRepresentable {
     let reading: Bool
     let showQuestionDivider: Bool
     let questionPanelWidth: CGFloat
     let appearance: AppAppearance
-    @Binding var isFullScreen: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isFullScreen: $isFullScreen)
+        Coordinator()
     }
 
     func makeNSView(context: Context) -> ChromeAnchorView {
@@ -472,7 +471,7 @@ private struct ReadingWindowChrome: NSViewRepresentable {
         if let window = nsView.window {
             coordinator.attach(to: window)
         }
-        coordinator.applyChrome()
+        coordinator.applyFullScreenChrome()
     }
 
     final class ChromeAnchorView: NSView {
@@ -484,21 +483,24 @@ private struct ReadingWindowChrome: NSViewRepresentable {
         }
     }
 
+    private final class WeakView {
+        weak var value: NSView?
+        init(_ value: NSView) { self.value = value }
+    }
+
     @MainActor
     final class Coordinator {
-        private var isFullScreenBinding: Binding<Bool>
         private weak var window: NSWindow?
         private var observers: [NSObjectProtocol] = []
-        private weak var fullScreenDividerView: HairlineView?
+        private weak var styledTitlebarWindow: NSWindow?
+        private weak var paperBackdropView: DynamicColorView?
+        private weak var fullScreenDividerView: DynamicColorView?
+        private var hiddenSystemViews: [WeakView] = []
 
         var reading = false
         var showQuestionDivider = false
         var questionPanelWidth: CGFloat = 390
         var appearance: AppAppearance = .system
-
-        init(isFullScreen: Binding<Bool>) {
-            self.isFullScreenBinding = isFullScreen
-        }
 
         deinit {
             for observer in observers {
@@ -512,81 +514,137 @@ private struct ReadingWindowChrome: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(observer)
             }
             observers.removeAll()
-            removeFullScreenDivider()
+            tearDownFullScreenChrome()
             self.window = window
             guard let window else { return }
 
-            syncFullScreenState(window.styleMask.contains(.fullScreen))
             let center = NotificationCenter.default
-            observers.append(center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.syncFullScreenState(true)
-                    self?.applyChrome()
-                }
-            })
             observers.append(center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.syncFullScreenState(true)
-                    self?.applyChrome()
+                    self?.applyFullScreenChrome()
+                    try? await Task.sleep(for: .milliseconds(100))
+                    self?.applyFullScreenChrome()
                 }
             })
             observers.append(center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.syncFullScreenState(false)
-                    self?.removeFullScreenDivider()
-                    self?.applyChrome()
+                    self?.tearDownFullScreenChrome()
                 }
             })
             observers.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.syncFullScreenState(false)
-                    self?.applyChrome()
+                    self?.tearDownFullScreenChrome()
                 }
             })
             observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.updateFullScreenDivider()
+                    self?.applyFullScreenChrome()
                 }
             })
-            applyChrome()
+            observers.append(center.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.applyFullScreenChrome()
+                }
+            })
+            applyFullScreenChrome()
         }
 
-        private func syncFullScreenState(_ value: Bool) {
-            guard isFullScreenBinding.wrappedValue != value else { return }
-            Task { @MainActor [isFullScreenBinding] in
-                if isFullScreenBinding.wrappedValue != value {
-                    isFullScreenBinding.wrappedValue = value
+        func applyFullScreenChrome() {
+            guard let window, window.styleMask.contains(.fullScreen) else {
+                tearDownFullScreenChrome()
+                return
+            }
+            guard reading,
+                  let (titlebarWindow, container) = fullScreenTitlebarContainer(for: window) else {
+                tearDownFullScreenChrome()
+                return
+            }
+
+            if styledTitlebarWindow !== titlebarWindow {
+                styledTitlebarWindow?.backgroundColor = .windowBackgroundColor
+                styledTitlebarWindow = titlebarWindow
+            }
+            titlebarWindow.backgroundColor = AppTheme.paperNSColor
+
+            let titlebarView = container.subviews.first { view in
+                let name = NSStringFromClass(type(of: view))
+                return name.contains("NSTitlebarView") && !name.contains("Background") && !name.contains("Decoration")
+            }
+
+            for view in container.subviews {
+                let name = NSStringFromClass(type(of: view))
+                if (name.contains("TitlebarBackground") || name.contains("TitlebarDecoration")), !view.isHidden {
+                    if !hiddenSystemViews.contains(where: { $0.value === view }) {
+                        hiddenSystemViews.append(WeakView(view))
+                    }
+                    view.isHidden = true
                 }
             }
-        }
 
-        func applyChrome() {
-            guard let window else { return }
-            let fullScreen = window.styleMask.contains(.fullScreen)
-            window.backgroundColor = reading ? AppTheme.paperNSColor : .windowBackgroundColor
-            window.titlebarSeparatorStyle = reading ? .none : .automatic
-            if fullScreen {
-                if let titlebarWindow = fullScreenTitlebarContainer(for: window)?.window, titlebarWindow !== window {
-                    titlebarWindow.backgroundColor = reading ? AppTheme.paperNSColor : .windowBackgroundColor
-                }
-                updateFullScreenDivider()
+            let backdrop: DynamicColorView
+            if let existing = paperBackdropView, existing.superview === container {
+                backdrop = existing
             } else {
-                removeFullScreenDivider()
+                paperBackdropView?.removeFromSuperview()
+                let created = DynamicColorView(colorProvider: { AppTheme.paperNSColor })
+                created.autoresizingMask = [.width, .height]
+                if let titlebarView {
+                    container.addSubview(created, positioned: .below, relativeTo: titlebarView)
+                } else {
+                    container.addSubview(created, positioned: .below, relativeTo: container.subviews.first)
+                }
+                paperBackdropView = created
+                backdrop = created
+            }
+            backdrop.frame = container.bounds
+            backdrop.updateColor()
+
+            if showQuestionDivider {
+                let hairline: DynamicColorView
+                if let existing = fullScreenDividerView, existing.superview === container {
+                    hairline = existing
+                } else {
+                    fullScreenDividerView?.removeFromSuperview()
+                    let created = DynamicColorView(colorProvider: { .separatorColor })
+                    created.autoresizingMask = [.minXMargin, .height]
+                    container.addSubview(created, positioned: .above, relativeTo: backdrop)
+                    fullScreenDividerView = created
+                    hairline = created
+                }
+                let x = container.bounds.width - questionPanelWidth - 1
+                hairline.frame = NSRect(x: x, y: 0, width: 1, height: container.bounds.height)
+                hairline.updateColor()
+            } else {
+                fullScreenDividerView?.removeFromSuperview()
+                fullScreenDividerView = nil
             }
         }
 
-        private func fullScreenTitlebarContainer(for window: NSWindow) -> NSView? {
+        private func tearDownFullScreenChrome() {
+            paperBackdropView?.removeFromSuperview()
+            paperBackdropView = nil
+            fullScreenDividerView?.removeFromSuperview()
+            fullScreenDividerView = nil
+            for ref in hiddenSystemViews {
+                ref.value?.isHidden = false
+            }
+            hiddenSystemViews.removeAll()
+            styledTitlebarWindow?.backgroundColor = .windowBackgroundColor
+            styledTitlebarWindow = nil
+        }
+
+        private func fullScreenTitlebarContainer(for window: NSWindow) -> (NSWindow, NSView)? {
             if let titlebarWindow = window.standardWindowButton(.closeButton)?.superview?.window,
                titlebarWindow !== window,
                let contentView = titlebarWindow.contentView {
-                return findTitlebarContainer(in: contentView) ?? contentView
+                return (titlebarWindow, findTitlebarContainer(in: contentView) ?? contentView)
             }
             for candidate in NSApp.windows where candidate !== window {
                 let className = NSStringFromClass(type(of: candidate))
                 if className.contains("NSToolbarFullScreenWindow"),
                    candidate.screen == window.screen,
                    let contentView = candidate.contentView {
-                    return findTitlebarContainer(in: contentView) ?? contentView
+                    return (candidate, findTitlebarContainer(in: contentView) ?? contentView)
                 }
             }
             return nil
@@ -603,43 +661,14 @@ private struct ReadingWindowChrome: NSViewRepresentable {
             }
             return nil
         }
-
-        private func updateFullScreenDivider() {
-            guard let window,
-                  reading,
-                  showQuestionDivider,
-                  window.styleMask.contains(.fullScreen),
-                  let container = fullScreenTitlebarContainer(for: window) else {
-                removeFullScreenDivider()
-                return
-            }
-
-            let hairline: HairlineView
-            if let existing = fullScreenDividerView, existing.superview === container {
-                hairline = existing
-            } else {
-                removeFullScreenDivider()
-                let created = HairlineView()
-                created.autoresizingMask = [.minXMargin, .height]
-                container.addSubview(created, positioned: .above, relativeTo: nil)
-                fullScreenDividerView = created
-                hairline = created
-            }
-
-            let x = container.bounds.width - questionPanelWidth - 1
-            hairline.frame = NSRect(x: x, y: 0, width: 1, height: container.bounds.height)
-            hairline.updateColor()
-        }
-
-        private func removeFullScreenDivider() {
-            fullScreenDividerView?.removeFromSuperview()
-            fullScreenDividerView = nil
-        }
     }
 
-    final class HairlineView: NSView {
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
+    final class DynamicColorView: NSView {
+        private let colorProvider: () -> NSColor
+
+        init(colorProvider: @escaping () -> NSColor) {
+            self.colorProvider = colorProvider
+            super.init(frame: .zero)
             wantsLayer = true
             updateColor()
         }
@@ -659,7 +688,7 @@ private struct ReadingWindowChrome: NSViewRepresentable {
 
         func updateColor() {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                layer?.backgroundColor = NSColor.separatorColor.cgColor
+                layer?.backgroundColor = colorProvider().cgColor
             }
         }
     }

@@ -42,18 +42,24 @@ enum AppAccent: String, CaseIterable, Identifiable {
 
 /// Shared warm-paper editorial palette matching frontend/reader/reader.css in both Light and Dark appearances.
 enum AppTheme {
-    private static func dynamic(light: (CGFloat, CGFloat, CGFloat, CGFloat),
-                                dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    private static func dynamicNS(light: (CGFloat, CGFloat, CGFloat, CGFloat),
+                                  dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: nil) { appearance in
             let c = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: c.3)
-        })
+        }
     }
 
-    static let paperBackground = dynamic(
+    private static func dynamic(light: (CGFloat, CGFloat, CGFloat, CGFloat),
+                                dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(nsColor: dynamicNS(light: light, dark: dark))
+    }
+
+    static let paperNSColor = dynamicNS(
         light: (0xfb / 255, 0xf9 / 255, 0xf4 / 255, 1),
         dark:  (0x20 / 255, 0x1f / 255, 0x1d / 255, 1)
     )
+    static let paperBackground = Color(nsColor: paperNSColor)
     static let sidebarBackground = dynamic(
         light: (0xf3 / 255, 0xef / 255, 0xe7 / 255, 1),
         dark:  (0x22 / 255, 0x20 / 255, 0x1c / 255, 1)

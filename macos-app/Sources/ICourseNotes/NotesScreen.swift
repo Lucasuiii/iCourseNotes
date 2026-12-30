@@ -339,23 +339,24 @@ struct NotesScreen: View {
                     readerRequest = ReaderRequest(noteID: row.id, position: pos)
                 }
             }
-            Divider().overlay {
-                Color.clear.frame(width: 8).contentShape(Rectangle())
-                    .onHover { inside in
-                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                    }
-                    .gesture(DragGesture(coordinateSpace: .global)
-                        .onChanged { drag in
-                            let start = initialPanelWidth ?? toolbarBridge.questionPanelWidth
-                            initialPanelWidth = start
-                            dragWidth = min(720, max(300, start - drag.translation.width))
+            Color.clear.frame(width: 1)
+                .overlay {
+                    Color.clear.frame(width: 8).contentShape(Rectangle())
+                        .onHover { inside in
+                            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                         }
-                        .onEnded { _ in
-                            questionWidth = dragWidth ?? questionWidth
-                            initialPanelWidth = nil
-                            dragWidth = nil
-                        })
-            }
+                        .gesture(DragGesture(coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = initialPanelWidth ?? toolbarBridge.questionPanelWidth
+                                initialPanelWidth = start
+                                dragWidth = min(720, max(300, start - drag.translation.width))
+                            }
+                            .onEnded { _ in
+                                questionWidth = dragWidth ?? questionWidth
+                                initialPanelWidth = nil
+                                dragWidth = nil
+                            })
+                }
             SQPanel(session: chat, bridge: bridge, row: row, reader: toolbarBridge.readerSession) { source in
                 let firstLine = source.quote.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
                 let query = String(firstLine.replacingOccurrences(of: "$", with: "").prefix(240))
@@ -363,7 +364,7 @@ struct NotesScreen: View {
                                         anchor: query.isEmpty ? nil : query, returnPosition: nil,
                                         questionAnchor: source.anchor)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                 if width > 0 { toolbarBridge.questionPanelWidth = width }
             }
             .frame(minWidth: 290, idealWidth: dragWidth ?? questionWidth, maxWidth: dragWidth ?? questionWidth)
